@@ -5,6 +5,8 @@ suite on the target's tip, until one passes a commit holding every such merge.  
 and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
 """
 
+from contextlib import closing
+import json
 import os
 import shutil
 import unittest
@@ -14,8 +16,8 @@ import test_a_green_delivery_takes_its_turn_without_a_poll as deliveries
 import test_lander as fixture
 import test_lander_red_main as red_main
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (behind, deliver, gate, gitcall, handback, land, orch, record, run, status,
-                      turns, watch)
+from agentkit import (behind, deliver, gate, gitcall, handback, history, land, orch, record, run,
+                      status, turns, watch)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -67,6 +69,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                          ["final check: the whole suite follows the merge"] * 2)
         self.assertEqual((self.checks, self.starts()), ([], (True, True)))
         both, check = self.base, self.gate_run
+        history.start_run("fix-b", started_at=1)
 
         def merging(*args, **kw):
             self.merge("fix-c")
@@ -78,6 +81,15 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual([gate._still_landing({"line": self.turn.name, "run_id": name})
                           for name in ("fix-b", "fix-c")], [False, True])
         self.assertEqual((self.owed(), self.starts()), (["fix-c"], (True, True)))
+        with closing(history._connect(readonly=True)) as db:
+            row, = db.execute("SELECT decision, outcome, line, run_id, head_sha, tree_sha, members, "
+                              "batch_size, after_check, through_check FROM landing_decisions")
+            self.assertEqual(row[:6], ("behind", "pass", self.turn.name, "fix-b", both,
+                                       run.git(self.repo, "rev-parse", f"{both}^{{tree}}")))
+            self.assertEqual((json.loads(row[6]), row[7]), (["fix-a", "fix-b"], 2))
+            self.assertEqual(db.execute("SELECT kind, tree, exit FROM checks WHERE run_id=? "
+                                        "AND rowid>? AND rowid<=?", ("fix-b", *row[8:])).fetchall(),
+                             [("tip", both, 0)])
         land.check_line(self.turn)
         self.assertEqual(self.checks[1][2]["checked"][3], self.base)
         self.assertEqual((self.owed(), self.starts()), ([], (False, False)))
@@ -93,6 +105,22 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             self.assertEqual(self.owed(), ["fix-a"])    # killed, it loses nothing
             land.note(self.turn, [tree], "earlier", checks=["true", SUITE])
             land.check_line(self.turn)
+        self.assertEqual(self.owed(), [])
+
+    def test_a_slow_green_tip_starts_its_suites_split_for_the_run_it_was_checked_under(self):
+        self.merge("fix-a")
+        self.merge("fix-b")
+        check = self.gate_run
+
+        def slow(*args, took, **kw):
+            answer = check(*args, took=took, **kw)
+            took[SUITE] = 240, 0
+            return answer
+        with patch.object(self, "gate_run", slow):
+            land.check_line(self.turn)
+        [(directory, _)] = self.prepared
+        split = record.read_state(directory)
+        self.assertEqual((split["split_suite"], split["followup"]["run"]), (SUITE, "fix-b"))
         self.assertEqual(self.owed(), [])
 
     def test_a_member_to_check_goes_first_and_the_newest_run_left_carries_the_tips_check(self):
@@ -118,6 +146,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a"]))
 
     def test_a_red_tip_whose_named_tests_fail_again_alone_is_repaired_and_blamed_at_once(self):
+        history.start_run("fix-b", started_at=1)
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
         with record.record(self.merge("fix-b")) as state:
             state["launched_session"] = "gone"      # its seat closed since, it starts no repair
@@ -128,6 +157,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 land.check_line(self.turn)
         self.assertEqual(walk.call_args.args[3:7], (self.base, NAMING, "2/2", ["test_tax.sh"]))
         walk.assert_called_once()
+        with closing(history._connect(readonly=True)) as db:
+            self.assertEqual(db.execute("SELECT decision, outcome, run_id FROM landing_decisions").fetchall(),
+                             [("behind", "fail", "fix-b")])
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
     def test_it_waits_for_company_from_the_oldest_merge_owed(self):

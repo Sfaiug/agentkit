@@ -35,7 +35,6 @@ class SubscriptionNameIsOneLine(unittest.TestCase):
         term.keys("Enter")
         page = term.wait(lambda shown: title(shown) == PAGE and "+ add a subscription" in shown)
         shown = body(page)
-        self.assertEqual(shown[0], "Acme Cloud", shown)
         self.assertTrue(shown[1].startswith("› Acme Cloud "), shown)
 
 

@@ -57,19 +57,17 @@ class GoneSeat(Sandbox):
                 self.calls.clear()
                 self.up, self.utf8 = up, utf8
                 self.sessions["acme-watch"] = ("$1", "")   # no mark: what it is takes asking
-                statusbar.redress({"name": "gone"}, {"word": "idle", "reason": ""}, self.cfg)
+                statusbar.redress({"name": "gone"}, {"word": "idle", "reason": ""})
                 self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
 
     def test_redressing_gone_seats_in_a_pass_formats_no_bar_and_keeps_live_ones(self):
         with look.one_look():
             with patch.object(statusbar, "_write", wraps=statusbar._write) as wrote:
                 for name in ("gone-1", "gone-2"):
-                    statusbar.redress(orch.ghost(name, {}), {"word": "needs you", "reason": ""},
-                                      self.cfg)
+                    statusbar.redress(orch.ghost(name, {}), {"word": "needs you", "reason": ""})
                 self.assertEqual(wrote.call_count, 0)
                 # a live session in tmux's listing still gets redressed even if handed a ghost dict
-                statusbar.redress(orch.ghost("acme", {}), {"word": "needs you", "reason": ""},
-                                  self.cfg)
+                statusbar.redress(orch.ghost("acme", {}), {"word": "needs you", "reason": ""})
                 self.assertEqual(wrote.call_count, 1)
         self.assertEqual([args[0] for args in self.calls if args[0] == "list-sessions"],
                          ["list-sessions"])
@@ -81,7 +79,7 @@ class GoneSeat(Sandbox):
                 self.calls.clear()
                 self.utf8, self.options = utf8, {}
                 question = "May I merge acme's fix? " + "The context of the question. " * 700
-                statusbar._write("acme", "opus", word="needs you",
+                statusbar._write("acme", word="needs you",
                                  versions=[question] * len(statusbar.WHYS))
                 self.assertTrue(any(args[:2] == ("set-option", "-a") for args in self.calls))
                 for version in statusbar.WHYS:

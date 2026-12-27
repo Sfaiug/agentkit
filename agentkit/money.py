@@ -64,7 +64,9 @@ def price(cfg, provider, plan, paid="USD"):
         # 13 Dec 2026 whether the rate is added to a price they typed too: "Keep as typed".
         return given
     listed = config.manifest(logins.harness(cfg, provider)).get(TABLES[paid])
-    found = _price(listed.get(plan)) if isinstance(listed, dict) else None
+    listed = listed if isinstance(listed, dict) else {}
+    # `free` is also what a login refused as unpaid is on (`usage.plan_on`), whichever it is of
+    found = _price(listed.get(plan, 0 if plan == "free" else None))
     rate = vat(cfg)
     if found is None or rate is None:
         return found

@@ -383,7 +383,7 @@ class Projects(Sandbox):
                 "exited": False, "legacy": False, "resumable": False}
         with patch.dict(os.environ, {key: value for key, value in env.items() if key != "NO_COLOR"}, clear=True), \
                 patch.object(orch, "tmux_out", side_effect=lambda *args, **kw: (0, tmux(*args))):
-            statusbar.dress("state", "fable")
+            statusbar.dress("state")
 
         def shown(option):
             """What tmux makes of a bar option: its words, the styles around them dropped."""
@@ -391,7 +391,7 @@ class Projects(Sandbox):
             return re.sub(r"#\[[^\]]*\]", "", text).strip()
 
         title = tmux("show-options", "-t", "state", "-v", "set-titles-string")
-        self.assertEqual(shown(statusbar.TOP), "state   Fable 5.1 xhigh")
+        self.assertEqual(shown(statusbar.TOP), "state")
         self.assertEqual(shown(statusbar.KEY), "Ctrl-b m  menu")
         self.assertEqual(title, "state")
         self.assertNotIn("#[", title)
@@ -399,8 +399,7 @@ class Projects(Sandbox):
         with patch.dict(os.environ, {key: value for key, value in env.items() if key != "NO_COLOR"}, clear=True), \
                 patch.object(orch, "tmux_out", side_effect=lambda *args, **kw: (0, tmux(*args))):
             for word in terminal.STATES:
-                statusbar.redress(seat, {"word": word, "reason": f"why {word}", "since": None},
-                                  cfg=self.cfg)
+                statusbar.redress(seat, {"word": word, "reason": f"why {word}", "since": None})
                 self.assertIn(terminal.state_text(word), shown(statusbar.TOP))
                 self.assertEqual(tmux("show-options", "-t", "state", "-v", "set-titles-string"),
                                  f"state · {word}")

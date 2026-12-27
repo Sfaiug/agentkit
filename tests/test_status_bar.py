@@ -76,8 +76,7 @@ class StatusBar(Sandbox):
         found = watch.announce_state(self.seat, cfg=self.cfg)
         self.assertEqual(found["word"], "working")
         top = self.line(statusbar.TOP)
-        self.assertIn("herdr   Fable 5.1", top)
-        self.assertNotIn("orchestrates", top)
+        self.assertIn("herdr", top)
         self.assertIn("● working", top)
         self.assertIn(" 2 of 5", top)                     # the count, after the line
         self.assertEqual(self.options["set-titles-string"], "herdr · working")
@@ -88,9 +87,8 @@ class StatusBar(Sandbox):
         found = watch.announce_state(self.seat, cfg=self.cfg)
         self.assertEqual(found["word"], "needs you")
         self.assertIn("! needs you", self.line(statusbar.TOP))
-        # its question is on the seat's own screen: line two is who builds and reviews
-        self.assertEqual(self.line(statusbar.WHY),
-                         "  build and review: Opus 5.5 xhigh")
+        # its question is on the seat's own screen: line two never repeats it
+        self.assertEqual(self.line(statusbar.WHY), "")
         self.assertEqual(self.options["set-titles-string"], "herdr · needs you")
 
     def test_bar_and_row_come_from_one_function(self):
@@ -107,20 +105,16 @@ class StatusBar(Sandbox):
         self.assertIn("PATCHED", self.options[statusbar.TOP])
 
     def test_line_two_ends_in_the_single_hint(self):
-        top, why, key, _ = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
+        top, why, key, _ = statusbar.lines("herdr", "working", "tasks x 2/5")
         self.assertTrue(key.startswith("#[fg=#868d97]Ctrl-b m#["), key)
         for hint in ("Ctrl-b d", "back to menu", "menu here", "close the menu"):
             for half in (top, why, key):
                 self.assertNotIn(hint, half)
-        statusbar.dress("herdr", "fable")
+        statusbar.dress("herdr")
         self.assertEqual(self.line(statusbar.KEY), "Ctrl-b m  menu ")
-        self.assertEqual(self.line(statusbar.TOP), " herdr   Fable 5.1 xhigh")
+        self.assertEqual(self.line(statusbar.TOP), " herdr")
         self.assertEqual(self.line(statusbar.WHY), "")
         self.assertEqual(self.options["set-titles-string"], "herdr")
-        # a model carrying `#` is doubled, so tmux reads text and not a format
-        top, _, _, title = statusbar.lines("herdr", "fable#75", "done")
-        self.assertIn("fable##75", top)
-        self.assertEqual(title, "herdr · done")
 
     def test_rename_moves_every_state_file_but_the_turn_latch_and_run_records(self):
         seats = [dict(self.seat)]
@@ -160,7 +154,7 @@ class StatusBar(Sandbox):
                          "other")
         # the record moved and the pointer stayed; the bar says the new name at once
         self.assertEqual(config.resolve_session("herdr"), "parser")
-        self.assertIn("parser   Fable 5.1", self.line(statusbar.TOP))
+        self.assertIn("parser", self.line(statusbar.TOP))
         self.assertNotIn("herdr", self.line(statusbar.TOP))
 
     def test_legacy_seat_keeps_no_bar(self):

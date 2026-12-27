@@ -1,7 +1,7 @@
 """What tmux draws around a seat is in the theme: its bar and tmux's selection.
 
 The owner (12 Nov 2026): "look at every place where things are visual to the end user inside of
-ak, and see through to apply the following two themes."  A seat's bar draws its model and its
+ak, and see through to apply the following two themes."  A seat's bar draws its
 key's word muted, its key dim, on the terminal's own background
 (tests/test_key_a_seats_bar_sets_no_background.py).  In the seat, tmux's own selection while
 scrolling back is the text on the selection.  Both follow the theme a menu kept last by the bar's
@@ -30,7 +30,7 @@ SIZE = (100, 30)
 # role: its colour in the black theme, and in the white
 BLACK = {"text": "e2e8ef", "muted": "acb4bd", "dim": "868d97", "selection": "08305d"}
 WHITE = {"text": "181c22", "muted": "535962", "dim": "6f757e", "selection": "dcecff"}
-CHIP, MODEL, KEY, WORD = "● working", "Opus 5.5 xhigh", "Ctrl-b m", "menu"
+CHIP, KEY, WORD = "● working", "Ctrl-b m", "menu"
 STYLES = ("status-style", "message-style", "message-command-style", "mode-style")
 
 
@@ -86,7 +86,7 @@ class TheBarIsInItsTheme(unittest.TestCase):
         """What of the bar is not in `theme`, else None: each part in its role."""
         if len(bar) < 2 or CHIP not in plain(bar[0]) or KEY not in plain(bar[1]):
             return "no bar of a working seat"
-        for text, role, line in ((MODEL, "muted", 0), (KEY, "dim", 1), (WORD, "muted", 1)):
+        for text, role, line in ((KEY, "dim", 1), (WORD, "muted", 1)):
             shown = look([bar[line]], text) - ATTRIBUTES
             if fg(theme[role]) not in shown:
                 return f"{text!r} is not in the {role}: {shown}"

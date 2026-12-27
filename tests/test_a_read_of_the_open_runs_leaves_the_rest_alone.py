@@ -2,7 +2,7 @@
 a record that did not change has its paths resolved only at a full read.
 
 In-process, for what no black-box check can see, as tests/test_run_records_read_once.py is; the
-screen-level bound is tests/test_key_runs_at_rest_cost_an_open_screen_little.py.  A cost is
+screen-level bound is tests/test_key_an_open_screen_at_rest_costs_little.py.  A cost is
 `time.thread_time`, against the same thread doing what a read used to, so a slow host raises both.
 """
 

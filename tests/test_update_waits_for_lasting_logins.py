@@ -30,17 +30,18 @@ version = ["acme", "--version"]
 upgrade = ["acme", "upgrade"]
 latest = ["acme-latest"]
 """
-# ends: when the login lapses, none where it lends none; renewed: what `auth seat` makes it
+# ends: when the login lapses, none where it lends none; renewed: what `auth seat` makes it.  A
+# subscription's own are named for its account
 ADAPTER = """#!/bin/sh
-root={root}
+root={root} own=${{AGENTKIT_ACCOUNT:+-$AGENTKIT_ACCOUNT}}
 case "$1" in
-  auth) echo "$*" >>"$root/auths"
-        [ "$2" != seat ] || [ ! -e "$root/renewed" ] || mv "$root/renewed" "$root/ends"
+  auth) echo "$*$own" >>"$root/auths"
+        [ "$2" != seat ] || [ ! -e "$root/renewed$own" ] || mv "$root/renewed$own" "$root/ends$own"
         echo fine ;;
   lend) echo "$2" >>"$root/homes"
         [ ! -e "$root/lend-fails" ] || exit 3
-        [ -e "$root/ends" ] || exit 1
-        mkdir -p "$2/.acme" && echo copy >"$2/.acme/login" && cat "$root/ends" ;;
+        [ -e "$root/ends$own" ] || exit 1
+        mkdir -p "$2/.acme" && echo copy >"$2/.acme/login" && cat "$root/ends$own" ;;
 esac
 """
 FILES = {"adapters/acme.toml": MANIFEST, "adapters/acme.sh": ADAPTER,
@@ -76,15 +77,16 @@ class WaitsForLastingLogins(unittest.TestCase):
         # the ask before each test's first found 2.0.0, so that first tick's ask is the second
         (config.STATE / "harness-latest.json").write_text('{"acme": {"found": "2.0.0"}}')
         stack.enter_context(patch.object(config, "REPO", root / "agentkit"))
-        cfg = {"models": {"acme-model": {"harness": "acme", "provider": "acme"}},
-               "providers": {"acme": {}}}
-        for module, name, value in ((update, "agentkit_dir", root / "agentkit"), (config, "load", cfg),
+        self.cfg = {"models": {"acme-model": {"harness": "acme", "provider": "acme"}},
+                    "providers": {"acme": {}}}
+        for module, name, value in ((update, "agentkit_dir", root / "agentkit"),
+                                    (config, "load", self.cfg),
                                     (update, "left_as_is", ""), (update, "_alive", False)):
             stack.enter_context(patch.object(module, name, return_value=value))
-        # of the commits named here, only OLD is in HEAD
+        # TIP is installed and on origin's main, past HEAD, origin's `live`, which holds OLD alone
         stack.enter_context(patch.object(update, "_git", side_effect=lambda *args, **_kw: (
-            (int(OLD not in args and args[-2] != args[-1]), "") if args[0] == "merge-base"
-            else (0, HEAD if args[-1] == "HEAD" else TIP))))
+            (int(OLD not in args and args[-1] not in (args[-2], "origin/main")), "")
+            if args[0] == "merge-base" else (0, TIP if args[-1] == "HEAD" else HEAD))))
         stack.enter_context(patch.object(update.gitcall, "no_auto_gc"))
         self.now = T
         stack.enter_context(patch.object(update, "time", Mock(wraps=time, time=lambda: self.now)))
@@ -99,9 +101,9 @@ class WaitsForLastingLogins(unittest.TestCase):
         path = self.root / name
         return path.read_text().splitlines() if path.exists() else []
 
-    def live_tick(self, now):
+    def live_tick(self, now, pushes=True):
         said, self.now = [], now
-        update.live_tick(said.append, now, fetched=True)
+        update.live_tick(said.append, now, fetched=True, pushes=pushes)
         return said
 
     def upgrade_tick(self, now):
@@ -145,6 +147,40 @@ class WaitsForLastingLogins(unittest.TestCase):
     def test_a_login_auth_seat_renews_is_lent_fresh(self):
         self.write(ends=int(T + 60), renewed=int(T + 8 * 3600))
         self.assertEqual(self.live_tick(T), [CHECKING])
+
+    def test_a_subscription_lent_by_name_holds_both_and_is_renewed_as_the_usual_login_is(self):
+        self.cfg["providers"]["acme"]["accounts"] = ["second", "third"]     # the usual lends none
+        self.write(**{"ends-second": int(T + 60), "ends-third": int(T + 30)})
+        self.assertEqual(self.live_tick(T), [waits("tests/live.sh", T + 60)])
+        self.assertEqual(self.upgrade_tick(T), [waits("acme's upgrade", T + 60)])
+        self.checks.assert_not_called()
+        self.upgrades.assert_not_called()
+        self.write(**{"renewed-second": int(T + 8 * 3600)})
+        self.assertEqual(self.live_tick(T + TICK), [CHECKING])
+        self.assertEqual(self.read("auths"), ["auth seat", "auth seat-second"] * 3)   # none unlent
+
+    def test_a_pass_that_took_no_time_still_asks_for_the_logins(self):
+        update._note_pass("live", T - 10, T - 10)
+        self.write(ends=int(T + 60))
+        self.assertEqual(self.live_tick(T), [CHECKING])
+        self.assertEqual(self.read("auths"), ["auth seat"])
+
+    def test_only_a_check_without_model_calls_asks_for_no_login_and_ends_a_hold(self):
+        self.write(ends=int(T + 60))
+        self.assertEqual(self.live_tick(T), [waits("tests/live.sh", T + 60)])
+        asked = self.read("auths"), self.read("homes")
+        self.assertEqual(self.live_tick(T, pushes=False), [CHECKING.replace(TIP[:12], HEAD[:12])])
+        self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "1")
+        self.assertEqual((self.read("auths"), self.read("homes")), asked)
+        self.assertFalse((config.STATE / "live-check-held").exists())
+        done = config.STATE / update.LIVE / f"{HEAD}-{int(T)}" / "exit"
+        done.write_text("0\n")
+        os.utime(done, (T + 30, T + 30))
+        self.write(ends=int(T + 8 * 3600))
+        with patch.dict(os.environ, AK_LIVE_NO_MODEL_CALLS="1"):    # the caller's own, not a check's
+            self.assertEqual(self.live_tick(T + TICK), [CHECKING])
+        self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "")
+        self.assertEqual(update.margin("live"), update.LIVE_CAP)    # not from the short one's pass
 
     def test_a_harness_upgrade_waits_against_the_live_margin_plus_the_fresh_one(self):
         update._note_pass("live", T - 110, T - 10)

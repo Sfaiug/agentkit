@@ -53,7 +53,7 @@ class SignInSaysItStarts(unittest.TestCase):
         term.wait("› Subscriptions")
         term.keys("Enter")
         term.wait(lambda screen: screen.startswith("agentkit · config · subscriptions")
-                  and "[→ log in again]" in screen)
+                  and "[sign in]" in screen)
         term.keys("Enter")
         return [line.rstrip() for line in term.wait(said).split("\n") if line.strip()]
 

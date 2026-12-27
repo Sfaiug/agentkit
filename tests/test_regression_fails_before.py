@@ -900,7 +900,6 @@ class RegressionFailsBefore(unittest.TestCase):
                     self.assertTrue(roundloop.integrate(lp, "origin/main"))
                     with patch.object(gitcall, "declared_suite", return_value=suite), \
                             patch.object(gate, "run_done_when", return_value=(True, "[exit 0]")), \
-                            patch.object(gate, "split_suite_run"), \
                             patch.object(roundloop.suite_times, "refusal", return_value=None):
                         self.assertTrue(roundloop.final_check(lp, "origin/main"))
                         if mode == "amend":

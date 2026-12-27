@@ -89,7 +89,9 @@ class ThreeRuns(unittest.TestCase):
         akconfig.write(cls.home, ["opus", "astra"])
         review = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
                   f".sendto(b'review', {said.address!r})")
-        cls.fakes = fakeadapter.install(cls.home, claude=WORK, codex={
+        fix = review.replace("b'review'", "b'fix'")
+        work = [*WORK[:2], {**WORK[2], "sh": f"python3 -c {shlex.quote(fix)}"}, WORK[3]]
+        cls.fakes = fakeadapter.install(cls.home, claude=work, codex={
             "sh": f"python3 -c {shlex.quote(review)}", "final": "Handed in.",
             "hand_in": [["done"]]})
         cls.done, cls.notes, cls.states = {}, {}, {}

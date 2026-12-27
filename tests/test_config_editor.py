@@ -67,6 +67,8 @@ class Editor(unittest.TestCase):
         # The build under `c`'s rows is a git call; it is pinned, not the checkout.
         self.stack.enter_context(patch.object(update, "agentkit_version",
                                               return_value="2816 · 2026-09-29"))
+        # ... and waited for, so every draw has it
+        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", return_value=False))
         self.path = self.home / "config.toml"
         self.path.write_text((REPO / "config.default.toml").read_text())
         config.ensure_dirs()
@@ -175,6 +177,7 @@ class Editor(unittest.TestCase):
                 patch.object(update, "behind") as asked:
             self.drive("down", "down", "right")   # four draws
             self.drive("x")                       # a key that does nothing: two draws
+            self.drive("x", session="fix-api")    # a session's models ask nothing
         self.assertEqual((versions.call_count, build.call_count, asked.call_count), (0, 2, 0))
 
     def test_a_failed_save_changes_nothing_and_says_why_on_a_phone(self):

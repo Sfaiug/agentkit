@@ -3,8 +3,8 @@
 import time
 import unittest
 
-from test_key_runs_at_rest_cost_an_open_screen_little import (
-    LATE, RUNS, SEATS, RestScreen, ended, going, row)
+from fixtures.openscreen import (
+    LATE, REST_RUNS as RUNS, SEATS, RestScreen, ended, going, row)
 
 
 class RunsAtRestCostAnOpenScreenLittle(RestScreen):

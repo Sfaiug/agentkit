@@ -51,7 +51,7 @@ class SubscriptionReauthentication(unittest.TestCase):
         self.term.keys("Down", "Down", "Down")
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
-        self.term.wait(lambda s: acts(s, "Claude") == ["− remove"])
+        self.term.wait(lambda s: acts(s, "Claude") == ["remove"])
 
     def receipt(self, run="fix-api", **extra):
         wait = {"provider": "openai", "account": self.account, "after": time.time_ns(), "extra": 1}
@@ -63,10 +63,10 @@ class SubscriptionReauthentication(unittest.TestCase):
         self.home.write(receipt.with_suffix(".tmp"), {**state, **changes}).replace(receipt)
 
     def offered(self, pending, label=None):
-        expected = ["→ spend a reset", "− remove"]
+        expected = ["reset", "remove"]
         if pending:
-            expected.insert(0, "[→ log in again]")
-        keys = LIT.format("log in again") if pending else UNLIT
+            expected.insert(0, "[sign in]")
+        keys = LIT.format("sign in") if pending else UNLIT
         self.term.wait(lambda s: keys in lines(s) and acts(s, label or self.label) == expected
                        and ("physical security key" in s) == pending)
 

@@ -1,4 +1,4 @@
-"""The project's own tests a round runs once its reviewer passed it (`roundloop.chosen_tests`):
+"""The project's own tests a round runs beside its review (`roundloop.chosen_tests`):
 those its change edits, then those most likely to catch what it breaks in the time allowed,
 and on a landing repair, alerts from the failed batch that fit the time left.
 

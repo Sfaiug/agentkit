@@ -114,7 +114,7 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
         self.let_go(held)
         self.term.wait("+ add a subscription")
         self.at(added.BACK + 5)       # past the new login's rise
-        self.term.wait(lambda screen: title(screen) == PAGE and "− remove" in screen
+        self.term.wait(lambda screen: title(screen) == PAGE and " remove" in screen
                        and row_at(screen, "Claude II", "›") is not None)
         [login] = self.fakes["claude"].calls("login")
         self.assertEqual(akconfig.read(self.home)["providers"]["anthropic"]["accounts"],

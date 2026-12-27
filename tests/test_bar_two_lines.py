@@ -1,9 +1,8 @@
-"""A seat's status bar is its row on the `ak` screen, with the line under it always open.
+"""A seat's status bar is two lines: what the seat is, then its tasks.
 
 Line one: its word as a chip, on its colour in the text that reads on it, bold for `! needs you`
--- the seat's name in bold, the model that orchestrates it, muted, and its progress
-line.  Line two: each task in flight as its squares, then who builds and who reviews, or in
-their place what needs you that no chat shows (an expired login, a parked run), the key at its
+-- the seat's name in bold, and its progress line.  Line two: each task in flight as its squares,
+then what needs you that no chat shows (an expired login, a parked run), the key at its
 right end, dim, its word muted.  Both, and tmux's message line and prompt, stand on the
 terminal's own colours; tmux's selection is in the theme, each in the one in force as the bar is
 written.
@@ -25,7 +24,6 @@ from agentkit.guard import commands  # noqa: E402
 from agentkit import record
 
 NOW = 1_800_000_000
-CREW = "build and review: 6 Astra xhigh"   # line two
 MUTED = themes.ROLES["muted"][themes.BLACK]     # a home that kept no light answer draws black
 
 
@@ -73,7 +71,7 @@ class TwoLines(Sandbox):
                                       "finished_at": None, "started_at": NOW - 600})
 
     def test_a_dressing_a_seat_gives_it_two_lines_in_its_theme(self):
-        statusbar.dress("fix-api", "fable")
+        statusbar.dress("fix-api")
         self.assertEqual(self.options["status"], "2")
         for style in ("status-style", "message-style", "message-command-style"):
             self.assertEqual(self.options[style], "default")     # the terminal's, never green
@@ -82,9 +80,8 @@ class TwoLines(Sandbox):
         self.assertEqual(self.options["status-format[0]"], statusbar.FORMATS[0])
         self.assertEqual(self.options["status-format[1]"], statusbar.FORMATS[1])
         top = self.options[statusbar.TOP]
-        self.assertEqual(drawn(top), " fix-api   Fable 5.1 xhigh")
+        self.assertEqual(drawn(top), " fix-api")
         self.assertIn("#[bold]fix-api#[nobold]", top)
-        self.assertIn(f"#[fg=#{MUTED}]Fable 5.1 xhigh#[default]", top)  # model and effort muted
         self.assertEqual(drawn(self.options[statusbar.WHY]), "")
         self.assertEqual(self.options[statusbar.KEY],
                          f"#[fg=#868d97]Ctrl-b m#[fg=#{MUTED}]  menu #[default]")
@@ -97,17 +94,16 @@ class TwoLines(Sandbox):
                 self.assertEqual(args[:3], ("set-option", "-t", "=fix-api:"))
 
     def test_a1_a_theme_chosen_since_is_the_next_write_s(self):
-        statusbar.dress("fix-api", "fable")
+        statusbar.dress("fix-api")
         config.STATE.mkdir(parents=True, exist_ok=True)
         (config.STATE / terminal.KEPT).write_text("light\n")     # a menu's terminal's answer
-        statusbar.dress("fix-api", "fable")
+        statusbar.dress("fix-api")
         self.assertEqual(self.options["status-style"], "default")
         self.assertEqual(self.options["mode-style"], "fg=#181c22,bg=#dcecff")
-        self.assertIn("#[fg=#535962]Fable 5.1 xhigh#[default]", self.options[statusbar.TOP])
         for keys in (statusbar.KEY, *statusbar.MOVES):
             self.assertIn("#[fg=#535962]  ", self.options[keys])
 
-    def test_b_a_working_seat_draws_its_word_its_line_and_who_builds_its_tasks(self):
+    def test_b_a_working_seat_draws_its_word_its_line_and_its_tasks(self):
         self.plan(2, 5)
         self.going()
         self.assertEqual(watch.announce_state(self.seat, cfg=self.cfg)["word"], "working")
@@ -115,10 +111,9 @@ class TwoLines(Sandbox):
         self.assertTrue(top.startswith(" #[fg=#000000,bg=#4da3ff] ● working #[default]   #[bold]fix-api"), top)
         # two of five done: the line in working's colour, then its count
         bar = menu.last_column("working", 2, 5, statusbar.CELLS, tmux=True)
-        self.assertTrue(top.endswith(f"Fable 5.1 xhigh#[default]   {bar}"), top)
-        self.assertEqual(drawn(top), f"  ● working    fix-api   Fable 5.1 xhigh   {drawn(bar)}")
-        # line two is its task building, then its row's open line: who builds and reviews
-        self.assertEqual(drawn(self.options[statusbar.WHY]), f"  ■□□   {CREW}")
+        self.assertTrue(top.endswith(f"fix-api#[nobold]   {bar}"), top)
+        self.assertEqual(drawn(top), f"  ● working    fix-api   {drawn(bar)}")
+        self.assertEqual(drawn(self.options[statusbar.WHY]), "  ■□□")
         self.assertNotIn("going", self.options[statusbar.WHY])      # never a task's name
         self.assertEqual(drawn(self.options[statusbar.KEY]), "Ctrl-b m  menu ")
         self.assertEqual(self.options["set-titles-string"], "fix-api · working")
@@ -128,41 +123,39 @@ class TwoLines(Sandbox):
         self.assertEqual(watch.announce_state(self.seat, cfg=self.cfg)["word"], "needs you")
         top, why = self.options[statusbar.TOP], self.options[statusbar.WHY]
         self.assertIn("#[fg=#000000,bg=#d79200,bold] ! needs you #[default]", top)
-        self.assertEqual(drawn(top), "  ! needs you    fix-api   Fable 5.1 xhigh")
-        self.assertEqual(drawn(why), f"  {CREW}")
+        self.assertEqual(drawn(top), "  ! needs you    fix-api")
+        self.assertEqual(drawn(why), "")
         self.assertNotIn("Merge", "".join(self.options.values()))
         self.assertEqual(drawn(self.options[statusbar.KEY]), "Ctrl-b m  menu ")
 
-    def test_c1_what_needs_you_outside_the_chat_takes_the_crews_place_after_the_squares(self):
+    def test_c1_what_needs_you_outside_the_chat_stands_after_the_squares(self):
         reason = "GitHub is logged out: run `gh auth login -p https -w`"
         said = {"word": "needs you", "reason": reason}
-        statusbar.redress(self.seat, said, cfg=self.cfg)
+        statusbar.redress(self.seat, said)
         # no task in flight: the reason at every width, so the narrowest client still cuts it
         self.assertEqual([drawn(self.options[option]) for option in statusbar.WHYS],
                          [f"  {reason}"] * len(statusbar.WHYS))
         self.going()
-        statusbar.redress(self.seat, said, cfg=self.cfg)
+        statusbar.redress(self.seat, said)
         self.assertEqual([drawn(self.options[option]) for option in statusbar.WHYS],
                          [f"  ■□□   {reason}", "  ■□□"] * 3)
 
     def test_c2_a_seat_waiting_to_land_keeps_its_line(self):
         self.plan(2, 5)
         statusbar.redress(self.seat, {"word": "working",
-                                      "reason": "waiting · 3rd in line to land on main"},
-                          cfg=self.cfg)
+                                      "reason": "waiting · 3rd in line to land on main"})
         bar = menu.last_column("working", 2, 5, statusbar.CELLS, tmux=True)
-        self.assertTrue(self.options[statusbar.TOP].endswith(f"Fable 5.1 xhigh#[default]   {bar}"))
+        self.assertTrue(self.options[statusbar.TOP].endswith(f"fix-api#[nobold]   {bar}"))
 
     def test_d_a_done_seat_offers_the_menu_key(self):
-        top, why, key, title = statusbar.lines("fix-api", "fable", "done", "", "astra builds")
+        top, why, key, title = statusbar.lines("fix-api", "done", "", "astra builds")
         self.assertIn("#[fg=#000000,bg=#33b65f] ✓ done #[default]", top)
         self.assertEqual(drawn(why), "  astra builds")
         self.assertEqual(drawn(key), "Ctrl-b m  menu ")
         self.assertEqual(title, "fix-api · done")
 
-    def test_e_a_client_short_of_room_keeps_its_tasks_over_who_builds(self):
-        versions = statusbar.whys({"crew": (["astra"], ["opus"]),
-                                   "tasks": [(0, "moving")] * 101})
+    def test_e_a_client_short_of_room_keeps_its_tasks(self):
+        versions = statusbar.whys({"tasks": [(0, "moving")] * 101})
         self.assertEqual(len(versions), len(statusbar.WHYS))
         self.assertTrue(all("■" in drawn(version) for version in versions), versions)
         # the narrowest, which fits beside the key on a client 40 columns wide: one and a count

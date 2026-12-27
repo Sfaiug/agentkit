@@ -29,7 +29,7 @@ class BarInOneCall(Sandbox):
         return 0, ""
 
     def test_a_seats_bar_is_one_call_with_its_title_then_its_digest_last(self):
-        statusbar.dress("acme", "opus")
+        statusbar.dress("acme")
         bar = [args for args in self.calls if "status-format[0]" in args]
         self.assertEqual(len(bar), 1)
         options = [command[3] for command in commands(bar[0]) if command[0] == "set-option"]
@@ -42,7 +42,7 @@ class BarInOneCall(Sandbox):
 
     def test_a_seat_opened_among_thirty_waits_on_one_listing_and_one_write(self):
         self.seats = ["acme", *(f"seat-{n}" for n in range(29))]
-        statusbar.dress("acme", "opus")
+        statusbar.dress("acme")
         self.assertEqual([args[0] for args in self.calls], ["list-sessions", "set-option"])
         # every seat's bar counts the new one again, and its own bar is whole, in that write
         told = {command[2] for command in commands(self.calls[-1])
@@ -72,8 +72,8 @@ class LongQuestion(Sandbox):
                 self.options[command[3]] = command[4]
         return 0, ""
 
-    def test_a_seat_asking_says_so_on_its_bar_and_line_two_is_its_crew(self):
-        statusbar._write("acme", "opus", word="needs you",
+    def test_a_seat_asking_says_so_on_its_bar_and_line_two_is_what_it_was_told(self):
+        statusbar._write("acme", word="needs you",
                          versions=["astra builds"] * len(statusbar.WHYS))
         self.assertIn("needs you", self.options["set-titles-string"])
         self.assertIn(" ! needs you ", self.options[statusbar.TOP])
@@ -110,7 +110,7 @@ class SeatGoneMidWrite(Sandbox):
         self.assertEqual([name for _, name, _ in listed], ["acme", "web", "zeta"])
         self.assertEqual(self.tmux("kill-session", "-t", "=web")[0], 0)
         with patch.object(statusbar, "seats", return_value=listed):
-            statusbar.dress("acme", "opus")
+            statusbar.dress("acme")
         for name in ("acme", "zeta"):
             self.assertEqual(self.tmux("show-options", "-t", f"={name}:", statusbar.NEED)[0], 0,
                              name)

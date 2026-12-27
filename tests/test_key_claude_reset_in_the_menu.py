@@ -37,11 +37,9 @@ def lines(screen):
 
 
 def offered(screen):
-    """The spends on the line under Claude's highlighted row and the line of its limits, as
-    drawn, the lit one bracketed."""
-    shown = lines(screen)
-    return [act.strip() for row, line in zip(shown, shown[2:]) if row.startswith("› Claude ")
-            for act in line.split("   ") if "spend a" in act]
+    """The spends at the end of Claude's highlighted row, as drawn, the lit one bracketed."""
+    return [act for row in lines(screen) if row.startswith("› Claude ")
+            for act in re.findall(r"\[?reset \w+\]?", row)]
 
 
 def answer(fable, left=3, fable_used=17):
@@ -118,8 +116,7 @@ class ClaudeResetInTheMenu(unittest.TestCase):
         moment just before the key went."""
         self.listed()
         self.term.keys("Right", "Right")
-        self.term.wait(lambda screen: "[→ spend a Fable reset]" in offered(screen)
-                       and LIT.format("spend a Fable reset") in lines(screen))
+        self.term.wait(lambda screen: LIT.format("reset Fable") in lines(screen))
         pressed = time.time()
         self.term.keys("Enter")
         return pressed
@@ -135,7 +132,7 @@ class ClaudeResetInTheMenu(unittest.TestCase):
         self.assertIn(" · Fable 83% left", line)
         self.assertTrue(line.endswith(" · 1 weekly, 3 Fable resets in hand"), line)
         self.assertEqual(offered(self.listed()),
-                         ["→ spend a weekly reset", "→ spend a Fable reset"])
+                         ["reset weekly", "reset Fable"])
         self.assertEqual(self.fake.calls("reset-status"), [])
         self.assertEqual(self.fake.calls("reset"), [])
 
@@ -162,7 +159,7 @@ class ClaudeResetInTheMenu(unittest.TestCase):
 
     def test_a_kind_it_cannot_spend_now_is_offered_no_act(self):
         self.assertTrue(self.open(fable=False).endswith(" · 1 weekly, 3 Fable resets in hand"))
-        self.assertEqual(offered(self.listed()), ["→ spend a weekly reset"])
+        self.assertEqual(offered(self.listed()), ["reset weekly"])
 
     def test_a_spend_refused_spends_nothing_and_the_line_reads_as_before(self):
         before = self.open()

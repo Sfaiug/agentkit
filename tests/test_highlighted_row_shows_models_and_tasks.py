@@ -114,6 +114,24 @@ class RowOpens(Sandbox):
                     self.assertLessEqual({n for n, both in enumerate(zip(lines, rest, strict=True))
                                           if both[0][1:] != both[1][1:]}, {0, top, top + 1, row})
 
+    def test_they_say_a_name_and_a_model_its_row_has_no_room_for(self):
+        name, self.seats = "fix-api-checks", [{"name": "fix-api-checks", "created": 9000}]
+        self.metered()
+        watch.seat_write(name, word="idle", reason="")
+        for width, main, said in (40, "opus", "Opus 5.5 xhigh"), (
+                55, "spark", "Spark 1.3 Contributor xhigh"):
+            config.save_session(self.cfg, name, main, ["opus"])
+            top = [line[2:2 + len(said)].strip() for line in self.screen(name, width=width)]
+            self.assertIn([name, said], [top[n:n + 2] for n in range(len(top))], width)
+        at_rest = "".join(self.screen(width=59, pointing=False))
+        self.assertIn(f"{name}  {said}  ", at_rest)         # where its row has the room it does too
+        long = "acme-billing-export-2026-checks"
+        self.seats = [{"name": long, "created": 9000}]
+        config.save_session(self.cfg, long, "spark", ["opus"])
+        watch.seat_write(long, word="idle", reason="")
+        top = [line[2:2 + len(said)].strip() for line in self.screen(long, width=55)]
+        self.assertIn(["acme-billing-export-202…", said], [top[n:n + 2] for n in range(len(top))])
+
     def test_squares_the_owner_left_unsent_are_drawn_as_typed_beside_tasks_in_flight(self):
         # beside the row's count, or under a row too narrow for it
         watch.seat_write("acme-plan", unsent="explain ■□□ please")

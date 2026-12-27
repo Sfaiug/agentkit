@@ -55,7 +55,8 @@ class WaitHistory(unittest.TestCase):
 
     def before_the_waits(self, run_id, days_ago, total):
         """A finished row as an agentkit that kept no waits wrote it."""
-        history._ensure_migrated()
+        with closing(history._connect()):
+            pass
         with closing(sqlite3.connect(history.path())) as connection:
             connection.execute(
                 "INSERT INTO runs (run_id, repo, final_state, started_at, finished_at, "

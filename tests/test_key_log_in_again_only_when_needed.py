@@ -12,7 +12,7 @@ over usage and logins in a temporary HOME (TZ=UTC), harnesses faked
 `/bin/false`.
 """
 
-import itertools
+import re
 import sys
 from pathlib import Path
 import time
@@ -35,13 +35,9 @@ def lines(screen):
 
 
 def acts(screen, label):
-    """The acts on the lines `label`'s highlighted row opens on Subscriptions, as drawn, the
-    lit one bracketed."""
-    shown = lines(screen) if PAGE in screen else []
-    at = next((number for number, row in enumerate(shown) if row.startswith(f"› {label} ")), -1)
-    opened = itertools.takewhile(lambda line: line.startswith("    "), shown[at + 1:] * (at >= 0))
-    return [act for line in opened for act in line.strip().split("   ")
-            if act.startswith(("→", "[→", "−"))]
+    """The acts at the end of `label`'s highlighted row on Subscriptions, the lit one bracketed."""
+    return [act for row in lines(screen) if PAGE in screen and row.startswith(f"› {label} ")
+            for act in re.findall(r"\[?(?:sign in|price|reset|remove)\]?", row)]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -84,10 +80,7 @@ class LogInAgainOnlyWhenNeeded(unittest.TestCase):
 
     def test_a_login_far_from_its_end_offers_no_log_in_again(self):
         self.open(60 * DAY)
-        self.subscriptions("    owner@acme.test   − remove".__eq__, UNLIT)
-        self.term.keys("Down")                  # onto ChatGPT's, holding a reset
-        self.term.wait(lambda screen: UNLIT in lines(screen)       # the spend lit only by a move
-                       and acts(screen, "ChatGPT") == ["→ spend a reset", "− remove"])
+        self.subscriptions("  owner@acme.test".__eq__, UNLIT)
 
     def test_a_login_inside_its_warning_window_offers_log_in_again_first(self):
         self.open(2 * DAY)
@@ -97,13 +90,7 @@ class LogInAgainOnlyWhenNeeded(unittest.TestCase):
         self.term.type(f"\x1b[<35;{column};{row}M")      # the pointer onto its meter
         self.term.wait(lambda screen: MAIN_KEYS in lines(screen)
                        and under_grid(screen).startswith("  ChatGPT  " + ends))
-        self.subscriptions(lambda line: line.startswith("    " + ends)
-                           and line.endswith(")   [→ log in again]   − remove"),
-                           LIT.format("log in again"))
-        self.term.keys("Down")                  # onto ChatGPT's, holding a reset
-        self.term.wait(lambda screen: LIT.format("log in again") in lines(screen)
-                       and acts(screen, "ChatGPT")
-                       == ["[→ log in again]", "→ spend a reset", "− remove"])
+        self.subscriptions(lambda line: line.startswith("  " + ends), LIT.format("sign in"))
 
 
 if __name__ == "__main__":

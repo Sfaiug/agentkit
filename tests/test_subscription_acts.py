@@ -8,7 +8,6 @@ faked and every list let go, so nothing is signed in, spent or removed but where
 
 from contextlib import redirect_stdout
 import io
-import itertools
 import json
 import re
 import time
@@ -50,7 +49,7 @@ class SubscriptionActs(Sandbox):
         return drawn
 
     def test_enter_on_a_meter_on_c_opens_its_row_on_subscriptions(self):
-        drawn = self.keyed(lambda: menu.config_matrix(self.cfg, None, "abc1234"),
+        drawn = self.keyed(lambda: menu.config_matrix(self.cfg, None),
                            [*(act for whose in map(menu.subscription, menu.usage_rows(self.cfg))
                               for act in [("enter", ("usage", whose)), ("back", None)]),
                             ("back", None)])
@@ -59,25 +58,6 @@ class SubscriptionActs(Sandbox):
                           if "  + add a subscription" in lines
                           for line in lines if line.startswith("› ")], self.rows)
         self.assertEqual(self.offered, [])         # its row, no list of its own
-
-    def test_subscriptions_lists_every_subscription_with_its_removal_under_it(self):
-        chatgpt, gemini = self.rows.index("ChatGPT") + 1, self.rows.index("Gemini") + 1
-        drawn = self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
-                           [(None, ("sub", chatgpt)), (None, ("sub", gemini)), ("back", None)])
-        self.assertEqual([re.split(r"\s{2,}", line[2:])[0] for line in drawn[0]
-                          if line[:1] in " ›" and line[2:3].strip()],
-                         [*self.rows, "+ add a subscription"])
-
-        def under(lines, label):      # the acts the row of `label` opens, as their line reads:
-            # the last line it opens, under any of its limits
-            at = next(at for at, line in enumerate(lines) if line[2:].startswith(label + " "))
-            *_, acts = itertools.takewhile(lambda line: line.startswith("    "), lines[at + 1:])
-            return acts.strip().split("   ")[1:]
-        self.assertEqual(under(drawn[0], "Claude"),
-                         ["[→ log in again]", "→ spend a reset", "− remove"])
-        self.assertEqual(under(drawn[1], "ChatGPT"), ["[→ log in again]", "− remove"])
-        self.assertEqual(under(drawn[2], "Gemini"), ["− remove"])    # lit only by a move
-        self.assertEqual(self.offered, [])         # the page's own line, no other list
 
     def test_a_reset_is_offered_only_while_a_model_is_on_to_use_it(self):
         def offered():
@@ -143,7 +123,7 @@ class SubscriptionActs(Sandbox):
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
                          [False, True, False])
         for frame in frames:
-            self.assertIn("[→ log in again]", "\n".join(frame))
+            self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
 
     def drive(self, *keys):
@@ -167,15 +147,6 @@ class SubscriptionActs(Sandbox):
     def test_enter_on_a_reset_in_hand_signs_in_again_never_spends_nor_removes(self):
         # The first act is lit as the line opens: the spend and the removal are a move away.
         self.assertEqual(self.drive("enter"), (["anthropic"], []))
-
-    def test_resets_with_no_room_beside_the_meter_are_on_its_line(self):
-        (config.STATE / "logins.json").unlink()       # its line says no login ending first
-        self.stack.enter_context(patch.object(terminal, "layout_width", return_value=30))
-        drawn = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), [("back", None)])
-        self.assertEqual(drawn[0][1:4], [
-            "› Claude   ━━━━────  50% left",
-            time.strftime("    resets %a %H:%M", time.localtime(WEEK["resets_at"])),
-            "    1 reset in hand"])
 
     def test_the_last_row_removed_leaves_the_highlight_on_the_new_last(self):
         last = len(self.rows) - 1
@@ -208,7 +179,7 @@ class SubscriptionActs(Sandbox):
         def meter_cell():
             body, _ = frames[-1]
             row = next(i for i, line in enumerate(body)
-                       if line[2:].startswith("Claude ") and "% left" in line)
+                       if line[2:].startswith("Claude ") and "%" in line)
             return row + 3, re.search("[━╸─=-]", body[row]).start() + 1
 
         def act_first_col():

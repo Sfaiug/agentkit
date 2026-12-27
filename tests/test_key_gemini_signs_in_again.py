@@ -42,7 +42,7 @@ class GeminiSignsInAgain(unittest.TestCase):
         home.write(".agentkit/state/logins.json", {"google": {
             account: {"email": f"{account}@acme.test", "ends": ends, "plan": None,
                       "checked_at": now} for account in ("default", "two")}})
-        soon = "    login {}@acme.test ends " + datetime.fromtimestamp(ends, zone).strftime(
+        soon = "  login {}@acme.test ends " + datetime.fromtimestamp(ends, zone).strftime(
             "%a %d %b %H:%M (in 2 days)")
         term = measured_menu(self, home, size=(100, 40), env={"NO_COLOR": "1"},
                              ready=lambda screen: "c config" in screen and "Gemini II" in screen)
@@ -53,11 +53,10 @@ class GeminiSignsInAgain(unittest.TestCase):
         term.keys("Enter")
         # tmux may be read part way through a draw: the rows asserted are the ones waited for
         term.wait(lambda screen: PAGE in screen and "› Gemini I " in screen
-                  and soon.format("default") + "   − remove" in lines(screen))
+                  and soon.format("default") in lines(screen))
         term.keys("Down")
         term.wait(lambda screen: "› Gemini II " in screen and {
-            soon.format("two") + "   [→ log in again]   − remove",
-            "  ↑↓←→ move   ⏎ log in again   esc back"} <= set(lines(screen)))
+            soon.format("two"), "  ↑↓←→ move   ⏎ sign in   esc back"} <= set(lines(screen)))
         term.keys("Enter")
         term.wait(lambda screen: PAGE in screen and fakes["antigravity"].calls("login"))
         [call] = fakes["antigravity"].calls("login")

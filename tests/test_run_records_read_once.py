@@ -67,6 +67,20 @@ class RunRecords(Sandbox):
         write(live, state="running")
         return live
 
+    def test_an_unchanged_archive_builds_file_paths_only_when_reopening_a_record(self):
+        from test_capacity_select_paths import count_paths
+        live = self.runs(18)
+        before = menu.run_records()
+        with count_paths() as made:
+            self.assertEqual(menu.run_records(), before)
+            self.assertEqual(list(record.sweep_records()), before)
+        self.assertEqual(sum(p.name == "run.json" for p in made), 0)
+        write(live, state="running", round=2)
+        with count_paths() as made:
+            now = menu.run_records()
+        self.assertEqual([p for p in made if p.name == "run.json"], [live / "run.json"])
+        self.assertEqual(dict(now)[live]["round"], 2)
+
     def test_repeated_calls_open_the_cache_and_each_record_at_most_once(self):
         live = self.runs(320)
         expected, opened, real_open = full(), Counter(), Path.open

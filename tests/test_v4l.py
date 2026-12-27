@@ -835,7 +835,9 @@ esac
                 {"name": "weekly_scoped", "used": 100, "exhausted": True, "resets_at": 9999999999},
                 {"name": "weekly", "used": 10, "exhausted": False, "resets_at": 9999999999}]}}}
             (work / "usage-real.json").write_text(json.dumps(data))
-            env = {**os.environ, "REPO": str(REPO), "WORK": directory}
+            # its own HOME and caller: the models and usage it reads are none of the owner's
+            env = {**os.environ, "REPO": str(REPO), "WORK": directory, "HOME": directory,
+                   "SMOKE_CALLER_HOME": directory}
             def spent(model):
                 return subprocess.check_output(["bash", "-c", script, "smoke", model],
                                                env=env, text=True).strip()

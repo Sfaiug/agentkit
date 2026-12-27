@@ -16,11 +16,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
-from fixtures.akbin import REAL_TMUX, REPO, Home, _clear
+from fixtures.akbin import REAL_TMUX, REPO, STUCK, Home, _clear, _proc
 
 # A test's process, run from its checkout with its stdin closed: it makes a Home with a server
 # and a pane, forks a helper that outlives it, says so and waits to be killed.
@@ -50,17 +52,26 @@ def started():
 
 def running(*paths):
     """Processes whose command line or environment names one of `paths`: what a Home there
-    started, and its reaper."""
+    started, and its reaper.  Processes caught in an exec are read again till it ends, for
+    `STUCK` seconds in all."""
     marks = [str(path).encode() for path in paths]
-    found = set()
-    for entry in Path("/proc").glob("[0-9]*"):
-        try:
-            said = (entry / "cmdline").read_bytes() + (entry / "environ").read_bytes()
-        except OSError:      # gone meanwhile, or not ours to read
-            continue
-        if any(mark in said for mark in marks):
-            found.add(int(entry.name))
-    return found
+    found, entries, deadline = set(), Path("/proc").glob("[0-9]*"), time.monotonic() + STUCK
+    while True:
+        execing = []
+        for entry in entries:
+            try:
+                env = _proc(entry, "environ")
+                cmd = _proc(entry, "cmdline")
+            except OSError:      # gone meanwhile, or not ours to read
+                continue
+            if any(mark in (cmd or b"") + (env or b"") for mark in marks):
+                found.add(int(entry.name))
+            elif env is None or cmd is None:
+                execing.append(entry)
+        if not execing or time.monotonic() >= deadline:
+            return found
+        entries = execing
+        time.sleep(0.001)
 
 
 def holding(pids, *pipes):
@@ -119,6 +130,36 @@ class KilledTest(unittest.TestCase):
         self.assertEqual(running(home.root, home.tmux_dir), set())
         self.assertFalse(home.root.exists())
         self.assertFalse(home.tmux_dir.exists())
+
+    def test_running_waits_out_processes_caught_in_an_exec(self):
+        from fixtures.clock import Clock
+
+        class Exec:
+            def __init__(self, pid, **reads):
+                self.name, self.reads = str(pid), reads
+
+            def __truediv__(self, field):
+                reads = self.reads[field]
+                return SimpleNamespace(
+                    read_bytes=lambda: reads.pop(0) if len(reads) > 1 else reads[0])
+
+        fields = [b"1"] * 50
+        fields[23:25] = [b"0", b"0"]      # exec in progress: code not placed yet
+        execing = b"7 (sh) " + b" ".join(fields)
+        entries = [
+            Exec(6, cmdline=[b""], environ=[b""], stat=[execing]),        # stuck exec
+            Exec(7, cmdline=[b"sh\0"], environ=[b"", b"", b"HOME=/tmp/h/home\0"], stat=[execing]),
+            Exec(8, cmdline=[b"", b"", b"/bin/sh\0/tmp/h\0"], environ=[b"PATH=/bin\0"],
+                 stat=[execing]),
+            # cmdline already names the Home while environ stays empty mid-exec
+            Exec(9, cmdline=[b"python3\0/tmp/h\0"], environ=[b""], stat=[execing]),
+        ]
+        slept = []
+        clock = Clock(slept.append)
+        clock.monotonic = lambda: len(slept)
+        with patch.object(Path, "glob", return_value=entries), \
+                patch.object(sys.modules[__name__], "time", clock):
+            self.assertEqual(running("/tmp/h"), {7, 8, 9})
 
 
 if __name__ == "__main__":

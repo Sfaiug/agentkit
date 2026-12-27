@@ -3,21 +3,19 @@
 from pathlib import Path
 import time
 
-from . import config, gitcall, handback, history, orch, record, run, watch
+from . import config, gitcall, handback, history, orch, record, run, task as taskfile, watch
 
 DAY = 86400
 WEEK = 7 * DAY
-MAIN = "refs/remotes/origin/main"
 TASK = """---
 repo: {repo}
 base: {main}
-target: main
 ---
 # Review {repo.name}'s merged changes for {day}
 
-Read the day's merged diff on origin/main, from {first} through {last}, including the first commit's change.
+Read the day's merged diff on origin/{branch}, from {first} through {last}, including the first commit's change.
 Look for defects the changes together introduced or the per-change review missed.
-If a test can show a defect, add it, show it failing on the current origin/main tip,
+If a test can show a defect, add it, show it failing on the current origin/{branch} tip,
 then fix the defect. Otherwise hand in `ak hand-in not-needed "<why>"` without edits.
 
 ## Done when
@@ -90,17 +88,24 @@ def tick(log):
 
 
 def _start(checkout, merged, seat, day, task):
-    env = gitcall.project_env(checkout)
-    gitcall.fetch(checkout, "origin", f"+refs/heads/main:{MAIN}", check=True, env=env)
+    env = orch.fetch_project(checkout)
+    # every byte of the name: trimmed, it could be another branch's
+    main = gitcall.git_bytes(checkout, "symbolic-ref", config.RULES_REF, env=env).removesuffix("\n")
+    branch = main.removeprefix("refs/remotes/origin/")
+    # git allows names a task file cannot hold: `#` starts a comment there, and it is UTF-8
+    if (gitcall.shown(main) != main
+            or taskfile.front_matter(task, f"---\nbase: {main}\n---\n")[0] != [("base", main)]):
+        raise config.Error(gitcall.shown(f"a task cannot name the default branch {branch!r}"))
     wanted = {row.get("merge_sha") for row in merged}
     commits = [sha for sha in gitcall.git(checkout, "rev-list", "--first-parent", "--reverse",
-                                        MAIN, env=env).splitlines() if sha in wanted]
+                                        main, env=env).splitlines() if sha in wanted]
     if not commits or set(commits) != wanted:
-        raise config.Error("the day's merged commits are not all on origin/main")
-    tests = gitcall.declared_at(checkout, MAIN, "tests", env=env)
+        raise config.Error(f"the day's merged commits are not all on origin/{branch}")
+    tests = gitcall.declared_at(checkout, main, "tests", env=env)
     if not tests:
-        raise config.Error("no tests: on origin/main")
-    body = TASK.format(repo=checkout, main=MAIN, day=day, first=commits[0], last=commits[-1], tests=tests)
+        raise config.Error(f"no tests: on origin/{branch}")
+    body = TASK.format(repo=checkout, main=main, branch=branch, day=day, first=commits[0],
+                       last=commits[-1], tests=tests)
     task.parent.mkdir(parents=True, exist_ok=True)
     orch.replace_file(task, body.encode())
     directory = handback.free_run_dir(f"night-review-{checkout.name}-{day}")

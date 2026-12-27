@@ -20,7 +20,6 @@ fails against `/bin/false`.
 """
 
 import fcntl
-import itertools
 import sys
 from pathlib import Path
 import time
@@ -40,16 +39,9 @@ def lit(screen):
 
 
 def opened(label, line, keys=UNLIT):
-    """Whether a screen is Subscriptions with `label`'s row highlighted, the last line it opens
-    (its acts', under any of its limits) ending in `line`, and `keys` its key line: by default
-    Enter naming nothing, as `− remove` is lit only by a move."""
-    def shown(screen):
-        drawn = lines(screen)
-        at = next((at for at, row in enumerate(drawn) if row.startswith(f"› {label} ")), len(drawn))
-        opens = [*itertools.takewhile(lambda below: below.startswith("    "), drawn[at + 1:])]
-        return (drawn[0].startswith(PAGE) and keys in drawn and bool(opens)
-                and opens[-1].endswith(line))
-    return shown
+    """Whether Subscriptions is up, `label`'s row lit, with `keys` and a line starting `line`."""
+    return lambda screen: (lines(screen)[0].startswith(PAGE) and keys in lines(screen)
+                           and f"\n› {label} " in screen and f"\n{line}" in screen)
 
 
 def environs():
@@ -100,7 +92,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
     def test_the_keys_on_a_meter_and_enter_open_its_row_and_esc_comes_back_to_it(self):
         self.on_chatgpt()
         self.term.keys("Enter")
-        self.term.wait(opened("ChatGPT", "    shoal@acme.test   − remove"))
+        self.term.wait(opened("ChatGPT", "  shoal@acme.test"))
         self.term.keys("Escape")
         self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and lit(screen) == "ChatGPT")
 
@@ -109,15 +101,14 @@ class AMeterOpensItsSubscription(unittest.TestCase):
         self.term.keys("c")
         self.click("Claude", lines(self.term.wait(lambda screen: "› Fable 5.1" in screen
                                                   and "esc back" in screen)))
-        self.term.wait(opened("Claude", "    reef@acme.test   − remove"))
+        self.term.wait(opened("Claude", "  reef@acme.test"))
         self.term.keys("Escape")
         self.term.wait(lambda screen: lines(screen)[0].rsplit(" ", 1)[0].strip()
                        == "agentkit · config" and lit(screen) == "Claude")
 
     def test_a_login_ending_within_the_week_opens_lit_on_log_in_again_and_enter_signs_it_in(self):
         self.click("Claude", self.open(ends=2 * DAY))
-        self.term.wait(opened("Claude", ")   [→ log in again]   − remove",
-                              LIT.format("log in again")))
+        self.term.wait(opened("Claude", "  login reef@acme.test ends ", LIT.format("sign in")))
         self.term.keys("Enter")
         self.term.wait(lambda _: self.fakes["claude"].calls("login"))
         self.assertEqual([call["argv"] for call in self.fakes["claude"].calls("login")],
@@ -126,10 +117,9 @@ class AMeterOpensItsSubscription(unittest.TestCase):
 
     def test_enter_on_the_row_a_meter_holding_a_reset_opens_spends_none(self):
         self.click("ChatGPT", self.open(resets=1))
-        self.term.wait(opened("ChatGPT", "    shoal@acme.test   → spend a reset   − remove"))
+        self.term.wait(opened("ChatGPT", "  shoal@acme.test · 1 reset saved"))
         self.term.keys("Enter", "Right")      # Enter on nothing lit, read before the move
-        self.term.wait(opened("ChatGPT", "    shoal@acme.test   [→ spend a reset]   − remove",
-                              LIT.format("spend a reset")))
+        self.term.wait(opened("ChatGPT", "  shoal@acme.test · 1 reset saved", LIT.format("reset")))
         self.assertEqual([call for fake in self.fakes.values() for call in fake.calls("reset")],
                          [])
 
@@ -147,7 +137,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
         self.on_chatgpt()
         self.second_login("anthropic")          # a row over ChatGPT's
         self.term.keys("Enter")
-        screen = self.term.wait(opened("ChatGPT", "    shoal@acme.test   − remove"))
+        screen = self.term.wait(opened("ChatGPT", "  shoal@acme.test"))
         self.assertIn("  Claude II ", screen)
         self.term.keys("Escape")
         self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and "Claude II" in screen
@@ -157,7 +147,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
         self.on_chatgpt()
         self.second_login("openai")             # its login, listed by no name, now `default`
         self.term.keys("Enter")
-        screen = self.term.wait(opened("ChatGPT I", "    shoal@acme.test   − remove"))
+        screen = self.term.wait(opened("ChatGPT I", "  shoal@acme.test"))
         self.assertIn("  ChatGPT II ", screen)
         self.term.keys("Escape")
         self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and "ChatGPT II" in screen
@@ -167,7 +157,7 @@ class AMeterOpensItsSubscription(unittest.TestCase):
         self.on_chatgpt()
         self.config.unlink()                    # another process's, before the screen reads again
         self.term.keys("Enter")
-        screen = self.term.wait(opened("ChatGPT", "    shoal@acme.test   − remove"))
+        screen = self.term.wait(opened("ChatGPT", "  shoal@acme.test"))
         self.assertIn("  Grok ", screen)        # a shipped subscription this HOME's file left out
 
     def test_new_code_comes_up_on_the_meter_left_whatever_row_a_save_meanwhile_gave_it(self):

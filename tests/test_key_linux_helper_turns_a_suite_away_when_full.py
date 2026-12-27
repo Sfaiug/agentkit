@@ -110,8 +110,8 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         readings = self.readings()
         return float(readings["cpus"]) - float(readings["load"]), float(readings["cpus"])
 
-    def prepare(self, key):
-        return self.helper("prepare", key, IMAGE, "acme").returncode
+    def prepare(self, key, *reservation):
+        return self.helper("prepare", key, IMAGE, "acme", *reservation).returncode
 
     def running(self, name, cpus, gib=1):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
@@ -196,6 +196,22 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         (self.machine / "load").write_text("2.00, 3.50, 1.00")
         self.assertEqual(self.prepare("a"), 0)
         self.assertEqual(self.probe(), (0, 4))    # a holds the 4 the last minute left idle
+
+    def test_one_place_holds_its_quote_but_needs_at_most_a_quarter(self):
+        (self.machine / "load").write_text("3.01, 0.00, 0.00")    # just below a quarter
+        self.assertEqual(self.prepare("a", "3", "quote"), 252)
+        (self.machine / "load").write_text("2.55, 0.00, 0.00")    # 2.9 spare
+        self.assertEqual(self.prepare("a", "3"), 252)    # a turn or stack probe needs all 3
+        self.assertEqual(self.prepare("a", "3", "quote"), 0)
+        (self.machine / "load").write_text("2.00, 0.00, 0.00")
+        self.assertEqual(self.probe(), (1, 4))    # 4 spare less the full quote
+
+    def test_a_quote_below_a_quarter_must_still_fit(self):
+        (self.machine / "bin/nproc").write_text("#!/bin/sh\necho 8\n")
+        self.running("other", 14)    # 2 spare, a quarter is 4
+        self.assertEqual(self.prepare("a", "3", "quote"), 252)
+        self.running("other", 13)
+        self.assertEqual(self.prepare("a", "3", "quote"), 0)
 
     def test_running_containers_hold_the_cpus_they_were_given(self):
         self.running("ak-other-1-2", 3)

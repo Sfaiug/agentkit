@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from test_key_runs_at_rest_cost_an_open_screen_little import (
+from fixtures.openscreen import (
     LATE, SEATS, RestScreen, going, row)
 
 

@@ -185,6 +185,26 @@ class Sandbox(unittest.TestCase):
 
 
 class MenuOpensOnTheSeats(Sandbox):
+    def test_opening_a_seat_only_locks_an_ending_that_still_needs_cleanup(self):
+        stamp = [901, {"boot": "host", "ticks": 5}]
+
+        def finished(name, ticks):
+            return self.receipt(name, "A swept ending", reported=True,
+                                pid=stamp[0], process_identity={"boot": "host", "ticks": ticks},
+                                tree_stopped=stamp)
+
+        done = finished("settled", 5)
+        fresh = finished("returned", 6)
+        with patch.object(orch, "stamp"), patch.object(orch, "sweep"), \
+                patch.object(record, "process_active", return_value=False), \
+                patch.object(record, "recovery_lock", wraps=record.recovery_lock) as lock, \
+                patch("agentkit.turns.stop_run_tree") as stop:
+            orch.maintenance(self.fail)
+        self.assertNotIn(done, [call.args[0] for call in lock.call_args_list])
+        stop.assert_called_once()
+        self.assertEqual(stop.call_args.args[0]["run_id"], fresh.name)
+        self.assertEqual(record.read_state(fresh)["tree_stopped"][1]["ticks"], 6)
+
     def test_v5m_maintenance_reports_no_ending_and_leaves_reported_alone(self):
         first = self.receipt("run-1-owned", "First ending of a live seat")
         second = self.receipt("run-2-owned", "Second ending of a live seat",

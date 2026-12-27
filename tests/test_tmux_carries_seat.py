@@ -7,13 +7,20 @@ handed, NUL-separated, so a word holding spaces or a newline is seen whole.  No 
 asked or touched; that tmux keeps the last of two `-e` for one name is its own (tmux 3.5a).
 """
 
+from io import StringIO
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import pane_scope
+
 SHIM = REPO / "tools/tmux-shim"
 REAL = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RAN_LOG\"\n"
 SEAT = ["-e", "AGENTKIT_SESSION=mine"]
@@ -48,6 +55,95 @@ class TmuxCarriesSeat(unittest.TestCase):
                                 timeout=30, env={**self.env, **env})
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.ran.read_bytes().decode().split("\0")[:-1]
+
+    def pane_scopes(self):
+        root = self.ran.parent / "groups"
+        (root / "seats/tmux-spawn-acme.scope").mkdir(parents=True)
+        membership = self.ran.parent / "cgroup"
+        membership.write_text("0::/seats/agentkit-seat-mine.scope\n")
+        self.env.update(TMUX="socket,42,0", AK_CGROUP_FILE=str(membership), AK_CGROUP_ROOT=str(root))
+        return membership
+
+    def test_children_start_in_their_pane_scope(self):
+        self.pane_scopes()
+        command = """printf '%s\\n' "$0" "$$" "$PWD" "$NOTE" "$LC_CTYPE" 'a "quote"
+$(false)' | cat; kill -PIPE $$; exit 7"""
+        options = ["-dPs", "watch", "-F", "#{pane_id}", "-c/tmp", "-e", "NOTE=a b", "--"]
+        args = ["-u", "new", *options, command + ";", "splitw", "-dhl25%", "-t", "watch", REVIEW]
+        got = self.handed(args)
+        launcher = got[got.index(command) - 3:got.index(command)]
+        self.assertEqual(launcher[1:], ["-IS", pane_scope.__file__])
+        self.assertTrue(Path(launcher[0]).is_absolute())
+        self.assertEqual(got, ["-u", "new", *OWNED, *options, *launcher, command, ";",
+                               "splitw", *SEAT, "-dhl25%", "-t", "watch", *launcher, REVIEW])
+        for name, flags in (("new-w", ["-dSn", "watch"]), ("respawnp", ["-kt%1"]),
+                            ("respawn-window", ["-e", "AGENTKIT_SESSION=", "-k"])):
+            self.assertEqual(self.handed([name, *flags, command]),
+                             [name, *SEAT, *flags, *launcher, command])
+
+        # A legacy scope and a lookalike in the unified hierarchy must not let the shell fork.
+        server = "1:cpu:/tmux-spawn-old.scope\n0::/seats/not-tmux-spawn-x.scope\n"
+        placed = "0::/seats/tmux-spawn-new.scope\n"
+        self.check_launch(command, [server, server, placed], sleeps=2)
+
+        home = self.ran.parent
+        shell = home / "my-shell"
+        shell.symlink_to("/bin/sh")
+        env = dict(self.env, SHELL=str(shell), NOTE="a b", LC_CTYPE="C")
+        env.pop("LC_ALL", None)
+        with subprocess.Popen([*launcher, command], cwd=home, stdout=subprocess.PIPE, text=True,
+                              env=env) as proc:
+            output, _ = proc.communicate(timeout=10)
+        self.assertEqual(output, f'my-shell\n{proc.pid}\n{home.resolve()}\na b\nC\na "quote"\n$(false)\n')
+        self.assertEqual(proc.returncode, -signal.SIGPIPE)
+
+    def check_launch(self, command, readings, sleeps):
+        events = []
+        readings = iter(readings)
+
+        def sleep(delay):
+            self.assertGreater(delay, 0)
+            self.assertLessEqual(delay, 0.25)
+            events.append("sleep")
+
+        def read(path, **_kw):
+            self.assertEqual(path, "/proc/self/cgroup")
+            events.append("read")
+            value = next(readings)
+            if value is None:
+                raise OSError
+            return StringIO(value)
+
+        with patch.object(pane_scope, "open", read, create=True), patch.object(pane_scope, "signal"), \
+                patch.object(pane_scope, "time") as clock, patch.object(os, "execv") as execute, \
+                patch.dict(os.environ, SHELL="/bin/my-shell", LC_ALL="C"):
+            clock.monotonic.side_effect = lambda: 10 + 0.25 * clock.sleep.call_count
+            clock.sleep.side_effect = sleep
+            execute.side_effect = lambda *_: events.append("exec")
+            pane_scope.launch(command)
+            execute.assert_called_once_with("/bin/my-shell", ["my-shell", "-c", command])
+        self.assertEqual(events, ["read", "sleep"] * sleeps + ["read", "exec"])
+
+    def test_missing_and_unchanging_membership_cannot_hold_a_pane(self):
+        for reading in (None, "1:cpu:/other\n", "0::/tmux-spawn-acme.scope\n"):
+            self.check_launch(REVIEW, [reading], sleeps=0)
+        self.check_launch(REVIEW, ["0::/server\n"] * 5, sleeps=4)
+
+    def test_only_a_clear_shell_operand_on_a_server_with_pane_scopes_waits(self):
+        membership = self.pane_scopes()
+        for args in (["neww", "-n", "watch"], ["new", "-f", "flags"], ["splitw", "-I"],
+                     ["splitw", "-p", "50"], ["splitw", ""], ["respawnp", "-kt", "watch"],
+                     ["respawnw", "-k", "sh", "-c", REVIEW], ["new-w", "-Q", REVIEW],
+                     ["-uLother", "new", REVIEW], ["-S", "other", "neww", REVIEW],
+                     ["-Q", "splitw", REVIEW], ["new", "é" * 8120, ";", "splitw", "ls"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.handed(args), self.handed(args, TMUX=""))
+        args = ["neww", REVIEW]
+        for reading in ("0::/elsewhere/mine", "1:cpu:/seats/mine", "0::/other/../seats/mine", ""):
+            membership.write_text(reading)
+            self.assertEqual(self.handed(args), ["neww", *SEAT, REVIEW])
+        membership.unlink()
+        self.assertEqual(self.handed(args), ["neww", *SEAT, REVIEW])
 
     def test_each_command_that_starts_a_process_carries_the_seat(self):
         for args, want in (

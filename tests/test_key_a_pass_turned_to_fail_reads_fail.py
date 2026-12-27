@@ -9,7 +9,7 @@ reviewer's own verdict, and one that passes, read as their reviewer gave them.
 Why: a fixer, or the author of a pull request, would read a failed review whose own text says PASS.
 
 Each review's history row keeps the commit it reviewed and, where ak stood behind its PASS, when:
-before any tests chosen behind it ran, and kept where they turn it to FAIL.
+kept even where the chosen tests turn it to FAIL.
 
 Black-box, on the fixtures of tests/test_key_a_seats_own_pull_request_runs_the_quick_set.py: the
 program `AK_BIN` names runs four jobs in one Home.  A first seat PR lands to create history.db;
@@ -142,7 +142,7 @@ class PassTurnedToFailReadsFail(unittest.TestCase):
         self.assertFalse([body for body in (failed, passed, seeded)
                           if OVERRIDDEN in body.splitlines()])
 
-    def test_each_review_keeps_its_commit_and_a_pass_its_approval_before_its_chosen_tests(self):
+    def test_each_review_keeps_its_commit_and_a_pass_its_approval(self):
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
             reviews = connection.execute(
                 "SELECT run_id, round, verdict, approved_at, reviewed_head_sha FROM reviews "
@@ -158,7 +158,6 @@ class PassTurnedToFailReadsFail(unittest.TestCase):
         self.assertNotIn(reviews[0][:2], chosen)
         for run, rnd, _, at, head in reviews[2:5]:
             self.assertEqual(chosen[run, rnd][1], head)
-            self.assertLessEqual(at, chosen[run, rnd][0])
         self.assertNotIn(None, [head for *_, head in reviews])
         self.assertEqual(reviews[-1][4], self.state["review"]["head_sha"])
 

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import harness, notify, watch
+from agentkit import config, harness, notify, record, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -47,6 +47,45 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertIn("safety check", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
 
+    def test_a_line_that_was_refused_runs_no_more_once_its_owner_is_told(self):
+        def row(*looks, on=False, blank=False, event="UserPromptSubmit"):
+            """Its row as published, a line and those looks on, no other hook having run: that hook's
+            own look comes first, or is yet to come where the screen is blank."""
+            config.record_hook_fact(self.name, {"event": event, "at": config.heard_at(self.name)})
+            with patch.object(self, "pane", "" if blank else self.pane):
+                if not blank:
+                    watch.announce_state(self.seat, look=True)
+                for after in looks:
+                    self.look(after, on)
+            return watch.seat_read(self.name)["word"]
+
+        def waits():
+            watch.seat_write(self.name, wait={"kind": "until", "on": "deployment", "until": "2027-01-20",
+                                              "at": self.now})
+
+        def runs():
+            run_dir = config.RUNS / "20270115-0800-fix-api"
+            run_dir.mkdir()
+            record.save_state(run_dir, {"run_id": run_dir.name, "state": "running", "started_at": self.now,
+                                        "launched_session": self.name, "repo": str(self.work)})
+
+        def spent():
+            watch.seat_write(self.name, usage_wait={"since": self.now, "until": self.now + 86400,
+                                                    "continue": True, "reason": "openai out of usage"})
+
+        # none goes on with the refused line
+        for busy, else_reads in (None, "working"), (waits, "working"), (runs, "working"), (spent, "out of usage"):
+            with self.subTest(busy=busy and busy.__name__):
+                self.refused()
+                self.lines.clear()
+                if busy:
+                    busy()
+                self.assertEqual([row(60, 60), row(), row(-1), row(60, blank=True), row(60, on=True)],
+                                 ["needs you", else_reads, "needs you", "needs you", else_reads])
+                self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
+                if busy:    # a turn that ended since was no refused one, before a look says so
+                    self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
         notify.record(self.name, "needs", "Which port?")    # stands before the notice
@@ -55,6 +94,15 @@ class SafetyPauseSetting(unittest.TestCase):
             gone(self.name)
             self.look(60)       # passed over right after an open
             self.assertIn("safety check", self.look(60)["text"])
+
+    def test_a_question_that_stands_beside_a_refused_line_is_in_no_turn(self):
+        self.refused()
+        notify.record(self.name, "needs", "Which port?")
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+        for in_turn in True, None:      # until its owner is told
+            row = watch.announce_state(self.seat, look=True)
+            self.assertEqual((row["reason"], row.get("in_turn")), ("Which port?", in_turn))
+            self.look()
 
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()

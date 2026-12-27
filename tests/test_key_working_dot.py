@@ -138,7 +138,7 @@ class WorkingDot(unittest.TestCase):
         for highlighted in (False, True):
             if highlighted:
                 term.keys("Down", "Down")
-                term.wait(lambda screen: f"› 3 {IDLE} Opus 5.5 xhigh ○ idle" in words(screen))
+                term.wait(lambda screen: f"› 3 {IDLE} ║ pause models □ first stop ○ idle" in words(screen))
                 # come to rest as it rested on the first row: the highlight moves a moment after
                 # the key that moved it (tests/test_highlight_glows.py), the watch after none
                 deadline = time.monotonic() + 15

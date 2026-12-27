@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
 
 NOVA, VEGA = "claude-nova-9", "claude-vega-3"   # the listing names Nova, and nothing names Vega
 LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -76,11 +75,6 @@ class ModelAddedFromItsHarnessSListing(unittest.TestCase):
         def asks():
             return [argv for argv in home.calls("curl") if "/v1/models?" in argv[-1]]
 
-        def bar(name, shows):
-            term = Terminal(home, "orch", name, size=(100, 30))
-            term.wait(name)
-            term.wait(shows)
-
         models = akconfig.read(home)["models"]
         render("acme-fix", NOVA, "low")
         render("acme-web", VEGA, "high")
@@ -89,7 +83,6 @@ class ModelAddedFromItsHarnessSListing(unittest.TestCase):
             self.assertEqual(orchestrator(name), "opus")
         self.assertEqual(akconfig.read(home)["models"], models)
         self.assertEqual(asks(), [])                     # a look asks none
-        bar("acme-fix", "Opus 5.5 xhigh")
 
         done = home.tick()
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -98,8 +91,6 @@ class ModelAddedFromItsHarnessSListing(unittest.TestCase):
         self.assertEqual(akconfig.read(home)["models"], {**models, "nova": {
             "harness": "claude", "model": NOVA, "effort": "low", "provider": "anthropic"}})
         self.assertEqual(orchestrator("acme-web"), "opus")
-        bar("acme-fix", "Nova 9 low")
-        bar("acme-web", "Opus 5.5 xhigh")
 
         render("acme-api", NOVA, "high")      # the same model, now an entry runs it: no pass
         deadline = time.monotonic() + 30
@@ -109,7 +100,6 @@ class ModelAddedFromItsHarnessSListing(unittest.TestCase):
         self.assertEqual(orchestrator("acme-api"), "nova")
         self.assertEqual(list(akconfig.read(home)["models"]), [*models, "nova"])
         self.assertEqual(len(asks()), 1)
-        bar("acme-api", "Nova 9 high")
 
 
 if __name__ == "__main__":

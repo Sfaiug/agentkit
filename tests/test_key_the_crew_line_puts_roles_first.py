@@ -5,9 +5,7 @@
 `build and review:` where both hold the same models at the same efforts, in whatever order those
 were ticked, and where they differ a model in both named in each; a role nobody is in left out.  It never names the orchestrator, which its row already does, and a seat with
 nobody beside its orchestrator opens no such line.  No glyph stands for a role, so the line is the
-same in a C locale.  Black-box: `AK_BIN` from a pipe, where every row opens, and on a seat's bar
-as a person attached to it sees it, written by `ak orch why` (tests/fixtures/akterm.py), beside
-seats of tests/fixtures/akseat.py.
+same in a C locale.  Black-box: `AK_BIN` from a pipe, where every row opens, beside akseat.py's seats.
 """
 
 import re
@@ -19,11 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
 
 WIDTH = 160
-OPENS = 60      # a loaded host makes a first draw slow
-KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
 C = {"LANG": "C", "LC_ALL": "C"}
 LINES = {"fix-api": "build: Vega low, Fable 5.1 low   review: Fable 5.1 low, Lyra low",
          "same": "build and review: Vega low, Fable 5.1 low",
@@ -56,18 +51,6 @@ class TheCrewLinePutsRolesFirst(unittest.TestCase):
             done = home.ak(input="\n", env={"COLUMNS": str(WIDTH), **locale})
             assert done.code == 0, done.err
             cls.menus[name] = done.out
-        cls.bars = {name: cls.bar(name, locale)
-                    for name, locale in (("fix-api", {}), ("same", C), ("split", {}))}
-
-    @classmethod
-    def bar(cls, name, locale):
-        """Line two of the seat's bar, written by `ak orch why` in `locale`, as one attached to
-        the seat then sees it."""
-        done = cls.home.ak("orch", "why", name, env=locale)
-        assert done.code == 0, done.err
-        term = Terminal(cls.home, "orch", name, size=(WIDTH, 30))
-        return term.wait(lambda screen: screen.rstrip().endswith(KEY),
-                         bound=OPENS).rstrip("\n").split("\n")[-1]
 
     def under(self, menu, name):
         """The line under `name`'s row on that menu."""
@@ -81,10 +64,6 @@ class TheCrewLinePutsRolesFirst(unittest.TestCase):
         for menu in self.menus:
             for name, line in LINES.items():
                 self.assertEqual(self.under(menu, name).strip(), line, (menu, name))
-        for name, line in self.bars.items():
-            self.assertRegex(line, rf"^ *{re.escape(LINES[name])} +{re.escape(KEY)}$", name)
-            self.assertNotIn("Opus", line)
-            self.assertNotIn("orchestrates", line)
 
     def test_a_seat_with_nobody_beside_its_orchestrator_opens_no_crew_line(self):
         for menu in self.menus:

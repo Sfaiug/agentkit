@@ -103,6 +103,60 @@ class OwnerWordsForgotten(unittest.TestCase):
             gc.gc(lambda _: None)
         self.assertNotIn(KEY, job.receipt_path(busy).read_text())
 
+    def test_a_start_skips_a_busy_seat_and_retries_on_the_next_pass(self):
+        config.save_session(self.cfg, "reed", "opus", ["astra"], {"cwd": str(self.root / "acme")})
+        for seat in ("lagoon", "reed"):
+            config.update_session(seat, owner_words_cursor={"at": 30, "count": 1})
+        lock_path = config.record_lock_path(config.session_path("lagoon"))
+        lock = lock_path.open("a")     # as a collection or writer rewriting the seat holds it
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        flock = fcntl.flock
+
+        def no_wait(fd, flags):
+            fileno = fd if isinstance(fd, int) else fd.fileno()
+            if (flags & fcntl.LOCK_EX and not flags & fcntl.LOCK_NB
+                    and os.path.samestat(os.fstat(fileno), lock_path.stat())):
+                self.fail("the start waits for a busy seat")
+            return flock(fd, flags)
+
+        with self.assertRaises(config.RecordBusy):
+            config.update_session("lagoon", wait=False, owner_words_cursor=None)
+        directory = config.RUNS / "20261018-fix-api"
+        directory.mkdir(parents=True)
+        with patch.object(fcntl, "flock", no_wait), \
+                patch.object(run, "stamp_origin", side_effect=StopIteration("work starts")):
+            with self.assertRaisesRegex(StopIteration, "work starts"):
+                run.loop(self.cfg, directory, self.task(), {}, lambda _: None)
+        self.assertIn("owner_words_cursor", self.record())
+        self.assertNotIn("owner_words_cursor", config.session_records()["reed"])
+
+        config.update_session("reed", owner_words_cursor={"at": 30, "count": 1})
+        pr_dir = config.RUNS / "20261018-pr-1"
+        pr_dir.mkdir(parents=True)
+        info = {"state": "OPEN", "author": "someone", "baseRefName": "main",
+                "headRefOid": "deadbeef", "title": "Fix API"}
+        with patch.object(fcntl, "flock", no_wait), \
+                patch.object(run, "pr_view", return_value=info), \
+                patch.object(run, "pr_writer", return_value=(False, None, None)), \
+                patch.object(run, "checkout_for", return_value=self.root / "acme"), \
+                patch.object(run, "fetch_pr", side_effect=StopIteration("pr starts")):
+            with self.assertRaisesRegex(StopIteration, "pr starts"):
+                run.review_pr(self.cfg, pr_dir, "https://github.com/acme/app/pull/1", {},
+                              lambda _: None)
+        self.assertIn("owner_words_cursor", self.record())
+        self.assertNotIn("owner_words_cursor", config.session_records()["reed"])
+
+        with patch.object(fcntl, "flock", no_wait), \
+                patch.object(gc, "gc_candidates", return_value=[]):
+            gc.gc(lambda _: None)
+        self.assertIn("owner_words_cursor", self.record())
+
+        lock.close()
+        with patch.object(gc, "gc_candidates", return_value=[]):
+            gc.gc(lambda _: None)
+        self.assertNotIn("owner_words_cursor", self.record())
+
     def test_what_collection_cannot_prove_its_own_stays_and_the_rest_goes_on(self):
         victim = self.root / "owner-notes.txt"
         victim.write_text("the owner's own notes\n")

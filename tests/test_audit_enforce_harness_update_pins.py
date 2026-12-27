@@ -83,11 +83,13 @@ class HarnessUpdatePins(PinnedHome):
         for session in ([], ["resume-me"]):
             cmd = shlex.split(adapter("interactive", "fake model", "ultra", *session).stdout)
             subprocess.run(cmd, check=True, capture_output=True)
+            argv = records(root)[-1]["argv"]
+            assert argv[argv.index("--model") + 1] == "fake model"
+            assert argv[argv.index("--reasoning-effort") + 1] == "ultra"
         installed = adapter("install").stdout
         assert "build 1.1.1-R2514.1 (commit abcdef123)" in installed
         assert all(r["pin"] == "1" and r["install"] == "0" for r in records(root))
         assert not (root / "launches.updated").exists()
-        assert records(root)[1]["argv"][-3:] == ["fake model", "--reasoning-effort", "ultra"]
 
     def test_version_and_dry_run_preserve_build_identity(self):
         root = self.root
@@ -138,12 +140,14 @@ class HarnessUpdatePins(PinnedHome):
             return ["tmux", "-L", "agentkit-test", "-S", "./agentkit-test", *args]
         self.enterContext(patch.object(orch, "tmux_argv", tmux_argv))
         try:
-            orch.start("pin-fixture", Path.cwd(), cmd, "fixture")
+            orch.start("pin-fixture", Path.cwd(), cmd)
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not (root / "launches.jsonl").exists():
+            # the adapter asks muse what it knows before the pane starts one: wait for the pane's
+            while not (seat := [r for r in records(root) if "--model" in r["argv"]]):
+                assert time.monotonic() < deadline, "the pane started no muse"
                 time.sleep(.02)
-            assert records(root)[0]["pin"] == "1"
-            assert records(root)[0]["install"] == "0"
+            assert seat[0]["pin"] == "1"
+            assert seat[0]["install"] == "0"
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)

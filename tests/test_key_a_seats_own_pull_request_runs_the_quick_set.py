@@ -1,11 +1,11 @@
-"""A seat's own pull request runs the quick set once its reviewer answers PASS.
+"""A seat's own pull request runs the quick set during review.
 
 With a time record and landings red on a test, the review of a seat's own pull request hands the
-suite that test once its reviewer has answered PASS, not before and not after a failed review.  A
+suite that test during each review.  A
 commit that breaks that test turns the review's verdict to FAIL, does not merge on that commit,
 and hands the seat's fixer the first failing line with the findings; the fixer's commit passes the
 test and merges.  A review of another author's pull request hands the suite nothing.  A task run
-with `--no-worktree` hands the suite that test once its reviewer has answered PASS, on a target
+with `--no-worktree` hands the suite that test during review, on a target
 only the local repository has too: the line holds a target red only by a tree origin has.
 
 Owner, 20 Nov 2026: "why does an orch never get a quick set?".
@@ -135,13 +135,13 @@ class SeatOwnPrQuickSet(unittest.TestCase):
     def verdicts(self, name):
         return [summary["verdict"] for summary in self.states[name][1]["round_summaries"]]
 
-    def test_a_seats_own_pr_hands_the_red_test_only_after_reviewer_pass(self):
+    def test_a_seats_own_pr_hands_the_red_test_to_each_review(self):
         done, (_, state) = self.done["fixed"], self.states["fixed"]
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual({key: state.get(key) for key in ("state", "verdict", "merged", "own_pr")},
                          {"state": "pass", "verdict": "PASS", "merged": True, "own_pr": True})
         self.assertEqual(self.verdicts("fixed"), ["FAIL", "PASS"])
-        self.assertEqual(self.notes["fixed"], ["review", "review", CHOSEN, "suite whole"])
+        self.assertCountEqual(self.notes["fixed"], ["review", CHOSEN, "review", CHOSEN, "suite whole"])
 
     def test_a_seats_own_pr_breaking_the_test_does_not_merge_that_commit_and_tells_its_fixer(self):
         done, (_, state) = self.done["broken"], self.states["broken"]
@@ -150,7 +150,7 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         self.assertEqual({key: state.get(key) for key in ("state", "verdict", "merged", "own_pr")},
                          {"state": "pass", "verdict": "PASS", "merged": True, "own_pr": True})
         self.assertEqual(self.verdicts("broken"), ["FAIL", "PASS"])
-        self.assertEqual(self.notes["broken"],
+        self.assertCountEqual(self.notes["broken"],
                          ["review", CHOSEN, CHOSEN, "review", CHOSEN, "suite whole"])
         pr = self.gh.pr(number)
         fixed_head = pr["merge"]["head"]
@@ -185,10 +185,10 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         return self.notes[name]
 
     def test_a_no_worktree_task_run_still_hands_the_suite_its_chosen_test(self):
-        self.assertEqual(self.no_worktree_notes("local", "origin/main"), ["review", CHOSEN])
+        self.assertCountEqual(self.no_worktree_notes("local", "origin/main"), ["review", CHOSEN])
 
     def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_still_hands_its_chosen_test(self):
-        self.assertEqual(self.no_worktree_notes("draft", "draft"), ["review", CHOSEN])
+        self.assertCountEqual(self.no_worktree_notes("draft", "draft"), ["review", CHOSEN])
 
 
 if __name__ == "__main__":

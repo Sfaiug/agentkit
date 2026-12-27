@@ -179,7 +179,7 @@ class Slice(Sandbox):
 
 class Seats(Slice):
     def test_a_seat_starts_in_the_slice_where_a_user_manager_runs(self):
-        orch.start("in-slice", self.root, ["sleep", "60"], "astra")
+        orch.start("in-slice", self.root, ["sleep", "60"])
         argv = self.started()
         self.assertEqual(argv[:6], ["systemd-run", "--user", "--slice=agentkit-test.slice",
                                     "--scope", "--quiet", "--unit=agentkit-seat-in-slice"])
@@ -188,7 +188,7 @@ class Seats(Slice):
 
     def test_b_seat_starts_plainly_where_no_manager_answers(self):
         self.no_manager()
-        orch.start("plain", self.root, ["sleep", "60"], "astra")
+        orch.start("plain", self.root, ["sleep", "60"])
         self.assertEqual(self.started()[:3], ["tmux", "-L", "agentkit-test"])
         self.assertEqual(self.commands("systemd-run"), [])
 
@@ -197,7 +197,7 @@ class Seats(Slice):
         # client would leave a unit nobody wants; the seat's harness gets a scope of its own
         # inside the pane (test_seats_in_slice.py), and asking `systemd-run` its version is no unit
         self.stack.enter_context(patch.dict(os.environ, {"AK_SLICE_SERVER_UP": "1"}))
-        orch.start("joining", self.root, ["sleep", "60"], "astra")
+        orch.start("joining", self.root, ["sleep", "60"])
         self.assertEqual(self.started()[:3], ["tmux", "-L", "agentkit-test"])
         self.assertEqual([argv for argv in self.commands("systemd-run") if argv[1:] != ["--version"]],
                          [])
@@ -208,7 +208,7 @@ class Seats(Slice):
         # by the manager, so that the tick's servers are in the slice like everybody else's
         self.from_cron()
         self.assertFalse(orch.can_scope())
-        orch.start("after-a-reboot", self.root, ["sleep", "60"], "astra")
+        orch.start("after-a-reboot", self.root, ["sleep", "60"])
         argv = self.started()
         self.assertEqual(argv[:5], ["systemd-run", "--user", "--slice=agentkit-test.slice",
                                     "--quiet", "--collect"])

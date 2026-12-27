@@ -180,6 +180,34 @@ class NightReview(unittest.TestCase):
         self.assertEqual({state(d)["launched_session"] for d in directories}, {"last-merge", "web"})
         self.assertEqual(self.tick(), directories)
 
+    def default(self, branch):
+        """origin's default branch becomes `branch`, at the last merge."""
+        self.rig.origin("update-ref", f"refs/heads/{branch}", self.last)
+        self.rig.origin("symbolic-ref", "HEAD", f"refs/heads/{branch}")
+
+    def test_a_project_whose_default_branch_has_another_name_is_reviewed_on_it(self):
+        self.seed()
+        # the second, shortened, would be the first
+        for branch in ("trunk", "origin/trunk"):
+            with self.subTest(branch):
+                self.default(branch)
+                self.rig.origin("update-ref", "-d", "refs/heads/main")
+                self.task.unlink(missing_ok=True)
+                shutil.rmtree(self.home.path / ".agentkit/runs", ignore_errors=True)
+                directory, = self.tick()
+                record = state(directory)
+                self.assertEqual((record["base"], record["target"], record["base_sha"]),
+                                 (f"origin/{branch}", f"origin/{branch}", self.last))
+
+    def test_a_default_branch_no_task_can_name_starts_no_review_of_another(self):
+        self.seed()
+        self.rig.git("push", "-q", "origin", "main:trunk")
+        for branch in ("trunk#2", "trunk\u00a0"):
+            with self.subTest(branch):
+                self.default(branch)
+                self.assertEqual(self.tick(failing=True), [])
+                self.assertFalse(self.task.exists())
+
     def test_an_unavailable_origin_leaves_no_claim_and_the_next_tick_retries(self):
         self.seed()
         self.stop("last-merge")

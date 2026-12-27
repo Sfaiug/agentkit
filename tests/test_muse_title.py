@@ -101,8 +101,7 @@ class MuseTitle(Sandbox):
         with patch.object(orch, "start") as start:
             orch.launch("lagoon", "spark", self.root, command, None)
         receipt = f"{muse.RECEIPT_ENV}={muse.path_for(self.record())}"
-        start.assert_called_once_with("lagoon", self.root, ["env", receipt, *command], "spark",
-                                      ANY)
+        start.assert_called_once_with("lagoon", self.root, ["env", receipt, *command], ANY)
         self.tick()
         self.tick()
 

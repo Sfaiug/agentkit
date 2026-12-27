@@ -82,7 +82,7 @@ class Back(unittest.TestCase):
 
     def test_v5u_status_bar_names_the_one_key(self):
         self.assertEqual(statusbar.HINT, "Ctrl-b m  menu")
-        top, _, key, _ = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
+        top, _, key, _ = statusbar.lines("herdr", "working", "tasks x 2/5")
         self.assertEqual(key, "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]")
         self.assertNotIn("Ctrl-b d", key)
         self.assertNotIn("back to menu", key)

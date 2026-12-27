@@ -99,8 +99,8 @@ def _stage_job(job_dir, job):
 
 
 def job_claim(job_dir, current, seen):
-    """Refuse a resume's claim unless the receipt as it stands under its lock, `current`, still
-    names the launcher the resume found dead in `seen`, unfinished.
+    """Refuse a resume's claim unless the receipt as it stands under its lock, `current`, which
+    has not ended (`finished_answer`), still names the launcher the resume found dead in `seen`.
 
     A claim writes the claimant's pid, and only a job's owner starts its tasks, so of every
     resume that found the same launcher dead, the first owns the job and the rest stand down
@@ -109,8 +109,6 @@ def job_claim(job_dir, current, seen):
     """
     if seen is None:
         return
-    if current.get("finished_at"):
-        raise record.StopRequested(f"{Path(job_dir).name} was stopped")
     owner = ("pid", "process_identity")
     if [current.get(key) for key in owner] != [seen.get(key) for key in owner]:
         raise config.Error(f"{Path(job_dir).name} was taken over since this resume read it")
@@ -223,11 +221,11 @@ def forget_owner_words(report):
     seat record that still holds them.  Receipts once saved them for a delivery check that was
     never built; nothing read them, and one held a key the owner had pasted.  Every run's start
     and every collection runs it: a job of an older install still running saves its copy again,
-    and the next pass takes it out again.  A busy receipt waits for that pass too: a collection
-    holds a job's lock while it reads every run, and no start may wait for one.  A record is
-    rewritten only when retention proves it, and the lock and temporary file its write opens,
-    ours (no link, no hard link); one that cannot be read or written stays as it is for the
-    next pass, and the rest go on."""
+    and the next pass takes it out again.  A busy receipt or seat record waits for that pass
+    too: a collection holds a job's or seat's lock while it works on it, and no start may wait
+    for one.  A record is rewritten only when retention proves it, and the lock and temporary
+    file its write opens, ours (no link, no hard link); one that cannot be read or written stays
+    as it is for the next pass, and the rest go on."""
     for job_dir in retention.children(config.JOBS):
         path = receipt_path(job_dir)
         try:
@@ -247,8 +245,8 @@ def forget_owner_words(report):
             path = config.session_path(seat)    # what update_session writes: the name normalized
             if (_ours(path, config.record_lock_path(path), path.with_suffix(".tmp"))
                     and "owner_words_cursor" in (retention.read_json(path) or {})):
-                config.update_session(seat, owner_words_cursor=None)
-        except (OSError, config.Error):
+                config.update_session(seat, wait=False, owner_words_cursor=None)
+        except (OSError, config.Error, config.RecordBusy):
             continue
 
 
@@ -2097,12 +2095,15 @@ def cmd_job_resume(argv):
     if job.get("cwd") and Path(job["cwd"]).is_dir():
         os.chdir(job["cwd"])
     cfg = config.load()
-    # A stop since the read above is final (`job_claim`, `save_job`): the stopper printed its
-    # line, and this resume names it and stands down, whether it lands before this claim or
-    # before the loop takes the receipt over -- as a run stopped during its preflight does.
+    # An end since the read above is final, the job's own or a stop: this resume says it and
+    # stands down.  A stop may still land before the loop takes the receipt over (`save_job`), as
+    # one does during a run's preflight.
     try:
         with record.recovery_lock(job_dir):
             claimed = read_job(job_dir) or {}
+            finished = finished_answer(claimed)
+            if finished is not None:
+                return finished
             job_claim(job_dir, claimed, job)
             # Finished tasks keep their result with their run and ladder flags intact. Anything
             # running without a live worker is left running: the loop adopts its kept run in a

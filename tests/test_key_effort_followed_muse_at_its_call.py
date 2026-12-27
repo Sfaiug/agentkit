@@ -1,4 +1,4 @@
-"""An effort set inside a Muse seat reaches its bar and record at its next model call.
+"""An effort set inside a Muse seat reaches its record at its next model call.
 
 Muse 1.4.15 logs only that `/effort` ran, naming no level; each model call names the effort it
 runs at, to the PreLLMCall hook a seat's launch carries where its muse's schema names that hook
@@ -34,7 +34,6 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SESSION = "01a18c52-a770-75a1-9576-acme00000002"
 REMINDER = "01a18c52-a770-75a1-9576-acme00000003"     # a reminder's own session: no log
 RUN = "01a18c52-0000-7000-8000-run000000002"
-NAMED = "Spark 1.3 Contributor"     # what every screen names SPARK (config.model_label)
 
 # muse: a schema naming the hooks this test runs, and a TUI, the one call made on a terminal,
 # that keeps the line it was started with and shows Muse's composer.  Anything else (ak's usage
@@ -65,7 +64,7 @@ class EffortFollowedMuseAtItsCall(unittest.TestCase):
         self.term = Terminal(home, "orch", "acme", "--model", "spark", "--workers", "spark",
                              size=(120, 40))
         self.record_file = home.path / ".agentkit/state/session-acme.json"
-        self.term.wait(f"{NAMED} xhigh", bound=60)
+        self.term.wait("acme", bound=60)
         self.until(lambda: argv.exists() and argv.read_text().endswith("]")
                    and "launched" in self.record())
         self.hooks = settings(json.loads(argv.read_text()))
@@ -107,7 +106,6 @@ class EffortFollowedMuseAtItsCall(unittest.TestCase):
         self.until(lambda: self.record().get("efforts", {}).get("spark", {}).get("effort")
                    == effort)
         self.assertEqual(self.record()["orchestrator"], "spark")
-        self.term.wait(f"{NAMED} {effort}")
 
     def test_the_hook_runs_beside_each_call(self):
         self.assertTrue(all(hook.get("async") is True for group in self.hooks["PreLLMCall"]

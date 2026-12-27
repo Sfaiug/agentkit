@@ -8,6 +8,7 @@ fixture pane; where a test counts looks, the seat's own look runs in-process on
 test_live_status's seat, its record, hooks and pane faked.
 """
 
+import ctypes
 import fcntl
 import importlib.util
 import json
@@ -251,9 +252,16 @@ class Screen(unittest.TestCase):
         record.write_text(json.dumps({"word_from": reading, "looked_from": reading}))
 
     def run_seat(self, **draw):
+        # Adopt the detached ending look `idle-compact.py` starts as it exits, so it has
+        # finished calling the fake tmux before reading the log or removing `self.root`.
+        if sys.platform == "linux":
+            libc = ctypes.CDLL(None)
+            self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)    # PR_SET_CHILD_SUBREAPER
+            self.addCleanup(libc.prctl, 36, 0, 0, 0, 0)
         env = {key: value for key, value in os.environ.items()
-               if key not in ("IDLE_COMPACT_STATE", "AK_RUN_ROLE", "XDG_DATA_HOME")}
-        env.update(HOME=str(self.root), PATH=f"{self.bin}{os.pathsep}{env['PATH']}",
+               if not key.startswith(("AGENTKIT_", "AK_", "IDLE_COMPACT_", "TMUX"))}
+        env.update(HOME=str(self.root), XDG_DATA_HOME=str(self.root / "share"),
+                   PATH=f"{self.bin}{os.pathsep}{env['PATH']}",
                    AGENTKIT_SESSION="acme", TMUX=f"{self.root / 'sock'},1,0", TMUX_PANE="%5",
                    AGENTKIT_TMUX_SOCKET="agentkit-test", TMUX_TMPDIR=str(self.root),
                    FAKE_TMUX_LOG=str(self.log),
@@ -266,7 +274,25 @@ class Screen(unittest.TestCase):
              sys.executable, str(self.harness)],
             stdin=slave, stdout=slave, stderr=subprocess.DEVNULL, env=env, cwd=str(self.root))
         os.close(slave)
-        self.addCleanup(proc.kill)
+
+        def reap():
+            while True:
+                try:
+                    os.waitpid(-1, 0)
+                except ChildProcessError:
+                    return
+
+        def finish():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            reap()
+
+        self.addCleanup(finish)
         try:
             while proc.poll() is None:
                 if select.select([master], [], [], 0.05)[0]:
@@ -278,6 +304,7 @@ class Screen(unittest.TestCase):
         finally:
             os.close(master)
         proc.wait(timeout=30)
+        reap()
         return [json.loads(line) for line in self.log.read_text().splitlines() if line]
 
     def captures(self, calls):

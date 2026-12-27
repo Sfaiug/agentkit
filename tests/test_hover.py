@@ -212,7 +212,7 @@ class Screens(Sandbox):
 
     def matrix(self, *keys):
         """The models page of the seat, `c` with none: each screen it drew."""
-        return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", self.seat,
+        return run(lambda: menu.config_matrix(self.cfg, None, self.seat,
                                               self.selected, {}), *(keys or [ESC]))[1]
 
     def assertOneHighlight(self, grid, text):
@@ -261,6 +261,8 @@ class Screens(Sandbox):
     def test_the_highlighted_model_opens_no_line_and_nothing_moves(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))  # one page
         self.seat = None
+        # git's answer waited for, so each opening draws the same page
+        self.stack.enter_context(patch.object(menu.Fetch, "is_alive", return_value=False))
         first = self.matrix()[0]
         # each model by its full name (config.model_name)
         names = [config.model_name(self.cfg, name) for name in menu.config_models(self.cfg)]
@@ -348,7 +350,7 @@ class Screens(Sandbox):
                 patch.object(menu, "config_meters", return_value=([], {})), \
                 patch.object(menu, "switch_waited", side_effect=switch), \
                 patch.object(menu, "framed", side_effect=draw):
-            screen = lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+            screen = lambda: menu.config_matrix(self.cfg, None, "fix-api",
                                                 self.selected, {})
             shown = texts(run(screen, ESC, cols=30, rows=18, depth=0)[1][0])
             target = shown.index("  Opus 5.5") + 1
@@ -476,7 +478,7 @@ class Screens(Sandbox):
 
     def test_the_new_session_screen_lights_a_model_and_its_mark(self):
         def picking(keys):
-            return run(lambda: menu.config_matrix(self.cfg, None, "abc1234",
+            return run(lambda: menu.config_matrix(self.cfg, None,
                                                   selected=dict(self.selected), providers={},
                                                   born=True), keys)
 
@@ -620,7 +622,7 @@ class Screens(Sandbox):
         screens = run(screen, move(col, row), click, click, b"\x1b[B", b"\r", ESC)[1]
         hidden = next(number for number, grid in enumerate(screens) if not highlighted(grid))
         self.assertIn("alpha", highlighted(screens[hidden + 1])[0])     # the first click
-        self.assertEqual(closed.call_args_list, [call("alpha", False)])    # and the second
+        self.assertEqual(closed.call_args_list, [call("alpha", False, forget=True)])  # and the second
 
     def test_a_click_on_enter_reopen_reopens_the_highlighted_past_session(self):
         seats = [{"name": "alpha", "repo": None, "closed": 1}]
@@ -695,6 +697,7 @@ class Screens(Sandbox):
             terminal.lit(drawn, {3: ("a", []), 4: ("b", [])})     # drawn: a is highlighted
             os.write(write, move(9, 3))
             self.assertIsNone(terminal.read_key(0.2))
+            self.assertEqual(terminal.pointer(), terminal.Key("point", "", 9, 3))   # for a draw
             os.write(write, move(9, 4) + b"j")                  # a key read past a move is next
             self.assertEqual(terminal.read_key(1), terminal.Key("point", "", 9, 4))
             self.assertEqual(terminal.read_key(1), terminal.Key("char", "j"))
@@ -744,7 +747,7 @@ class MainMenu(unittest.TestCase):
         on(menu, "seat-a")
         # five hundred moves at once are one draw, the highlight where they ended
         drawn = menu.text().count("<drawing")
-        menu.send(b"".join(move(1 + n % 90, top) for n in range(500)))
+        menu.send(b"".join(move(1 + n % 90, top) for n in range(499)) + move(70, top))
         on(menu, "seat-a")
         time.sleep(0.5)
         self.assertLessEqual(menu.text().count("<drawing") - drawn, 1)

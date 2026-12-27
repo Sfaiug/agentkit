@@ -149,7 +149,8 @@ if args[:1] == ['app-server']:
             self.wfile.write(frame(message))
 
         def handle(self):
-            self.rfile.readline()
+            if not self.rfile.readline():
+                return      # a connect alone, as the wrapper's to see it listens
             headers = {}
             while (line := self.rfile.readline().strip()):
                 key, _, value = line.decode().partition(':')

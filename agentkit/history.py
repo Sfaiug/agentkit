@@ -354,6 +354,23 @@ TURN_USAGE_MIGRATIONS = (("machine", "TEXT"),)
 TURN_MACHINES = "turn-machines"
 
 
+_TABLE_MIGRATIONS = (
+    ("runs", MIGRATIONS), ("phases", PHASE_MIGRATIONS), ("checks", CHECK_MIGRATIONS),
+    ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS), ("owner", OWNER_MIGRATIONS),
+    ("dones", DONE_MIGRATIONS), ("done_checks", DONE_CHECK_MIGRATIONS),
+    ("meter_readings", METER_READING_MIGRATIONS), ("turn_usage", TURN_USAGE_MIGRATIONS),
+)
+_SCHEMA_TABLES = frozenset((
+    "kept", "runs", "phases", "checks", "test_reds", "conflicts", "reviews", "findings",
+    "owner", "dones", "done_runs", "done_checks", "meter_readings", "turn_usage",
+))
+_AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
+_SCHEMA_INDEXES = frozenset((
+    "finished_runs_by_repo", "checks_run_id", "checks_repository_id",
+    "checks_split_times", "checks_split_runs", "sharded_runs",
+))
+
+
 def path():
     """The history database follows the configured HOME, including test homes."""
     return config.HOME / "history.db"
@@ -393,14 +410,7 @@ def _connect(*, readonly=False):
     connection.execute(DONE_CHECKS_SCHEMA)
     connection.execute(METER_READINGS_SCHEMA)
     connection.execute(TURN_USAGE_SCHEMA)
-    for table, migrations in (("runs", MIGRATIONS), ("phases", PHASE_MIGRATIONS),
-                              ("checks", CHECK_MIGRATIONS),
-                              ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS),
-                              ("owner", OWNER_MIGRATIONS),
-                              ("dones", DONE_MIGRATIONS),
-                              ("done_checks", DONE_CHECK_MIGRATIONS),
-                              ("meter_readings", METER_READING_MIGRATIONS),
-                              ("turn_usage", TURN_USAGE_MIGRATIONS)):
+    for table, migrations in _TABLE_MIGRATIONS:
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
         for name, kind in migrations:
             if name not in have:
@@ -740,7 +750,7 @@ def first_review(run_id, lines, *, log=None):
 
 def approved(run_id, at, head, *, log=None):
     """Keep when ak first stood behind a PASS of this run and the commit it passed, together and
-    once: written as ak stands behind it, before any test chosen behind it runs or any verdict is
+    once: written as ak stands behind it, before joining the chosen tests or any verdict is
     known, so a run stopped meanwhile keeps it.  NULL on a run never approved, or approved before
     this was kept."""
     _write(lambda connection: connection.execute(
@@ -946,7 +956,8 @@ def _whole_split(db, source, value):
     # Reject ineligible rows before SQLite hands Python any of their text.
     for rowid, run, tree, command, started, finished in db.execute(
             f"SELECT rowid, run_id, tree, command, started_at, finished_at FROM {source} "
-            "AND kind='landing' AND rerun=0 AND CASE WHEN typeof(exit) IN ('integer','real') "
+            "AND kind IN ('landing','tip') AND rerun=0 "
+            "AND CASE WHEN typeof(exit) IN ('integer','real') "
             f"THEN ran_to_end(exit) END AND {_TIMED_SHARDS} ORDER BY rowid", (value,)):
         share, _, suite = command.partition(" ")
         key = run, tree, suite, share.partition("/")[2]
@@ -1117,7 +1128,7 @@ def suite_pace(project, suite, pieces):
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
                     f"FROM {by_run} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
                     f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
-                    "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
+                    "AND kind IN ('landing','tip','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
                     "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
                     "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
                     "AND substr(command, instr(command, ' ')+1)=?2 ORDER BY rowid", (project, suite)):
@@ -1145,12 +1156,12 @@ def suite_pace(project, suite, pieces):
 
 def _landings(db):
     by_run, _, _ = _check_tables(db)
-    return (f"FROM {by_run} WHERE kind='landing' AND run_id IN "
+    return (f"FROM {by_run} WHERE kind IN ('landing','tip') AND run_id IN "
             "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
 
 
 def has_landing_check(repo):
-    """Whether a finished run of `repo` has even one landing check."""
+    """Whether a finished run of `repo` has even one landing check, before its merge or behind it."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
@@ -2187,15 +2198,39 @@ def running():
         return []
 
 
+def _needs_migration(connection):
+    """Whether an existing database holds an ak table still behind the current schema."""
+    tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not (tables & _AK_TABLES):
+        return False
+    if not (_SCHEMA_TABLES <= tables) or not (_SCHEMA_INDEXES <= _indexes(connection)):
+        return True
+    if (connection.execute("PRAGMA user_version").fetchone()[0] < 3
+            or not connection.execute("SELECT 1 FROM kept").fetchone()):
+        return True
+    dropped = set(DROPPED) if sqlite3.sqlite_version_info >= (3, 35) else set()
+    for table, migrations in _TABLE_MIGRATIONS:
+        have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        if any(name not in have for name, _ in migrations) or (table == "runs" and (dropped & have)):
+            return True
+    return False
+
+
 def _ensure_migrated():
     """Bring an old database up to the current schema, best effort.
 
     Reads open read-only, so a database last written before the task-size columns
     existed would stay unreadable to them until some later write migrates it.  A
-    database that cannot be migrated -- read-only, missing -- is left alone, and
-    the read that asked goes on to fail soft as it always has.
+    database that cannot be migrated -- read-only, missing -- or one already at
+    the current schema or holding no ak table is left alone, so reads never wait
+    on the writer lock or touch a WAL, and fail soft as before.
     """
     try:
+        if not path().exists():
+            return
+        with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+            if not _needs_migration(connection):
+                return
         with _writing():
             _connect().close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

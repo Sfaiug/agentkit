@@ -112,7 +112,7 @@ class CrewAndSquares(Sandbox):
         with patch.object(terminal, "colour_depth", return_value=0):
             self.assertEqual(menu.crew(info, room=33), "build: astra, opus   review:…")
             # and a phone's longest name leaves the lists nine cells of its lines at the top
-            self.assertEqual(menu.crew_lines(info, {"names": 7, "name": 33, "orch": 14}, 40)[0],
+            self.assertEqual(menu.crew_lines(info, {"names": 7, "left": 33}, 40)[0],
                              "  acme-api             build   astra,…")
 
     def test_an_orchestrator_building_alone_is_no_builder_on_the_line(self):

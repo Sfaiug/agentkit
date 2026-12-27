@@ -20,11 +20,13 @@ def active():
 
 
 @contextmanager
-def check(name, action):
+def check(name, action, *, run_id=None, cancel=None):
     if action is None:
         yield None
         return
     state = dict(getattr(gitcall._RUN_CONTEXT, "state", {}))
+    if run_id:
+        state["run_id"] = run_id
     suffix = getattr(gitcall._RUN_CONTEXT, "process_suffix", "") + f"/{name}"
     marker, result = None, None
 
@@ -43,22 +45,29 @@ def check(name, action):
             nonlocal result
             result = pool.submit(run)
 
-            def joined():
+            def joined(discard=False):
+                if discard:
+                    stop()
+                    return
                 pool.shutdown(wait=True)
                 return result.result()
 
             return joined
 
-        token = _CHECK.set(lambda: result is None or not result.done())
-        try:
-            yield start
-        except BaseException:
-            if result is not None:
+        def stop():
+            if result is not None and not result.done():
+                if cancel:
+                    cancel()
                 result.cancel()
                 # A command may be starting as its predecessor dies.
                 while not result.done():
                     worker.kill_marked(marker)
                     wait((result,), timeout=0.1)
-            raise
+
+        other = _CHECK.get()
+        token = _CHECK.set(lambda: result is None or not result.done() or (other is not None and other()))
+        try:
+            yield start
         finally:
             _CHECK.reset(token)
+            stop()

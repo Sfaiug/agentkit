@@ -490,7 +490,7 @@ class OwnPr(unittest.TestCase):
                     mocks.enter_context(patch.object(run, "viewer_login", return_value=LOGIN))
                     run.preflight(run_dir, {"--review-pr": URL}, lines.append)
                 saved = record.read_state(run_dir)
-                self.assertEqual(bool(saved.get("own_pr")), want_own)
+                self.assertEqual(run.pr_writer(self.cfg, saved, session, author)[0], want_own)
                 if want_own:
                     self.assertEqual(saved.get("own_orchestrator"), "opus")
                 self.assertIn(want_line, "\n".join(lines))
@@ -514,11 +514,13 @@ class OwnPr(unittest.TestCase):
         # stays on the record for a launch once the config is mended, and no login is read
         without = {**self.cfg, "models": {name: model for name, model in self.cfg["models"].items()
                                           if name != "opus"}}
-        for name, failure in (("unreadable", {"side_effect": config.Error("cannot read it")}),
-                              ("removed", {"return_value": without})):
+        for name, failure, mark in (
+                ("unreadable", {"side_effect": config.Error("cannot read it")}, {"own_pr": True}),
+                ("removed", {"return_value": without}, {"own_pr": True}),
+                ("unmarked", {"return_value": without}, {})):   # its writer's name says whose it is
             with self.subTest(name):
                 run_dir = self.launch_dir(f"20261013-captured-{name}")
-                record.save_state(run_dir, {**record.read_state(run_dir), "own_pr": True,
+                record.save_state(run_dir, {**record.read_state(run_dir), **mark,
                                             "own_orchestrator": "opus"})
                 with ExitStack() as mocks:
                     for m in self.checkout_patches():
@@ -531,8 +533,9 @@ class OwnPr(unittest.TestCase):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
                     with patch.object(config, "load", return_value=self.cfg):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
-                saved = record.read_state(run_dir)
-                self.assertEqual((saved["own_pr"], saved["own_orchestrator"]), (True, "opus"))
+                    saved = record.read_state(run_dir)
+                    self.assertEqual(run.pr_writer(self.cfg, saved, "fix-api", LOGIN)[:2], (True, "opus"))
+                self.assertEqual(saved.get("own_pr"), mark.get("own_pr"))   # its place in the queue
 
 
 if __name__ == "__main__":

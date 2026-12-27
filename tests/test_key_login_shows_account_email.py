@@ -28,7 +28,7 @@ class LoginShowsAccountEmail(unittest.TestCase):
         term.keys("Down", "Down", "Down")
         term.wait("› Subscriptions")
         term.keys("Enter")
-        term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "[→ log in again]" in s)
+        term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "[sign in]" in s)
         return term
 
     def _opening_line(self, term, refused="<refused>"):
@@ -67,7 +67,7 @@ class LoginShowsAccountEmail(unittest.TestCase):
             term.keys("Escape")
             term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "Claude II" in s)
             term.keys("Down")
-            term.wait(lambda s: "second@acme.test" in s and "[→ log in again]" in s)
+            term.wait(lambda s: "second@acme.test" in s and "[sign in]" in s)
             self.assertEqual(self._opening_line(term, "<two refused>"),
                              "Opening Claude Code to log in as second@acme.test…")
 

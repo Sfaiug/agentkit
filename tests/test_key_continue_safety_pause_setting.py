@@ -40,7 +40,8 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
-        screen = term.wait("› Alpha")
+        # git's answer landed: past here only a key changes the screen
+        screen = term.wait(lambda now: "› Alpha" in now and "Version " in now)
         # a key at a time, as a row taller than the page turns its pages before ↓ leaves it
         for _ in range(16):
             if any(line.startswith(f"› {ROW} ") for line in lines(screen)):

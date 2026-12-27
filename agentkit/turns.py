@@ -433,7 +433,11 @@ def memory_cap_note(run_dir, log):
         kills = host._oom_kill_count(cgroup)
         if kills > seen:
             os.environ[OOM_LOGGED] = f"{cgroup} {kills}"
-    for _ in range(kills - seen):
+    log_memory_kills(cap, kills - seen, log)
+
+
+def log_memory_kills(cap, count, log):
+    for _ in range(count):
         log(f"{memory_cap_line(cap).removeprefix('killed: ')} hit: "
             "the process that grew was ended")
 

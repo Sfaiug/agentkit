@@ -27,7 +27,7 @@ class RelaunchForgetsHookFacts(Sandbox):
         facts = config.hook_facts_path(SEAT)
         last = facts.with_suffix(".last")
 
-        def start(_name, _cwd, _cmd, _model, started):
+        def start(_name, _cwd, _cmd, started):
             seen.append(facts.exists())
             started()
 

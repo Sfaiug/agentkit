@@ -1,7 +1,7 @@
 """A Discord secret typed and saved with Enter blinks its row where what it wrote differs from
 the secret as the field opened on it (the owner, 28 Nov 2026: "Build it per screen"; "A press
 that changes nothing blinks nothing"): `c` → Discord's `Mention` and `Webhook`, each typed a new
-value and Enter, that row on the accent as a Money field's is while the clock stands; past
+value and Enter, that row on the accent as every saved field's is while the clock stands; past
 motion.FADE, the page as opened afresh with the new value.  The same value typed again, Esc,
 Enter with nothing typed, a user id with a letter in it, and the value the field opened on typed
 over another program's write meanwhile blink nothing.

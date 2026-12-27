@@ -5,6 +5,7 @@ from contextlib import ExitStack, redirect_stdout
 import io
 from pathlib import Path
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -15,7 +16,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from test_close_and_info import ENTER, Menu
 from test_hover import played, texts
-from agentkit import menu, orch, terminal
+from agentkit import config, menu, orch, terminal
 
 CFG = {"fixture": True}            # handed through to the opening, and read by nothing here
 DAYS = ("today", "yesterday", "this week", "earlier")
@@ -100,17 +101,19 @@ def click(answer):
 class Keys(unittest.TestCase):
     """The screen with the keys: each frame drawn, as plain lines, and what was reopened."""
 
-    def drive(self, seats, keys, width=100, height=24):
+    def drive(self, seats, keys, width=100, height=24, plans=False):
+        """`plans`: each row reads its session's plan, else none has one."""
         drawn = []
         with ExitStack() as stack:
             for obj, name, value in ((terminal, "width", width), (terminal, "height", height),
                                      (terminal, "taken", True), (terminal, "away", False),
-                                     (terminal, "utf8", True), (orch, "listed", {}),
-                                     (menu, "seat_progress", (0, 0))):
+                                     (terminal, "utf8", True), (orch, "listed", {})):
                 stack.enter_context(patch.object(obj, name, return_value=value))
             stack.enter_context(patch.object(orch, "checkout_of", lambda repo, **_kw: Path(repo)))
-            stack.enter_context(patch.object(menu, "past_said", lambda seat: (
-                (seat["name"] + " started this job. ") * 20, "starts fresh")))
+            if not plans:
+                stack.enter_context(patch.object(menu, "seat_progress", return_value=(0, 0)))
+                stack.enter_context(patch.object(menu, "past_said", lambda seat: (
+                    (seat["name"] + " started this job. ") * 20, "starts fresh")))
             stack.enter_context(patch.object(terminal, "frame", lambda title, body, *_a, **_kw:
                                              drawn.append([terminal.plain(line, True).rstrip()
                                                            for line in body]) or {}))
@@ -220,6 +223,18 @@ class Keys(unittest.TestCase):
         self.assertIn(drawn[3][0], DAYS)
         self.assertRegex(drawn[3][1], r"^› 2  beta ")
         self.assertEqual(drawn[3][2], "     beta started this job. beta started")
+
+    def test_a_draw_lists_the_sessions_once_however_many_plans_its_rows_read(self):
+        seats = [dict(name=f"fix-api-{n}", repo="/x/acme", closed=NOW - n) for n in range(1, 4)]
+        with tempfile.TemporaryDirectory() as state, patch.object(config, "STATE", Path(state)), \
+                patch.object(config, "_seat_files", wraps=config._seat_files) as listed:
+            for seat in seats:
+                config.plan_path(seat["name"]).write_text("- [x] Retries wait\n")
+            (page, card, _), _ = self.drive(seats, [("char", "x"), ("esc",), ("esc",)], plans=True)
+        self.assertEqual(sum("1 of 1" in line for line in page), 3)
+        self.assertIn("     Retries wait", page)
+        self.assertTrue(any("Remove fix-api-1" in line for line in card), card)
+        self.assertEqual(listed.call_count, 3)      # the page, the card over it, the page
 
     def test_1_then_2_reopens_row_12(self):
         seats = [dict(name=f"fix-api-{n}", repo="/x/acme", closed=NOW - n) for n in range(1, 13)]

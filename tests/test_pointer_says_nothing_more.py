@@ -139,7 +139,7 @@ class ConfigScreen(Sandbox):
 
     def matrix(self, *keys, token="claude worker token expires 2027-09-22 (in 356 days)"):
         with patch.object(watch, "worker_token_note", return_value=token):
-            return run(lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+            return run(lambda: menu.config_matrix(self.cfg, None, "fix-api",
                                                   self.selected, {}), *(keys or [ESC]))[1]
 
     def test_a_model_its_marks_and_a_provider_say_nothing_on_the_key_line(self):

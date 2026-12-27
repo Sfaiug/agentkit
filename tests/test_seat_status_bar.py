@@ -68,15 +68,14 @@ class Bar(Sandbox):
         offline(self)
 
     def test_v5y_a_line_one_reads_state_and_last_column(self):
-        top, why, key, title = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
-        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr   "
-                                     "fable   tasks x 2/5")
+        top, why, key, title = statusbar.lines("herdr", "working", "tasks x 2/5")
+        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr   tasks x 2/5")
         self.assertEqual(why, "")
         self.assertEqual(drawn(key), "Ctrl-b m  menu ")
         self.assertEqual(title, "herdr · working")
         # the state word is the row's, from the same table
         for word in terminal.STATES:
-            labelled, _, _, titled = statusbar.lines("herdr", "fable", word)
+            labelled, _, _, titled = statusbar.lines("herdr", word)
             self.assertIn(terminal.state_text(word), labelled)
             self.assertEqual(titled, f"herdr · {word}")
 
@@ -110,12 +109,11 @@ class Bar(Sandbox):
                 "exited": False, "legacy": False, "resumable": False}
         with patch.object(orch, "tmux_out",
                           side_effect=lambda *a, **k: (0, tmux(*a))):
-            statusbar.dress("herdr", "fable")
-            statusbar.redress(seat, {"word": "working", "reason": "", "since": None},
-                              cfg=self.cfg)
+            statusbar.dress("herdr")
+            statusbar.redress(seat, {"word": "working", "reason": "", "since": None})
         self.assertEqual(tmux("show-options", "-t", "herdr", "-v", "status"), "2")
         shown = drawn(tmux("display-message", "-p", "-t", "herdr", f"#{{E:{statusbar.TOP}}}"))
-        self.assertIn("herdr   Fable 5.1", shown)
+        self.assertIn("herdr", shown)
         self.assertIn("working", shown)
         self.assertIn("─ 1 of 3", shown)     # the line, then its count
         key = drawn(tmux("display-message", "-p", "-t", "herdr", f"#{{E:{statusbar.KEY}}}"))
@@ -135,23 +133,22 @@ class Bar(Sandbox):
         reason = "Merge the MOV helper before or after the schema lands?"
         with patch.object(orch, "tmux_out",
                           side_effect=lambda *a, **k: (0, tmux(*a))):
-            statusbar.dress(name, "fable")
+            statusbar.dress(name)
             # no length cap: the client's own width is the only cut
-            statusbar.redress(seat, {"word": "needs you", "reason": reason, "since": None},
-                              cfg=self.cfg)
+            statusbar.redress(seat, {"word": "needs you", "reason": reason, "since": None})
         self.assertEqual(tmux("show-options", "-t", name, "-v", "status-left-length"), "")
         top = drawn(tmux("display-message", "-p", "-t", name, f"#{{E:{statusbar.TOP}}}"))
-        self.assertEqual(top, f" ! needs you    {name}   Fable 5.1 xhigh")   # stripped
+        self.assertEqual(top, f" ! needs you    {name}")   # stripped
         why = drawn(tmux("display-message", "-p", "-t", name, f"#{{E:{statusbar.WHY}}}"))
         self.assertEqual(why, reason)
 
     def test_v5y_d_no_runs_draws_no_tally(self):
-        top, why, _, _ = statusbar.lines("herdr", "fable", "working", "")
+        top, why, _, _ = statusbar.lines("herdr", "working", "")
         self.assertNotIn("running", top + why)
-        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr   fable")
+        self.assertEqual(drawn(top), f"  {terminal.state_text('working')}    herdr")
         # without a word yet -- a seat just started -- the bar carries no state at all
-        initial, _, _, _ = statusbar.lines("herdr", "fable")
-        self.assertEqual(drawn(initial), " herdr   fable")
+        initial, _, _, _ = statusbar.lines("herdr")
+        self.assertEqual(drawn(initial), " herdr")
 
 
 class Writes(Sandbox):

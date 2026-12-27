@@ -72,6 +72,7 @@ class AnAntigravityTurn(unittest.TestCase):
         connection.row_factory = sqlite3.Row
         try:
             cls.rows = [dict(row) for row in connection.execute("SELECT * FROM turn_usage")]
+            [[cls.spent]] = connection.execute("SELECT executor_tokens FROM runs").fetchall()
         finally:
             connection.close()
 
@@ -86,6 +87,7 @@ class AnAntigravityTurn(unittest.TestCase):
                           *(row[kind] for kind in TYPES)),
                          (self.run_dir.name, "executor", "second", "nimbus-1",
                           1_500_000, 0, 10_000_000, 250_000))
+        self.assertEqual(self.spent, 11_750_000)    # the run's, what it read from its cache too
 
 
 if __name__ == "__main__":

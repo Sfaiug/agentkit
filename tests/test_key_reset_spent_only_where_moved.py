@@ -1,5 +1,5 @@
 """A usage-limit reset is spent only by a key or a click on `→ spend a reset` itself: a line on
-`c` → Subscriptions, as `c` or a meter opens it, opens lit only on `→ log in again`, and the
+`c` → Subscriptions, as `c` or a meter opens it, opens lit only on `→ log in again` or `price`, and the
 light stays on the act it is on, by what it is, nothing lit once that act is gone.
 Antigravity's usual login offers no `log in again` (`[auth] again = false`): holding a reset,
 its line opens with nothing lit, and Enter spends nothing.  ChatGPT's line, its login ending
@@ -20,11 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.measured import measured_menu
+from test_key_log_in_again_only_when_needed import acts
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 UNLIT, LIT = "  ↑↓←→ move   esc back", "  ↑↓←→ move   ⏎ {}   esc back"
 PAGE = "agentkit · config · subscriptions"
-GEMINI = "    gem@acme.test   {}   {}"
 
 
 def lines(screen):
@@ -59,11 +59,6 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
                                   ready=lambda screen: MAIN_KEYS in lines(screen)
                                   and "Gemini" in screen and "ChatGPT" in screen)
 
-    def chatgpt(self, *acts):
-        """ChatGPT's line on Subscriptions, its login ending in two days, with `acts`."""
-        told = f"    login owner@acme.test ends {self.ends} (in 2 days) · plus"
-        return "   ".join([told, *acts])
-
     def spent(self):
         return [call for fake in self.fakes.values() for call in fake.calls("reset")]
 
@@ -77,21 +72,19 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
 
     def test_a_line_with_no_log_in_again_opens_with_nothing_lit(self):
         self.subscriptions()
-        self.term.wait(lambda screen: GEMINI.format("→ spend a reset", "− remove")
-                       in lines(screen) and UNLIT in lines(screen))
+        self.term.wait(lambda screen: acts(screen, "Gemini") == ["reset", "remove"])
         self.term.keys("Enter", "Right")
-        self.term.wait(lambda screen: GEMINI.format("[→ spend a reset]", "− remove")
-                       in lines(screen) and LIT.format("spend a reset") in lines(screen))
+        self.term.wait(lambda screen: acts(screen, "Gemini") == ["[reset]", "remove"])
         self.assertEqual(self.spent(), [])
 
     def test_the_act_lit_gone_from_under_the_light_leaves_nothing_lit(self):
         self.subscriptions()
         self.term.keys("Down")
-        self.term.wait(self.chatgpt("[→ log in again]", "→ spend a reset", "− remove"))
-        self.term.keys("Right")
-        self.term.wait(lambda screen: self.chatgpt("→ log in again", "[→ spend a reset]",
-                                                   "− remove") in lines(screen)
-                       and LIT.format("spend a reset") in lines(screen))
+        self.term.wait(lambda screen: acts(screen, "ChatGPT") == [
+            "[sign in]", "price", "reset", "remove"])
+        self.term.keys("Right", "Right")
+        self.term.wait(lambda screen: acts(screen, "ChatGPT") == [
+            "sign in", "price", "[reset]", "remove"])
         # the menu's opening probe written first, or it writes back the reading it took before
         self.term.wait(lambda _: all("probed_at" in prov for prov in json.loads(
             self.usage.read_text())["providers"].values()))
@@ -101,11 +94,11 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
             if reading["providers"]["openai"].get("resets"):
                 reading["providers"]["openai"]["resets"] = 0
                 self.home.write(".agentkit/state/usage.json", reading)
-            return (self.chatgpt("→ log in again", "− remove") in lines(screen)
+            return (acts(screen, "ChatGPT") == ["sign in", "price", "remove"]
                     and UNLIT in lines(screen))
         self.term.wait(rewritten)
         self.term.keys("Enter", "Right")
-        self.term.wait(lambda screen: LIT.format("log in again") in lines(screen))
+        self.term.wait(lambda screen: LIT.format("sign in") in lines(screen))
         self.assertEqual((self.spent(), self.fakes["codex"].calls("login")), ([], []))
         self.assertEqual(set(akconfig.read(self.home)["providers"]), {"google", "openai"})
 

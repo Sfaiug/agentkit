@@ -9,6 +9,7 @@ from pathlib import Path
 import select
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -251,6 +252,13 @@ def settings_changed(path, stopped):
         stopped.wait(1)
 
 
+def listening(path):
+    """Whether that server takes connections: from its `bind` until its `listen` the socket's path
+    is there and refuses them, and `goal_goes_on` asks only once."""
+    with socket.socket(socket.AF_UNIX) as probe:
+        return probe.connect_ex(str(path)) == 0
+
+
 def connected(cmd, home, alive, launch):
     env = {**os.environ, "CODEX_HOME": str(home)}
     env.pop("CODEX_SQLITE_HOME", None)
@@ -288,7 +296,7 @@ def connected(cmd, home, alive, launch):
         with (home / "server.log").open("w") as log:
             proc = subprocess.Popen(server, env=env, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=log, start_new_session=True)
-            while not path.exists():
+            while not listening(path):
                 if not alive():
                     return 0
                 if proc.poll() is not None:

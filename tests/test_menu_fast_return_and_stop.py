@@ -13,6 +13,7 @@ the warm server but on a dry run, and in a process of its own where the server c
 import errno
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, menu, parsed, warm, watch
+from agentkit import config, menu, orch, parsed, warm, watch
 from fixtures.sandbox import Sandbox
 
 SEAT = "fix-api"
@@ -260,6 +261,17 @@ class StopBehind(Sandbox):
         warmed, cold = self.stop(True, True)
         warmed.assert_not_called()
         self.assertEqual(cold.call_args.args[0], menu.teardown(SEAT, True))
+
+    def test_a_seat_stopped_from_another_screen_as_it_asked_is_kept_and_only_x_removes_it(self):
+        (self.root / ".agentkit").mkdir()          # the processes' own HOME, this test's state
+        (self.root / ".agentkit/state").symlink_to(config.STATE)
+        config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
+        watch.seat_write(SEAT, closed_by_owner=True)
+        subprocess.run(menu.teardown(SEAT, False), cwd=REPO, env=config.owner_env(), check=True,
+                       timeout=60)
+        self.assertIn(SEAT, orch.records())
+        menu.remove_seat(SEAT, False)
+        self.assertNotIn(SEAT, orch.records())
 
 
 if __name__ == "__main__":

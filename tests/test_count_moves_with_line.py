@@ -39,7 +39,7 @@ class CountMoves(Sandbox):
     def frames(self, now, took=motion.GLIDE):
         """A draw at `now`, then its line and count as the clock shows them a frame apart till
         `took` has passed: (share of the line filled, done, total) each."""
-        with patch.object(terminal, "width", return_value=100), \
+        with patch.object(terminal, "width", return_value=120), \
                 patch.object(terminal, "height", return_value=30), \
                 patch.object(motion.time, "monotonic", return_value=now), \
                 redirect_stdout(io.StringIO()) as out:

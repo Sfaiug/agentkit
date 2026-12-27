@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, ledger, matrix, menu, own, terminal
+from agentkit import config, kept_count, ledger, matrix, menu, own, terminal
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
@@ -86,20 +86,20 @@ reviewer = { acme = ["high"] }
         keys = iter(terminal.Key(key) if key else None
                     for key in ("down", "space", None, "up", "space", None, "esc"))
         hub = SimpleNamespace(fd=None, drain=lambda: True)
-        count = (None, None, {"month": {}, "currency": "USD"}, self.tasks(), {})
+        count = (({}, self.tasks(), {}), None)
 
         def read(*args, **kwargs):
             return next(keys)
 
         with patch.dict(os.environ, {"COLUMNS": "160", "LINES": "40"}), \
-                patch.object(menu, "runs_mark", return_value=()), \
+                patch.object(kept_count, "read", side_effect=[count, (None, None), (None, None)]), \
                 patch.object(menu, "_reread", return_value=self.cfg), \
-                patch.object(menu, "waited", return_value=count), patch.object(menu, "blink"), \
+                patch.object(menu, "blink"), \
                 patch.object(menu, "moving", read), patch.object(terminal, "read_key", read), \
                 patch.object(terminal, "on_screen", return_value=[]), \
                 patch.object(terminal, "frame", return_value={}) as frame, \
                 patch.object(own, "by_role", wraps=own.by_role) as reports:
-            menu._your_runs(self.cfg, hub, None, None)
+            menu._your_runs(self.cfg, hub)
 
         def clickable(draw):
             return [cells[0][1] for (role, _), cells, line in draw.kwargs["places"].values()

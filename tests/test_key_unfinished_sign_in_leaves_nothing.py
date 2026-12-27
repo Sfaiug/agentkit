@@ -173,7 +173,7 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
         self.open({"fable": "claude"},
                   providers={"anthropic": {"mode": "subscription", "accounts": ["default", "a1"]}})
         self.to("Claude II")
-        self.term.wait(f"{KEYS}⏎ log in again")           # first on its line, lit as it opens
+        self.term.wait(f"{KEYS}⏎ sign in")           # first on its line, lit as it opens
         self.term.keys("Enter")
         # the sign-in over: a key before is its own, gone with it
         self.term.wait(lambda screen: QUIT in screen and "esc back" in screen)

@@ -35,6 +35,7 @@ class SaveRefusedOverAChangedConfig(Sandbox):
         super().setUp()
         config.save(self.cfg)
         for target, name, value in ((update, "agentkit_version", lambda: "abc1234"),
+                                    (menu.Fetch, "is_alive", lambda: False),    # waited for
                                     (usage, "collect", lambda *_a, **_kw: usage.Readings({}))):
             self.stack.enter_context(patch.object(target, name, side_effect=value))
 

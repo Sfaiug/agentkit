@@ -1481,40 +1481,14 @@ def links(work):
 MAKING = "ak is making this checkout"
 
 
-class RepositoryBusy(Exception):
-    """The repository's shared directory is held exclusively (e.g. by housekeeping)."""
-
-
-@contextmanager
-def repository_lock(repo, *, exclusive=False, blocking=True):
-    # Lock the shared git directory itself: preparation waits for gc, and gc skips a
-    # preparation in progress. No lock file or checkout-specific identity can drift apart.
-    env = project_env(repo)
-    common = common_dir(repo, env)
-    directory = os.open(common, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        if exclusive:
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif blocking:
-            fcntl.flock(directory, fcntl.LOCK_SH)
-        else:
-            try:
-                fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RepositoryBusy(common) from None
-        yield env, common
-    finally:
-        os.close(directory)
-
-
 def no_auto_gc(repo):
     # Linked worktrees share this config: a turn's detached gc can lock all their HEADs,
     # then leave those locks behind when the worker stops its leftover processes.
-    with repository_lock(repo) as (env, common), \
-            (common / "ak-config.lock").open("a") as turn:
-        # Preparations share the repository lock, and git refuses a config write outright
-        # while another holds config.lock, so their check-and-writes take turns.  On a file
-        # git never replaces, as it replaces the config on every write.
+    env = project_env(repo)
+    common = common_dir(repo, env)
+    with (common / "ak-config.lock").open("a") as turn:
+        # Git refuses a config write outright while another holds config.lock, so concurrent
+        # check-and-writes take turns on a file git never replaces.
         fcntl.flock(turn, fcntl.LOCK_EX)
         for key, value in (("gc.auto", "0"), ("maintenance.auto", "false")):
             if git(repo, "config", "--local", "--get", key, check=False, env=env) != value:
@@ -1527,16 +1501,15 @@ def add_worktree(repo, path, *args, mark=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
-    with repository_lock(repo):
-        no_auto_gc(repo)
-        env = _worktree_env(repo)
-        code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
-                            env=env)
-        if code == 0:
-            if mark:
-                (git_dir(path, env=project_env(path)) / mark).write_text(
-                    json.dumps(run_record.process_owner()))
-            code, out = git_out(repo, "worktree", "unlock", str(path), env=env)
+    no_auto_gc(repo)
+    env = _worktree_env(repo)
+    code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
+                        env=env)
+    if code == 0:
+        if mark:
+            (git_dir(path, env=project_env(path)) / mark).write_text(
+                json.dumps(run_record.process_owner()))
+        code, out = git_out(repo, "worktree", "unlock", str(path), env=env)
     return code, out
 
 
