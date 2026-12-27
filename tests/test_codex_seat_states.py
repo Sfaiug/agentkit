@@ -100,11 +100,12 @@ class CodexSeatStates(Sandbox):
             self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), hint)
 
         # and cut off under the selected choice, its hint gone, as ak's own capture gives it at
-        # 40x6, 40x5 and 40x4
+        # 40x6, 40x5 and 40x4, and at 12x4, where the choice's number wraps out of view
         rows = ["  \x1b[2mQuestion 1/2 (2 unanswered)", "\x1b[0m  \x1b[38;5;75mWhich fruit?",
                 "\x1b[39m  \x1b[1;7m› 1. Apple  \x1b[0;7mChoose Apple.\x1b[1m           ", "\x1b[0m "]
         for drawn in (rows, ["  \x1b[38;5;75mWhich fruit?", *rows[2:]],
-                      [rows[2].removeprefix("\x1b[39m"), rows[3]]):
+                      [rows[2].removeprefix("\x1b[39m"), rows[3]],
+                      ["  \x1b[1;7m›    \x1b[0;7mCho", "\x1b[0m"]):
             said = subprocess.CompletedProcess([], 0, "\n".join([" ", " ", *drawn]) + "\n", "")
             with patch.object(orch.subprocess, "run", return_value=said):
                 pane = watch.pane_capture({"name": SEAT, "pane": "%7"})
