@@ -293,6 +293,14 @@ state = "working"
 lines = 8
 any = ["esc to interrupt"]
 
+# That row while a side chat has the keys, `◦ Working (11s)`, or cut in a narrow pane (0.180.0): an
+# answer that ends like it has its turn's end, `Worked for 2s · 01:55`, or an error under it.
+[[rule]]
+id = "working.elapsed"
+state = "working"
+whole = true
+rows = '^[•◦] \S.* \((?:\d+h )?(?:\d+m )?\d+s(?: • .*)?(?:\)|…)(?:\n(?!  Worked for |[■✗] ).*)*\Z'
+
 # A picker the owner opened at the composer -- /model, its effort list, /permissions -- ends on
 # its key hint, `enter select · esc back` or `enter default · s session · esc back`.  It is the
 # owner's own hand at the composer, as a draft is, so nothing is typed into it, and its

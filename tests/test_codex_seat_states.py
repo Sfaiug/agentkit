@@ -238,6 +238,13 @@ class CodexSeatStates(Sandbox):
                     self.assertEqual(watch.screen_state("codex", "\n".join(rows[1:]))[2],
                                      watch.strip_sgr(rows[-2]).strip())
 
+    def test_a_running_turn_s_row_without_its_key_or_cut(self):
+        """As 0.180.0 draws it while a side chat has the keys, or in a narrow pane."""
+        for rows, seen in (("• Checks pass (12s)\n◦ Working (7s • esc to interrup…", "working"),
+                           ("◦ Working (1h 2m 11s)\n", "working"),
+                           ("• Checks pass (12s)\n  Worked for 14s • 01:55\n", None)):
+            self.assertEqual(watch.screen_state("codex", rows)[0], seen, rows)
+
     def test_the_hook_review_asks(self):
         self.assertEqual(self.read("hooks-review-0160"), ("asking", "screen", "asking.chooser"))
 
