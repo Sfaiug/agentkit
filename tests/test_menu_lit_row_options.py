@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import test_menu_keys as pty
 from agentkit import menu, motion, seat_options, terminal
+from fixtures.aklooks import ink, look, looks
 from fixtures.sandbox import Sandbox
 from test_hover import move
 from test_open_line_only_while_pointed import row
@@ -112,11 +113,12 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None):
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None,
+            model="Opus 5.5 xhigh"):
         """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
         that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
-                      tasks=("t1",) * (self.SEATS[each][0] == "working"), orchestrator="Opus 5.5 xhigh")
+                      tasks=("t1",) * (self.SEATS[each][0] == "working"), orchestrator=model)
                  for n, each in enumerate(names, 1)]
         with patch.object(terminal, "written"), \
                 patch.object(terminal, "utf8", return_value=utf8), \
@@ -167,6 +169,25 @@ class Drawn(Sandbox):
         with patch.object(terminal, "colour_depth", return_value=24):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
+
+    def test_that_it_needs_its_owner_reads_and_pulses_the_same_at_the_top(self):
+        """Whole beside short names and models, in its colour, its `!` pulsing as it is news."""
+        for pointing in (False, True):
+            with self.subTest(pointing=pointing), patch.object(terminal, "colour_depth", return_value=24), \
+                    patch.object(motion, "moment", return_value=100) as now:
+                clock = motion.Clock()
+                for word in "working", "needs you":
+                    with patch.dict(self.SEATS, {"fix-api": (word, None)}):
+                        lines, at = self.row(40, "fix-api", pointing=pointing, names=("fix-api",),
+                                             model="Opus 5", clock=clock)
+                said = [n for n, line in enumerate(lines) if "! needs you" in line]
+                self.assertEqual(said, [lines.index("acme") - 2 if pointing else at])
+                word = looks(terminal.state_cell("needs you"))
+                self.assertEqual(ink(look(looks("\n".join(terminal.on_screen())), "! needs you")),
+                                 ink(look(word, "! needs you")))
+                now.return_value += motion.PULSE / 2
+                self.assertRegex(clock.frame(), rf"\x1b\[{said[0] + 1};{lines[said[0]].index('!') + 1}H"
+                                                r"(?:\x1b\[[\d;]*m)*!")
 
     def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
         both = "acme-api", "acme-billing-export-2026"

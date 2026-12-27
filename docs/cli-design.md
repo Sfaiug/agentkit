@@ -46,7 +46,7 @@ Words are plain and explain themselves.
   no reading, else `no readings yet`.
 
 Hover moves and explains nothing: options replace the lit row's model, its models under usage
-(owner, 9, 17 Nov, 21, 25 Dec 2026), its own there `! needs you` where options hide that.
+(owner, 9, 17 Nov, 21, 25 Dec 2026).
 
 ## Characters
 
