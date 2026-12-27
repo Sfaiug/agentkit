@@ -29,6 +29,11 @@ class AskedAgain(Sandbox):
         self.now = at
         watch.keep("acme", question)
 
+    def says(self, at, question):       # with the command, as a reopened seat is told to
+        self.now = at
+        with patch.dict("os.environ", {config.SESSION_ENV: "acme"}):
+            self.assertEqual(notify.main(["needs", question]), 0)
+
     def answers(self, at, question):    # the owner, on that card
         self.now = at
         notify.answered("acme", at, replies=[[question, "Compact", "Wide"]])
@@ -60,7 +65,7 @@ class AskedAgain(Sandbox):
     def answered_in_other_words(self, first, how):     # 1, 6
         first(100.0, FIRST)
         self.reopened(200.0, how)
-        self.asks(210.0, AGAIN)
+        self.says(210.0, AGAIN)
         self.answers(220.0, AGAIN)
         self.assertEqual((questions.pending("acme"), notify.last("acme")), ([], None))
         self.assertEqual(self.turn_ends(230.0), ([], "idle"))
@@ -118,8 +123,8 @@ class AskedAgain(Sandbox):
     def test_one_said_since_the_reopening_is_left_by_a_later_card_and_its_answer(self):  # 5
         self.standing(100.0, FIRST)
         self.reopened(200.0)
-        self.standing(210.0, AGAIN)     # in its place
-        self.standing(300.0, NAMING)
+        self.says(210.0, AGAIN)         # in its place
+        self.says(300.0, NAMING)
         self.asks(400.0, LINT)          # one kept back beside it, both left by this card
         self.asks(410.0, SCOPE)
         self.answers(420.0, SCOPE)
