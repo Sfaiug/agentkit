@@ -140,7 +140,7 @@ class DesktopAndBoot(Sandbox):
             self.transition({"word": "needs you", "since": 10000,
                                          "reason": "Which branch?"}, now=10060)
         self.assertEqual(self.output(other),
-                         "\033]9;Needs you · source: Which branch?\007".encode())
+                         "\033]9;🙋 Needs you · source\007".encode())
         self.assertEqual(self.output(active), b"")
         self.assertEqual(len(self.posts), 1)
         self.assertIn("set -g allow-passthrough on", orch.tmux_conf().read_text())
@@ -163,7 +163,7 @@ class DesktopAndBoot(Sandbox):
                 self.assertEqual(self.posts[-1], json.dumps({"username": "agentkit",
                                                              "content": f"{notify.title(kind, 'source')} <@42>",
                                                              "allowed_mentions": {"users": ["42"]}}).encode())
-                self.assertEqual(self.output(other), f"\033]9;{title} · source: {text}\007".encode())
+                self.assertEqual(self.output(other), f"\033]9;🙋 {title} · source\007".encode())
                 self.assertEqual(self.output(active), b"")
                 self.transition(answer, now=answer["since"] + 120)
                 self.assertEqual(self.output(other), b"")
@@ -253,7 +253,7 @@ class DesktopAndBoot(Sandbox):
             notify.main(["needs", "Question?", "--session", "source", "--dry-run"])
         self.assertEqual(json.loads(out.getvalue())["content"], "🙋 Needs you · source <@42>")
         self.assertNotIn("Question?", out.getvalue())
-        self.assertIn("terminal notice: Needs you · source: Question?", err.getvalue())
+        self.assertEqual(err.getvalue(), "terminal notice: 🙋 Needs you · source\n")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.output(other), b"")
         notify.terminal_notice("source", "Question?\007\033]52;bad\nnext")
@@ -318,7 +318,7 @@ class DesktopAndBoot(Sandbox):
                                          "reason": "Which branch?"}, now=10060)
         for client in (first, second):
             self.assertEqual(self.output(client),
-                             "\033]9;Needs you · source: Which branch?\007".encode())
+                             "\033]9;🙋 Needs you · source\007".encode())
         for client in (active, recycled):
             self.assertEqual(self.output(client), b"")
 
