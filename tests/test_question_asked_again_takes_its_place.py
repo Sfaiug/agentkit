@@ -31,7 +31,7 @@ class AskedAgain(Sandbox):
 
     def says(self, at, question):       # with the command, as a reopened seat is told to
         self.now = at
-        with patch.dict("os.environ", {config.SESSION_ENV: "acme"}):
+        with patch.dict("os.environ", {config.SESSION_ENV: "acme", "AK_RUN_ROLE": ""}):
             self.assertEqual(notify.main(["needs", question]), 0)
 
     def answers(self, at, question):    # the owner, on that card
@@ -124,7 +124,9 @@ class AskedAgain(Sandbox):
         self.standing(100.0, FIRST)
         self.reopened(200.0)
         self.says(210.0, AGAIN)         # in its place
+        self.turn_ends(210.0)
         self.says(300.0, NAMING)
+        self.turn_ends(300.0)
         self.asks(400.0, LINT)          # one kept back beside it, both left by this card
         self.asks(410.0, SCOPE)
         self.answers(420.0, SCOPE)
