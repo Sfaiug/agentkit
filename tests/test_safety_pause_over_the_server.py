@@ -111,8 +111,11 @@ class Health(seats.SeatErrorRecord):
     def test_unsent_is_tried_there_again_and_only_an_older_launch_is_typed_into(self):
         self.answer = "unsent"
         self.seat_refused()
-        self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [1, 1])
-        self.assertEqual(self.typed, [])
+        self.assertEqual([self.look(), self.look(watch.STALL_WAIT), self.look(watch.GIVE_UP)], [1, 1, 1])
+        self.assertTrue(self.state["stalls"][self.name]["told"])
+        self.answer = "accepted"        # its owner told, it is tried on all the same
+        self.assertEqual([self.look(60), self.look(watch.GIVE_UP)], [1, 1])
+        self.assertEqual((self.state["stalls"], self.typed), ({}, []))
         self.seat_refused()
         config.update_session(self.name, codex_queues=None)     # an older launch
         self.assertEqual([self.look(), self.look(watch.STALL_WAIT)], [0, 0])
@@ -130,7 +133,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(), self.look(watch.STALL_WAIT), self.typed), (0, 0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 

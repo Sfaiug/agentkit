@@ -4563,9 +4563,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
-        # Codex runs no hook where a turn fails: the error its owner was told of ended this one.
-        stall = stalls.get(name) or {}
-        if flight and stall.get("told") and stall.get("heard") == (began or 0):
+        # Codex runs no hook where a turn fails: the error its owner was told of ended this one,
+        # begun by the last hook heard then. A blank screen can leave the last look an older one's.
+        heard = (stalls.get(name) or {}).get("heard")
+        if flight and heard and (began or 0) <= heard:
             return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
@@ -8477,11 +8478,12 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
-    (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again.  False where its launch takes only keys, None where no check stopped it or
-    it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of AK, which always
-    when when this happens, the sessions get continued"; and of how long: "every hour or so just
-    send again".  A question the seat asked them never stopped that turn, so it holds back no try.
+    (`Harness.continue_main`), so nothing is typed into it: what that server did not take
+    ("unsent") is tried there again.  False where its launch takes only keys, None where no check
+    stopped it or it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of
+    AK, which always when when this happens, the sessions get continued"; and of how long: "every
+    hour or so just send again".  A question the seat asked them never stopped that turn, so it
+    holds back no try.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
@@ -8524,7 +8526,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
-            return True
+            return sent
         seat_write(held, safety_pause={"since": since, "tried": now})
     log(f"{held}: a safety check stopped it; continued it through its own server"
         + (", which did not confirm it" if sent == "uncertain" else ""))
@@ -8581,11 +8583,12 @@ def health(cfg, state, dry_run, log, names=None):
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
 
     def clear_stall(who, entry):
+        """No stall while it stands paused, as play begins anew, nor while its server takes ak's tries."""
         if entry.get("told") and not dry_run:
             forget(who, acknowledge=False, notice=entry.get("notice"))
             sync_seen(state, load_state())
         else:
-            stalls.pop(who, None)       # no stall while it stands paused: play begins anew
+            stalls.pop(who, None)
 
     for session in seats:
         name = session["name"]
@@ -8733,9 +8736,9 @@ def health(cfg, state, dry_run, log, names=None):
                 entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
-            if account == "paused":
+            if account == "paused" or continued is True:
                 clear_stall(name, entry)
-            if account:
+            if account or continued is True:
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
@@ -8816,11 +8819,8 @@ def health(cfg, state, dry_run, log, names=None):
             if entry.get("kind"):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
-            if continued:       # its owner's only once its server has taken no try for an hour
-                taken = (seat_read(name).get("safety_pause") or {}).get("tried", 0)
-                entry["since"] = max(entry["since"], taken)
             observe(entry, pane, harness, now)
-            entry["signature"], entry["heard"] = mark, live.get("hooked_at")
+            entry["signature"] = mark
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
@@ -8877,7 +8877,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"] = now
+                        entry.update(told=now, notice=text, heard=live.get("hooked_at"))
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or

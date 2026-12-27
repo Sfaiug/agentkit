@@ -48,23 +48,29 @@ class SafetyPauseSetting(unittest.TestCase):
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
 
     def test_a_line_that_was_refused_runs_no_more_once_its_owner_is_told(self):
-        def row(*looks, on=False, sent="unsent", blank=False):
-            """Its row a line, those looks and its hook's own look on, no other hook having run."""
-            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+        def row(*looks, on=False, sent="unsent", line=True, blank=False):
+            """Its row as published, a line if one goes in and those looks on, no other hook having
+            run: that hook's own look comes first, or is yet to come where the screen is blank."""
+            if line:
+                config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
             self.taken.return_value = sent
             with patch.object(self, "pane", "" if blank else self.pane):
+                if not blank:
+                    watch.announce_state(self.seat, look=True)
                 for after in looks:
                     self.look(after, on)
                     watch.save_state(self.state)
-            watch.live_state(self.seat, "codex", self.pane)
-            state = watch.session_state(self.name, stalls=watch.load_state()["stalls"])
-            return state["word"], bool(state["reason"])
+            seen = watch.seat_read(self.name)
+            return seen["word"], bool(seen["reason"])
 
         self.refused()
         running, told = ("working", False), ("needs you", True)
-        self.assertEqual([row(60), row(), row(-1), row(60, blank=True), row(60, on=True),
-                          row(60, watch.GIVE_UP, on=True, sent="accepted"), row(60, watch.GIVE_UP, on=True)],
-                         [told, running, told, told, running, running, told])
+        self.assertEqual([row(60), row(), row(-1), row(60, blank=True), row(line=False)],
+                         [told, running, told, told, told])
+        hour = watch.GIVE_UP
+        self.assertEqual([row(60, on=True), row(60, hour, on=True, sent="accepted"), row(hour, hour, on=True),
+                          row(60, on=True, sent="accepted", line=False)], [running, running, told, running])
+        self.assertIsNone(notify.last(self.name))       # taken back with its stall
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
