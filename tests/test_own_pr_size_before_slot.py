@@ -46,21 +46,27 @@ class OwnPrSizeBeforeSlot(OwnPr):
                           for state in (unreviewed, first, again)], [True, False, True])
 
     def test_a_first_review_marks_the_pr_its_launch_took_for_its_own(self):
-        opts, marks, answers = {"--review-pr": URL}, [], [(0, ""), (1, "no network")]
+        opts, marks = {"--review-pr": URL}, []
 
-        def fetch(*_args, **_kw):                       # the queue reads the record meanwhile
+        def marked():
             marks.append("own_pr" in record.read_state(self.run_dir))
-            return answers.pop(0)
-        with record.record(self.run_dir) as waiting:
-            waiting["state"] = "queued"
-        with patch.object(run, "fetch", fetch), patch.object(run, "started_on", return_value="next"):
-            run.preflight(self.run_dir, opts, lambda _: None)
+
+        def unreachable(*_args, **_kw):
+            marked()                                    # the queue reads the record meanwhile
+            raise config.Error("no network")
+        for older, version, read in ((False, "next", "fetch"), (True, "next", "pr_view"),
+                                     (True, "next", "fetch"), (True, None, "pr_view")):
             with record.record(self.run_dir) as waiting:
-                waiting["own_pr"] = True                # as an older ak's check left it
-            self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
-        marks.append("own_pr" in record.read_state(self.run_dir))
+                waiting["state"] = "queued"
+                if older:
+                    waiting["own_pr"] = True            # as an older ak's check left it
+            with patch.object(run, read, unreachable), patch.object(run, "started_on", return_value=version):
+                self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
+            marked()
+        run.preflight(self.run_dir, opts, lambda _: None)
+        marked()
         with patch.object(run, "viewer_login", side_effect=AssertionError("asked again")):
-            self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 3, True))
+            self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 8, True))
 
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)

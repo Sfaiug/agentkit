@@ -104,7 +104,7 @@ def admission(run_dir=None):
 def slot_order(state):
     # A green member only needs delivery before the target moves.
     # Finished work precedes fresh launches without joining the first element's gate bypass:
-    # a later round, and an orchestrator's own PR once its record is marked (`run.preflight`).
+    # a later round, and an orchestrator's own PR once its record is marked (`run.takes_turn`).
     # A held install's fix (`update.first_place`) is admitted as `--first` is.
     wait = state.get("waiting_on") or {}
     return (not (state.get("first") or "land" in wait or "fix" in wait

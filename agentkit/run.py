@@ -1812,6 +1812,17 @@ class Refused(config.Error):
     only a rule refuses a launch already waiting for its slot (`judge_queued`)."""
 
 
+def takes_turn(state):
+    """Whether that launch waits for its slot in its seat's turn: its record names the writer, so
+    it is a seat's own PR, and no review has judged the change.  Its record goes without `own_pr`,
+    which puts a PR ahead of whatever is new (`gate.slot_order`), until the review writes it as it
+    starts: 53 such PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  The
+    record says it, not the order: of two versions' waiters that sort differently, each would wait
+    for the other."""
+    return bool(state.get("own_orchestrator") and not run_record.review_off({**state, "own_pr": True})
+                and not change_reviewed(pr=state.get("review_pr")))
+
+
 def judge_queued(run_dir, opts, log, cfg):
     """Whether a launch waiting for its slot ended here, refused by a rule of the agentkit
     installed now: a waiting launch moves to new code (`pickup_while_queued`), and the launch's
@@ -1820,10 +1831,15 @@ def judge_queued(run_dir, opts, log, cfg):
     GitHub or of git, refuses nothing; the next version, or the run itself, asks again."""
     state = run_record.read_state(run_dir) or {}
     now = started_on()
-    if state.get("state") != "queued" or not now or state.get("judged_on") == now:
+    if state.get("state") != "queued" or (now and state.get("judged_on") == now):
         return False
     try:
-        preflight(run_dir, opts, log, inherit_cwd=False)
+        if state.get("own_pr") and takes_turn(state):
+            # an older ak marked it: taken out before any read that can fail and leave it ahead
+            with run_record.record(run_dir) as waiting:
+                waiting.pop("own_pr", None)
+        if now:
+            preflight(run_dir, opts, log, inherit_cwd=False)
     except Refused as exc:
         refused(run_dir, exc, log, cfg)
         return True
@@ -1854,15 +1870,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
         marked = {**state, "own_pr": is_own}
-        if not state["own_orchestrator"] or run_record.review_off(marked) or change_reviewed(pr=url):
+        if not takes_turn(state):
             state = marked
-        else:
-            # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`).  A launch
-            # whose change no review has judged waits without it, one an older ak marked too, so it
-            # takes its seat's turn; the review writes it as it starts.  53 such PRs got a first slot
-            # in six hours of 26 Dec 2026, and three tasks did.  The record says it, not the order: of
-            # two versions' waiters that sort differently, each would wait for the other.
-            state.pop("own_pr", None)
         run_record.save_state(run_dir, state)
         history.update_run(state.get("run_id"), kind=run_kind(marked),
                            no_review=int(run_record.no_review(marked)), log=log)
