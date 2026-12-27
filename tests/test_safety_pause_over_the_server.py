@@ -68,6 +68,13 @@ class Health(seats.SeatErrorRecord):
             self.assertEqual((self.look(watch.GIVE_UP), asked()), (1, None))
             self.refuse_again()
         self.answer = "unsent"
+        self.look(watch.GIVE_UP)
+        watch.save_state(self.state)
+        self.answer = "accepted"
+        self.assertEqual(self.look(60), 1)
+        self.refuse_again()
+        self.state = watch.load_state()     # the watcher stopped before it saved that look
+        self.answer = "unsent"
         self.assertEqual((self.look(watch.GIVE_UP), self.look(watch.GIVE_UP - 1), asked()), (1, 1, None))
         self.look(1, dry=True)
         self.assertIn("would notify needs", "".join(self.lines[-2:]))
