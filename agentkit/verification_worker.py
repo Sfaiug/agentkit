@@ -81,6 +81,21 @@ def selected(repo, commit, target, env, only):
     return _run(repo, commit, target, env, partial(verification_result.selected, only), only=only)
 
 
+def all_reported(repo, commit, target, env, expected):
+    """Whole run of `commit`'s split-capable `tests:` command (`gate.names_shard`) with share 1/1
+    and no `AK_ONLY` or `AK_TIMES`, judged against `expected` by `verification_result.selected`
+    and returned with `kind` "whole", or None where the request, rule, box or reports are declined."""
+    if verification_result.selected(expected, [], [], [], [], 0, True) is None:
+        return None
+    expected = list(expected)
+
+    def judge(ran, failed, flaky, absent, code, killed):
+        result = verification_result.selected(expected, ran, failed, flaky, absent, code, killed)
+        return None if result is None else {**result, "kind": "whole"}
+
+    return _run(repo, commit, target, env, judge)
+
+
 def piece(repo, commit, target, env, index, total, times, limit):
     """{kind: "piece", share, times_sha256, outcome, ran, labels, flaky, absent}, the last four
     sorted SHA-256 lists of the names reported, with `check`'s revision, command and resource
