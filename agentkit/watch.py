@@ -57,7 +57,8 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
+from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
+                      load as harness_load, says)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -8755,6 +8756,12 @@ def health(cfg, state, dry_run, log, names=None):
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
+                # ak's tries at a refusal go on after its owner was asked (`safety_continued`): once
+                # its record ends on one no more, that is over, and a later error a stall of its own
+                if (entry.get("signature") == SAFETY_REFUSAL
+                        and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+                    clear_stall(name, entry)
+                    log(f"{name}: moving again")
                 continue
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
@@ -8874,7 +8881,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"] = now
+                        entry["told"], entry["notice"] = now, text
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
