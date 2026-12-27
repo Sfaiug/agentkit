@@ -45,7 +45,7 @@ class AMovedSeatsMainReadsOutOfUsage(unittest.TestCase):
             "workers": ["astra"], "reviewers": ["astra"], "continue_with": LATER, **record})
         term = models_page(self, home, SEAT, env={"NO_COLOR": "1"}, menu=measured(home))
         screen = term.wait(lambda screen: "› Fable 5.1" in screen and row(screen, "Astra"))
-        return row(screen, "Fable 5.1")
+        return row(screen, "Fable 5.1") + next((b.split() for a, b in zip(screen.splitlines(), screen.splitlines()[1:]) if "Fable 5.1" in a and b.startswith("    ")), [])
 
     def test_a_spent_main_says_when_it_is_back(self):
         self.assertEqual(self.fable("opus", 100, back_to="fable")[-8:],

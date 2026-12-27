@@ -101,8 +101,9 @@ class Sessions(unittest.TestCase):
     def click(self, label, text, nth=0):
         """Click the `nth` `text` on the line holding `label`."""
         shown = lines(self.term.screen())
-        row = next(n for n, line in enumerate(shown) if label in line)
-        col = [found.start() for found in re.finditer(re.escape(text), shown[row])][nth]
+        at = next(n for n, line in enumerate(shown) if label in line)
+        rows = (at,) if text in shown[at] else range(at, min(at + 4, len(shown)))
+        row, col = [(r, m.start()) for r in rows for m in re.finditer(re.escape(text), shown[r])][nth]
         self.term.type("".join(f"\x1b[<0;{col + 1};{row + 1}{end}" for end in "Mm"))
 
     def records(self):

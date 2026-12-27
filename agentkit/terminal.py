@@ -6,7 +6,7 @@ import os
 import re
 import select
 import shutil
-import signal as signals     # `signal` is an effort's bars, below
+import signal as signals
 import subprocess
 import sys
 import tempfile
@@ -679,8 +679,8 @@ def share_parts(share, size):
     """A bar `size` cells long, `share` of it (0 to 1) full, uncoloured: its full part, heavy `━`
     with a half cell `╸` where the share ends inside one, and its empty rest, thin `─`; without
     UTF-8 `===` and `---`.  Every bar is this line, which a terminal draws itself, alike in any
-    one: a seat's progress (`share_line`), a subscription's meter (menu.usage_lines) and an
-    effort's level (`effort_cells`), the owner's pick of 10 Nov 2026."""
+    one: a seat's progress (`share_line`) and a subscription's meter (menu.usage_lines), the
+    owner's pick of 10 Nov 2026."""
     full, half, empty = "━╸─" if utf8() else "=--"
     halves = round(2 * size * share) if utf8() else 2 * round(size * share)
     return full * (halves // 2) + half * (halves % 2), empty * (size - (halves + 1) // 2)
@@ -697,17 +697,6 @@ def share_line(share, size, word="working", tmux=False):
         return styled(cells, word) + styled(rest, "border")
     # a cell at a time, so the tip is found to breathe (`menu.tips`)
     return "".join(styled(char, word) for char in cells) + styled(rest, "border")
-
-
-def effort_cells(count, filled):
-    """An effort's level before its word: the bar (`share_parts`) a cell for each of the
-    `count` efforts its model offers, full up to its `filled`th and the rest in the border's,
-    `━━━──` for
-    high of five.  One effort is no level to show: no cell."""
-    if count < 2:
-        return []
-    cells, rest = share_parts(filled / count, count)
-    return [*cells, *(styled(cell, "border") for cell in rest)]
 
 
 def toggle(mark, width, kind=None, lit=False):

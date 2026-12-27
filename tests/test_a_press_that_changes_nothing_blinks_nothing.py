@@ -100,12 +100,6 @@ class APressThatChangesNothingBlinksNothing(Screens):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = grid(DOWN, b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
-            opus = at(screens[0], "Opus 5.5")[1]
-            # Opus's effort is xhigh (4th of 5): clicking that bar cell sets the level already set
-            bar = texts(screens[0])[opus - 1].index("━") + 1
-            click = f"\x1b[<0;{bar + 3};{opus}M\x1b[<0;{bar + 3};{opus}m".encode()
-            grid(click, ESC)
-            self.assertEqual(blinked.call_args_list, [])
             # a step on a model of one effort changes nothing and blinks nothing
             with patch.object(menu, "efforts_now", return_value=["xhigh"]):
                 grid(DOWN + RIGHT, b" ", ESC)

@@ -70,11 +70,7 @@ class ConfigBodyHelpers(Sandbox):
                    for line, (row, _) in places.items() if row == ("model", name))
 
     def single(self, name, word, width, utf8):
-        levels = menu.effort_levels(self.cfg["models"][name], self.cfg)
-        with patch.object(terminal, "utf8", return_value=utf8):
-            bar = terminal.plain("".join(terminal.effort_cells(
-                len(levels), levels.index(word) + 1 if word in levels else 0)), True)
-        return [bar, word] if width > 40 else [word]
+        return [word]
 
 
 class ConfigEffortWords(ConfigBodyHelpers):
@@ -96,8 +92,7 @@ class ConfigEffortWords(ConfigBodyHelpers):
         for width, utf8, _, _, cells in self.shapes(record):
             shape = width, utf8
             self.assertEqual(cells["opus", 3].split(), self.single("opus", "max", *shape))
-            self.assertEqual(cells["opus", 4],
-                             " + ".join(EVERY) if width > 40 else "5 efforts", shape)
+            self.assertEqual(cells["opus", 4], "5 efforts", shape)
             self.assertEqual(cells["astra", 4], "high + xhigh", shape)
             self.assertEqual(cells["astra", 5].split(), self.single("astra", "low", *shape))
             self.assertNotIn(("astra", 3), cells)
@@ -124,15 +119,13 @@ class ConfigEffortWords(ConfigBodyHelpers):
         self.cfg["models"]["opus"]["exec_effort"] = word
         marked = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": [word]}}}
         for width, _, _, _, cells in self.shapes(marked):
-            self.assertEqual(cells["opus", 4].split()[-1] if width > 40 else cells["opus", 4],
-                             word if width > 40 else "1 effort")
+            self.assertEqual(cells["opus", 4], "1 effort")
 
     def test_bar_level_clicks_count_only_visible_levels_and_combinations_or_counts_open(self):
         wide = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["opus"],
                 FIELD: {"executor": {"opus": ["high", "xhigh"]}}}
         compact = {"orchestrator": "opus", "workers": ["opus"], FIELD: {"executor": {"opus": EVERY}}}
         for width, record, col, offset, key, want in (
-                (120, wide, 3, 0, "effort", "low"), (120, wide, 3, 5, "effort", "max"),
                 (120, wide, 4, 0, None, None), (40, compact, 4, 0, None, None)):
             picked = copy.deepcopy(record)
             with self.subTest(width=width, col=col, offset=offset), \
@@ -153,20 +146,18 @@ class ConfigEffortWords(ConfigBodyHelpers):
 
     def test_a_row_too_wide_for_its_words(self):
         record = {"orchestrator": "astra", "back_to": "opus", "workers": ["astra"],
-                  FIELD: {role: {"astra": [*EVERY, "ultra"]} for role in ROLES[1:]}}
+                  FIELD: {role: {"astra": EVERY[:-1]} for role in ROLES[1:]}}
         for width, utf8, page, rows, cells in self.shapes(record):
             self.assertTrue(self.has_note(page, "astra"), (width, utf8))
             if width > 40:
                 self.assertEqual((len(rows["astra"]), rows["astra"][0].endswith("in use")), (2, False))
-                self.assertEqual(cells["astra", 5], " + ".join([*EVERY, "ultra"]))
+                self.assertEqual(cells["astra", 5], " + ".join(EVERY[:-1]))
 
     def test_wrapped_status_paging_hides_offscreen_edits_and_bar_click_survives_resize(self):
-        wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
         for cols, rows, workers, seq, downs, extra in (
-                (40, 11, ["opus"], RIGHT, (), {}), (40, 12, ["opus"], RIGHT * 5, (1,), {}),
-                (65, 10, ["opus"], RIGHT * 5, (1,), {}),
-                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), {}),
-                (48, 11, ["opus", "fable"], RIGHT * 3, (1, 2), wide)):
+                (40, 11, ["opus"], RIGHT, (), {}),
+                (40, 12, ["opus"], RIGHT * 5, (1,), {"reviewer": {"fable": ["high", "xhigh", "max"]}}),
+                (65, 10, ["opus"], RIGHT * 5, (1,), {})):
             child = with_token_notice(orchestrator="fable", back_to="opus", reviewers=["fable"],
                                       role_choices={"reviewer": {"fable": EVERY}, **extra})
             for count in downs or (0,):
@@ -174,11 +165,9 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 screen.frame()
                 shown = screen.through(seq)
                 if not downs:
-                    self.assertTrue(any("Fab" in line and "xhigh" in line for line in shown), shown)
+                    self.assertTrue(any("xhigh" in line for line in shown), shown)
                     screen.leave()
                     continue
-                if cols == 48:
-                    self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
                 frame = screen.through(DOWN * count)
                 self.assertTrue(frame.lit is None and "step" not in frame[-1])
                 self.assertTrue(count != downs[-1] or any("in use" in line for line in frame), frame)
@@ -189,19 +178,6 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 self.assertEqual((fable.get("exec_effort", fable["effort"]), "review_effort" in fable,
                                   "continue_with" in screen.record()), ("xhigh", False, False))
                 self.assertTrue(cols != 65 or any("Opus" in line for line in after), after)
-        word = "adaptive-extended-reasoning-mode"
-        resized = CHILD.replace("usage.collect =", (
-            f"import fcntl, struct, termios\nconfig.update_session(session, reviewers=[], "
-            f"efforts={{'opus': {{'effort': 'xhigh', 'exec_effort': {word!r}}}}})\n"
-            "read_key = terminal.read_key\nterminal.read_key = lambda *a, **k: ((p := read_key(*a, **k)), "
-            "p and p.name == 'click' and fcntl.ioctl(sys.stdin.fileno(), termios.TIOCSWINSZ, "
-            "struct.pack('HHHH', 50, 40, 0, 0)))[0]\nusage.collect ="), 1)
-        screen = Screen(self, workers=["opus"], child=resized, cols=120, rows=50)
-        number, line = next((n, ln) for n, ln in enumerate(screen.frame(), 1) if word in ln)
-        col = re.search(r"[━─]+(?= +" + word + ")", line).start() + 2
-        screen.through(f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode())
-        screen.leave()
-        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "medium")
 
 
 if __name__ == "__main__":

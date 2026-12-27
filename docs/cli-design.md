@@ -104,7 +104,7 @@ One time each (`motion.py`):
 - **Coming up:** unsent text, page, card, screens opening.
 - **Fading out:** left highlights, removed rows, cards, a seat gone alone.
 - **Blinking:** a press's change.
-- **Filling:** a mark, an effort's cell.
+- **Filling:** a mark.
 - **A light passing:** a done line, an effort's top word.
 - **A light going round,** a breath: a line with no plan, a waiting rule.
 

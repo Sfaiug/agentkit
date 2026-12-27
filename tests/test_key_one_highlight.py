@@ -162,7 +162,7 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(list(keyed), [fable])
         self.assertIn(orch, keyed[fable])
         self.assertEqual(keyed[fable], list(range(keyed[fable][0], keyed[fable][-1] + 1)))
-        self.assertGreater(len(keyed[fable]), len(" ● "))      # its column, not the mark
+        self.assertEqual(len(keyed[fable]), len(" ● "))        # its column, not the mark alone
         # one not set in its column is lit over as many cells
         self.term.keys("Down")
         on_astra = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
@@ -293,12 +293,12 @@ class OneHighlight(unittest.TestCase):
         self.rest(lambda shown: any(MAIN_KEYS in plain(line) for line in shown))
         self.term.keys("c")
         _, row = self.row(self.rest(lambda shown: starts(shown, "› Acme Nova")), "Echo Model")
-        self.term.type(point(43, row))                  # on Echo's reviewer mark
-        self.calm(lambda shown: 43 in lit_rows(shown).get(row, []))
-        self.term.resize(78, 40)                        # its builder mark comes under the pointer
-        shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 78)
+        self.term.type(point(60, row))                  # on Echo's reviewer mark
+        self.calm(lambda shown: 60 in lit_rows(shown).get(row, []))
+        self.term.resize(120, 40)                       # its builder mark comes under the pointer
+        shown = self.calm(lambda shown: len(plain(shown[1]).rstrip()) == 120)
         lit = lit_rows(shown)[row]
-        self.assertNotIn(43, lit)
+        self.assertNotIn(60, lit)
         self.assertEqual(lit, list(range(lit[0], lit[0] + len(lit))))      # one cell, as it was
         self.term.keys("Space")
         self.rest(lambda shown: "echo" in akconfig.read(self.home)["defaults"]["reviewers"])

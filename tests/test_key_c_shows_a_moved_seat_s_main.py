@@ -39,7 +39,7 @@ def key_line(screen):
 def row(screen, label):
     """A model's row past its label, word by word, or empty while a wait screen covers it."""
     line = next((line for line in lines(screen) if label in line), None)
-    return line.split(label)[1].split() if line else []
+    return line.split(label)[1].replace("]", "] ").split() if line else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

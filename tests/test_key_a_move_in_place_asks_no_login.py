@@ -83,7 +83,7 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
         pid = self.pid()
         self.term.keys("Right", "Space")    # Opus 5.5's orchestrator effort
         self.term.wait(lambda screen: any(line.lstrip("› ").startswith("Opus 5.5")
-                                          and line.split()[5] == "max" for line in rows(screen)))
+                                          and line.replace("]", "] ").split()[4] == "max" for line in rows(screen)))
         self.term.keys("Escape")            # the page applies it as it closes
         self.assertEqual(self.seat.wait_lines(1), ["/effort max"])
         self.assertEqual(self.record()["efforts"]["opus"]["effort"], "max")

@@ -30,7 +30,7 @@ MODELS = {"opus": {"effort": "high"}, "astra": {"harness": "codex", "effort": "h
 def cells(screen, name):
     """What `name`'s row draws after its label, mark by mark and effort by effort."""
     line = next((line for line in screen.split("\n") if line.lstrip("› ").startswith(name)), "")
-    return line.lstrip("› ")[len(name):].split()
+    return line.lstrip("› ")[len(name):].replace("]", "] ").split()
 
 
 def record(home, name):

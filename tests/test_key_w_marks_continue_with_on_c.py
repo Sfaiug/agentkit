@@ -38,7 +38,7 @@ def row(screen, label):
     """A model's row past its label, word by word, or empty while a save's wait screen covers it
     (a save past motion.WAIT, as on a loaded host)."""
     line = next((line for line in lines(screen) if label in line), None)
-    return line.split(label)[1].split() if line else []
+    return line.split(label)[1].replace("]", "] ").split() if line else []
 
 
 def under_version(screen):

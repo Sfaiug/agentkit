@@ -48,8 +48,8 @@ class ABarIsTheLine(unittest.TestCase):
         main = term.wait(lambda screen: re.search(TWENTY.format("━{5}─{21}"), screen)
                          and re.search(SEVENTY_FIVE, screen))
         term.keys("c")
-        config = term.wait(lambda screen: re.search(r"Opus 5\.5 .* ━━━━─ +xhigh", screen)
-                           and re.search(r"Fable 5\.1 .* ━━━━━ +max", screen))
+        config = term.wait(lambda screen: re.search(r"Opus 5\.5 +.*xhigh", screen)
+                           and re.search(r"Fable 5\.1 +.*max", screen))
         for screen in (main, config):
             self.assertNotRegex(screen, "[▰▱]")
 

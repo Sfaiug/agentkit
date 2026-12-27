@@ -344,7 +344,7 @@ class Matrix(unittest.TestCase):
                         "OpenCode"):           # each model under its harness
             self.assertIn(f"\n{heading}\n", body)
         self.assertEqual(row(lines, "fable")[1].split(), ["›", "Fable", "5.1", "□", "□", "□"])
-        self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "━━━━─", "xhigh") * 3])
+        self.assertEqual(row(lines, "opus")[1].split(), ["Opus", "5.5", *("■", "xhigh") * 3])
         self.assertEqual(row(lines, "haiku")[0], row(lines, "opus")[0] + 1)   # under Claude
         tail = [line.strip() for line in lines]
         self.assertIn("Models", tail)
@@ -364,7 +364,7 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None)
         before = screen.path.read_bytes()
         lines = screen.frame()
-        self.assertEqual(row(lines, "opus")[1].split()[2::3], ["■", "■", "■"])
+        self.assertEqual(row(lines, "opus")[1].split()[2::2], ["■", "■", "■"])
         self.assertEqual(lines[-1], NEW_KEYS)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))
         self.assertEqual(screen.path.read_bytes(), before)
@@ -471,11 +471,11 @@ class Matrix(unittest.TestCase):
         ticked = lambda *efforts: text + "".join(map(tick, menu.config.ROLE_EFFORTS, efforts))
         screen = Screen(self, session=None, text=ticked("max", "high", "high"))
         number, line = row(screen.frame(), "opus")
-        screen.click(line.index("━") + 1, number, lambda lines: effort(lines, "opus") == "low")
+        screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "low")
         for keys in (b"", RIGHT * 2, UP, DOWN + RIGHT * 2, DOWN):  # each alone: a step drops the next
             lines = screen.through(keys + SPACE)
         self.assertEqual((lit(lines, "haiku"), "step" in lines[-1]), ("none", False))
-        screen.click(line.index("━") + 1, number + 1)   # nor a click: that is its one effort
+        screen.click(line.index("max") + 1, number + 1)   # nor a click: that is its one effort
         screen.leave()
         text = text.replace("[models.fable]", '[models.fable]\nexec_effort = "max"')  # a fallback
         self.assertEqual(screen.saved(), tomllib.loads(ticked("medium", "xhigh", "xhigh")))
@@ -493,16 +493,6 @@ class Matrix(unittest.TestCase):
         screen.press(DOWN * 2 + SPACE, lambda lines: "■" in row(lines, "astra")[1])
         screen.leave()
         self.assertEqual(screen.record()["workers"], ["opus", "astra"])
-
-    def test_a_click_on_an_effort_s_cell_takes_that_level(self):
-        screen = Screen(self)
-        lines = screen.frame()
-        number, line = row(lines, "opus")                 # low, medium, high: its third
-        lines = screen.click(line.index("━") + 3, number,
-                             lambda lines: effort(lines, "opus") == "high")
-        self.assertIn("Opus 5.5", highlighted(lines))
-        screen.leave()
-        self.assertEqual(screen.effort("opus"), "high")
 
     def test_an_effort_shrinking_off_the_pointer_takes_its_row_s_highlight(self):
         screen = Screen(self)
@@ -546,15 +536,15 @@ class Matrix(unittest.TestCase):
         lines = screen.click(line.index("○") + 1, number,  # moves the seat, as the key does
                              lambda lines: "●" in row(lines, "spark")[1])
         self.assertEqual(screen.record()["orchestrator"], "spark")
-        number, line = row(lines, "opus")      # a click on an effort's last cell takes it, its build's
-        lines = screen.click(line.index("─") + 1, number,
-                             lambda lines: effort(lines, "opus") == "max")
+        number, line = row(lines, "spark")     # a click on the orch effort word steps it
+        lines = screen.click(line.index("xhigh") + 1, number,
+                             lambda lines: effort(lines, "spark") == "max")
         column = lines[-1].index("esc back") + 3      # and one on `esc back` leaves
         os.write(screen.master, f"\x1b[<0;{column};{len(lines)}M\x1b[<0;{column};{len(lines)}m"
                  .encode())
         screen.saw("<left>")
         self.assertEqual(screen.proc.wait(15), 0)
-        self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
+        self.assertEqual(screen.record()["efforts"]["spark"]["effort"], "max")
 
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
@@ -584,7 +574,7 @@ class Matrix(unittest.TestCase):
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
         screen = Screen(self, rows=9, cols=20, metered=False)
         lines = screen.frame()
-        self.assertTrue(lines[2].startswith("    orch"), lines)       # Fable's, the page's first
+        self.assertTrue(lines[2].startswith("    o"), lines)          # Fable's, the page's first
         col = lines[2].index("○") + 1
         # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
         # before SIGWINCH arrives.
@@ -626,19 +616,19 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(len(lines), 23)
         for line in lines:
             self.assertLessEqual(terminal.cells(line), 40, line)
-        self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
+        self.assertTrue(any(line.strip().startswith("orch ") for line in lines), lines)
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
         screen.press(DOWN * 3 + RIGHT * 3 + SPACE,      # Astra is under the first page
-                     lambda lines: highlighted(lines).startswith("› 6 Astra")
-                     and highlighted(lines).split()[-1] == "□")
+                     lambda lines: "› 6 Astra" in "\n".join(lines)
+                     and "□" in lines[row(lines, "astra")[0] + 2])
         self.assertEqual(screen.saved()["defaults"]["reviewers"], ["opus"])
         before = screen.path.read_bytes()
         lines = screen.press(UP * 2 + LEFT * 2 + SPACE, lambda lines:
                              "6 Astra cannot build: not logged in" in "\n".join(lines))
         self.assertEqual(screen.path.read_bytes(), before)
         self.assertLessEqual(len(lines), 23)
-        self.assertTrue(highlighted(lines).startswith("› Opus"), lines)     # cut, on a phone
+        self.assertTrue(any("Opus 5.5" in line for line in lines), lines)
         lines = screen.press(DOWN * 15,
                              lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)

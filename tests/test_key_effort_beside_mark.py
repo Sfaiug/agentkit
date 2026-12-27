@@ -45,16 +45,15 @@ class EffortBesideMark(unittest.TestCase):
             time.sleep(0.05)
 
     def test_each_mark_has_its_role_s_effort_after_it_and_no_effort_column(self):
-        self.assertEqual(opus(self.opened)[0].split()[3:], [
-            "[●]", "━────", "low", "■", "━━━──", "high", "■", "━━───", "medium"])
+        self.assertEqual(opus(self.opened)[0].replace("]", "] ").split()[3:], [
+            "[●]", "low", "■", "high", "■", "medium"])
         heads = [line.split() for line in self.opened.split("\n") if line.split()[:1] == ["orch"]]
         self.assertEqual(heads, [["orch", "builds", "reviews"]])
 
-    def test_space_steps_the_build_effort_and_a_click_takes_a_review_level(self):
+    def test_space_steps_the_build_and_review_efforts(self):
         self.term.keys("Right", "Right", "Right", "Space")    # past orch's effort, build's mark
-        line, row = opus(self.term.wait(lambda screen: "xhigh" in opus(screen)[0]))
-        column = list(re.finditer("[━─]+", line))[2].start() + 5   # the review bar's fifth
-        self.term.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
+        self.term.wait(lambda screen: "xhigh" in opus(screen)[0])
+        self.term.keys("Right", "Right", "Space", "Space", "Space")
         self.term.wait(lambda screen: opus(screen)[0].split()[-1] == "max")
         self.term.keys("Escape")        # the page applies both as it closes
         self.stepped_to(exec_effort="xhigh", review_effort="max")

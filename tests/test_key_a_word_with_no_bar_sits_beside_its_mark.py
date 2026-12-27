@@ -56,18 +56,11 @@ class WordWithNoBar(unittest.TestCase):
             "efforts": {"opus": OPUS_EFFORTS, "haiku": haiku_efforts}})
         opus_line, _ = model_row(opened, "Opus 5.5")
         haiku_line, haiku_row = model_row(opened, "Haiku 4.5")
-        bars = [bar.start() for bar in re.finditer("[━─]+", opus_line)]
-        self.assertEqual(len(bars), 3, opus_line)
-        # a barred model keeps its words after its bars
-        self.assertEqual(opus_line.split()[3:], [
-            "[●]", "━────", "low", "■", "━━━──", "high", "■", "━━───", "medium"])
-        # a cell-less model's words start where the barred model's first cells start
+        bars = [opus_line.index(w) for w in ("low", "high", "medium")]
+        self.assertEqual(opus_line.replace("]", "] ").split()[3:], [
+            "[●]", "low", "■", "high", "■", "medium"])
         self.assertEqual(haiku_line.index("xhigh"), bars[1], f"\n{opus_line}\n{haiku_line}")
         self.assertEqual(haiku_line.index("none"), bars[2], f"\n{opus_line}\n{haiku_line}")
-        # the blank space where the word used to stand is on nothing; a click on the word opens its list
-        old_column = opus_line.index("high") + 1
-        term.type(f"\x1b[<35;{old_column};{haiku_row}M")
-        term.wait(lambda screen: not any(line.startswith("›") for line in screen.split("\n")))
         column = bars[1] + 1
         term.type(f"\x1b[<0;{column};{haiku_row}M\x1b[<0;{column};{haiku_row}m")
         term.wait("builds   □ none  [■]xhigh")
@@ -87,8 +80,7 @@ class WordWithNoBar(unittest.TestCase):
             "efforts": {"opus": OPUS_EFFORTS, "haiku": orch_efforts}})
         opus_line2, _ = model_row(opened2, "Opus 5.5")
         haiku_line2, _ = model_row(opened2, "Haiku 4.5")
-        bars2 = [bar.start() for bar in re.finditer("[━─]+", opus_line2)]
-        self.assertEqual(len(bars2), 2, opus_line2)
+        bars2 = [opus_line2.index(w) for w in ("high", "medium")]
         self.assertEqual(
             [word.start() for word in re.finditer(r"none|xhigh", haiku_line2)],
             [bars[0], *bars2], f"\n{opus_line2}\n{haiku_line2}")
