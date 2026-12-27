@@ -2181,6 +2181,22 @@ def recorded_error_at(harness, name):
         return None, None
 
 
+def last_error(harness, name):
+    """`recorded_error_at`, or what it last said of a safety refusal (`keep_refusal`) while that
+    conversation's record cannot be read."""
+    error, at = recorded_error_at(harness, name)
+    kept = error is None and seat_read(name).get("refused")
+    if kept and kept["conversation"] == (config.session_record(name) or {}).get("conversation"):
+        return kept["error"], kept["at"]
+    return error, at
+
+
+def keep_refusal(name, error, at):
+    """Keep in that seat's record the refusal its conversation ends on, or, without an `error`, none."""
+    seat_write(name, refused={"error": error, "at": at, "conversation":
+                              (config.session_record(name) or {}).get("conversation")} if error else None)
+
+
 def recorded_refusal_at(harness, name):
     """(began, ended) of a conversation ending on a refusal step after its last owner step, or
     None where the plugin does not say or the conversation does not end on one."""
@@ -4563,10 +4579,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
-        # A turn that ends on an error may run no Stop hook: one no newer than the alert that it
-        # stalled is over where the seat's record ends on that error.
+        # A turn that ends on an error may run no Stop hook: with an alert that it stalled, one
+        # that began before the error its record ends on is over.
         if (flight and last and str(last.get("source")).startswith("stall:")
-                and (_stamp(began) or 0) <= last["time"] and recorded_error(harness, name)):
+                and (_stamp(began) or math.inf) <= (last_error(harness, name)[1] or 0)):
             return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
@@ -8501,7 +8517,10 @@ def safety_continued(cfg, session, harness, dry_run, log):
     name, now = session["name"], time.time()
     found = refusal(name)
     if not found:
-        return False if refusal(name, queues=False) else None      # an older launch
+        if refusal(name, queues=False):
+            return False        # an older launch
+        # one seen before stands while the record cannot be read, and nothing is sent on it
+        return True if recorded_error(harness, name) is None and last_error(harness, name)[0] else None
     since = now
     if pause := seat_read(name).get("safety_pause"):
         due = pause["tried"] + min(GIVE_UP, max(NUDGE_EVERY, (pause["tried"] - pause["since"]) / 10))
@@ -8641,8 +8660,6 @@ def health(cfg, state, dry_run, log, names=None):
                 continue
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
-            # read before anything decides on it, and once more before its owner is asked
-            error, at = recorded_error_at(harness, name)
             continued = safety_continued(cfg, session, harness, dry_run, log)
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
@@ -8680,17 +8697,23 @@ def health(cfg, state, dry_run, log, names=None):
                                    harness):
                     forget(name, acknowledge=False)
                     sync_seen(state, load_state())
-            entry = stalls.get(name, {})
-            # a turn later than the refusal this stall stands on ended on an error too
-            newer = bool(error) and "refused" in entry and at != entry["refused"]
+            # read after that try, as a turn may have begun or been refused in it
+            error, at = last_error(harness, name)
+            marks = seat_read(name)
+            refused = marks.get("refused")
+            newer = bool(refused and error) and (error, at) != (refused["error"], refused["at"])
+            if not dry_run and (refused or continued is not None):
+                keep_refusal(name, error if continued is not None else None, at)
             alert = notify.last(name) or {}
-            if (str(alert.get("source")).startswith("stall:") and not dry_run and (
-                    error == "" or newer
-                    or continued is not None and (at or 0) > (alert.get("time") or 0))):
-                forget(name, acknowledge=False, notice=alert["text"])
-                sync_seen(state, load_state())
-            elif newer and continued is None:
-                stalls.pop(name)        # another error: a stall of its own
+            if str(alert.get("source")).startswith("stall:") and not dry_run:
+                # An alert from before `refused` was kept is a refusal's where a try of ak's went
+                # within the hour before it: any other stall has stood that hour untried.
+                tried = (marks.get("safety_pause") or {}).get("tried", 0)
+                if error == "" or newer or (tried > alert["time"] - GIVE_UP and (at or 0) > alert["time"]):
+                    forget(name, acknowledge=False, notice=alert["text"])
+                    sync_seen(state, load_state())
+            if refused and continued is None and not stalls.get(name, {}).get("kind"):
+                stalls.pop(name, None)      # what stops it now is a stall of its own
             entry = stalls.get(name, {})
             if blocked and listed:
                 with nullcontext() if dry_run else state_lock():
@@ -8787,8 +8810,6 @@ def health(cfg, state, dry_run, log, names=None):
             # Suspected auth takes the quiet escalation path even when `API Error` coexists.
             # Only verified auth messages get an immediate needs-login notice, but neither
             # known nor unknown logout wording can receive a capacity nudge.
-            if error is None and now - (entry.get("refused") or 0) < 2 * GIVE_UP:
-                continue        # its refusal stands while its record cannot be read
             mark = stall_mark(harness, pane, name, log, recorded=error)
             if not mark:
                 if entry.get("signature"):
@@ -8829,8 +8850,6 @@ def health(cfg, state, dry_run, log, names=None):
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now)
             entry["signature"] = mark
-            if continued is not None:
-                entry["refused"] = at
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
@@ -8875,11 +8894,16 @@ def health(cfg, state, dry_run, log, names=None):
                     continue
                 now = time.time()
                 stood, patience = now - entry["since"], GIVE_UP
-                if "refused" in entry:          # ak's own tries are up to an hour apart
-                    stood, patience = min(stood, now - (entry["refused"] or 0)), 2 * GIVE_UP
+                if continued is not None:       # ak's own tries are up to an hour apart
+                    stood, patience = min(stood, now - (at or 0)), 2 * GIVE_UP
                 if stood >= patience and not after_reset:
-                    if recorded_error_at(harness, name) != (error, at):
-                        continue        # a turn ran meanwhile: the next look decides on it
+                    latest = last_error(harness, name)
+                    if latest != (error, at):       # a turn ran meanwhile: the next look decides
+                        if continued is not None and not dry_run:
+                            keep_refusal(name, *latest)
+                        if not latest[0]:
+                            stalls.pop(name)
+                        continue
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "

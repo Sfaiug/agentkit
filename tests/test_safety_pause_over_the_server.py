@@ -96,10 +96,27 @@ class Health(seats.SeatErrorRecord):
         same = watch._same_pane     # refused anew as the look that would ask reads its screen again
         with patch.object(watch, "_same_pane", lambda seat: (self.refuse_again(), same(seat))[1]):
             self.look(watch.GIVE_UP)
+        self.rollout.rename(kept)
+        self.rollout.mkdir()        # that look saw the new refusal, which stands in its turn
+        self.look(60)
         self.assertFalse(asked())
+        word = lambda: watch.session_state(self.name, stalls=self.state["stalls"])["word"]
+        self.look(2 * watch.GIVE_UP - 60)
+        self.assertEqual((asked(), word()), (True, "needs you"))
+        self.rollout.rmdir()
+        kept.rename(self.rollout)
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.look(1)
+        self.assertEqual((asked(), word()), (True, "working"))     # a prompt newer than that refusal
+        self.meanwhile = lambda: self.refuse_again([seats.started("turn-2")])
+        self.look(watch.GIVE_UP)    # a turn begins as ak's next try is checked
+        self.assertFalse(asked())
+        self.meanwhile = bool
+        self.refuse_again()
+        self.look()
         self.look(2 * watch.GIVE_UP)
         self.assertTrue(asked())
-        self.assertEqual(watch.session_state(self.name, stalls=self.state["stalls"])["word"], "needs you")
+        watch.seat_write(self.name, refused=None)       # as a release that kept none left it
         self.now += 60
         self.refuse_again(self.refused("server_overloaded"))
         self.look()                 # that error is a stall of its own, with an hour of its own
