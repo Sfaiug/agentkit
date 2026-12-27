@@ -92,10 +92,10 @@ class SafetyPauseSetting(unittest.TestCase):
             return watch.cut_off({**self.cfg, "continue_safety_pause": on}, self.name)[1]
         self.refused()
         config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):     # never read
+            self.assertEqual(told(False), watch.MIDTURN_LINE)
         self.assertEqual([told(on) for on in (False, "yes", True)],     # or mistyped
                          [None, None, watch.MIDTURN_LINE])
-        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):
-            self.assertEqual(told(False), watch.MIDTURN_LINE)
         rollout, = self.root.glob("rollout-*.jsonl")
         with rollout.open("a") as out:      # the next turn runs
             out.write(json.dumps(seats.started("turn-2")) + "\n")
@@ -142,6 +142,37 @@ class SafetyPauseSetting(unittest.TestCase):
         self.assertEqual(revived(False), (1, []))       # a run of its own still goes
         cut_short()
         self.assertEqual(revived(False, lambda: rollout.write_text(whole) and None), (1, []))
+
+    def test_a_refusal_once_read_stands_where_its_record_is_not_to_be_read_again(self):
+        off = {**self.cfg, "continue_safety_pause": False}
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.assertTrue(watch.refusal_left(off, self.name))
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):
+            self.assertIsNone(watch.cut_off(off, self.name)[1])
+            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now + 60})
+            self.assertEqual(watch.cut_off(off, self.name)[1], watch.MIDTURN_LINE)
+
+    def test_a_line_kept_from_before_goes_on_with_no_refused_turn(self):
+        off, held = {**self.cfg, "continue_safety_pause": False}, watch.HELD_LINE.format("shell")
+        going, fresh = f"continue: your run is still going; {watch.PICK_UP}", watch.FRESH_NOTE
+        self.refused()
+        typed = self.stack.enter_context(patch.object(watch, "type_at_prompt", return_value=True))
+        for line, rest in ((watch.MIDTURN_LINE, None), (watch.MIDTURN_LINE + fresh, None), (going, None),
+                           (f"{watch.MIDTURN_LINE} {held}{fresh}", held + fresh), ("Which port?", "Which port?")):
+            with self.subTest(line=line):
+                typed.reset_mock()
+                watch.seat_write(self.name, owed_lines=[{"id": "1", "line": line}, {"id": "2", "line": "PR #12 merged"}])
+                for _ in range(2):
+                    watch.tell_owed(self.name, self.lines.append, off)
+                self.assertEqual([call.args[1] for call in typed.call_args_list],
+                                 [rest, "PR #12 merged"] if rest else ["PR #12 merged"])
+                self.assertEqual(watch.line_left({**off, "continue_safety_pause": True}, self.name, line), line)
+        watch.relaunched(self.name, "codex", f"{watch.MIDTURN_LINE} {held}", self.now, launched=False)
+        self.assertEqual(watch.cut_off(off, self.name)[1], held)
+        with patch.object(watch, "type_into", return_value=False) as sent:
+            watch.continue_turns(off, self.lines.append, names=[self.name])
+        self.assertEqual([call.args[1] for call in sent.call_args_list], [held])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

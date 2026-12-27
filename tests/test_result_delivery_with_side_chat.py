@@ -377,6 +377,7 @@ class SideChat(MainResult):
         first.unlink()      # archived: the seat's record names it still
         self.path = self.paths["next"]
         self.assertEqual(refused(pause, *message, refusal), ["next"])
+        self.assertTrue(watch.refusal_left(cfg | {"continue_safety_pause": False}, "acme"))
 
 
 class Keyboard(Seats):

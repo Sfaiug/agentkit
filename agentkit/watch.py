@@ -83,6 +83,8 @@ ASKED_LINE = ("Your process was ended, not by you, while your question to the ow
 # ... and one whose turn its usage cut off, on an account with usage again, this or another
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
                 "Continue that turn and finish it; do not start over.")
+# ... and how a seat reopened with a run of its own still going is told so, whole or short
+PICK_UP = "pick up where you left off"
 # ... and, after any of these or alone, one whose background work went with its process
 HELD_LINE = ("Your process was ended, not by you, while it held background work: {}. Resume "
              "what can be resumed and start the rest again.")
@@ -709,7 +711,7 @@ def cut_off(cfg, name, moved=None):
     idle or done and held nothing.
     """
     cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
-           ) or marked_line(name)
+           ) or line_left(cfg, name, marked_line(name))
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
@@ -766,7 +768,7 @@ def _cut_line(cfg, name):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0]:
         # Codex runs no hook where a turn fails, so a refused one still reads as running.
-        return None if refusal_left(cfg, name) else MIDTURN_LINE
+        return line_left(cfg, name, MIDTURN_LINE)
     return None
 
 
@@ -1014,6 +1016,10 @@ def continue_turns(cfg, log, accounts=False, names=None):
             continue
         at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0
         line = mark.get("line") or MIDTURN_LINE
+        if (rest := line_left(cfg, name, line)) != line:
+            replace_midturn(name, mark, mark := rest and {**mark, "line": rest})
+            if not (line := rest):
+                continue
         session = orch.find(name) if mark.get("boot") == boot else None
         session = session and _harness_session(session)
         if mark.get("launched"):
@@ -7036,8 +7042,14 @@ def tell_owed(name, log, cfg=None):
     its harness asks before it takes it is answered once for each mark (`answered`).  The line
     keeps when it went in (`typed_at`), and for its mark the Enter a pass gave it (`entered`)
     and that yes: with neither, its composer read empty tells nothing (`unseen`).  A mark kept
-    before ak kept that time is judged as one given its Enter."""
+    before ak kept that time is judged as one given its Enter.  What of it goes on with a turn
+    refused since goes untold (`line_left`)."""
     owed = (seat_read(name).get("owed_lines") or [None])[0]
+    if owed and (rest := line_left(cfg, name, owed["line"])) != owed["line"]:
+        kept = {key: owed[key] for key in owed.keys() & {"id", "pane", "cores", "switch"}}
+        if owe_line(name, owed, *([{**kept, "line": rest}] if rest else [])):
+            tell_owed(name, log, cfg)
+        return
     seat = orch.find(name) if owed else None
     if not seat:
         return
@@ -8431,15 +8443,33 @@ def refusal_told(name, looked, stalls):
 def refusal_left(cfg, name):
     """Whether that seat's last turn is one a safety check refused and ak leaves to its owner.  Its
     record says so, which has the next turn before that turn's hook runs (Codex 0.180.0, 26 Dec
-    2026); where that cannot be read, what its owner was told."""
+    2026).  Where that cannot be read, the last reading does, kept as `refused`, or what its owner
+    was told, until a later hook is heard."""
     record = config.session_record(name) or {}
     plugin, cwd, refused = orch.seat_plugin(record, cfg=cfg), record.get("cwd"), None
+    looked = last_look(name, plugin.name) or {}     # before its record, as in `safety_held`
+    heard = _stamp(looked.get("hooked_at")) or 0
     with suppress(OSError):
-        if main := plugin.conversation(record, cwd):
+        # an edited thread's first rollout can be gone, which proves it: its launch names it still
+        if main := plugin.conversation(record, cwd) or plugin.queues_on(record):
             refused = plugin.safety_paused(record, cwd, main)
     if refused is None:
-        refused = refusal_told(name, last_look(name, plugin.name) or {}, load_state()["stalls"])
+        was = seat_read(name).get("refused")
+        refused = was is not None and heard <= was or refusal_told(name, looked, load_state()["stalls"])
+    else:
+        seat_write(name, refused=heard if refused else None)
     return refused and not may_go_on(plugin, name, cfg)
+
+
+def line_left(cfg, name, line):
+    """What of that line of ak's that seat is still to be told, or None: not to go on with a turn
+    that was refused and is its owner's (`refusal_left`)."""
+    said = (line or "").removesuffix(FRESH_NOTE)
+    rest = ("" if said.casefold().rstrip(".").endswith(PICK_UP) else
+            said.removeprefix(MIDTURN_LINE).removeprefix(ACCOUNT_LINE).strip())
+    if rest == said or not refusal_left(cfg, name):
+        return line
+    return rest + line[len(said):] if rest else None
 
 
 def refused_too(plugin, name, line, cfg):
@@ -10436,7 +10466,7 @@ def revive_seats(cfg, log):
         cutoff, line = cut.get(name, (None, None))
         # asked now that its process is gone: the refusal can be the last thing it wrote
         left = refusal_left(cfg, name)
-        if left and (line or "").startswith(MIDTURN_LINE):
+        if line_left(cfg, name, line) != line:
             cutoff, line = cut_off(cfg, name)
             if not cutoff and name not in going:
                 continue
@@ -10458,10 +10488,10 @@ def revive_seats(cfg, log):
             why = revive(name, line, log, cfg, prepare=lambda line: line)
         else:
             why = revive(name, f"continue: your run {run_id} ({title}) is still going; "
-                               "pick up where you left off", log, cfg,
+                               + PICK_UP, log, cfg,
                          prepare=lambda line: handback.seat_notice(
                              line, state, run_dir, f"run {run_id} is still going.",
-                             "Pick up where you left off."))
+                             f"{PICK_UP.capitalize()}."))
         if why is None:
             log(f"reopened {name}" + (f" and asked it to {about}" if line or not left else ""))
             continue
