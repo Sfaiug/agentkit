@@ -1,6 +1,5 @@
 """In `a apply to current sessions`' list the owner unticks the sessions to keep, and Enter gives
-new seats' models and efforts to the ticked alone, only while the question under them still reads
-as shown.
+new seats' models and efforts to the ticked alone, while the question still reads as shown.
 
 The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
 certain ones", for when "I have no usage remaining for one provider, but other providers are

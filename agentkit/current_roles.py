@@ -146,7 +146,11 @@ def _marks(cfg, record):
 
 def _given(cfg, record):
     given, held = record.get(GIVEN), _marks(cfg, record)
-    return [one for one in held if one in given] if isinstance(given, list) else held
+    if not isinstance(given, list):
+        return held
+    # None stands for the effort of a model gone at that save, whatever its entry said before or says since
+    return [one for one in held if one in given or [*one[:-1], None] in given or one[-1] is None
+            and any(isinstance(was, list) and was[:-1] == one[:-1] for was in given)]
 
 
 def noted(cfg, before, after):
@@ -156,9 +160,9 @@ def noted(cfg, before, after):
     had, held = _given(cfg, before), _marks(cfg, after)
     if held == _marks(cfg, before) and after.get(GIVEN) == before.get(GIVEN):
         return after
-    given, offered = after[GIVEN] if isinstance(after.get(GIVEN), list) else had, config.offered(cfg)
-    return {**after, GIVEN: [one for one in held if one in given
-                             or one in had and one[1] not in offered]}
+    given = had if after.get(GIVEN) == before.get(GIVEN) else after[GIVEN]
+    gone = [one for one in had if one[1] not in config.offered(cfg)]
+    return {**after, GIVEN: [one for one in held if one in given or one in gone]}
 
 
 def differing(cfg, one, other):

@@ -4,6 +4,8 @@ listing, and no catalog/provider calls or live seats."""
 
 from contextlib import ExitStack
 import copy
+import itertools
+import json
 import unittest
 from unittest.mock import patch
 
@@ -239,32 +241,43 @@ class CurrentRoleChanges(Sandbox):
         self.assertEqual((given["workers"], saved["workers"], saved["reviewers"]),
                          (["opus", "astra", "fable"], ["opus", "astra"], ["opus"]))
 
-    def test_a_model_gone_from_config_and_back_is_still_what_new_seats_gave(self):
-        """A save while it is gone, on the session's own page or an Apply's, loses no note of it."""
-        astra, new = self.cfg["models"]["astra"], {"orchestrator": "opus", "workers": ["opus"]}
-        apply = lambda draft: lambda record, now: current_roles.changes(
-            now, record, new, draft, ("executor",)).with_workers(now, record)
-        page = lambda level: lambda record, _now: {**record, "role_choices": {"reviewer": {"opus": [level]}}}
-        saves = page("low"), apply({**new, "continue_with": {"workers": ["fable"]}})
-        for noted in (False, True):
-            for save in saves:
-                with self.subTest(noted=noted, page=save is saves[0]):
-                    config.save(self.cfg)
-                    config.save_session(self.cfg, "acme-api", "opus", ["opus", "astra"], {"reviewers": ["opus"]})
-                    if noted:
-                        config.change_session("acme-api", page("high"))
-                    config.save(config.remove_model(config.load(), "astra"))
-                    config.change_session("acme-api", save)
-                    config.add_model(config.load(), astra, "Astra")
-                    self.assertEqual(config.load_session(config.load(), "acme-api")["workers"], ["opus", "astra"])
-                    self.assertEqual(config.change_session("acme-api", apply(new))["workers"], ["opus"])
+    def applied(self, *builders, **extra):
+        """acme-api's builders once an Apply of these, all that new seats' settings hold, is saved."""
+        new = {"orchestrator": "opus", "workers": list(builders), **extra}
+        config.change_session("acme-api", lambda record, now: current_roles.changes(
+            now, record, new, new, ("executor",)).with_workers(now, record))
+        return role_choices.marked(config.load(), config.load_session(config.load(), "acme-api"), "executor")
+
+    def test_a_save_while_a_model_is_gone_from_config_notes_it_and_its_stand_in(self):
+        page = lambda role, **ticks: config.change_session("acme-api", lambda record, _now: {
+            **record, FIELD: {role: ticks}})
+        saves = (lambda: page("reviewer", opus=["low"]),
+                 lambda: self.applied("opus", continue_with={"workers": ["fable"]}))
+        for noted, bare, save in itertools.product((False, True), (False, True), saves):
+            with self.subTest(noted=noted, bare=bare, page=save is saves[0]):
+                config.save(self.cfg)
+                record = config.save_session(self.cfg, "acme-api", "opus", ["opus", "astra"], {"reviewers": ["opus"]})
+                if bare:        # as records were before they held efforts
+                    config.session_path("acme-api").write_text(json.dumps({**record, "efforts": {}}))
+                if noted:
+                    page("reviewer", opus=["high"])
+                config.save(config.remove_model(config.load(), "astra"))
+                save()
+                config.add_model(config.load(), self.cfg["models"]["astra"], "Astra")
+                self.assertEqual(self.applied("opus"), {"opus": ["xhigh"]})
+        config.save_session(self.cfg, "acme-api", "opus", ["astra"], {"reviewers": ["opus"]})
+        config.save(config.remove_model(config.load(), "astra"))    # Fable stands in for its one builder
+        self.applied("fable", role_choices={"executor": {"fable": ["high", "xhigh"]}})
+        self.assertEqual(self.applied("fable"), {"fable": ["xhigh"]})
+        page("executor", fable=["low"])                             # marked by hand, so it stays
+        self.assertEqual(self.applied("opus"), {"fable": ["low"], "opus": ["xhigh"]})
 
     def test_a_damaged_note_holds_up_no_session(self):
+        draft = {**self.original, "workers": ["opus", "astra", "neon"]}
         for given in ([[]], [None], [[[]]], "damaged"):
             seats = {"acme-api": self.seat("acme-api"), "acme-web": self.seat("acme-web", given=given)}
-            proposed, refused = current_roles.batch(self.cfg, seats, seats, self.original, {
-                **self.original, "workers": ["opus", "astra", "neon"]}, ("executor",))
-            self.assertEqual((list(proposed), refused), (list(seats), []))
+            proposed, _ = current_roles.batch(self.cfg, seats, seats, self.original, draft, ("executor",))
+            self.assertEqual(list(proposed), list(seats))
 
     def test_latest_session_marks_differing_at_commit_versus_draft_time(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
