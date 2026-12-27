@@ -25,10 +25,10 @@ def currency(cfg):
 def vat(cfg):
     """`[money] vat` of `cfg`, or None where it names none; config.load refuses any other.
 
-    One rate for every subscription, set on the Money page and asked nowhere else.  The owner,
+    One rate for every subscription, set in config.toml and asked nowhere.  The owner,
     24 Nov 2026, wanted adding a subscription to ask "has a business or not, busienss means no
     vat" and which plan; asked on 11 Dec 2026 whether to keep the plan read from the login and
-    VAT as this one row instead: "Keep as is"."""
+    VAT as this one row: "Keep as is"; 25 Dec 2026, of its page: "We don't need the section"."""
     return cfg.get("money", {}).get("vat")
 
 
@@ -41,23 +41,23 @@ def typed(cfg, provider, plan, paid="USD"):
     return _price(table.get(plan)) if isinstance(table, dict) else None
 
 
-def parse(text, most=MAX_PRICE):
-    """`text` as a price a month, or with `most` 100 a `vat` percent: digits, with at most two
-    more after one `.`, at most `most`, int where whole else float; None for anything else.  0 is
-    a price: a plan that ended can go on as a free one no manifest names."""
+def parse(text):
+    """`text` as a price a month: digits, with at most two more after one `.`, at most MAX_PRICE,
+    int where whole else float; None for anything else.  0 is a price: a plan that ended can go
+    on as a free one no manifest names."""
     if not isinstance(text, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", text):
         return None
     value = decimal.Decimal(text)
-    if value > most:
+    if value > MAX_PRICE:
         return None
     return int(value) if value == value.to_integral_value() else float(value)
 
 
 # The owner, 12 Dec 2026, on a price by login: "Drop it",
 # "price is per sub type, whcih can differ between logins".
-def price(cfg, provider, plan, paid="USD"):
-    """What one login of `provider` on `plan` costs a month in `paid`, or None."""
-    given = typed(cfg, provider, plan, paid)
+def price(cfg, provider, plan, paid="USD", yours=True):
+    """What `provider`'s `plan` costs a month in `paid`, or None; its list price if not `yours`."""
+    given = typed(cfg, provider, plan, paid) if yours else None
     if given is not None:
         # A typed price is what its owner pays, so `[money] vat` adds nothing to it.  The owner,
         # 24 Nov 2026: "user should be able to choose between net or vat included"; asked on

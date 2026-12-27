@@ -4113,14 +4113,13 @@ def show_notices(messages):
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Notifications` and `Machines`.
 CONFIG_ROWS = ("Models", "Subscriptions", "Notifications", "Machines", "Limits",
-               "Continue after safety pause", "Money", "Your runs")
+               "Continue after safety pause", "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 MACHINES = ("row", "Machines")
 LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
 SAFETY_PAUSE = ("row", "Continue after safety pause")  # flipped in place: one value, no page
 SAFETY_PAUSE_NOTE = ("On, ak declines a safety pause's model switch and the seat continues; off, "
                      "it waits for you.")     # its line under it
-MONEY = ("row", "Money")         # the currency prices are in (config_money)
 YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
 GRID = "usage", "model", "effort"    # what a row over Apply's panel is: a meter, a model, its efforts
 # The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
@@ -4139,7 +4138,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
-# Its line opens lit on `sign in`, else on `price`, where offered, and on nothing else: `reset`
+# Its line opens lit on `sign in`, else on its price, where offered, and on nothing else: `reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
 SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "spend": "reset {}", "remove": "remove"}
 
@@ -4564,7 +4563,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
     `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
-    pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
+    pause`, what it does under it, and `Your runs`, with their values, as a page's rows
     (page_body), unless `rows` is empty (a session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
@@ -4678,7 +4677,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     except config.Error as exc:
         pause = str(exc)
     values = ("", "", notifications_page.value(), machines_value(), limits_value(cfg),
-              pause, money_value(cfg), "")
+              pause, "")
     drawn = [(("row", row), row, [(value, "muted")] if isinstance(value, str) and value else value)
              for row, value in zip(CONFIG_ROWS, values)]
     # what it does, a line of the row's own under it
@@ -5244,7 +5243,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
-    given, it holds the screen's spots from that draw.  A `flash` row blinks once drawn (`blink`,
+    given, it holds the screen's spots from that draw.  `flash`, (row, *cells), blinks (`blink`,
     `held_cells`), the read then ending None so it is drawn again.  `decorate` may change the
     displayed text given the lines and their places once the page is known.
     """
@@ -5260,6 +5259,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed)
     shown, visible = page_shown(body, places, here, top, room, len(over))
+    if (came := terminal.came(here, visible)) is not None:
+        return None, here, came, top      # its word under the pointer lit with the row
     first = 3 + len(over)     # the screen row of the page's first
     if began is not None and clock is None:
         clock = motion.Clock()
@@ -5278,7 +5279,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         placed.clear()
         placed.update(spots or ())
     if flash is not None:
-        blink(held_cells(places, flash))
+        blink(held_cells(places, *flash))
         return None, here, None, top
     if waits:                 # the last line drawn
         clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
@@ -5593,8 +5594,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                         config_machines(cfg)
                     elif here == LIMITS:
                         config_limits(cfg)
-                    elif here == MONEY:
-                        config_money(cfg)
                     elif here == YOUR_RUNS:
                         your_runs_screen(cfg)
                     else:
@@ -6358,7 +6357,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, on, top, said, seen, places = None, None, 0, "", None, None
+    opened, on, top, said, seen, places, flash = None, None, 0, "", None, None, None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6410,53 +6409,57 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
 
-            def enter_price(provider=name, plan=raw_plan, says=len(told[-1])):
-                end = under + 1 + says
-                _, _, write = setting(cfg, "money", "money", money.currency)
+            def enter_price(provider=name, plan=raw_plan, wide=terminal.cells(prices[0])):
                 keys = terminal.keys("esc back", enter="save", move=False)
-                cost = money.price(cfg, provider, plan, money.currency(cfg))
 
-                def draw(lines):
-                    shown = [*body[:end], *lines, *body[end:]]
-                    first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
-                    terminal.frame("config · subscriptions", shown[first:first + room], keys)
-                    return 3 + end - first
-                return price_field(cfg, provider, plan, write, draw, None if cost is None
-                                   else usage.amount("", cost).replace(",", ""))
+                def draw(line, empty=False):      # a resize too, whatever `body` was drawn for
+                    size, room = terminal.cells(line), terminal.layout_width()
+                    lines, spots = drawn(cells, typed=" " * (wide - size) + line, empty=empty)
+                    lines += [text for text in body[under:] if terminal.cells(text) <= room]
+                    first, room = matrix_page(lines, spots, here, top, (), keys)
+                    terminal.frame("config · subscriptions", lines[first:first + room], keys)
+                    return 3 + lit - first, spots[lit][1][0][1] - size * empty
+                return price_field(cfg, provider, plan, draw, wide)
 
             offers.append((was_plan, subscription_acts(
                 cfg, keyboard, sub, ends, on_spent, key=waits,
                 price=(raw_plan, enter_price) if raw_plan else None)))
 
-        def filled(cells):
-            return [(*named[0], "left this week", "new week"), *(
-                (*name, week_cell(*cell[2:], warn, month), when)
+        def filled(cells, last=3):        # `last` of the columns before its bar
+            return [(*named[0][:last], "left this week", "new week"), *(
+                (*name[:last], week_cell(*cell[2:], warn, month), when)
                 for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
-        # what a plan costs, and the word changing it, go before `new week` does or any row's
+        # a price is pressed in its own cell; its column goes before `new week` does or any row's
         # words cover its bar, and the sum before the page is too short for the lines under it
-        priced = tables.clear(filled(cells), [map(act_word, acts) for _, acts in offers], width)
-        if not priced:
-            named = [row[:2] for row in named]
+        priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
+                                              for _, acts in offers], width)
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
         acts = {}
         if lit:
             asked, acts = offers[lit - 1]
-            if not (priced or asked):
-                acts.pop(("price", ending[lit - 1][2]), None)
+            # its price's cell comes before its words; gone, only one asked for is offered, a word
+            acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
+                    if priced or asked or act[0] != "price"}
             if whose != opened:
                 opened = whose
-                on = next((act for act in acts if act[0] in ("login", "price")), None)
+                on = min((act for act in acts if act[0] in ("login", "price")), default=None)
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
-        def drawn(cells, was=None):
-            head, *rows = filled(cells)
+        # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
+        def drawn(cells, was=None, typed=None, empty=False):
+            last = 3 if priced or typed else 2
+            head, *rows = filled(cells, last)
+            words = [(act_word(act), (whose, act)) for act in choices]
+            if typed:
+                rows[lit - 1], words = (*rows[lit - 1][:2], typed, *rows[lit - 1][3:]), words[:1]
             return tables.laid(
-                head, (len(head) - 1, 1),
-                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)], width, at,
-                [(act_word(act), (whose, act)) for act in choices],
-                choices.index(on) if on in acts else None, was)
+                head, (last + 1, 1, *[3] * bool(typed)),
+                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)],
+                terminal.layout_width(), at, words, None if empty else 0 if typed else
+                choices.index(on) if on in acts else None, was,
+                own=2 if typed or priced and choices and choices[0][0] == "price" else None)
         body, places = drawn(cells, places)
         under = len(body)
         moves = meter_moves(subs, cells, range(1, len(subs) + 1),
@@ -6500,13 +6503,16 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         places[len(body)] = (("row", "add"), [(1, width, None)])
         add = "  + add a subscription"
         body.append(terminal.highlight(add) if at == ("row", "add") else add)
-        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else act_word(on)
+        keys = terminal.keys("esc back", enter="open" if here[0] == "row" else
+                             "change the " * (priced and on[0] == "price") + act_word(on)
                              if on in acts else None)
         # every STIR as the main screen and `c`, so a reading that lands -- one just added --
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
-                                              clock=clock, moves=moves, wake=hub.fd)
+                                              clock=clock, moves=moves, wake=hub.fd,
+                                              flash=(here, choices.index(on))
+                                              if flash and on in acts else None)
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
@@ -6516,7 +6522,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
             on = choices[clicked]
-        here = moved
+        here, flash = moved, None
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
@@ -6529,8 +6535,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
-            said = (acts[on]() if here[0] == "sub"
-                    else config_add_provider(cfg, keyboard)) or ""
+            said = acts[on]() if here[0] == "sub" else config_add_provider(cfg, keyboard)
+            flash, said = isinstance(said, New), said or ""
             rows = usage_rows(cfg)
             after = list(map(subscription, rows))
             added = [number for number, login in enumerate(after, 1) if login not in before]
@@ -6687,34 +6693,6 @@ class New(str):
     """A `config_page` field's return where its save changed the setting it edits."""
 
 
-def _same_value(was, now):
-    """Whether two config values of one field are the same value: booleans match only booleans,
-    numbers match by their exact decimal value without binary-float rounding or decimal-string
-    conversion of huge ints, and anything else by equality."""
-    if isinstance(was, bool) or isinstance(now, bool):
-        return type(was) is type(now) and was == now
-    if isinstance(was, (int, float)) and isinstance(now, (int, float)):
-        if type(was) is int and type(now) is int:
-            return was == now
-        if type(was) is int or type(now) is int:
-            whole, frac = (was, now) if type(was) is int else (now, was)
-            parsed = config.parse_decimal(frac)
-            if parsed is None or parsed[3] < 0:
-                return False
-            sign, coeff, ndigits, exp10 = parsed
-            if coeff == 0:
-                return whole == 0
-            if (whole < 0) != (sign < 0):
-                return False
-            mag, bits = ndigits - 1 + exp10, abs(whole).bit_length()
-            if not (3 * mag < bits <= 4 * (mag + 1)):
-                return False
-            return abs(whole) == coeff * 10 ** exp10
-        parsed_was, parsed_now = config.parse_decimal(was), config.parse_decimal(now)
-        return parsed_was is not None and parsed_was == parsed_now
-    return type(was) is type(now) and was == now
-
-
 @terminal.clicks_its_own
 def config_page(name, page, move=True):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
@@ -6864,7 +6842,7 @@ def _config_page(name, page, move, hub):
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
-        flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
+        flashing, flash = ((here,) if flash is not None and not opened and now[here[1]] == flash
                            else None), None
         if opened:                    # a list is over the page: never fade rows under it
             placed.clear()
@@ -7257,89 +7235,20 @@ def config_audit(cfg):
     config_page("weekly audit", page)
 
 
-# What each currency `[money] currency` may name (money.TABLES) is called, after its sign.
+# What each currency `[money] currency` may name (money.TABLES) is called.
 CURRENCY_NAMES = {"USD": "US dollars", "EUR": "euros"}
 
 
-def money_value(cfg):
-    """`Money`'s value, and its page's `Currency`'s: the currency prices are in (money.currency)
-    after its sign, `$ US dollars`, or without UTF-8 after its ISO code, `USD US dollars`."""
-    code = money.currency(cfg)
-    return f"{usage.SIGNS[code] if terminal.utf8() else code} {CURRENCY_NAMES[code]}"
-
-
-def vat_value(cfg):
-    """`VAT`'s value: `none` where `[money] vat` names none or 0, else the percent money.price
-    adds, `19% · added to list prices`, exactly: never rounded, so it never reads as another
-    rate, but its first 20 digits and `…` where it has more, and `under 0.01%`, the least the
-    field takes, for a rate below it, so no long one fills the page.  In whole numbers
-    (config.parse_decimal), as a float of a tiny rate is 0 and decimal's exponents end."""
-    rate = money.vat(cfg)
-    _, digits, places, exp = config.parse_decimal(0 if rate is None else rate)
-    if not digits:
-        return "none"
-    cut = max(0, places - 20)
-    shown = ("under 0.01" if places + exp < -1          # 0.00…: two zeros after the point
-             else f"{decimal.Decimal(digits // 10 ** cut).scaleb(exp + cut):f}" + "…" * bool(cut))
-    return f"{shown}% · added to list prices"
-
-
-def config_money(cfg):
-    """`Money`: `Currency`, the currency prices are in (config_page), Space switching it to the
-    next of money.TABLES, written to `[money]` in config.toml at once (setting); under it `VAT`,
-    the percent money.price adds to list prices (vat_value), Enter opening a field for it
-    written at once, empty taking it out; under that the plans the logins were on when
-    the page opened (usage_rows, usage.plan) and under them each other plan the tables' window
-    ran on, their shares counted once (matrix.plans), their prices read at each draw (plan_rows)."""
-    counts = {}
-    for provider, _, _, account in usage_rows(cfg):
-        on = provider, usage.plan(provider, account)
-        counts[on] = counts.get(on, 0) + 1
-    snapshot = copy.deepcopy(cfg)
-    try:
-        counted = waited(lambda: matrix.plans(snapshot), "config · money", doing=RUNS_DID,
-                         handoff=True)
-    except Back:
-        return
-    for on in counted:
-        counts.setdefault(on, 0)
-
-    def vat(write):
-        def field(draw):
-            typed = terminal.field("    ", "percent · empty: none, as for a business",
-                                   around=lambda line: draw([line]), tabs=True)
-            if typed is None or terminal.is_esc(typed):
-                return ""
-            value = money.parse(typed, 100) if typed else None
-            if typed and not value:
-                return "a VAT is a percent like 19 or 8.1"
-            was = money.vat(cfg)
-            if value is None and was is None:
-                return ""       # nothing to take out: config.toml stays as written
-            return write("vat", value) or ("" if _same_value(was, value) else New())
-        return field
-
-    def page():
-        nonlocal cfg
-        cfg = _reread(cfg)
-        held, _, write = setting(cfg, "money", "money", money.currency)
-        codes = list(money.TABLES)
-        return [("Currency", money_value(cfg), ("mark", lambda: write(
-            "currency", codes[(codes.index(held) + 1) % len(codes)]))),
-            ("VAT", vat_value(cfg), vat(write)),
-            *plan_rows(cfg, counts, counted, write)], ""
-    config_page("money", page)
-
-
-def price_field(cfg, provider, plan, write, draw, shown=None):
-    """Open the shared `Money`/`Subscriptions` price field for `(provider, plan)` in `cfg`'s
-    currency, writing `[money.paid.<currency>.<provider>]` via `write` (`New()` on change).  It
-    opens on `shown`, the price as it stands, where given, which Enter leaves as it is.  A
-    currency typed with it, `$200` or `180 €`, becomes the one of every price."""
-    code = money.currency(cfg)
-    typed = terminal.field("    ", "a month · empty: the list price",
-                           around=lambda line: draw([line]), tabs=True, text=shown or "")
-    if typed is None or terminal.is_esc(typed) or typed == shown:
+def price_field(cfg, provider, plan, draw, most):
+    """Type what `provider`'s `plan` costs a month in its own cell, `most` wide, `draw`ing the page
+    around it, and save it to `[money.paid.<currency>.<provider>]` (`New()` on change).  It opens
+    on the price as it is, which Enter leaves; emptied, it goes back to the list price, shown dim.
+    A currency typed with it, `$200` or `180 €`, becomes the one of every price."""
+    code, (_, _, write) = money.currency(cfg), setting(cfg, "money", "money", money.currency)
+    now, usual = ("" if cost is None else usage.amount("", cost).replace(",", "") for cost in (
+        money.price(cfg, provider, plan, code, yours) for yours in (True, False)))
+    typed = terminal.field("", usual, draw, tabs=True, text=now, most=most)
+    if typed in (None, now) or terminal.is_esc(typed):
         return ""
     named, typed = usage.amount_typed(typed)
     value = money.parse(typed) if typed else None
@@ -7368,49 +7277,9 @@ def price_field(cfg, provider, plan, write, draw, shown=None):
         table = table.setdefault(key, {})
     if isinstance(table.get(plan), dict):
         return f"money: [money.paid.{code}.{provider}] {plan} is a table"
-    was, table[plan] = table.get(plan), value
-    return write("paid", updated, **moved) or (
-        "" if _same_value(was, value) and not moved else New())
-
-
-def plan_rows(cfg, counts, counted, write):
-    """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
-    provider and plan (company_name, plan_name), or the provider alone, `plan not read yet`, where
-    the plan is not known; its price a month in the config's currency (money.price, written by
-    usage.amount), with `your price` when kept under `[money.paid]` (money.typed), else `no price
-    in` the currency, its logins counted where more than one and `no login now` where zero.  Enter
-    on a plan's row opens a field for what you pay a month in that currency, written to
-    `[money.paid.<currency>.<provider>]` at once through `write`, or empty takes it out; a row
-    with no plan stays one that only shows.  Then `In all`, each price times its logins, the
-    logins of a row with no price `not counted`, so a row with zero logins counts in neither.
-    None where `counts` is empty."""
-    code, rows, total, missed = money.currency(cfg), [], 0, 0
-    for (provider, on), count in counts.items():
-        yours = None if on is None else money.typed(cfg, provider, on, code)
-        price = (None if on is None
-                 else yours if yours is not None
-                 else money.price(cfg, provider, on, code))
-        if price is None:
-            missed += count
-        else:
-            total += decimal.Decimal(str(price)) * count    # exact, as cents written add up
-        said = ("plan not read yet" if on is None
-                else f"no price in {CURRENCY_NAMES[code]}" if price is None
-                else f"{usage.amount(code, price)} a month")
-        parts = [said, *(["your price"] if yours is not None else []),
-                 *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        if (share := counted.get((provider, on))) is not None:
-            parts.append(f"counts {f'{round(100 * share)}%' if share else 'none'} of its meter")
-        named = company_name(cfg, provider) + ("" if on is None
-                                               else f" · {plan_name(cfg, provider, on)}")
-        # the row is its provider's and plan's, whatever config.toml read again names them (who)
-        rows.append(((named, (provider, on)), " · ".join(parts),
-                     None if on is None else lambda draw, p=provider, on=on: price_field(
-                         cfg, p, on, write, draw)))
-    if rows:
-        rows.append(("In all", f"{usage.amount(code, total)} a month" + (
-            f" · {missed} login{'s' if missed > 1 else ''} not counted" if missed else ""), None))
-    return rows
+    same = not moved and money.typed(cfg, provider, plan, code) == value
+    table[plan] = value
+    return write("paid", updated, **moved) or ("" if same else New())
 
 
 def machines_value():

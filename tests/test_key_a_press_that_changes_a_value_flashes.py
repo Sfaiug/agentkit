@@ -80,7 +80,7 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
                 return False
             if grounds(rows) <= {None, BLACK, SELECTION}:
                 return True
-            # The last key on the way past Money to Your runs and back can start
+            # The last key on the way to Your runs and back can start
             # another glow after the first tick.
             self.at(self.now + 1)
             return False

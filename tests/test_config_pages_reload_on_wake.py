@@ -1,4 +1,4 @@
-"""Models, Weekly audit, Limits and Money, the pages `c` opens, and Subscriptions show
+"""Models, Weekly audit and Limits, the pages `c` opens, and Subscriptions show
 config.toml as another process saved it while they were open, on the draw the warm server's word
 wakes (`menu._HubWake`); `c` back holds it too, so its next save keeps it.  What a page made of
 the read before goes with it: an open list closes, a field's save is refused (`menu.Changed`) as
@@ -90,10 +90,6 @@ class ReloadOnWake(Sandbox):
                 (("row", "Limits"), lambda: saved(lambda cfg: cfg.update(review_rounds=5)),
                  lambda text, _: f"default {config.POLICY['review_rounds'][0]}" in text,
                  lambda cfg: cfg["review_rounds"] == 5),
-                (("row", "Money"), lambda: saved(lambda cfg: cfg.update(
-                    money={"currency": "EUR"})),
-                 lambda text, _: menu.CURRENCY_NAMES["EUR"] in text,
-                 lambda cfg: cfg["money"] == {"currency": "EUR"}),
                 (("row", "Subscriptions"), lambda: saved(
                     lambda cfg: config.remove_provider(cfg, dropped)),
                  lambda _, rows: len(rows) - 1 == len(menu.usage_rows(config.load())),
@@ -121,38 +117,12 @@ class ReloadOnWake(Sandbox):
             saved(lambda cfg: cfg.update(money={"currency": "EUR"}))
             around("19")
             return "19"
-        with patch.object(terminal, "field", side_effect=typed):
-            drawn = self.keyed(key("enter", ("row", "Money")), key("enter", ("row", 1)),
+        with patch.object(terminal, "field", side_effect=typed), patch.object(
+                menu, "login_notes", lambda subs, _now: [("", "", "acme")] * len(subs)):
+            drawn = self.keyed(key("enter", ("row", "Subscriptions")), key("enter", ("sub", 1)),
                                key("back"))
         self.assertIn(menu.CHANGED, drawn[-1][1])           # the page closed, `c` says why
         self.assertEqual(config.load()["money"], {"currency": "EUR"})
-
-    def test_a_field_whose_row_the_read_renames_stays_under_it_and_saves_nothing(self):
-        self.cfg["providers"].update(
-            acme={"name": "Acme Old", "mode": "subscription"},
-            beta={"name": "Beta Old", "mode": "subscription"})
-        config.save(self.cfg, self.cfg["defaults"])
-        at = []
-
-        def swap(cfg):              # its provider renamed, its old name now the next one's
-            cfg["providers"]["acme"]["name"], cfg["providers"]["beta"]["name"] = "Acme New", \
-                "Acme Old"
-
-        def typed(_lead, _hint, around, **_kw):     # while it is typed in
-            at.append(around("25"))
-            saved(swap)
-            at.append(around("25"))
-            return "25"
-        plans = {("acme", "max"): 0.75, ("beta", "max"): None}
-        with patch.object(menu.matrix, "plans", return_value=plans), \
-                patch.object(menu, "usage_rows", return_value=[]), \
-                patch.object(terminal, "field", side_effect=typed):
-            drawn = self.keyed(key("enter", ("row", "Money")), key("enter", ("row", 2)),
-                               key("back"))
-        self.assertEqual(at[0], at[1])                      # the field on its line still
-        self.assertIn(menu.CHANGED, drawn[-1][1])
-        cfg = config.load()
-        self.assertEqual((cfg["providers"]["acme"]["name"], cfg.get("money")), ("Acme New", None))
 
     def test_subscriptions_keeps_its_highlight_on_a_login_the_read_moves(self):
         first, lit = menu.usage_rows(self.cfg)[:2]

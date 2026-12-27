@@ -1,6 +1,6 @@
 """Where a line of `ak models` leaves an amount out because a plan it drew on has no price in the
 config's currency, the note under the tables ends with one more part naming each such plan once,
-as `config · money` names its rows, and where its price is taken (`(c, Money)`), folded with the
+company first, and where its price is taken (`(c, Subscriptions)`), folded with the
 note's other parts on a narrow terminal and in ASCII separators without UTF-8.  Once every plan
 drawn has a price, as under `[money.paid]`, that part is gone and each row shows its amount.
 
@@ -48,16 +48,17 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         self.assertTrue(builder.endswith("  0.6%"), builder)
         self.assertTrue(reviewer.endswith("  €0.20 · 0.2%"), reviewer)
         self.assertEqual(wide[wide.index(NOTE[0]) - 1:], [
-            "", *NOTE, "no amount: no price in euros for OpenAI · pro (c, Money)"])
+            "", *NOTE, "no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
         # on a narrow terminal the new part folds with the note's other parts
         narrow = self.shown({"currency": "EUR"}, columns=40)
         self.assertEqual(narrow[narrow.index(NOTE_FOLDED[0]) - 1:], [
-            "", *NOTE_FOLDED, "no amount: no price in euros for OpenAI", "· pro (c, Money)"])
+            "", *NOTE_FOLDED, "no amount: no price in euros for OpenAI",
+            "· pro (c, Subscriptions)"])
         # without UTF-8 it uses ASCII separators
         ascii_lines = self.shown({"currency": "EUR"}, env=ASCII)
         self.assertTrue("\n".join(ascii_lines).isascii(), ascii_lines)
         self.assertEqual(ascii_lines[-1],
-                         "no amount: no price in euros for OpenAI - pro (c, Money)")
+                         "no amount: no price in euros for OpenAI - pro (c, Subscriptions)")
 
     def test_a_price_under_money_paid_drops_the_part_and_shows_the_builder_s_amount(self):
         wide = self.shown({"currency": "EUR", "paid": {"EUR": {"openai": {"pro": 180}}}})

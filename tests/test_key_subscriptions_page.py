@@ -19,7 +19,7 @@ from fixtures.measured import measured_menu
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 PAGE_KEYS = "  ↑↓←→ move   ⏎ {}   esc back"     # Enter's word: the lit act's, or `open`
-PRICE = PAGE_KEYS.format("price")               # a row whose plan is known opens lit on it
+PRICE = PAGE_KEYS.format("change the price")    # a row whose plan is known opens lit on it
 PAGE, ADD = "agentkit · config · subscriptions", "agentkit · config · add a subscription"
 
 
@@ -85,6 +85,10 @@ class SubscriptionsPage(unittest.TestCase):
         self.page = self.term.wait(lambda shown: title(shown) == PAGE and "› Claude I " in shown
                                    and PRICE in lines(shown))
 
+    def cursor(self):
+        return self.term._ask("display-message", "-p", "-t", self.term.pane,
+                              "#{cursor_x} #{cursor_y}").strip()
+
     def test_the_pointed_row_s_line_shows_its_login_and_enter_signs_it_in_again(self):
         self.term.keys("Down")
         self.term.wait(lambda screen: "[sign in] remove" in screen and self.two in lines(screen))
@@ -120,26 +124,69 @@ class SubscriptionsPage(unittest.TestCase):
         self.assertIn(PRICE, lines(left))
 
     def test_a_price_is_changed_on_its_row_and_an_enter_too_many_changes_nothing(self):
-        save, yours = "  ⏎ save   esc back", {"USD": {"anthropic": {"max 20x": 150.5}}}
-        for keys, key_line, price, total, paid in (         # the total with ChatGPT's 20
-                ("Enter", save, "200", "220", None), ("Enter", PRICE, "200", "220", None),
-                ("Enter BSpace BSpace BSpace 1 5 0 . 5", save, "200", "220", None),
-                ("Enter", PRICE, "150.50", "170.50", yours),
-                ("Enter", save, "150.50", "170.50", yours),
-                ("Enter", PRICE, "150.50", "170.50", yours),
-                ("Enter" + " BSpace" * 6, save, "150.50", "170.50", yours),
-                ("Enter", PRICE, "200", "220", None)):       # emptied: the list price again
+        yours, under = {"USD": {"anthropic": {"max 20x": 150.5}}}, {
+            "  owner@acme.test · 5h 75% left", "  + add a subscription"}    # stay as it is typed
+        for keys, typing, price, total, paid in (           # the total with ChatGPT's 20
+                ("Enter", 29, "[200]", "220", None), ("Enter", None, "[200]", "220", None),
+                ("Enter 1 5 0 . 5", 29, "[150.5]", "220", None),        # typed over it
+                ("Enter", None, "[150.50]", "170.50", yours),
+                ("Enter", 29, "[150.50]", "170.50", yours),
+                ("Enter", None, "[150.50]", "170.50", yours),
+                ("Enter" + " BSpace" * 6, 26, "200 ", "170.50", yours),    # emptied: the list
+                ("Enter", None, "[200]", "220", None)):         # price, not lit, then its own
             self.term.keys(*keys.split())
-            self.term.wait(lambda screen: key_line in lines(screen) and {
-                f"› Claude I   ULTRA  {price:>9}", f"{total:>29}"} <= {
-                    line[:29] for line in lines(screen)})
+            self.term.wait(lambda screen: {
+                "  ⏎ save   esc back" if typing else PRICE, *under,
+                f"› Claude I   ULTRA  {price:>10}".rstrip(), f"{total:>29}"} <= {
+                    *lines(screen), *(line[:30].rstrip() for line in lines(screen))}
+                and (not typing or self.cursor() == f"{typing} 3"))
             self.assertEqual(akconfig.read(self.home).get("money", {}).get("paid"), paid)
+
+    def test_a_price_is_typed_on_as_the_screen_narrows(self):
+        self.term.keys("Enter", "1", "5")
+        self.term.wait("[15]")
+        self.term.resize(45, 30)
+        self.term.keys("0")
+        self.term.wait(lambda screen: lines(screen)[3:6] == [
+            "› Claude I        [150] ━━━━━━━━━━━━──  84%",
+            "  Claude II          –  ━━━━──────────  29%",
+            "  ChatGPT           20  ━━━━━━━━━━━━━━ 100%"] and self.cursor() == "22 3")
+
+    def test_a_click_on_a_price_lights_its_row_and_the_next_opens_it(self):
+        at = lines(self.page)[2].index("$ a month")       # its cell's first, the blank before it
+        row = next(n for n, line in enumerate(lines(self.page), 1) if " ChatGPT " in line)
+        press, release = (f"\x1b[<0;{at};{row}{end}" for end in "Mm")
+        self.term.type(press + release)
+        self.term.wait(lambda screen: "› ChatGPT " in screen and "[20]" in screen)
+        self.term.type(press + release)
+        self.term.wait("⏎ save")
+        self.term.keys("Escape", "Right")
+        self.term.wait("[reset]")
+        self.term.type(press)                 # pressed in dollars, another window sets euros
+        path = self.home.path / ".agentkit/config.toml"
+        path.write_text(f'{path.read_text()}\n[money]\ncurrency = "EUR"\n')
+        self.term.wait("€ a month")
+        self.term.type(release)
+        self.term.keys("Right")
+        self.term.wait("[remove]")
+        self.term.keys("Up")
+        self.term.wait("› Claude II ")
+        self.term.type(f"\x1b[<35;97;{row}M")     # a word come up under the pointer is lit
+        self.term.wait(lambda screen: lines(screen)[row - 1].endswith("reset [remove]"))
+        self.term.keys("Up")
+        self.term.wait("› Claude II ")
+        self.term.type(f"\x1b[<35;80;{row}M")     # one a resize moves under it is not
+        self.term.wait(lambda screen: "[?]" in lines(screen)[row - 1])
+        self.term.resize(90, 40)
+        self.term.wait(lambda screen: "[?]" in lines(screen)[row - 1]
+                       and lines(screen)[row - 1].endswith("reset  remove")
+                       and len(lines(screen)[row - 1]) == 89)
 
     def test_a_currency_typed_with_a_price_becomes_the_one_of_every_price(self):
         for typed, says in ("180€", ""), ("$", "a price is a number like 180 or 180.50"):
             self.term.keys("Enter", *["BSpace"] * 3, *typed, "Enter")
             self.term.wait(lambda screen: "plan   € a month" in screen and says in screen
-                           and "ULTRA        180" in screen and PRICE in lines(screen))
+                           and "ULTRA       [180]" in screen and PRICE in lines(screen))
             self.assertEqual(akconfig.read(self.home)["money"], {
                 "currency": "EUR", "paid": {"EUR": {"anthropic": {"max 20x": 180}}}})
 

@@ -488,11 +488,11 @@ def note(own, cfg, paid, together=False):
         return base
     plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
     currency = menu.CURRENCY_NAMES[paid["currency"]]
-    return [*base, f"no amount: no price in {currency} for {plans} (c, Money)"]
+    return [*base, f"no amount: no price in {currency} for {plans} (c, Subscriptions)"]
 
 
 def plan_name(cfg, provider, plan):
-    """A plan as `config · money` names its row (`menu.company_name`, then `menu.plan_name`),
+    """A plan by its company and name (`menu.company_name`, then `menu.plan_name`),
     ` · ` between (` - ` without UTF-8), each side plain with its spacing kept and escaped
     injectively where stdout cannot write it so distinct non-ASCII names stay distinct."""
     stdout = getattr(sys.stdout, "encoding", None) or "ascii"
@@ -697,7 +697,7 @@ def cost(plans, divisor):
 
 def money(value, paid):
     """`$0.25`: exact `value` to the cent (`fixed`) in `paid`'s currency, without UTF-8 by its ISO
-    code as the Money page says it (menu.money_value)."""
+    code."""
     code = paid["currency"]
     return (usage.SIGNS[code] if terminal.utf8() else f"{code} ") + fixed(value, 2)
 
