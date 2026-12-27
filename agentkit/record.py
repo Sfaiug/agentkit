@@ -284,6 +284,15 @@ def run_dirs(strict=False):
     return [Path(name) for name in _run_paths(strict)]
 
 
+def named_runs(exclude=None):
+    """Each run with its current compact fields if held. Missing or changed ones need a read."""
+    _prime_named()
+    excluded = _name(exclude) if exclude is not None else None
+    for directory in run_dirs():
+        if directory.name != excluded:
+            yield directory, parsed.current(os.path.join(directory, "run.json"), _named)
+
+
 def sweep_records():
     """A read-only pass, reusing whole records the tick already has without retaining any more."""
     for directory in run_dirs():
