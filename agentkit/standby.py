@@ -950,8 +950,7 @@ def main(argv):
         if taken := lease.ours():
             old = machines.label(alias)   # resolved while state/server still names the old home
             checkout = update.agentkit_dir()
-            code, said = versions.run([str(checkout / "install.sh"), "--server"], checkout,
-                                      **update.PINS)
+            code, said = versions.run([str(checkout / "install.sh"), "--server"], checkout)
             if code:
                 print(f"{said}\nak standby: this machine holds ak's lease, and "
                       f"{checkout / 'install.sh'} --server exited {code}", file=sys.stderr)

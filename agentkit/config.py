@@ -281,7 +281,7 @@ def child_env():
     adapter call is for, and a turn on one account starts nothing that should run on it unasked.
     """
     dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
-    return {k: v for k, v in os.environ.items() if k not in dropped}
+    return {**{k: v for k, v in os.environ.items() if k not in dropped}, **update_pins()}
 
 
 def owner_env():
@@ -3453,6 +3453,14 @@ def state_env_names():
                 if found:
                     names.add(found[1] or found[2])
     return names
+
+
+def update_pins():
+    """The variables that keep each harness from updating itself, as its adapter names them
+    (`[update] pins`), for every session and all a run starts: on 27 Dec 2026 a bare
+    `muse --version` in a session's shell installed a release `ak update` had never tried."""
+    return {key: value for _, data in manifests()
+            for key, value in data.get("update", {}).get("pins", {}).items()}
 
 
 def shown_manifest(harness):

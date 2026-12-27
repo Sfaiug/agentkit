@@ -46,7 +46,6 @@ from . import record as run_record
 from .harness import load as harness_plugin
 
 VERSION = re.compile(r"\d+\.\d+\.\d+[^\s()]*")
-PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0"}
 STEP_CAP = 30 * 60          # an upgrade that is not done in half an hour is not going to be
 LIVE_CAP = 2 * 60 * 60      # the gate makes real model calls and waits out two retry backoffs
 E2E_CAP = 90 * 60           # a fresh account, three harness installs and one real merged run
@@ -185,7 +184,7 @@ def version(harness):
            *harness["version"][1:]]
     try:
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=120, env={**config.child_env(), **PINS})
+                              errors="replace", timeout=120, env=config.child_env())
     except (OSError, subprocess.TimeoutExpired):
         return ""
     identity = "; ".join(line.strip() for output in (proc.stdout, proc.stderr)
@@ -205,7 +204,7 @@ def step(cmd, fh, env=None, timeout=STEP_CAP, *, target_slice=None):
     cmd = [config.harness_binary(cmd[0]) or cmd[0], *cmd[1:]]
     fh.write(f"\n$ {shlex.join(cmd)}\n")
     fh.flush()
-    environment = {**config.child_env(), **PINS, **(env or {})}
+    environment = {**config.child_env(), **(env or {})}
     try:
         if target_slice:
             code = orch.call_in_slice(cmd, f"agentkit-update-{time.time_ns()}", environment,
@@ -613,7 +612,7 @@ def behind(timeout=START_WAIT):
                                "refs/heads/main"], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               encoding="utf-8", errors="replace", start_new_session=True,
-                              env={**config.child_env(), **PINS}) as proc:
+                              env=config.child_env()) as proc:
             try:
                 head = proc.communicate(timeout=timeout)[0].split()[:1]
             except subprocess.TimeoutExpired:
@@ -634,7 +633,7 @@ def _git(*args, timeout=60, env=None, strict=False):
     try:
         proc = subprocess.run(["git", "-C", str(agentkit_dir()), *args], capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout,
-                              env={**config.child_env(), **PINS, **(env or {})})
+                              env={**config.child_env(), **(env or {})})
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
     code = 1 if strict and not proc.returncode and proc.stderr else proc.returncode
@@ -769,7 +768,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             say(f"update: $ {shlex.join(cmd)}")
             try:
                 proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
-                                      timeout=STEP_CAP, env={**config.child_env(), **PINS})
+                                      timeout=STEP_CAP, env=config.child_env())
             except (OSError, subprocess.TimeoutExpired) as exc:
                 say(f"update: {exc}")
                 return 1
@@ -782,7 +781,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
         # the role install.sh left: it makes a Mac its Linux machine's client
         if kept and config.server_alias():
             for argv in ([ak, "--help"], [ak, "--dry-run"]):
-                code = versions.run(argv, **PINS)[0]
+                code = versions.run(argv)[0]
                 if code:
                     back.put_back(f": its {shlex.join(argv)} exited {code}")
                     return 1
@@ -791,8 +790,8 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
                 versions.keep_link().unlink(missing_ok=True)
         elif kept:
             # while the install is still owed, so no tick ending meanwhile makes the move final
-            doctor = versions.run([ak, "doctor"], **PINS)[0]
-            if doctor and not versions.run([str(versions.keep_link()), "doctor"], **PINS)[0]:
+            doctor = versions.run([ak, "doctor"])[0]
+            if doctor and not versions.run([str(versions.keep_link()), "doctor"])[0]:
                 back.put_back(f": its ak doctor exited {doctor} where the kept version's exited 0")
                 return 1
         pending.unlink(missing_ok=True)
@@ -1532,7 +1531,7 @@ def live_tick(log, now, fetched, pushes=None):
         [sys.executable, "-c", LIVE_RUN, str(check), str(agentkit_dir()), tip,
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
         f"agentkit-live-{check.name}",
-        {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
+        {**config.child_env(), "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
          # set either way: a caller's export must leave no check out of a pass origin's `live` gets
          "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1",
          worker.RUN_MARKER: str(check)}, os.devnull, log, target_slice=orch.slice_name())
@@ -1788,7 +1787,7 @@ def latest(harness):
     try:
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
                               stdin=subprocess.DEVNULL, timeout=FETCH_CAP,
-                              env={**config.child_env(), **PINS})
+                              env=config.child_env())
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return "" if proc.returncode else _release(proc.stdout)

@@ -2493,7 +2493,7 @@ def seat_env(name, server):
     It names its server only where its HOME would not: a seat carrying `agentkit` took an `ak`
     opened inside it under a scratch HOME to the seats' server, past that HOME's own."""
     from . import notify
-    values = {"HOME": str(Path.home()), config.SESSION_ENV: name,
+    values = {**config.update_pins(), "HOME": str(Path.home()), config.SESSION_ENV: name,
               SOCKET_ENV: None if server == home_socket() else server,
               owner.MARK: None, guard.TMUX_OWNER: None, versions.CODE_ENV: None}
     for key in sorted(config.state_env_names() | set(notify.ENV_NAMES)):

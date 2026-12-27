@@ -103,7 +103,7 @@ def _restored(live, moved, said, titles=(), output="", kept=None):
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
         update.put_back_hand_back(moved, said, titles, output)
-    code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
+    code, output = versions.run([str(live / "install.sh")], live)
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)
         return 1

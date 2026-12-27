@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, statusbar, update
+from agentkit import config, gitcall, orch, statusbar, update
 
 
 class PinnedHome(unittest.TestCase):
@@ -117,6 +117,15 @@ class HarnessUpdatePins(PinnedHome):
         assert records(root) == [{"argv": [], "pin": "1", "install": "1"}]
         assert (root / "launches.updated").exists()
 
+    def test_a_bare_muse_in_a_run_updates_nothing(self):
+        env = gitcall.run_child_env()
+        subprocess.run(["muse", "--version"], env=env, check=True, capture_output=True)
+        assert [(r["pin"], r["install"]) for r in records(self.root)] == [("1", "0")]
+        assert not (self.root / "launches.updated").exists()
+        # every harness that can move itself, not Muse alone
+        assert {"DISABLE_AUTOUPDATER", "GROK_DISABLE_AUTOUPDATER", "OPENCODE_DISABLE_AUTOUPDATE",
+                "AGY_CLI_DISABLE_AUTO_UPDATE"} <= env.keys()
+
     def test_detached_seat_pins_its_command_with_stale_tmux_environment(self):
         root = self.root
         assert shutil.which("tmux"), "offline detached coverage requires tmux"
@@ -146,6 +155,11 @@ class HarnessUpdatePins(PinnedHome):
                 time.sleep(.02)
             assert records(root)[0]["pin"] == "1"
             assert records(root)[0]["install"] == "0"
+            # so is a bare `muse` its shell runs, which no adapter's line pins
+            orch.start("bare-fixture", Path.cwd(), ["muse", "--version"])
+            while time.monotonic() < deadline and len(records(root)) < 2:
+                time.sleep(.02)
+            assert (records(root)[1]["pin"], records(root)[1]["install"]) == ("1", "0")
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)

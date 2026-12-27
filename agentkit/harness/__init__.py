@@ -51,9 +51,10 @@ FRESH_WORDS = "no conversation recorded; it starts fresh"   # `[conversation] fr
 
 # `[update]`: how `ak update` moves this harness, and what it cannot do.  A harness that names
 # no `version` and `upgrade` is not one `ak update` touches.  `latest` names its newest release,
-# which the tick keeps it on in the background.
+# which the tick keeps it on in the background.  `pins` are the variables that keep it from
+# updating itself (`config.update_pins`).
 UPDATE = {"version": None, "upgrade": None, "revert": None, "latest": None, "env": {},
-          "cannot": ""}
+          "pins": {}, "cannot": ""}
 # `[usage]`: what its usage call needs beyond `<adapter> usage`.  `none` is the harness
 # without a meter at all: no reading is a neutral provider, never a failed probe.
 # `probe_every` is how often the harness may be asked at all, in seconds: its own fact,

@@ -931,9 +931,8 @@ fi
 # --yolo is the whole story.
 [ "$ROLE" != server ] || echo "yolo: muse has no config-level yolo (muse 1.0.2); the adapter's --yolo covers it"
 # Muse's launcher checks its channel hourly and replaces the binary in the background unless
-# MUSE_NO_AUTO_UPDATE=1 is in the environment. The adapter sets it for headless runs and in
-# the command it emits for interactive/detached seats; update.py sets it for version checks.
-# The shell export below also covers manual commands.
+# MUSE_NO_AUTO_UPDATE=1 is in the environment. ak puts it in all it starts (adapters/muse.toml);
+# the shell export below covers the owner's own terminal.
 
 # (d) Shell aliases, in one block this script owns
 case "$(uname -s)" in

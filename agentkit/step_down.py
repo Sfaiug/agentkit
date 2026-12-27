@@ -44,8 +44,7 @@ def where_another_is_home():
             (config.TMP / standby.FOLDER).mkdir(parents=True, exist_ok=True)
             if standby._keep_job(home):
                 checkout = update.agentkit_dir()
-                versions.run([str(checkout / "install.sh"), "--client", home], checkout,
-                             **update.PINS)
+                versions.run([str(checkout / "install.sh"), "--client", home], checkout)
 
 
 def _machines():
