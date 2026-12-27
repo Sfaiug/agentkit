@@ -5138,7 +5138,7 @@ def prompt_workers(cfg):
     return [picked] if isinstance(picked, str) else picked
 
 
-ROLE_HEADS = ("orch", "builds", "reviews")
+ROLE_HEADS = ("orchestrates", "builds", "reviews")
 
 
 class RoleRefusal(str):

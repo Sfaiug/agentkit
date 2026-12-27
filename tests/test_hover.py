@@ -43,7 +43,7 @@ Cell = namedtuple("Cell", "char lit reverse fore")
 
 def heads_line(lines):
     """Where the page under the meters begins: the column headings over the models."""
-    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orch"])
+    return next(number for number, line in enumerate(lines) if line.split()[:1] == ["orchestrates"])
 
 
 FEATURES = [
@@ -357,7 +357,7 @@ class Screens(Sandbox):
             col, row = shown[target].index("○") + 1, target + 1
             click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
             run(screen, click, ESC, ESC, cols=30, rows=18, depth=0)
-        self.assertTrue(any(line.split() == ["orch", "○"] for line in backing[0]), backing[0])
+        self.assertTrue(any(line.split() == ["orchestrates", "○"] for line in backing[0]), backing[0])
 
     def test_clicking_your_runs_replays_no_role_change_on_return(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))

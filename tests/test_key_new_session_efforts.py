@@ -90,7 +90,7 @@ class NewSessionEfforts(unittest.TestCase):
         self.menu.wait(ROW_KEYS)
         self.menu.type("fix-api")
         self.menu.keys("Tab")
-        self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low + high" in screen
+        self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS and "low, high" in screen
                        and opus(screen)[-1] == "low")
         self.menu.keys(*["Right"] * 5, "Space")
         self.menu.wait(lambda screen: opus(screen)[-1] == "medium")

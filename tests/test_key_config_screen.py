@@ -24,7 +24,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import models_page
 
-HEADS = "                       orch                      builds                    reviews"
+HEADS = "                       orchestrates              builds                    reviews"
 ROWS = ["Claude Code",
         "› Fable 5.1           [●]xhigh                   □                         □",
         "Codex",

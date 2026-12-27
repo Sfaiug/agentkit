@@ -239,7 +239,7 @@ class NewSessionScreen(unittest.TestCase):
         lines = screen.picker()
         self.assertTrue(lines[0].startswith("agentkit · new session"), lines)
         self.assertIn(full("fable"), highlighted(lines))          # the cursor starts on the first
-        self.assertEqual(lines[2].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[2].split(), ["orchestrates", "builds", "reviews"])
         self.assertEqual(len(models(lines)), 7)
         self.assertEqual(marks(next(line for line in lines if full("opus") in line)), "●■■")
         self.assertEqual([row[2:].split("  ")[0] for row in models(lines) if marks(row)[1] == "■"],

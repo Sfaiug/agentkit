@@ -52,7 +52,7 @@ class OneVocabulary(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         shown = settled(term, "Your runs")
-        self.accent, self.dim = look(shown, "›") - {"1"}, look(shown, "orch", on="builds")
+        self.accent, self.dim = look(shown, "›") - {"1"}, look(shown, "orchestrates", on="builds")
         self.plain = look(shown, "agentkit")
         self.assertTrue(self.accent and self.dim and self.accent != self.dim, shown)
         for wait, *keys in steps:
