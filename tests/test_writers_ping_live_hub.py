@@ -54,7 +54,8 @@ class WritersPingLiveHub(Sandbox):
         self.tracker.poll()
 
     def tmux(self, *args, **_kw):
-        self.steps += sorted((MUTATIONS | {"set-environment"}) & set(args))
+        if args[0] != "source-file":     # the server's own setup, before there is a seat
+            self.steps += sorted((MUTATIONS | {"set-environment"}) & set(args))
         if MUTATIONS & set(args):
             self.erase()
         if args[0] == "rename-session":
