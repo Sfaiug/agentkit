@@ -699,12 +699,13 @@ def answers(record, cwd, conversation):
         except (AttributeError, KeyError, TypeError):
             continue
         for picked in given:
-            with contextlib.suppress(AttributeError, KeyError, TypeError):
-                question, labels = questions[picked["id"]], picked.get("selected_labels")
-                words = labels if isinstance(labels, list) else [
-                    picked["selected_label" if "selected_label" in picked else "free_text"]]
+            # an answer in two shapes at once, or with any part not text, is not the owner's words
+            with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
+                question, note = questions[picked["id"]], picked.get("note", "")
+                shape, = picked.keys() & {"selected_label", "selected_labels", "free_text"}
+                words = picked[shape] if shape == "selected_labels" else [picked[shape]]
                 yield {"at": at / 1_000_000, "question": question["question"],
-                       "answer": "\n".join([*words, *filter(None, [picked.get("note")])]),
+                       "answer": "\n".join(words + [note] * (note != "")),
                        "choices": [{"label": option["label"],
                                     "description": option.get("description", "")}
                                    for option in question["options"]]}
