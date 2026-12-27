@@ -98,8 +98,8 @@ def _policy(run):
 
 
 def _launches(task, team, share, reviewed, turns):
-    """Split the task's seat usage evenly over its launches, as spent before any of them ran."""
-    share.append(planned := Usage())
+    """Split what a task's seat and its checks used evenly over its launches, as spent before."""
+    share.append((planned := Usage(), planned))
     launches = [(run, policy) for run in task if run["kind"] == task[0]["kind"]
                 and run["final_state"] in record.JUDGED and _whole(run.get("first_review_lines"))
                 and (policy := _policy(run))]
@@ -154,9 +154,9 @@ def _add_work(count, runs, usage, share):
 
 
 def _add_runs(to, runs, usage, share):
-    """Add every run's worker usage now and count this row for the orchestrator's share
-    once we know everything the seat wrote."""
-    share.append(to["orchestrator"])
+    """Add every run's worker usage now and count this row for the orchestrator's share, and its
+    final checks' under `reviewer`, once we know everything the seat wrote."""
+    share.append((to["orchestrator"], to["reviewer"]))
     for row in runs:
         for role in USAGE_ROLES:
             if (used := usage.get((row["run_id"], role))) is not None:
@@ -271,16 +271,20 @@ def _share(wrote, first, writer):
     return (name, effort), rows
 
 
-def _orchestrated(by_seat, wrote):
+def _orchestrated(by_seat, wrote, checks):
     """Split each model's usage over what it wrote. An unknown release shares in each
-    model's usage. Where neither matches, the whole seat's work shares it."""
+    model's usage. Where neither matches, the whole seat's work shares it.  What the seat's final
+    checks took (`checks`) is its reviewing, split evenly over all it wrote, whoever checked."""
     for seat, work in wrote.items():
+        if seat in checks:
+            for (_, reviewer), count in Counter(row for _, rows in work for row in rows).items():
+                reviewer.add(checks[seat], Fraction(count, len(work)))
         if seat not in by_seat:
             continue
         for model, used in by_seat[seat].by_model().items():
             matches = [item for item in work if item[0] in (model, None)] or work
             counts = Counter(row for _, rows in matches for row in rows)
-            for row, count in counts.items():
+            for (row, _), count in counts.items():
                 row.add(used, Fraction(count, len(matches)))
 
 
@@ -306,7 +310,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     and effort as recorded, own changes' shares of its seat's usage (`orchestrator`) and their
     runs' usage, divided evenly over the tasks it wrote in the window.  A writer of no task there
     leaves its own changes in no `usage_own`, only in `own_sizes`, and a task with no writer (a
-    manual launch) carries none.
+    manual launch) carries none.  Each task's `reviewer` takes its share of its seats' final
+    checks too (`_orchestrated`).
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
@@ -319,9 +324,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     (`_rounds`) for tasks given extra rounds. At the top level the views are `summed` over
     every team; per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`,
     `live`, `lines_live`, `hours`, `usage`), `usage.orchestrator` of the entry of `seats` its
-    first run's `own_orchestrator` and `own_orchestrator_effort` name (`_share`), each own
-    change one share, sized or not; `usage` over every run (`executor`, `reviewer`) and seat
-    (`orchestrator`); and `seats`, per orchestrator
+    first run's `own_orchestrator` and `own_orchestrator_effort` name and `usage.reviewer` of
+    that seat's final checks (`_share`), each own
+    change one share, sized or not; `usage` over every run and final check (`executor`,
+    `reviewer`) and seat (`orchestrator`); and `seats`, per orchestrator
     and effort (`sum_seats`), with the own turns, done checks and outcomes of each, those of no
     effort under `_seat`'s: an outcome is the counted tasks whose first run names one plan line
     under one session, owned by its earliest task's orchestrator and effort, live where any of
@@ -469,7 +475,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 outcome[2] = outcome[2] or live
                 outcome[4].add(own_key)
     by_seat, turns, checks = seats or ({}, (), ())
-    _orchestrated(by_seat, wrote)
+    checked = {key[:2]: used for key, used in by_seat.items() if len(key) > 2}
+    by_seat = {key: used for key, used in by_seat.items() if len(key) == 2}
+    _orchestrated(by_seat, wrote, checked)
     for writer, tasks in carried.items():
         for row in (row for owed in tasks for row in owed):
             for role, used in took[writer].items():
@@ -492,13 +500,16 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         for own_key in seen:
             own_teams[own_key]["outcomes"][key] = (owner, lived)
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
+    window = sum_usage(usage)
+    for used in checked.values():
+        window["reviewer"].add(used)
     team_rows = sorted(teams.values(), key=lambda team: -team["tasks"])
     result = {"since": since, "until": until,
               "teams": team_rows,
               "crews": sorted(crews.values(), key=lambda crew: -crew["tasks"]),
               **summed(team_rows),
               "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
-              "usage": {**sum_usage(usage), "orchestrator": orch_usage},
+              "usage": {**window, "orchestrator": orch_usage},
               "seats": seat_rows}
     if with_own:
         return (result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), by_release,

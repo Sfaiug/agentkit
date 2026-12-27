@@ -1275,7 +1275,7 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
-        if turn not in counted:
+        if turn not in counted and not _in_a_later_one(connection, plugin, out):
             value = plugin.tokens(out)
             usages = _turn_usage(connection, plugin, run_id, out)
             if value is None and usages:
@@ -1298,6 +1298,19 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     connection.execute(
         f"UPDATE runs SET {column}=COALESCE({column},0)+?, counted_turns=? WHERE run_id=?",
         (int(sum(values)), json.dumps(sorted(counted)), run_id))
+
+
+def _in_a_later_one(connection, plugin, out):
+    """Whether the next of its session's turns kept counts what the one in `out` added too: it
+    was counted while this one told nothing, as each Codex turn that ended without a usage did
+    until its thread's rollout was read (27 Dec 2026)."""
+    for later in plugin.later_turns(out):
+        kept, = connection.execute(
+            "SELECT SUM(input + cache_write + cache_read + output) FROM turn_usage WHERE turn=?",
+            (str(later.resolve()),)).fetchone()
+        if kept is not None:
+            return kept > plugin.tokens(later)
+    return False
 
 
 def _turn_usage(connection, plugin, run_id, out):
@@ -1754,14 +1767,17 @@ def _receipt_evidence(connection, since, until):
 
 
 def _seat_tokens(connection, table, tokens):
-    """The SQL summing `tokens` of the rows in `table` that name a done's seat, from its `began`
-    to its `at`: NULL for an intent begun before the first done naming a seat, as part of its
-    rows may name none, and where the history lacks what it reads."""
-    if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
-                                  (name,)).fetchone() for name in ("dones", table)):
+    """The SQL summing `tokens` of the rows in `table` that name a done's seat, none of a role,
+    from its `began` to its `at`: NULL for an intent begun before the first done naming a seat,
+    as part of its rows may name none, and where the history lacks what it reads."""
+    has = lambda name, column: connection.execute(
+        "SELECT 1 FROM pragma_table_info(?) WHERE name = ?", (name, column)).fetchone()
+    if not all(has(name, "seat") for name in ("dones", table)):
         return "NULL"
+    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
+    own = " AND part.role IS NULL" if has(table, "role") else ""
     return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            "WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at "
+            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at{own} "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 

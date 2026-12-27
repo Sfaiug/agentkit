@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
-from test_key_models_json_week_meters import TABLES as BASE, WeekMeters
+from test_key_models_json_week_meters import HOUR, THEN, TABLES as BASE, WeekMeters
 import test_key_models_json_run_usage as run_usage
 from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
 
@@ -361,6 +361,36 @@ class ModelsJsonTeamUsage(WeekMeters):
                  usage=took({"acme": {"Max": 6.66667}})),
             team("max", 1, 1, 1, 1.0, 1, 1, orchestrator=None, orchestrator_effort=None,
                  usage=took())])
+
+    def test_a_seat_s_final_checks_are_the_reviewing_of_all_it_wrote_whoever_checked(self):
+        # 400,000 tokens of anvil-1 for 40 points: nova's own 10 to the task of its release and
+        # its own change, the 20 its final checks took to its three tasks and the own change
+        # alike, and 10 of a seat whose checks alone used any
+        self.read(50, 0)
+        self.seat_as(45, 100_000, orchestrator="nova", effort="high")
+        self.rows["seat_usage"] = [*((*row, None) for row in self.rows["seat_usage"]), *(
+            (f"echo:{seat}", THEN - 45 * HOUR, used, "default", "anvil-1", seat, "high",
+             "reviewer") for seat, used in (("nova", 200_000), ("vega", 100_000)))]
+        self.read(40, 40)
+        runs = [run("fix-api", 5, orchestrator_model="anvil-1"),
+                *(run(name, 4, executor_effort="low", orchestrator_model="other")
+                  for name in ("fix-docs", "fix-cart")),
+                run("fix-login", 4, executor_effort="low", orchestrator="vega"),
+                run("pr-cache", 3, kind="seat PR", first_review_lines=10,
+                    own_orchestrator="nova", own_orchestrator_effort="high")]
+        raw_history(self.home, runs, [(row["run_id"], 1, "medium") for row in runs])
+        found = self.answer({**TABLES, "seat_usage": TABLES["seat_usage"] + ", role"})["runs"]
+        acme = lambda points: {"points": {"acme": {"Max": points}} if points else {}, "unrated": 0}
+        self.assertCountEqual([(row["executor"]["effort"], row["usage"]["orchestrator"],
+                                row["usage"]["reviewer"]) for row in found["teams"]],
+                              [("low", acme(0), acme(10)), ("low", acme(0), acme(10)),
+                               ("max", acme(5), acme(5))])
+        self.assertEqual([found["own_sizes"][0]["usage"][role] for role in ("orchestrator",
+                                                                           "reviewer")],
+                         [acme(5), acme(5)])
+        # its own turns alone are its seat's; the window's reviewing holds its checks
+        self.assertEqual((found["seats"][0]["points"], found["usage"]["orchestrator"],
+                          found["usage"]["reviewer"]), (acme(10)["points"], acme(10), acme(30)))
 
     def test_seats_no_team_matches_stay_in_seats_alone_and_a_team_none_matches_holds_zeros(self):
         self.read(50, 10)

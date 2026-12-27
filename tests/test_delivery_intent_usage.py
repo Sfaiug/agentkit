@@ -1,9 +1,11 @@
 """A receipt sums what its seat's own turns and its done checks used from the owner's request to
-the done, whatever the seat was called or talked in meanwhile."""
+the done, whatever the seat was called or talked in meanwhile.  Each turn of a done check is kept
+as its seat's reviewing (`seat_tokens.checked`), never as its own turns."""
 
 from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
+import os
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -21,7 +23,7 @@ class DeliveryIntentUsage(Sandbox):
     done = link.DeliveryIntentLink.done
 
     def setUp(self):
-        super().setUp()
+        Sandbox.setUp(self)     # FinalCheckInThePrices's too
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.seat("fix-api", "a", 5)
@@ -47,6 +49,8 @@ class DeliveryIntentUsage(Sandbox):
             out.mkdir()
             (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
                 model: dict(zip(KINDS, counts)) for model, counts in models.items()}}) + "\n")
+            os.utime(out / "events.jsonl", (at, at))     # it ended then, within the done's span
+            (out / "account").write_text("second")
             found = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
                       "why": "Asked for", "evidence": {"quote": "continue"}}] if gap else []
             hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
@@ -101,6 +105,36 @@ class DeliveryIntentUsage(Sandbox):
             self.assertEqual(db.execute("SELECT tokens, seat FROM seat_usage").fetchall(), [(200, None)])
             self.assertEqual(db.execute("SELECT at, seat FROM dones").fetchall(), [(20, None)])
         self.assertEqual(self.usage(), [(None, None)])
+
+
+class FinalCheckInThePrices(Sandbox):
+    setUp, seat = DeliveryIntentUsage.setUp, DeliveryIntentUsage.seat
+    said, check = DeliveryIntentUsage.said, DeliveryIntentUsage.check
+
+    def rows(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            return [(event.split(":")[0], event.rsplit(":", 1)[1], *row)
+                    for event, *row in db.execute(
+                        "SELECT event, at, tokens, account, model, input, cache_write, "
+                        "cache_read, output, orchestrator, effort, seat, role FROM seat_usage "
+                        "ORDER BY model")]
+
+    def test_each_turn_of_a_final_check_is_kept_once_as_its_seats_reviewing(self):
+        self.said("a", 10)
+        self.check("fix-api", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)})
+        self.assertEqual(self.rows(), [
+            ("claude", "helper", 160.0, 300, "second", "helper", 0, 0, 0, 300, "opus", "xhigh",
+             5.0, "reviewer"),
+            ("claude", "lead", 160.0, 100, "second", "lead", 10, 20, 30, 40, "opus", "xhigh",
+             5.0, "reviewer")])
+        self.check("fix-api", 170, {"lead": (1, 0, 0, 0)})      # each check's turns are its own
+        out = self.root / "turn"
+        out.mkdir()
+        (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
+            "lead": dict(zip(KINDS, (1, 0, 0, 0)))}}) + "\n")
+        for _ in range(2):
+            seat_tokens.checked(self.cfg, config.resolved_record("fix-api"), "opus", out)
+        self.assertEqual([row[1] for row in self.rows()], ["helper", "lead", "lead", "lead"])
 
 
 if __name__ == "__main__":

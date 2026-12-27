@@ -1485,6 +1485,12 @@ class Harness:
         hook = self._hook("turn_usage")
         return hook(Path(out)) if hook else None
 
+    def later_turns(self, out):
+        """The folders of the turns after the one in `out` whose own counts are what their
+        session's total grew by since the turn before, the next first; none by default."""
+        hook = self._hook("later_turns")
+        return hook(Path(out)) if hook else ()
+
     def turn_meters(self, out):
         """The meters the turn in `out` reported about its own account, or [].
 

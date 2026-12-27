@@ -12,7 +12,8 @@ from . import config, harness, history
 # A usage row's account is the login of the seat that owned its conversation when the tick read
 # it; its model and counts by type are NULL where its harness does not tell them; its orchestrator
 # and effort are `orchestrating`'s; its seat is the `history.seat_key` of the one owning its
-# source as it was first filed, NULL where none did.  A turn row
+# source as it was first filed, NULL where none did.  Its role is NULL for the seat's own, and
+# `reviewer` for a turn of the seat's final check (`checked`).  A turn row
 # is a seat's turn as its harness timed it, at the moment it ended, its event, repo, account,
 # orchestrator and effort as a usage row read from that file in that tick holds them.  A turn's
 # model row is the harness and model id its orchestrator's own entry named as it was first filed
@@ -26,7 +27,7 @@ TABLES = {
     "seat_usage": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "tokens INTEGER",
                    "account TEXT", "model TEXT", "input INTEGER", "cache_write INTEGER",
                    "cache_read INTEGER", "output INTEGER", "orchestrator TEXT", "effort TEXT",
-                   "seat REAL"),
+                   "seat REAL", "role TEXT"),
     "seat_turns": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "seconds REAL",
                    "account TEXT", "orchestrator TEXT", "effort TEXT"),
     "seat_turn_models": ("event TEXT PRIMARY KEY", "harness TEXT", "model TEXT"),
@@ -49,6 +50,44 @@ def orchestrating(cfg, seat):
     except TypeError:       # efforts ak did not write: a number, or a word where it writes a table
         effort = None
     return (None, None) if effort is None else (model, effort)
+
+
+def made(db):
+    """Each of `TABLES` in `db`, with every column it names."""
+    for table, columns in TABLES.items():
+        db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(columns)})")
+        have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for column in columns:
+            if column.split()[0] not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+    db.execute("CREATE INDEX IF NOT EXISTS seat_usage_at ON seat_usage(at)")
+
+
+def checked(cfg, record, name, out):
+    """Keep what the turn of `record`'s seat's final check in `out`, run by model `name`,
+    reported: a `seat_usage` row of role `reviewer` for each model, with the harness and login it
+    ran on, its four counts, the moment it ended, its seat and the orchestrator and effort the
+    tick files the seat's rows under (`orchestrating`).  Kept once; nothing where it cannot be
+    read or kept, as no check fails for its usage."""
+    def keep(db):
+        made(db)
+        db.executemany("INSERT OR IGNORE INTO seat_usage (event, repo, at, tokens, account, "
+                       "model, input, cache_write, cache_read, output, orchestrator, effort, "
+                       "seat, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+    try:
+        out, record = Path(out), record if isinstance(record, dict) else {}
+        adapter = config.model(cfg, name)["harness"]
+        at = (out / "events.jsonl").stat().st_mtime
+        account = (out / "account").read_text() if (out / "account").is_file() else None
+        repo = Path(raw).name if (raw := _utf8(record.get("repo"))) else ""
+        rows = [(f"{adapter}:{out.resolve()}:{model}", repo, at, sum(counts),
+                 _utf8(account) or config.DEFAULT_ACCOUNT, model, *counts,
+                 *orchestrating(cfg, record), history.seat_key(record), "reviewer")
+                for model, counts in harness.load(adapter).turn_usage(out)[2].items()]
+        history._write(keep)
+    except Exception:       # whatever its reader or SQLite raises, the check goes on
+        pass
 
 
 def _utf8(value):
@@ -75,13 +114,7 @@ def read(since, until):
             return [], []
 
     def collect(db):
-        for table, columns in TABLES.items():
-            db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(columns)})")
-            have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-            for column in columns:
-                if column.split()[0] not in have:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-        db.execute("CREATE INDEX IF NOT EXISTS seat_usage_at ON seat_usage(at)")
+        made(db)
         missing, owners, marks = [], {}, {}
         cfg = orch.loaded()
 
