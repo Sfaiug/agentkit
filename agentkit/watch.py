@@ -7051,12 +7051,19 @@ def tell_owed(name, log, cfg=None):
     def overtaken(held):
         return (seat_read(held).get("owed_lines") or [None])[0] != read[0]
 
-    asks = owed.get("switch") and owed.get("answered") != typed
+    move = owed.get("switch")
+    asks = move and owed.get("answered") != typed
     seen = typed in (owed.get("entered"), owed.get("answered"))
-    if type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=kept, stale=overtaken,
-                      answered=(lambda: keep("answered")) if asks else None,
-                      switch=bool(owed.get("switch")), entered=lambda: keep("entered"),
-                      unseen=None if seen else owed.get("typed_at")):
+    plugin, thread = _main_route(name, cfg) if isinstance(move, dict) and not typed else (None, False)
+    if thread is False:
+        sent = type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=kept, stale=overtaken,
+                              answered=(lambda: keep("answered")) if asks else None,
+                              switch=bool(move), entered=lambda: keep("entered"),
+                              unseen=None if seen else owed.get("typed_at"))
+    else:       # keys go to whichever chat its pane has open
+        with notify.session_lock(name) as held:
+            sent = thread and not overtaken(held) and plugin.switch_main(held, thread, **move)
+    if sent:
         fields = {"switched": time.time()} if owed.get("switch") else {}
         if owe_line(name, read[0], **fields):
             log(f"told {name}: {line}")

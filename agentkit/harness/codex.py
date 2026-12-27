@@ -1863,6 +1863,12 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
+def switch_main(name, thread, model, effort):
+    """Its rollout says so at once (`running`), and its screen (0.180.0, 27 Dec 2026)."""
+    return _with_main(name, thread, time.monotonic() + 1, on_known=lambda client, _target: client.call(
+        "thread/settings/update", {"threadId": thread, "model": model, "effort": effort})) is not None
+
+
 def _asked_beside(rollout):
     """Whether the last message there came in after its goal last changed, not in a turn its owner
     then paused the goal in.  Measured on Codex 0.179.0 and 0.180.0, 26 Dec 2026: each pause is a

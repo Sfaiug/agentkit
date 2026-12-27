@@ -40,7 +40,7 @@ class SideChat(MainResult):
     def connect(self, _family):
         def sendall(data):
             send(data)
-            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
+            if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))) is not None:
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
         sock, codex.socket.socket = self.serve(self.listener), self.connect     # `serve` gives out one
         send, sock.sendall = sock.sendall, sendall
@@ -57,6 +57,9 @@ class SideChat(MainResult):
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
+        if method == "thread/settings/update":
+            self.queued.append(params)
+            return {}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -104,6 +107,17 @@ class SideChat(MainResult):
     def test_told_once_main_is_idle(self):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
+
+    def test_a_move_switches_main_in_a_turn_too(self):
+        models = self.cfg["models"]
+        cfg = self.cfg | {"models": models | {"next": models["astra"] | {"model": "next"}}}
+        owed = orch.switch_lines(cfg, "acme", "next", "high", lambda _name: "%7")
+        for self.status, taken in ("notLoaded", False), ("active", True), ("idle", True):
+            watch.seat_write("acme", owed_lines=owed)
+            watch.tell_owed("acme", QUIET, cfg)
+            self.assertEqual((self.queued, not watch.seat_read("acme").get("owed_lines")),
+                             ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken))
+            self.queued.clear()
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)

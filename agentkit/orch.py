@@ -5630,8 +5630,8 @@ def switch_lines(cfg, name, model, effort=None, pane_of=running_pane):
     keys = [key for key in ("model", "effort") if key in block and (key, at) != ("effort", "none")]
     if keys == ["model", "effort"] and was["model"] == entry["model"]:
         keys = ["effort"]   # a harness may save each `/model` as its default for new sessions
-    return [{"line": block[key].format(model=entry["model"], effort=at), "switch": True,
-             "pane": pane} for key in keys]
+    return [{"line": block[key].format(model=entry["model"], effort=at),
+             "switch": {"model": entry["model"], "effort": at}, "pane": pane} for key in keys]
 
 
 def withdrawn(refused):
