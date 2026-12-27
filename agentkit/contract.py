@@ -83,7 +83,8 @@ def unavailable(harness, seat=False, provider=None, account=None):
         except (OSError, ValueError):
             pass
     # A seat never runs on the worker token, so its file is no broken login when asked about one.
-    token = None if seat else config.worker_token(harness, account)
+    token = None if seat else config.worker_token(
+        harness, {**os.environ, **config.account_env(account)})
     broken = (not missing or (os.path.lexists(missing[2]) and not settings)
               or (token and os.path.lexists(token)))
     return why, bool(broken)

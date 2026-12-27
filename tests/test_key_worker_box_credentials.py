@@ -56,7 +56,7 @@ from pathlib import Path
 from agentkit import config, worker
 config.ensure_dirs()
 worker.turn(config.load(), "beta", "Fix the api.", Path.home(), Path.home() / "out",
-            env={"AGENTKIT_ACCOUNT": "work"})
+            env={"AGENTKIT_ACCOUNT": "work", **config.repo_env("api")})
 """
 GIT = shutil.which("git", path=os.pathsep.join(SYSTEM))
 
@@ -188,6 +188,22 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
                 self.assertEqual([seen["paths"].pop(str(path)) for path in (token, token.parent)],
                                  [SECRET, [token.name]])
                 self.assertNothing(seen, *others)
+
+    def test_a_turn_whose_repository_names_another_home_reads_its_login_s_token_there(self):
+        with self.fake.manifest.open("a") as manifest:
+            manifest.write('\n[worker_token]\nfile = "acme_token"\nremedy = "sign in"\n')
+        project = self.home.path / "project"
+        self.home.write(".agentkit/env/api.env", f"HOME={project}\n")
+        token = self.plant("project/.agentkit/secrets/acme_token.work")
+        others = [self.plant(f"{home}.agentkit/secrets/{name}") for home, name in (
+            ("project/", "acme_token"), ("", "acme_token"), ("", "acme_token.work"))]
+        self.fake.behave({"sh": shlex.join([sys.executable, "-I", "-c", PROBE,
+                                            *map(str, (token, *others))])})
+        done = self.home.run(sys.executable, "-c", TURN, env={"PYTHONPATH": str(REPO)})
+        self.assertEqual(done.code, 0, done.err)
+        seen = json.loads((self.home.path / "seen.json").read_text())
+        self.assertEqual(seen["paths"].pop(str(token)), SECRET)
+        self.assertNothing(seen, *others)
 
     def test_git_s_credential_query_sees_no_token(self):
         # The git first on ak's PATH says what each call was given, then is the real one.

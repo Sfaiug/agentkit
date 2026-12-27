@@ -3810,12 +3810,16 @@ def account_env(account):
     return {ACCOUNT_ENV: "" if account in (None, DEFAULT_ACCOUNT) else account}
 
 
-def worker_token(harness, account=None):
-    """The file a turn of that harness reads its own credential in (`[worker_token]`), the named
-    login's beside the usual one's under its name; None where the harness has none."""
+def worker_token(harness, env, cwd=None):
+    """The file a turn of that harness reads its own credential in (`[worker_token]`), under the
+    home `env` names, as its adapter does: a repository's variables may name another than ak's.
+    A named login's is beside the usual one's under its name; None where the harness has none."""
     file = (manifest(harness).get("worker_token") or {}).get("file")
-    named = account_env(account)[ACCOUNT_ENV]
-    return _self.SECRETS / (f"{file}.{named}" if named else file) if file else None
+    if not file:
+        return None
+    named = env.get(ACCOUNT_ENV)
+    return next(manifest_paths([f"~/.agentkit/{PLACES['SECRETS']}/{file}" + (f".{named}" if named else "")],
+                               env, cwd))
 
 
 def remote_control(cfg):

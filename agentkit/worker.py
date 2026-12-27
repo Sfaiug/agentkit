@@ -948,7 +948,7 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
         with box.command(cmd, turn_env, out_dir, cwd=workspace,
                          state=paths.get("state", ()), places=places,
                          logins=paths.get("logins", ()), hidden=hidden,
-                         token=config.worker_token(entry["harness"], turn_env.get(config.ACCOUNT_ENV))
+                         token=config.worker_token(entry["harness"], turn_env, workspace)
                          ) as (cmd, turn_env, spawn), \
                 own.open("wb") as err:
             code, _, killed = launch(cmd, env=turn_env, stderr=err, **spawn)
