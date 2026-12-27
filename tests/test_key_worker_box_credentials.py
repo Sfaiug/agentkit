@@ -35,7 +35,10 @@ import json, os, socket, sys
 
 def held(path):
     try:
-        return sorted(os.listdir(path)) if os.path.isdir(path) else open(path).read()
+        if os.path.isdir(path):
+            return sorted(os.listdir(path))
+        with open(path) as file:    # Codex refuses a device as its config.toml
+            return file.read() if os.path.isfile(path) else "a device"
     except OSError:
         return ""
 
@@ -186,19 +189,30 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
         self.assertNothing(seen, store)
         self.assertFalse(asked.exists())
 
-    def test_an_antigravity_turn_finds_none_of_its_owner_s_connected_tools(self):
+    def owned(self, program, *paths, **env):
+        """What a turn in HOME, its harness's `program` the probe, saw at `paths`."""
         del self.home.env["AGENTKIT_ADAPTER_DIR"]
+        fake = self.home.write(f"bin/{program}", "#!/bin/sh\nexec " + shlex.join(
+            [sys.executable, "-I", "-c", PROBE, *map(str, paths)]) + "\n")
+        fake.chmod(0o755)
+        self.home.ak("worker", "beta", str(self.task), "--workspace", str(self.home.path),
+                     env={"PATH": f"{fake.parent}:{self.home.env['PATH']}", **env})
+        return json.loads((self.home.path / "seen.json").read_text())
+
+    def test_an_antigravity_turn_finds_none_of_its_owner_s_connected_tools(self):
         akconfig.write(self.home, {"beta": "antigravity"})
         self.home.write(".gemini/antigravity-cli/antigravity-oauth-token",
                         {"token": {"refresh_token": "fixture"}})
-        paths = [self.plant(".gemini/config/mcp_config.json"),
-                 self.plant(".gemini/config/plugins/acme/mcp_config.json").parents[1]]
-        agy = self.home.write("bin/agy", "#!/bin/sh\nexec " + shlex.join(
-            [sys.executable, "-I", "-c", PROBE, *map(str, paths)]) + "\n")
-        agy.chmod(0o755)
-        self.home.ak("worker", "beta", str(self.task), "--workspace", str(self.home.path),
-                     env={"PATH": f"{agy.parent}:{self.home.env['PATH']}"})
-        self.assertNothing(json.loads((self.home.path / "seen.json").read_text()), *paths)
+        tools = self.plant(".gemini/config/mcp_config.json").parent
+        self.plant(".gemini/config/plugins/acme/mcp_config.json")
+        self.assertNothing(self.owned("agy", tools), tools)
+
+    def test_a_codex_turn_on_an_account_finds_none_of_its_owner_s_settings(self):
+        akconfig.write(self.home, {"beta": "codex"}, providers={"openai": {"accounts": ["work"]}})
+        for login in (".codex", ".codex-work"):
+            self.home.write(f"{login}/auth.json", {"OPENAI_API_KEY": "fixture"})
+        settings = self.plant(".codex/config.toml")
+        self.assertNothing(self.owned("codex", settings, AGENTKIT_ACCOUNT="work"), settings)
 
 
 if __name__ == "__main__":

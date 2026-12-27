@@ -462,6 +462,15 @@ def _frozen_bytes(frozen_times, offline):
 
 
 @contextmanager
+def _blank(files, out_dir):
+    """bwrap's words showing each of `files` empty and read-only: as a regular file, since Codex
+    0.180.0 does not start on a config.toml that is /dev/null, and one with a name, since a box
+    inside this one mounts its own over it."""
+    with tempfile.NamedTemporaryFile(prefix=SCRATCH, dir=out_dir) as blank:
+        yield [word for path in files for word in ("--ro-bind", blank.name, str(path))]
+
+
+@contextmanager
 def _frozen_times(data, scratch, run_source):
     """Stage exact timing bytes in an unlinked temp fd mounted read-only at a box-controlled path."""
     if data is None:
@@ -526,8 +535,9 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
 
     `state` names a manifest's paths, expanded from the environment; `places` are literal
     directories the command may also write; `hidden` are literal files and folders it finds empty,
-    as it does the credentials. With an out dir, /run is copied without services or /run/user, and
-    temporary and runtime directories are the box's own, empty. Everything
+    as it does the credentials, a folder also in `state` to write in and lose. With an out dir,
+    /run is copied without services or /run/user, and temporary and runtime directories are the
+    box's own, empty. Everything
     else is read-only; `home_overlay` gives checks throwaway writes in the account's home and
     HOME without child mounts, beneath the writable places and credential masks. `offline` gives
     the box a network of its own, holding only loopback. `frozen_times`, with `offline=True` and
@@ -592,18 +602,21 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                       if path == real or not os.access(path, os.R_OK | os.X_OK))
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
-    folders = {path for path in targets if path.is_dir()}
+    folders, files = {path for path in targets if path.is_dir()}, []
     for path in sorted(targets):
         # Inside a hidden folder it is gone already, and no mount point can be made there.
         if any(parent in folders for parent in path.parents):
             continue
-        cmd.extend(["--tmpfs", str(path), "--remount-ro", str(path)] if path in folders else
-                   ["--dev-bind", "/dev/null", str(path)])
+        # A folder the command also writes takes its writes, which go when the box ends.
+        if path in folders:
+            cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
+        else:
+            files.append(path)
     from . import syncs
     if out_dir is None:
         cmd[at:at] = _bind({}, writable, homes, tree)[0]
-        with syncs.ignored() as (filtered, fds):
-            yield [*cmd, *filtered, "--", *argv], clean, {"pass_fds": fds}
+        with syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
+            yield [*cmd, *blank, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
     report = Path(out_dir).resolve() / PROCESSES
     if not worktree_view:
@@ -665,7 +678,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             return False
 
     with tempfile.TemporaryDirectory(prefix=SCRATCH, dir=Path(out_dir).resolve()) as scratch, \
-            syncs.ignored() as (filtered, fds):
+            syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
         read, write = os.pipe()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
@@ -700,7 +713,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
                     if _view(config.WT, cwd, out_dir) != view:
                         raise config.Error("the worktree view's root, checkout or out dir moved")
                     report.unlink(missing_ok=True)
-                yield ([*cmd, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
+                yield ([*cmd, *blank, *frozen_args, *filtered, "--info-fd", str(write), "--", *argv],
                        clean, spawn)
         finally:
             target = namespace()
