@@ -111,16 +111,24 @@ class SubscriptionActs(Sandbox):
         wait = {"state": "waiting_login", "waiting_for": "relay", "login_wait": {
             "provider": "openai", "account": "default", "after": time.time_ns()}}
         whose = "openai", config.DEFAULT_ACCOUNT
+        reading, pressed, save = threading.Event(), threading.Event(), menu._RunRecords.save
+
+        def late(*args, **kwargs):     # the first draw's read, still going as Enter is pressed
+            reading.set()
+            pressed.wait(10)
+            return save(*args, **kwargs)
 
         def keys():
+            self.assertTrue(reading.wait(10))
             receipt.write_text(json.dumps(wait))
+            pressed.set()
             yield "enter", None
             receipt.write_text(json.dumps({**wait, "login_back_at": time.time()}))
             yield "enter", None
             yield "back", None
 
         with patch.object(menu, "_adapter_verbs", return_value=menu._CANCELLED) as run, \
-                patch.object(menu.warm, "WAIT", None):      # each draw with the runs as they are
+                patch.object(menu._RunRecords, "save", late):
             frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None, whose), keys())
         self.assertEqual(["physical security key" in "\n".join(frame) for frame in frames],
                          [False, True, False])
@@ -142,6 +150,29 @@ class SubscriptionActs(Sandbox):
                 menu, "run_records", side_effect=lambda **_kw: (drawn.wait(10), [(None, wait)])[1]):
             menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
         self.assertEqual((said[0], said[-1]), (False, True))
+
+    def test_esc_leaves_a_sign_in_pressed_while_the_runs_are_read(self):
+        left, keys = threading.Event(), iter(["enter", "esc", "esc"])
+        self.addCleanup(left.set)
+
+        def read(*_args, **_kwargs):
+            key = next(keys)
+            self.assertFalse(left.is_set())
+            return terminal.Key(key)
+        with patch.object(menu, "run_records", side_effect=lambda **_kw: (left.wait(10), [])[1]), \
+                patch.object(menu, "_adapter_verbs") as run, patch.object(
+                    terminal, "taken", return_value=True), patch.object(
+                    terminal, "frame", return_value={}), patch.object(
+                    terminal, "read_key", side_effect=read), patch.object(
+                    menu, "moving", side_effect=read):
+            menu.config_subscriptions(self.cfg, None, ("openai", config.DEFAULT_ACCOUNT))
+        self.assertEqual(list(keys), [])
+        run.assert_not_called()
+
+    def test_the_page_opens_with_no_thread_to_be_had(self):
+        with patch.object(menu.Fetch, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(len(self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
+                                            [("back", None)])), 1)
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""
