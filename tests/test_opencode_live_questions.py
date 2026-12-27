@@ -48,6 +48,7 @@ let lists = {}, held, tick;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
 const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+  lists[sessionID]?.[0] === null ? lists[sessionID].shift() :     // a leading null fails one read
   lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
   event: { async *subscribe() {
     for await (const line of createInterface({ input: process.stdin })) {
@@ -617,6 +618,24 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
+    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
+        """One question past any gap: its alert goes once, a minute after its plugin (None) and a look ("") could read it again."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("Stop", at=9_999)
+        for at, read, sent in ((0, 0, 0), (1, "", 0), (2, 0, 0), (61, 0, 0), (62, 62, 0), (122, 62, 1), (200, 199, 1),
+                               (201, None, 1), (260, 203, 1), (319, 203, 1), (320, 203, 2), (400, None, 2), (401, 401, 2), (900, 401, 2)):
+            self.now, self.status = 10_000 + at, "delivered" if sent == 2 else "pending"
+            first = dict(id="frm_a", text="Size?", at=10_000, read=read and 10_000 + read)
+            forms.write_text(json.dumps({SESSION: [dict(first, id="frm_b", read=read and self.now), first]}))
+            with patch.object(opencode, "_plain", side_effect=OSError if read == "" else opencode._plain):
+                word = self.look(CLIPPED, advance=0)["word"]
+            read == "" or self.card_pass(advance=0)
+            with patch.object(watch.time, "time", return_value=self.now):
+                notify.retry_pending()
+            self.assertEqual((word, len(self.posts), notify.terminal_notice.call_count),
+                             ("needs you" if isinstance(read, int) else "idle", sent, min(sent, 1)), at)
+
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
         while the card decision names that same question: not for another drawn in its place, nor while
@@ -928,16 +947,19 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             other = form("frm_other", "Which tab?", OTHER)
             self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
             # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that read lands
-            # late, a refused read of OTHER publishes nothing, and OTHER's form keeps its first sight.
+            # late, and OTHER's form keeps its first sight past failed reads of its list or its file.
             follow(OTHER)
             theirs = ("needs you", "Which tab?", ["frm_other"], self.now + 0.5)
             self.assertEqual(step(tick=True), theirs)
             follow(SESSION)
             self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
             follow(OTHER)
-            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
+            self.assertEqual(step(lists={OTHER: [None, other]}, tick=True), theirs)
             self.assertEqual(step(release=[]), theirs)
+            self.assertEqual(step(lists={OTHER: {}}, tick=True)[:3], ("working", "", None))
+            (receipt.parent / "forms.json").write_text("")
             self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
+            self.assertEqual(watch.seat_fact(SEAT, "opencode")["forms"][0]["read"], self.now - 0.5)
             # Reads of one session land in order: a slow one that saw the form never follows the reply.
             step(lists={OTHER: "held"}, tick=True)
             step(lists={OTHER: []}, event=settled("replied", OTHER))

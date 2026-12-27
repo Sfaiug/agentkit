@@ -1269,16 +1269,22 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) while their conversation's list holds one: not while none is
+    Native forms (`form_ids`) while their conversation's list holds one, read for a minute: not while none is
     published, and OSError where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
-    seat = conversation_of(session)
-    return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
-               for form in (seat and seat[0].forms(*seat[1:])) or ())
+    return any(read is not None and time.time() - read >= CARD_WAIT for read in _reads(session, event["form_ids"]))
+
+
+def _reads(session, ids):
+    """Since when each form of `ids` still listed has been read, by its plugin and by the looks: None while its plugin cannot."""
+    from . import watch
+    seat, word = conversation_of(session), watch._stamp(watch.seat_read(session).get("word_since")) or 0
+    return [None if (at := watch._stamp(form.get("read", 0))) is None else max(at, word)
+            for form in (seat and seat[0].forms(*seat[1:])) or () if isinstance(form, dict) and form.get("id") in ids]
 
 
 def _queue_settled(card):
@@ -1776,7 +1782,8 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if seat is None:
         from . import orch
         seat = orch.find(session) or {}
-    quiet = now - max(card["since"], _last_input(session, seat))
+    # A form's minute starts again once its list, or the look at it, could be read again.
+    quiet = now - max(card["since"], answer.get("read", 0), "read" in answer and answer["since"] or 0, _last_input(session, seat))
     present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
@@ -1875,6 +1882,8 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
+                with suppress(OSError):     # a form its plugin cannot read is the same question once it can
+                    kept = kept or None in _reads(name, card.get("displayed", {}).get("ids") or ())
             opened = card.get("word") != word and not kept or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion)
