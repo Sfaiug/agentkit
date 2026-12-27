@@ -2303,7 +2303,8 @@ def server_conf():
     `remain-on-exit` is here as well as on the session itself, because a seat whose harness
     exits in the moment it opens has to survive that too, and the file is read before it runs;
     so is what then brings it back (`hook_options`).  A session opens SEAT_SIZE, and returns to it
-    once its last client leaves.
+    once its last client leaves.  `config.PINS` are for what a seat opens here itself: tmux starts
+    that in the server's environment, which one up since before ak set them lacks.
     """
     from . import seat_switch   # here, not at the top: seat_switch imports this module
     return ("set -g mouse on\n"
@@ -2317,6 +2318,7 @@ def server_conf():
             + "".join(f"set -gq {option} {tmux_word(value)}\n"
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
+            + "".join(f"set-environment -g {key} {value}\n" for key, value in config.PINS.items()) +
             f"bind-key {MENU_KEY} {{ {menu_key()} }}\n"
             + seat_switch.bindings())
 

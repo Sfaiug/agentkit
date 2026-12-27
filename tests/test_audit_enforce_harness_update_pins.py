@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, statusbar, update
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import Home
+from fixtures.akbin import Home, SOCKET
 from fixtures.gitrig import Rig
 
 
@@ -35,6 +35,8 @@ class PinnedHome(unittest.TestCase):
             "TMUX_TMPDIR": str(root / "sockets"), "AGENTKIT_TMUX_SOCKET": "agentkit-test",
             "AGENTKIT_DISCORD_WEBHOOK": "off",
         }))
+        # tempfile keeps the first folder it finds: one test's, gone by the next
+        self.enterContext(patch.object(tempfile, "tempdir", str(root)))
         os.environ.pop(config.ADAPTER_DIR_ENV, None)
         os.environ.pop("TMUX", None)
         # Deliberately hostile inherited values, with no interactive shell initialization.
@@ -172,6 +174,24 @@ class HarnessUpdatePins(PinnedHome):
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
+
+    def test_what_a_seat_starts_in_tmux_updates_nothing(self):
+        starts = ("new-session -d -s side", "new-window -d -t work:", "splitw -d -t work:0",
+                  "respawn-pane -k -t one:", "respawn-window -k -t two:", "run-shell -b")
+        with Home() as home:
+            home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL" >>"$HOME/seen"\n')
+            for name in ("work", "one", "two"):     # ak's server, up since a shell that turns it on
+                home.run("tmux", "-L", SOCKET, "new-session", "-d", "-s", name, "sleep 60",
+                         env={"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"})
+            self.assertEqual(home.tick().code, 0)
+            for words in starts:
+                done = home.tmux(*words.split(), "muse")
+                self.assertEqual(done.code, 0, done.err)
+            seen, deadline = home.path / "seen", time.monotonic() + 30
+            while not seen.exists() or len(seen.read_text().splitlines()) < len(starts):
+                self.assertLess(time.monotonic(), deadline, "not every muse ran")
+                time.sleep(.02)
+            self.assertEqual(seen.read_text().splitlines(), ["1 0"] * len(starts))
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing
