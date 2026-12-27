@@ -22,7 +22,7 @@ whatever mode agentkit's config was given, and anything short of a plain token-p
 A worker turn's tokens by type are its session's totals, which history counts the growth of.
 """
 
-import collections, contextlib, itertools, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
+import collections, contextlib, itertools, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -843,10 +843,25 @@ def answers(record, cwd, conversation):
                 continue
 
 
-def _listed(raw, conversation):
-    """The forms those forms.json bytes list open in that session: one its plugin could not read
-    again (`read: null`) asks nothing until it can."""
-    return [form for form in json.loads(raw).get(conversation) or [] if form.get("read", 0) is not None]
+def _listed(path, conversation):
+    """(the forms the plugin's list at `path` holds open in that session, when ak last could read
+    that list again, or 0).  One the plugin could not read (`read: null`) asks nothing until it can.
+    A read of ak's that fails, whoever makes it, empties `forms-reread` beside the list and the next
+    good one dates it: a look and a tick each know so of a gap only the other met."""
+    mark = path.with_name("forms-reread")
+    try:
+        listed = [form for form in json.loads(_forms_bytes(path)).get(conversation) or []
+                  if form.get("read", 0) is not None]
+    except (OSError, AttributeError, TypeError, ValueError):
+        with contextlib.suppress(OSError):
+            if not mark.exists() or mark.stat().st_size:
+                mark.write_text("")
+        raise
+    reread = 0
+    with contextlib.suppress(OSError, ValueError):
+        if mark.exists() and not (reread := float(mark.read_text() or 0)):
+            mark.write_text(str(reread := time.time()))
+    return listed, reread
 
 
 def forms(record, cwd, conversation):
@@ -855,7 +870,7 @@ def forms(record, cwd, conversation):
     -- no receipt, an OpenCode or plugin from before forms, or one in no shape it writes -- and
     OSError where the list there cannot be read."""
     try:
-        return _listed(_forms_bytes(path_for(record) / "forms.json"), conversation)
+        return _listed(path_for(record) / "forms.json", conversation)[0]
     except (FileNotFoundError, AttributeError, TypeError, ValueError):
         return None
 
@@ -873,16 +888,13 @@ def card(record, cwd, conversation):
     no_forms = forms_path is None
     if forms_path is not None:
         try:
-            raw = _forms_bytes(forms_path)
+            listed, reread = _listed(forms_path, conversation)
+            return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"], "reread": reread,
+                     "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
         except FileNotFoundError:
             no_forms = not os.path.lexists(forms_path)
-        else:
-            try:
-                listed = _listed(raw, conversation)
-                return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
-                         "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
-            except (AttributeError, TypeError, ValueError, LookupError):
-                pass    # a list in no shape the plugin writes
+        except (AttributeError, TypeError, ValueError, LookupError):
+            pass    # a list in no shape the plugin writes
     from . import moment, seconds
     launched = moment(record.get("launched")) if isinstance(record, dict) else None
     rows, db, complete = _session_rows(conversation, _CARD_QUERY, source=True)

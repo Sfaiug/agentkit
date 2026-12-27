@@ -2779,8 +2779,8 @@ def _confirmed_ids(fact, seen):
 def _open_form(fact, seen, when):
     """(text, since, identity) of the first form `fact` still lists among `seen`, else None.
     `current_form` is each by its id and first sight, `partial` where the list holds others too:
-    only a complete list can prove that Discord already took every open form.  `read` is when a
-    list its plugin could not read was last read again, 0 where none was."""
+    only a complete list can prove that Discord already took every open form.  `reread` is when one
+    of them could be read again, by its plugin (`read`) or by ak, after it could not; 0 for none."""
     ids = _confirmed_ids(fact, seen)
     forms = fact.get("forms") or ()
     form = next((f for f in forms if isinstance(f, dict) and f.get("id") in ids), None)
@@ -2789,7 +2789,8 @@ def _open_form(fact, seen, when):
     since = when if (at := _stamp(form.get("at"))) is None else at
     identity = {"question_ids": ids, "partial": len(ids) < len(forms),
                 "current_form": [ids[0], since] if len(ids) == 1 else [[f["id"], f.get("at")] for f in forms if f["id"] in ids],
-                "read": max(read if (read := _stamp(f.get("read")) or 0) > (_stamp(f.get("at")) or 0) else 0 for f in forms)}
+                "reread": max(read if (read := max(_stamp(f.get("read")) or 0, fact.get("reread") or 0))
+                              > (_stamp(f.get("at")) or 0) else 0 for f in forms)}
     return " ".join(str(form.get("text") or "").split()), since, identity
 
 

@@ -1172,7 +1172,8 @@ def _retire(card):
     with outbox_lock():
         event = _read_event(_card_key(card["episode"]))
         if event and event["status"] not in ("delivered", "disabled"):
-            event.update(status="disabled", error=RETIRED_ERROR)
+            event.update(retired={key: event.get(key) for key in ("status", "error", "next_attempt")},
+                         status="disabled", error=RETIRED_ERROR, next_attempt=None)
             _write_event(event)
     return event if event and event["status"] == "delivered" else {}
 
@@ -1269,16 +1270,17 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) while their conversation's list holds one: not while none is
-    published, and OSError where it cannot be read, so a later retry reads it again.
+    Native forms (`form_ids`) once their card has stood its minute, begun anew where they could be
+    read again, while their conversation's list holds one: not while none is published, and OSError
+    where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
     seat = conversation_of(session)
-    return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
-               for form in (seat and seat[0].forms(*seat[1:])) or ())
+    return (time.time() - _card_read(session).get("since", 0) >= CARD_WAIT
+            and any(form.get("id") in event["form_ids"] for form in (seat and seat[0].forms(*seat[1:])) or ()))
 
 
 def _queue_settled(card):
@@ -1312,8 +1314,7 @@ def _queue_notice_open(session, card):
 
 
 # Keep each kind of delivery separately.
-DELIVERED = {"current_question": "delivered_question", "current_form": "delivered_form",
-             "single_from": "delivered_single_from"}
+DELIVERED = {"current_question": "delivered_question", "single_from": "delivered_single_from"}
 
 
 def _covered(current, delivered):
@@ -1324,6 +1325,15 @@ def _covered(current, delivered):
     if isinstance(current, dict) and isinstance(delivered, dict):
         return current == {k: v for k, v in delivered.items() if k != "drawn"}
     return current == delivered
+
+
+def _told(card):
+    """The alerts for native forms that `card`, or one before it, sent: the last Discord took, then
+    the last where Discord has not taken it.  The same forms read again go on with theirs."""
+    events = [event for episode in dict.fromkeys([*card.get("told", ()), card.get("episode")])
+              if (event := _read_event(_card_key(episode))) and event.get("current_form")]
+    return ([event for event in events if event["status"] == "delivered"][-1:]
+            + [event for event in events[-1:] if event["status"] != "delivered"])
 
 
 def _carry_card(session, card):
@@ -1348,8 +1358,8 @@ def _carry_card(session, card):
         del carried["delivered_single_from"]
     elif isinstance(single, dict) and "drawn" in single:
         carried["delivered_single_from"] = {k: v for k, v in single.items() if k != "drawn"}
-    if card.get("asked_form"):
-        carried["asked_form"] = card["asked_form"]
+    if told := _told(card):
+        carried["told"] = [event["episode"] for event in told]
     return carried
 
 
@@ -1560,19 +1570,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
             and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
-            or asking and not answer.get("partial") and any(
-                answer.get(current) and _covered(answer[current], card.get(field))
-                for current, field in DELIVERED.items())):
+            or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
+                              for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
-        if (asking and not answer.get("partial") and (form := answer.get("current_form"))
-                and (asked := card.get("asked_form")) and _covered(form, asked["form"])):
-            # ... and forms it has not taken go on with the alert they had, which rang here already.
-            card["episode"] = asked["episode"]
-            key = _card_key(card["episode"])
-            if (event := _read_event(key)) and event.get("error") == RETIRED_ERROR:
-                event.update(status="pending", error=None, next_attempt=event["next_attempt"] or 0)
-                _write_event(event)
         event = _read_event(key)
         fresh = event is None
         if fresh:
@@ -1591,12 +1592,10 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 event["form_ids"] = forms
             if sole := _sole_question(answer):
                 event["sole_question"] = sole
-            for field in DELIVERED:
+            for field in (*DELIVERED, "current_form"):
                 if field in answer:
                     event[field] = answer[field]
             _write_event(event)
-            if "current_form" in answer:
-                card["asked_form"] = {"episode": card["episode"], "form": answer["current_form"]}
         card["sent"] = True
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
@@ -1770,6 +1769,14 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
+    if "current_form" in answer and not answer["partial"]:
+        with outbox_lock():
+            event = next((e for e in _told(card) if _covered(answer["current_form"], e["current_form"])), None)
+            if event and event["episode"] != card["episode"]:
+                # The forms of an alert that went, read again: it goes on where it was, for these.
+                event.update(event.pop("retired", {}), form_ids=_form_ids(answer))
+                _write_event(event)
+                card = {**card, "episode": event["episode"]}
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
@@ -1850,7 +1857,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             card = _card_read(name)
             records = menu.run_records()
             declared = last(name, include_seen=True)
-            previous = watch.seat_read(name)
+            previous = looked = watch.seat_read(name)
             # A screen may have observed an intervening episode since our last tick.
             if card and (previous.get("word_since") or 0) <= card.get("since", 0):
                 previous = {"word": card["word"], "word_since": card["since"]}
@@ -1867,9 +1874,14 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             since = answer.get("since")
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
-            # Forms no plugin (`read`) or look could read since the card began are a new episode, as
-            # where a tick finds them unread: a minute of its own, and `_send_card` knows them again.
-            reread = poll and "read" in answer and (since := max(since, answer["read"])) > card.get("since", 0)
+            # Forms that could not be read since the card began are a new episode, whoever met that
+            # gap, and `needs_transition` knows an alert of theirs again. Its minute counts from when
+            # they could, no earlier than the looks last began to read this word. A card out for
+            # anything else stays: OpenCode's database asks the same question while the list is gone.
+            reread = (poll and answer.get("reread", 0) > card.get("since", 0)
+                      and (not card.get("sent") or (_read_event(_card_key(card["episode"])) or {}).get("form_ids")))
+            if reread:
+                since = max(answer["reread"], looked.get("word_since") or 0)
             # An older command's clock cannot make input before the current question its answer.
             asked = (declared.get("time") if watch.owner_question(declared)
                      and not resolved(declared) else None)
