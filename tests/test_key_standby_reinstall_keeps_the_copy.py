@@ -2,7 +2,8 @@
 was, whatever state its runs are in, and its summary names nothing left to do about it: install.sh
 run with the home's name, or with none, as a move runs it.  A standby is what `ak standby HOME`
 makes of HOME's client, though its first pass fails here, where no home answers.  A client that
-is no standby loses those folders, or, with a run not at rest among them, keeps them and says so.
+is no standby loses those folders where runs at rest are all they hold; with a run not at rest, or
+anything among the checkouts and work, perhaps the only copy, it keeps them and says so.
 Black-box: install.sh of the checkout `AK_BIN` names runs from outside in a Home of
 tests/fixtures/akbin.py, the host's tools the refusing fakes of tests/fixtures/installer.py.
 """
@@ -66,15 +67,17 @@ class AReinstall(unittest.TestCase):
     def test_a_standby_keeps_a_copy_holding_only_runs_at_rest(self):
         self.kept_by_a_standby(AT_REST)
 
-    def test_a_client_that_is_no_standby_loses_them_with_only_runs_at_rest(self):
-        self.holding(AT_REST)
+    def test_a_client_that_is_no_standby_loses_runs_at_rest(self):
+        self.holding({name: data for name, data in AT_REST.items() if "/runs/" in name})
         self.summary("--client", HOME)
         self.assertEqual(self.loop(), {})
 
-    def test_a_client_that_is_no_standby_keeps_them_with_a_run_not_at_rest_and_says_so(self):
-        kept = self.holding({**AT_REST, **OPEN})
-        self.assertRegex(self.summary("--client", HOME), r"could not do:\n.*\bkept\b.*\bruns\b")
-        self.assertEqual(self.loop(), kept)
+    def test_a_client_that_is_no_standby_keeps_work_and_runs_not_at_rest_and_says_so(self):
+        for files, word in (AT_REST, "work"), (OPEN, "runs"):
+            with self.subTest(word):
+                kept = self.holding(files)
+                self.assertRegex(self.summary("--client", HOME), rf"could not do:\n.*\bkept\b.*\b{word}\b")
+                self.assertEqual(self.loop(), kept)
 
 
 if __name__ == "__main__":

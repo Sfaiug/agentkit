@@ -291,6 +291,9 @@ except (OSError, ValueError) as exc:
 PYPRUNE
   then
     CLIENT_PRUNE_PENDING="local loop state kept: unfinished or unreadable runs; inspect them on the server before removing them"
+  # What is still there, a session's own checkout or an ended run's, may be the only copy of its work.
+  elif [ -n "$(ls -A "$AK/wt" 2>/dev/null; ls -A "$AK/work" 2>/dev/null)" ]; then
+    CLIENT_PRUNE_PENDING="local loop state kept: there is work in $AK/wt or $AK/work; save what you need of it, then empty both and install again"
   else
     rm -rf -- "$AK/runs" "$AK/wt" "$AK/work"
   fi
