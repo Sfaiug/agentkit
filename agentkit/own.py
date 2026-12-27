@@ -159,7 +159,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: all rounds and attempts in a row, including failures, "
         "divided by merged tasks",
-        "usage: cost when priced and share of one login's week on its plan"]
+        "usage: cost and share of a login's week, an orchestrator's adds its own changes"]
 MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "
                 "orchestrators with both (any if none), at no other effort")
 
