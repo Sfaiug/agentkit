@@ -155,12 +155,27 @@ refused() {
 # Has codex renew the login and prints the access token it then holds: a new one, none where its
 # sign-in server refused, the old one where that server could not be asked.  Only codex's app
 # server tells these apart (`codex debug models` exits 0 without a word, 0.179.0, 26 Dec 2026),
-# and it answers only while its input is open.  Exits 124 if our deadline passes while it is
-# still waiting on the sign-in server, distinct from an error or exit without an answer.
+# and it answers only while its input is open.  Exits 124 after ten seconds without an answer,
+# distinct from an error or exit without one.  Only our wait ends then: a sign-in server retires
+# the login it is asked with before its answer is here, so codex ended in between leaves one that
+# nothing renews.  codex asks on in a session of its own, which `config._end` spares, until it
+# gives up itself (after 35 to 50 seconds, 0.180.0), at most 48: `usage` asks again a minute after
+# it began, up to ten seconds of which went into the question refused before this.
 renew() {
   [ -z "$ACCOUNT" ] || set -- -c "$STORE"
   python3 -I -c 'import json, os, select, subprocess, sys, time
-end = time.monotonic() + 10
+answer, told = os.pipe()
+if asking := os.fork():
+    os.close(told)
+    if not select.select([answer], [], [], 10)[0]:
+        raise SystemExit(124)
+    said = os.read(answer, 65536)
+    os.waitpid(asking, 0)
+    print(said.decode(), end="")
+    raise SystemExit(not said)
+os.setsid()
+os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+end = time.monotonic() + 48
 codex = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 try:
     codex.stdin.write(b"""{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"agentkit","version":"1"}}}
@@ -178,9 +193,8 @@ try:
             line, buf = buf.split(b"\n", 1)
             said = json.loads(line)
             if said.get("id") == "renewed":
-                print(said["result"]["authToken"] or "")
+                os.write(told, (said["result"]["authToken"] or "").encode() + b"\n")
                 raise SystemExit(0)
-    raise SystemExit(124)
 finally:
     for pipe in (codex.stdin, codex.stdout):
         try:

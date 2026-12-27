@@ -1,6 +1,6 @@
 """A ChatGPT login the server refuses after codex renews is a logout until replaced; offline."""
 
-import base64, hashlib, json, os, pty, subprocess, tempfile, unittest
+import base64, hashlib, json, os, pty, subprocess, tempfile, time, unittest
 from itertools import product
 from pathlib import Path
 
@@ -11,11 +11,11 @@ OK = {"rate_limit": {"secondary_window": {"used_percent": 25, "reset_at": 410244
 
 # Fake codex: logs args/CODEX_HOME; `app-server` renews as `renew` says: a login document lands in
 # auth.json, `down` leaves the old token, `lands` refuses as another sign-in lands, `early` lands a
-# sign-in before an unavailable renewal, `silent` exits, `stall` ignores getAuthStatus, `error`
-# answers with a JSON-RPC error, and no file refuses.
+# sign-in before an unavailable renewal, `silent` exits, `stall` renews only once `go` is there,
+# `error` answers with a JSON-RPC error, and no file refuses.
 # `login` drops auth.json first (as codex 0.163) and writes `login` unless FAKE_CUT_SHORT is set.
 FAKE_CODEX = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 home, fake, args = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"), Path(os.environ["FAKE_DIR"]), sys.argv[1:]
 open(fake / "codex.log", "a").write(json.dumps({"args": args, "home": os.environ.get("CODEX_HOME")}) + "\n")
@@ -33,7 +33,11 @@ if args[-1:] == ["app-server"]:
     for asked in map(json.loads, sys.stdin):
         if asked["method"] == "initialize" and renew == "stall":
             print(json.dumps({"id": asked["id"], "result": {}}), flush=True)
-        elif asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True} and renew != "stall":
+        elif asked["method"] == "getAuthStatus" and asked["params"] == {"includeToken": True, "refreshToken": True}:
+            while renew == "stall" and fake.exists() and not (fake / "go").exists():
+                time.sleep(.05)
+            if renew == "stall":
+                (home / "auth.json").write_bytes((fake / "login").read_bytes())
             reply = {"error": {"code": -32601}} if renew == "error" else {"result": {"authMethod": "chatgpt", "authToken": held}}
             print(json.dumps({"id": asked["id"], **reply}), flush=True)
 elif args[-2:] == ["login", "status"]:
@@ -188,6 +192,16 @@ class CodexRefusedLogin(CodexAdapterCase):
                 self.assertEqual([self.run_adapter(*v)[0].returncode for v in (("auth",), ("auth", "seat"))], [ended] * 2)
                 if renew == "early":
                     self.assertFalse((self.state / "codex-lasted").exists())
+
+    def test_a_renewal_answered_after_ak_stopped_waiting_still_lands(self):
+        (self.fake / "login").write_text(auth_doc("tok-new")); (self.fake / "renew").write_text("stall")
+        (self.fake / "queue").write_text(json.dumps([{"code": 401, "body": {"error": {"code": "token_expired"}}}] * 2))
+        self.run_adapter("usage")
+        (self.fake / "go").touch()
+        deadline = time.monotonic() + 30
+        while "tok-new" not in (self.usual / "auth.json").read_text():
+            self.assertLess(time.monotonic(), deadline, "the renewal was cut off")
+            time.sleep(.05)
 
     def test_login_signs_in_afresh_over_an_expired_token(self):
         # A padded expiry is no octal number, and a caller's errexit does not end the check.
