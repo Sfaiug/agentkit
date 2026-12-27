@@ -46,7 +46,7 @@ class StopOwnedRuns(unittest.TestCase):
         done = self.home.ak("orch", "stop", "fix-api", env={"AGENTKIT_SESSION": ""})
         self.assertEqual(done.code, 0, done.err)
         lines = done.out.splitlines()
-        self.assertEqual(lines[-1:], ["stopped fix-api; its number reopens it"])
+        self.assertEqual(lines[-1:], ["stopped fix-api; reopen it from past sessions"])
         self.assertEqual(sorted(lines[:-1]), ["stopped api-docs", "stopped api-retry"])
         self.assert_stopped_with_its_runs()
 

@@ -4569,10 +4569,9 @@ def cmd_stop(argv, forget=True):
     is stopped the way `ak run stop` stops one, each run's checkout and local branch go with it,
     and the tabs the seat or its runs opened close.  The seat goes first so every menu has it
     stopped while its runs go, each up to STALL_KILL_WAIT inside kill_tree.
-    Its record and state files stay, the stop mark in the seat file, so its row keeps its
-    number a week, reading `idle` (`listing`, `ghost`, `watch.session_state`): the number
-    reopens the conversation where it stopped, and a
-    hand-back for a run of its waits for that (`watch.seat_closed_by_owner`).  The run
+    Its record and state files stay, the stop mark in the seat file, so it is among past
+    sessions for a week (`listing`, `ghost`): there its conversation reopens where it stopped, and
+    a hand-back for a run of its waits for that (`watch.seat_closed_by_owner`).  The run
     directories stay, their results collected by age; a card Discord would not take the edit
     for stays, for the tick to close; browser tabs with no recorded opener are left to the
     idle rule.
@@ -4581,7 +4580,7 @@ def cmd_stop(argv, forget=True):
     other half, `forget_seat`, and so is the sweep a week after the stop.  A
     record is enough on its own to stop, whether or not tmux still has the session; a session
     with no record -- made by hand, or from before agentkit kept records -- has nothing to
-    keep and no number to reopen it, so its one stop is the whole stop.
+    keep and nothing to reopen, so its one stop is the whole stop.
     """
     if len(argv) != 1:
         raise config.Error("usage: ak orch stop <name>")
@@ -4648,7 +4647,7 @@ def cmd_stop(argv, forget=True):
                     forget_seat(name, {}, warn)
                     removed = True
             notify.forget_card(name)
-            print(f"removed {name}" if removed else f"stopped {name}; its number reopens it")
+            print(f"removed {name}" if removed else f"stopped {name}; reopen it from past sessions")
     finally:
         signal.signal(signal.SIGHUP, old)
     return 0

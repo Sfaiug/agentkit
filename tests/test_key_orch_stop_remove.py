@@ -2,7 +2,7 @@
 
 The first stop ends the seat's tmux session and writes the owner's stop mark into its seat file,
 ending any wait on usage, and keeps its record, its plan and every other file of its own but its
-card: its row stays, idle, and its number reopens the conversation where it stopped.  A second
+card: it is among past sessions, which reopen the conversation where it stopped.  A second
 stop removes every file of the seat's own but its locks, the pointers a rename left at old names
 and their files too, and leaves only the stop mark, which a hand-back of the seat's runs reads;
 then the name answers to nothing.  A record whose session tmux already lost stops the same two
@@ -56,9 +56,9 @@ class FirstStop(unittest.TestCase):
         cls.stop, cls.window = stopped(cls.home, "acme")
         cls.mark = seat_file(cls.home, "acme")
 
-    def test_it_says_the_seat_stopped_and_its_number_reopens_it(self):
+    def test_it_says_the_seat_stopped_and_where_to_reopen_it(self):
         self.assertEqual(self.stop.code, 0, self.stop.err)
-        self.assertEqual(self.stop.out, "stopped acme; its number reopens it\n")
+        self.assertEqual(self.stop.out, "stopped acme; reopen it from past sessions\n")
 
     def test_its_tmux_session_is_gone(self):
         self.assertNotEqual(self.home.tmux("has-session", "-t", "=acme").code, 0)
@@ -164,7 +164,7 @@ class RecordOnlySeat(unittest.TestCase):
 
     def test_a_first_stop_closes_it_and_takes_only_its_card(self):
         self.assertEqual(self.first.code, 0, self.first.err)
-        self.assertEqual(self.first.out, "stopped beta; its number reopens it\n")
+        self.assertEqual(self.first.out, "stopped beta; reopen it from past sessions\n")
         self.assertEqual(self.before - self.after_first, {"card-beta.json"})
 
     def test_the_first_stops_mark_ends_its_wait_on_usage(self):

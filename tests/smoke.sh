@@ -3800,7 +3800,7 @@ jq -e '.renamed == "old-renamed"' "$NH/.agentkit/state/session-old-seat.json" \
   >/dev/null 2>&1 || NAME=1
 tm kill-session -t =old-renamed 2>/dev/null
 akp orch stop old-renamed >"$WORK/name-old-stop.log" 2>&1 || NAME=1
-grep -q '^stopped old-renamed; its number reopens it$' "$WORK/name-old-stop.log" || NAME=1
+grep -q '^stopped old-renamed; reopen it from past sessions$' "$WORK/name-old-stop.log" || NAME=1
 [ -e "$NH/.agentkit/state/session-old-seat.json" ] || NAME=1      # kept, the pointer still leading to it
 akp orch stop old-renamed >>"$WORK/name-old-stop.log" 2>&1 || NAME=1   # stopped again: gone
 grep -q '^removed old-renamed$' "$WORK/name-old-stop.log" || NAME=1
