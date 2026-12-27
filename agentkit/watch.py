@@ -4570,11 +4570,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                 plugin, seat = orch.harness_plugin(harness), config.session_record(name) or {}
                 # A relaunch's own prompt is on no latch yet.
                 native = _prompt_turn(name)[1] if found.get("hooked") == "working" else None
-                # Read before the refusal, so a turn begun between the two is still in flight.
-                begun = native and plugin.has_turn(seat, seat.get("cwd"), *native)
+                over = native and plugin.turn_over(seat, seat.get("cwd"), *native)
                 if refused := safety_refusal(plugin, name):
                     # by the turn's id where known: the host's clock can step
-                    flight = (not begun if native and native[0] == refused[0]
+                    flight = (not over if native and native[0] == refused[0]
                               else (refused[1] or 0) <= (began or 0))
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)

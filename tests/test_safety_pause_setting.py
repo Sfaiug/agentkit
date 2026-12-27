@@ -68,26 +68,38 @@ class SafetyPauseSetting(unittest.TestCase):
         self.refused("")        # nor need the error have words
         main = json.loads(self.rollout.read_text().splitlines()[0])["payload"]["id"]
         refused = watch.safety_refusal(harness.load("codex"), self.name)[1]
-        for turn, at, word in (("turn-2", refused - 1, "working"), ("turn-1", refused + 1, "needs you")):
+
+        def prompted(turn, at):
             with patch.object(config, "heard_at", return_value=at):
                 looker.prompted(self.name, "Fix the API.", "", "", "",
                                 json.dumps({"session_id": main, "turn_id": turn}), lambda _: None)
+        for turn, at, word in (("turn-2", refused - 1, "working"), ("turn-1", refused + 1, "needs you")):
+            prompted(turn, at)
             self.look(60)
             watch.save_state(self.state)
             self.assertEqual(watch.session_state(self.name)["word"], word)
         with patch.object(config, "heard_at", return_value=refused + 2):    # it asked, and was answered
             looker.record(self.name, "PostToolUse", "request_user_input", "")
         self.assertEqual(watch.session_state(self.name)["word"], "needs you")
-        # Its owner edits a message, so the thread goes on in another rollout, where a turn of its
-        # goal, which runs no prompt hook, is refused too.
+        # A turn of its goal, which runs no prompt hook, is refused too: in the same rollout, then in
+        # the one its thread goes on in once its owner edits a message.
+        header, turn = self.rollout.read_text().split("\n", 1)
+        with self.rollout.open("a") as out:
+            out.write(turn.replace("turn-1", "turn-3"))
+        self.assertEqual(watch.session_state(self.name)["word"], "needs you")
         day = self.root / ".codex/sessions/2027/01/15"
         day.mkdir(parents=True)
         first = self.rollout.rename(day / f"rollout-2027-01-15T08-00-00-{main}.jsonl")
         config.update_session(self.name, conversation=main, transcript=str(first))
         later = day / f"rollout-2027-01-15T08-01-00-{main}_edit.jsonl"
-        later.write_text(first.read_text().replace("turn-1", "turn-3"))
+        later.write_text(f"{header}\n" + turn.replace("turn-1", "turn-4"))
         os.utime(first, (1, 1))
         self.assertEqual(watch.session_state(self.name)["word"], "needs you")
+        # An edited line's turn runs, its rollout older by a clock that stepped back.
+        prompted("turn-5", refused + 3)
+        later.write_text(f"{header}\n{json.dumps(seats.started('turn-5'))}\n")
+        os.utime(later, (0, 0))
+        self.assertEqual(watch.session_state(self.name)["word"], "working")
 
     def test_a_refusals_moment_is_never_a_later_errors(self, read=codex._last_entry):
         self.refused()

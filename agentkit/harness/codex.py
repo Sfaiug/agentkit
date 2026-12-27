@@ -823,14 +823,23 @@ def error_kind(record, cwd, conversation):
     return error_at(record, cwd, conversation, "codex_error_info")
 
 
-def has_turn(record, cwd, conversation, turn):
-    """Whether any rollout of that thread names that turn, looked for newest first."""
+def turn_over(record, cwd, conversation, turn):
+    """Whether that turn ended, or another came after it in its rollout.  Its own rollout says so:
+    which of a thread's was written last goes by the host's clock, which can step back."""
     from . import last_entry
+    for path in reversed(read_by(record, cwd, conversation)):
+        seen = []
 
-    def names(entry):
-        payload = entry.get("payload")
-        return isinstance(payload, dict) and payload.get("turn_id") == turn
-    return any(last_entry(path, names) for path in reversed(read_by(record, cwd, conversation)))
+        def names(entry):
+            payload = entry.get("payload")
+            if (entry.get("type") != "event_msg" or not isinstance(payload, dict)
+                    or payload.get("type") not in ("task_started", "task_complete", "turn_aborted")):
+                return False
+            seen.append(entry)
+            return payload.get("turn_id") == turn
+        if found := last_entry(path, names):
+            return len(seen) > 1 or found["payload"]["type"] != "task_started"
+    return False
 
 
 def running(record, cwd, conversation):

@@ -1189,10 +1189,10 @@ class Harness:
         found = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else None
         return found if found and found[0] and found[0] in kinds else None
 
-    def has_turn(self, record, cwd, conversation, turn):
-        """Whether that conversation's record names the turn of that id, however long ago; False
-        where the harness names none.  OSError where a record exists and cannot be read."""
-        hook = self._hook("has_turn")
+    def turn_over(self, record, cwd, conversation, turn):
+        """Whether that conversation's record shows the turn of that id over, however long ago; False
+        where it does not name it.  OSError where a record exists and cannot be read."""
+        hook = self._hook("turn_over")
         return bool(hook and hook(record, cwd, conversation, turn))
 
     def turn_refused(self, out_dir):
