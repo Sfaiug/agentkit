@@ -7,6 +7,7 @@ sandbox HOME, a fixed clock, tmux and Discord faked.
 """
 
 import fcntl
+import itertools
 import json
 import os
 import unittest
@@ -908,8 +909,11 @@ class CodexLiveQuestions(Sandbox):
                         for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
         state = lambda: (notify.notice_question_ids(notify.last(SEAT)) if notify.last(SEAT) else None, kept())
 
-        def prompt(at):
-            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": at, "blocks": 0})
+        stamped = True
+        def prompt(at):     # unstamped, as where its stop file cannot be read
+            config.stop_path(SEAT).unlink(missing_ok=True)
+            if stamped:
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": at, "blocks": 0})
 
         def look(event, at, qid, next_at=None, then="UserPromptSubmit"):
             self.fact.update(event=event, at=at)
@@ -928,11 +932,11 @@ class CodexLiveQuestions(Sandbox):
                 watch.look_at(seat, cfg=self.cfg, pane=pane)
 
         ids = [codex.question_id(n, 0) for n in ("call_next_turn", "ended", "next", "stop", "int", "same")]
-        for event in ("Stop", "Interrupt"):
+        for event, stamped in itertools.product(("Stop", "Interrupt"), (False, True)):
             # whatever the next turn's newest hook is by then
             for then in ("UserPromptSubmit", "PermissionRequest", "PostToolUse"):
                 look(event, self.now, ids[0], self.now + 1, then)
-                self.assertEqual(state(), (None, [(ids[0], False)]), (event, then))
+                self.assertEqual(state(), (None, [(ids[0], False)]), (event, stamped, then))
                 watch.seat_write(SEAT, unasked=None)
         # a prompt heard between the look and its marking: only the turn it saw end is asked
         prompt(self.now - 1)
@@ -957,7 +961,7 @@ class CodexLiveQuestions(Sandbox):
             notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
             look(event, at, qid, next_at)
             self.assertEqual(state(), ([qid], []), event)
-        for kind in ("background", "held"):
+        for kind, stamped in itertools.product(("background", "held"), (False, True)):
             found = {"state": "at_prompt", "hooked": "at_prompt", "hooked_event": f"Stop/{kind}",
                      "hooked_at": self.now + 7, "interrupted": True}
             for fresh, expect in (({"event": "UserPromptSubmit", "at": self.now + 8}, (None, [(ids[0], False)])),
@@ -967,7 +971,7 @@ class CodexLiveQuestions(Sandbox):
                 self.assertTrue(watch.keep(SEAT, "Which size?", question_id=ids[0]))
                 with patch.object(watch, "hook_facts", return_value=fresh):
                     watch.ask_kept_back(SEAT, "claude", found)
-                self.assertEqual(state(), expect, (kind, fresh["event"]))
+                self.assertEqual(state(), expect, (kind, stamped, fresh["event"]))
 
     def test_dismissed_promotion(self):
         def launch(token, skipped):

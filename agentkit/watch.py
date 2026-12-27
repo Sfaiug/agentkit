@@ -3547,10 +3547,13 @@ def keep_questions(name, questions, ask_origin=None):
     return True
 
 
-def _asked_by(question, heard):
+def _asked_by(name, question, heard):
     """Was that kept question's turn begun by `heard`, the moment of the hook a look decided on?
-    One of a later prompt is a turn's that look never saw.  With no moment, every one was."""
-    return heard is None or not question.get("prompted_at", 0) > heard
+    One of a later prompt is a turn's that look never saw.  One kept with its prompt unread may
+    be, once the seat has heard anything since: it waits for the next look.  With no moment,
+    every one was."""
+    return heard is None or not (question.get("prompted_at")
+                                 or _stamp(hook_facts(name).get("at")) or 0) > heard
 
 
 def turn_ended(name, heard=None):
@@ -3564,7 +3567,7 @@ def turn_ended(name, heard=None):
         with seat_lock(name):
             data = seat_read(name)
             now = time.time()
-            kept = [{"ended": now, **q} if _asked_by(q, heard) else q
+            kept = [{"ended": now, **q} if _asked_by(name, q, heard) else q
                     for q in questions_kept(data.get("unasked"))]
             if kept:
                 _seat_put(name, data, {"unasked": _kept(kept)})
@@ -3641,7 +3644,8 @@ def ask_kept_back(name, harness, found, held=False):
     nothing.  The end goes on record first (`turn_ended`): a look that finds the notice lock
     taken leaves the asking to whoever next holds it -- a typer, the owner's prompt
     (`notify.answered`) or the next look.  A question of a prompt newer than
-    the hook this look read is neither marked nor asked, however late the look gets here.
+    the hook this look read is neither marked nor asked, however late the look gets here
+    (`_asked_by`).
     """
     kept = seat_read(name).get("unasked") if harness and found else None
     if (not isinstance(kept, dict) or found.get("state") == "asking"
@@ -3652,7 +3656,7 @@ def ask_kept_back(name, harness, found, held=False):
     try:
         with nullcontext(name) if held else notify.session_lock(name, wait=False) as current:
             if current:
-                notify.ask_kept(current, observed=[q for q in questions_kept(kept) if _asked_by(q, heard)])
+                notify.ask_kept(current, observed=[q for q in questions_kept(kept) if _asked_by(name, q, heard)])
     except (config.Error, OSError):
         pass
 
