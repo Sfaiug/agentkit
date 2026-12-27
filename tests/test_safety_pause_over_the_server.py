@@ -55,12 +55,19 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.look(watch.GIVE_UP)
-        self.assertTrue(self.state["stalls"][self.name]["told"])
-        self.assertEqual(self.look(watch.GIVE_UP), 1)
+        self.assertEqual([self.look(watch.GIVE_UP), self.look(watch.GIVE_UP)], [1, 1])
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_not_asked_while_its_server_takes_the_tries(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.seat_refused()
+        for self.answer, asked in (("accepted", False), ("uncertain", False), ("unsent", True)):
+            for _ in range(0, 2 * watch.GIVE_UP, watch.STALL_WAIT):
+                if self.look(watch.STALL_WAIT) and not asked:
+                    self.refuse_again()
+            self.assertEqual(bool(watch.notify.last(self.name)), asked, self.answer)
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -132,7 +139,7 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.assertEqual((self.look(), self.typed), (0, typed))
+            self.assertEqual((self.look(), self.look(watch.STALL_WAIT), self.typed), (0, 0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
