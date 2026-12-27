@@ -75,7 +75,9 @@ class Health(seats.SeatErrorRecord):
         self.refuse_again()
         self.state = watch.load_state()     # the watcher stopped before it saved that look
         self.answer = "unsent"
-        self.assertEqual((self.look(watch.GIVE_UP), self.look(watch.GIVE_UP - 1), asked()), (1, 1, None))
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):   # nor can this one tell
+            self.assertEqual(self.look(watch.GIVE_UP), 0)
+        self.assertEqual((self.look(watch.GIVE_UP - 1), asked()), (1, None))
         self.look(1, dry=True)
         self.assertIn("would notify needs", "".join(self.lines[-2:]))
         self.assertEqual(self.look(), 1)

@@ -8737,17 +8737,17 @@ def health(cfg, state, dry_run, log, names=None):
                 clear_stall(name, entry)
             if account:
                 continue
-            # Its server took ak's last try at a refusal: no stall to ask its owner about, nor is one
-            # from before that try, which a look cut short left.  A dry run sent none, so it says
-            # what follows where that server takes none.
-            if continued and not entry.get("told"):
-                taken = continued is True and not dry_run
-                tried = (seat_read(name).get("safety_pause") or {}).get("tried", 0)
-                if taken or entry.get("since", now) < tried:
-                    stalls.pop(name, None)
-                    entry = {}
+            # Its server took ak's last try at a refusal: no stall to ask its owner about.  A dry run
+            # sent none, so it says what follows where that server takes none.
+            taken = continued is True and not dry_run
+            # The look that sent a try may be cut short, and this one unable to tell how the seat
+            # goes on: a stall from before that try is over all the same.
+            tried = (seat_read(name).get("safety_pause") or {}).get("tried", 0)
+            if not entry.get("told") and (taken or entry.get("since", now) < tried):
+                stalls.pop(name, None)
                 if taken:
                     continue
+                entry = {}
             if blank:
                 continue        # no screen: nothing below this can be decided on one
             if entry.get("kind") == "quiet" and (entry.get("pane") != pane or
