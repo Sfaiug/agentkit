@@ -4199,12 +4199,6 @@ def config_models(cfg):
     return config.offered(cfg)
 
 
-def model_label(cfg, name, width):
-    """The model's full name on `c` and `n` (`config.model_name`), cut only to the space its
-    row has."""
-    return terminal.cut(config.model_name(cfg, name), width)
-
-
 def model_heading(harness):
     """The same heading over the models on `c` and `n`: their harness's name, bold."""
     return terminal.styled(config.harness_name(harness), "bold")
@@ -4530,11 +4524,6 @@ def config_columns(cfg, selected, name, pool=False):
                  or number >= 3 and texts[number - 3] in "●■▒")
 
 
-def _effort_room(room=None):
-    # max folded effort past indent, 2-cell head, gap and mark
-    return (terminal.layout_width() if room is None else room) - 11
-
-
 def _model_folded(places, mine):
     return len(mine) >= 4 and not places[mine[0]][1]
 
@@ -4580,12 +4569,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     Every offered model once, under its harness's name (model_heading), a line each: label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
-    (config_columns): a cell for each level it offers, full up to it (effort_row.cell,
-    effort_levels), then its word; a model with one effort is its word alone, and several
-    efforts the role marks (role_choices.marked) their words, `high + xhigh`.  With no
-    `selected` the marks are new seats'.  `moves`, a list, is handed each mark's line, key,
-    glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
-    key, word and how its cells move once a step changed it (_effort_moves), for the clock.
+    (config_columns): its word alone, `high + xhigh`, or their count (effort_row.cell).  With
+    no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
     `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
     pause`, what it does under it, `Money` and `Your runs`, with their values, as a page's rows
@@ -4594,10 +4579,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     happens to be called `Notifications` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
     click, counted from 1 as the terminal counts: every mark and effort a press acts on
-    (cell_acts) or says why not (flip_mark), never its label, which a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
-    name the bars give way, then the fixed columns, then the label, and where cutting the labels
-    to what is left leaves no room, loses a name to `…` alone, or makes distinct names identical,
-    each role folds onto a line of its own under the label, its head before it instead of over it.
+    (cell_acts) or says why not (flip_mark), never its label.  Names take max(widest, width // 5)
+    and the roles share the rest evenly, folding under the name when they do not fit.
     A seat's efforts are its record's
     (config.at_efforts).  `in_use` records the running status by model row and line within it,
     so it follows the row even when meters scroll with the page.  `opened`, (model, column),
@@ -4610,71 +4593,21 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     if shows is None:
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
     chosen = [role_choices.marked(cfg, selected, role) for role in config.ROLE_EFFORTS]
-    cfg = config.at_efforts(cfg, selected)
     models = cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
-    holds = _effort_room(room)
-    beside = [(name, number) for name in names for number in shows[name] if number >= 3]
-    keys = list(config.ROLE_EFFORTS.values())
-    efforts, levelled = {}, {}
-    for name, number in beside:
-        entry = models[name]
-        fallback = entry.get(keys[number - 3], entry.get("effort", "?"))
-        efforts[name, number], levelled[name, number] = effort_row.cell(
-            levels[name], chosen[number - 3].get(name),
-            fallback if isinstance(fallback, str) else "?", holds)
-    full = [terminal.plain(config.model_name(cfg, name)) for name in names]
-    label = max(terminal.cells(name) for name in full)
-    word = max((terminal.cells(level) for taken in levels.values() for level in taken), default=0)
-
-    def widths(tall, fixed):
-        """Each role's mark (` ● `, a space before cells), then its effort column: `fixed`, as
-        wide as the listed models' most cells and widest effort, so no mark or step moves it,
-        else as wide as the efforts marked in it now; a shown one its model no longer takes
-        widens it either way."""
-        mark = 4 if tall else 3
-        lead = tall + 2 if tall else 0
-        wide = {number: max([
-            terminal.cells(head) - mark, lead + word if fixed else 0,
-            *((lead if levelled[key] else 0) + terminal.cells(efforts[key])
-              for key in beside if key[1] == number)])
-            for number, head in enumerate(orch.ROLE_HEADS, 3)}
-        return {**{number - 3: mark for number in wide}, **wide}
-    tall = max((len(taken) for taken in levels.values() if len(taken) > 1), default=0)
-    # names win over places: the bars and fixed columns, else the fixed columns alone, else each
-    # column only as wide as what is marked in it, the label cut to what is left
-    for tall, fixed in ((tall, True), (0, True), (0, False)):
-        width = widths(tall, fixed)
-        if 2 + label + 6 + sum(width.values()) <= room:
-            break
-    # a barred model's word after the most cells any model has; one with no cells beside its mark
-    leads = {key: "".join(cells) + " " * (tall + 2 - len(cells)) if tall and cells else ""
-             for key, cells in levelled.items()}
-    roles = 6 + sum(width.values())
-    inline = room - 2 - roles
-    if inline < 1:
-        folded = True
-    elif inline < label:
-        # Fold when cutting leaves only `…` (including wide first glyphs) or maps distinct names
-        # (compared in NFC) to the same shortened label.
-        seen, folded = {}, False
-        for name, whole in zip(names, full):
-            shown = model_label(cfg, name, inline)
-            key = unicodedata.normalize("NFC", shown)
-            whole_nfc = unicodedata.normalize("NFC", whole)
-            if ((shown != whole and terminal.cells(shown) <= 1)
-                    or seen.setdefault(key, whole_nfc) != whole_nfc):
-                folded = True
-                break
-    else:
-        folded = False
-    label = min(label, max(1, room - 2 - (0 if folded else roles)))
-    left = 2 + label                                        # the columns before the marks
+    labels = {name: terminal.plain(config.model_name(cfg, name)) for name in names}
+    left = max(room // 5, 2 + max(map(terminal.cells, labels.values()), default=0))
+    share = (room - left) // 3 - 2       # two spaces before each role
+    head = max(map(terminal.cells, orch.ROLE_HEADS))
+    word = effort_row.widest(levels.values())
+    folded = share < max(1 + head, 3 + word)
+    if folded:
+        left = room
+        head_width = max(1, min(head, room - 9 - word))
+        share = room - 6 - head_width    # indent, head, gap
+    width = (3,) * 3 + (share - 3,) * 3
     lines = [] if folded else [Heads(terminal.styled((" " * left + "".join(
-        "  " + terminal.pad(head, width[number] + width[number + 3])
-        for number, head in enumerate(orch.ROLE_HEADS))).rstrip(), "dim"))]
-    head_width = max(1, min(max(map(terminal.cells, orch.ROLE_HEADS)), room - 4 - 2 - max(
-        width[number] + width[number + 3] for number in range(3))))   # a fold's heads
+        "   " + terminal.pad(head, share - 1) for head in orch.ROLE_HEADS)).rstrip(), "dim"))]
     places = {}
     for harness in dict.fromkeys(models[name]["harness"] for name in names):
         lines.append(model_heading(harness))
@@ -4682,9 +4615,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
             row = ("model", name)
             texts = orch.role_texts(selected, name, marks, names, pool=pool)
             spent = usage.spent_meter(cfg, name, providers) if providers else None
-            shown = model_label(cfg, name, label)
+            shown = terminal.cut(labels[name], left - 2)
             line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
-                label - terminal.cells(shown))
+                left - 2 - terminal.cells(shown))
             cells, first, parts = [], left + 1, []
             for number in CONFIG_ORDER:
                 gap = 0 if number >= 3 else 2      # a role's effort beside its mark
@@ -4699,17 +4632,19 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                              else " " * width[number])
                     first += width[number]
                     continue
-                text = texts[number] if number < 3 else efforts[name, number]
+                if number < 3:
+                    text = texts[number]
+                else:
+                    role = list(config.ROLE_EFFORTS)[number - 3]
+                    words = cell_efforts(cfg, selected, name, role, chosen[number - 3])
+                    effort = text = effort_row.cell(words, width[number])
                 if text == marks[3] and (name, number) in kept:
                     text = effort_row.MARKS[not terminal.utf8()][2]
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
-                if number >= 3:   # an effort is its cells and then its word, the keys' lit whole
-                    lead = leads[name, number]
-                    lead = terminal.styled(terminal.plain(lead, True), kind) if (
-                        kind == "dim" and lead) else lead
-                    text = lead + (terminal.styled(text, kind) if kind else text)
+                if number >= 3:
+                    text = terminal.styled(text, kind) if kind else text
                     text = terminal.selected(text, 1, terminal.cells(text)) if keyed else text
                 line += (terminal.toggle(text, width[number], kind, keyed) if number < 3 else
                          text + " " * (width[number] - terminal.cells(text)))
@@ -4723,11 +4658,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
-                                  efforts[name, number],
-                                  _effort_moves(levels[name], efforts[name, number], kind, at == row,
-                                                first + terminal.cells(leads[name, number]),
-                                                first if leads[name, number] and not spent
-                                                else None)))
+                                  effort, _effort_moves(levels[name], effort, kind, at == row, first)))
                 first += width[number]
             beneath = []
             if note := _model_note(selected, name, spent):
@@ -4774,9 +4705,11 @@ def cell_efforts(cfg, record, name, role, marks=None):
     """The efforts `name`'s cell shows in `role` on `c`: those `marks` hold it at, the role's as
     `record` has them unless given, else the one it would run at, `?` where that is no word."""
     marks = role_choices.marked(cfg, record, role) if marks is None else marks
+    if marks.get(name):
+        return marks[name]
     entry = config.at_efforts(cfg, record)["models"][name]
     word = entry.get(config.ROLE_EFFORTS[role], entry.get("effort"))
-    return marks.get(name) or [word if isinstance(word, str) else "?"]
+    return [word if isinstance(word, str) else "?"]
 
 
 def ticked_efforts(cfg, record, name, column):
@@ -4794,7 +4727,7 @@ def effort_list(cfg, record, name, column, at=None, kept=()):
 
 
 def effort_levels(entry, cfg):
-    """The efforts a model's bars count: config.efforts off the catalog `cfg`'s logins on its
+    """The efforts a model offers: config.efforts off the catalog `cfg`'s logins on its
     harness last listed (config.catalog_held), the one list a step on it walks (config_effort).  None where they
     cannot be read."""
     try:
@@ -4804,21 +4737,9 @@ def effort_levels(entry, cfg):
         return []
 
 
-def _effort_moves(levels, effort, kind, bright, word, cells):
-    """How an effort's cells move on the `c` screen's clock once a step changed it to `effort`:
-    each cell the step filled or emptied, where they stand from column `cells` (or None), takes
-    its turn STAGGER seconds after the one nearer the effort before it (motion.filling); and a
-    step onto the model's highest sends one light through the word from column `word`
-    (motion.shimmering), `kind` and `bright` as the draw styled it.  A function of the clock,
-    the screen row, when the step was and the effort before it."""
+def _effort_moves(levels, effort, kind, bright, word):
+    """Only stepping onto the model's highest effort lights its word."""
     def start(clock, row, since, before):
-        was, filled = (levels.index(value) + 1 if value in levels else 0
-                       for value in (before, effort))
-        changed = range(min(was, filled), max(was, filled))
-        for turn, n in enumerate((changed if filled > was else reversed(changed)) if cells
-                                 else ()):
-            clock.start([(row, cells + n)], *motion.filling(
-                n < filled, since + turn * motion.STAGGER, bright))
         if effort == levels[-1]:
             clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
     return start
@@ -4858,11 +4779,11 @@ def _write_config(cfg, table, before, defaults=None):
     return ""
 
 
-def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, seat=None,
+def config_effort(cfg, name, step, wrap=False, role="orchestrator", seat=None,
                   hold=(), defaults=None, save=None):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
+    end unless `wrap` takes it round to the other,
     and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
@@ -4879,11 +4800,9 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     shown = config.at_efforts(cfg, record)["models"][name]
     lone = role_choices.lone(cfg, record, role, name)
     current = shown.get(key, shown.get("effort")) if lone is None else lone
-    if to is None:
-        at = levels.index(current) + step if current in levels else 0
-        at = at % len(levels) if wrap else at
-        to = levels[at] if 0 <= at < len(levels) else current
-    if to not in levels or to == current:
+    at = levels.index(current) + step if current in levels else 0
+    at = at % len(levels) if wrap else at
+    if not 0 <= at < len(levels) or (to := levels[at]) == current:
         return ""
     if seat:
         held = seat[1]
@@ -5319,7 +5238,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     taller than the page, as far as its line `keyed` stays shown (matrix_page), before
     they leave it, and ←/→ along those that share a line (terminal.moved).  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
-    `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
+    `marks` columns and `click` on another's; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
@@ -5403,7 +5322,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
             if column in ("left", "right"):
                 act = column          # an arrow drawn on a row (config_page's step)
             elif column is not None:
-                act = "space" if column < marks else key.col - spot.first
+                act = "space" if column < marks else "click"
     if clock is not None and act is not None:
         clock.settle()                # a key ends what moves on its last frame
     if act in ("esc", "eof"):
@@ -5451,12 +5370,10 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
     ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
     marked one (config_columns).  Space on an effort steps that role's alone up,
-    from its highest round to its lowest, as a click on its
-    word or the blank before it does, and a click on one of its cells takes that level: each
+    from its highest round to its lowest: each
     change is saved where it is new seats' (config_effort), a seat's page holding it till it
     closes or a model is picked on it, which apply it first (apply_held), and drawn at
-    once, each cell it fills lighting and each it empties dimming in turn, and a step onto
-    the model's highest sends a light through its word (config_body, on the clock); nothing
+    once. A step onto the model's highest sends a light through its word (config_body). Nothing
     replays after another screen.
     Enter on a marked model's mark or effort opens that role's efforts under it (effort_list),
     as does a click on the effort's words, which folds them again, and Space where several are
@@ -5727,20 +5644,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     worked = mark
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, mark))
-            elif can_act and (act == "space" or isinstance(act, int)):
-                # a click on one of its cells takes that level, and one on its word, or the blank
-                # before it, steps it on as Space does; the row's other efforts stay as they
-                # are shown
+            elif can_act and act in ("space", "click"):
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
                 hold = effort_hold(shows[here[1]], column)
-                levels = effort_levels(cfg["models"][here[1]], cfg)
-                text, bar = effort_row.cell(levels, before, "?", _effort_room(drawn_room))
-                span = next((last - first + 1 for row, cells in places.values() if row == here
-                             for first, last, at in cells if at == column), 0)
-                lead = min(span - terminal.cells(text), len(bar))
-                level = levels[act] if act != "space" and act < lead else None
-                if level is None and (act != "space" or len(before) > 1) and listing():
+                if (act == "click" or len(before) > 1) and listing():
                     again = act != "space" and opened and (
                         opened[0], opened[1] % 3) == (here[1], column % 3)
                     if again:
@@ -5750,14 +5658,13 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     continue
                 page, screen = seat and (selected, held), terminal.on_screen()
                 note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
-                                     defaults=None if seat else selected, to=level,
-                                     save=sheet and save)
+                                     defaults=None if seat else selected, save=sheet and save)
                 if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
                     worked = column % 3
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, column))
             if here[0] == "model" and (act in ("left", "right") or (
-                    on_page or clicked is not None) and (act in ("space", "w") or isinstance(act, int))):
+                    on_page or clicked is not None) and act in ("space", "w", "click")):
                 if mine := [line for line, (row, _) in places.items() if row == here]:
                     top = min(top, mine[1 + column % 3 if _model_folded(places, mine) else 0])
         except Changed:     # the page it was made on closed; the next pass reads the file

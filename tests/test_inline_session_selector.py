@@ -45,8 +45,7 @@ class InlineSessionSelector(Sessions):
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
                              (("Opus 5.5 ", "−"), "■ reviews"),
                              (("Opus 5.5 ", "□", 0), "■ orch"),
-                             (("Fable 5.1 ", "━", 0), "━────   low"),
-                             (("Fable 5.1 ", "xhigh", 0), "Fable 5.1  builds"),
+                             (("Fable 5.1 ", "xhigh", 1), "Fable 5.1  builds"),
                              (("6 Astra ", "medium"), "6 Astra  reviews")):
             self.click(*press)
             self.term.wait(shown)

@@ -29,7 +29,7 @@ OFFLINE = {name: "http://127.0.0.1:9"
 
 def drawn(screen):
     row = next(line for line in screen.split("\n") if line.lstrip("› ").startswith("Opus 5.5"))
-    return dict(zip(ROLES, (word for word in row.split() if word in LEVELS)))
+    return dict(zip(ROLES, (word for word in row.replace("]", "] ").split() if word in LEVELS)))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

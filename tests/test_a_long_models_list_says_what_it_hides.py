@@ -50,7 +50,7 @@ class OnATerminal(unittest.TestCase):
             lines = [line.rstrip() for line in term.wait(
                 lambda screen: "· acme-fix · models" in screen and f"› {name} " in screen).splitlines()]
             self.assertEqual(lines[2].split(), NAMES)
-            return sum(line[26:27] in tuple("○●") for line in lines), *hidden(lines)
+            return sum(line[27:28] in tuple("○●") for line in lines), *hidden(lines)
         shown, above, below = at("Fable 5.1")
         every = shown + below
         self.assertTrue(above == 0 < below, (above, below))
