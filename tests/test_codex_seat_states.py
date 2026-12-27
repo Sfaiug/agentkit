@@ -83,6 +83,22 @@ class CodexSeatStates(Sandbox):
         self.assertEqual(watch.hook_state("codex", fact)[:2],
                          ("working", "PostToolUse/request_user_input"))
 
+    def test_a_plan_mode_dialog_asks_with_several_questions_and_in_a_small_pane(self):
+        # as 0.180.0 draws its hint: under several questions, on the last of them, at 24 columns,
+        # and in a pane too short for every choice, which cuts the end of it at 20
+        self.hook("PreToolUse", tool_name="request_user_input", tool_use_id="call_1")
+        for hint in ("tab to add notes | enter to submit answer | ←/→ to navigate questions |"
+                     " esc to interrupt",
+                     "tab to add notes | enter to submit all\n  ←/→ to navigate questions |"
+                     " esc to interrupt",
+                     "tab to add notes\n  enter to submit…\n  ←/→ to navigate…\n  esc to interrupt",
+                     "option 1/3 | tab to add notes | enter to submit answer | esc to interrupt",
+                     "option 1/3\n  tab to add notes\n  enter to…\n  ←/→ to…"):
+            pane = f"  Question 1/2 (2 unanswered)\n  Which fruit?\n\n  › 1. Apple\n\n  {hint}\n"
+            self.assertEqual(watch.screen_state("codex", pane)[:2], ("asking", "asking.question"), hint)
+            found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
+            self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), hint)
+
     def test_an_approved_call_runs_on_at_once(self):
         self.hook("UserPromptSubmit", prompt="Touch a file outside the workspace.")
         self.hook("PermissionRequest", tool_name="Bash", tool_use_id="exec-1")
