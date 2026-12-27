@@ -358,11 +358,13 @@ def suite_evidence(lp, cmds, identity):
 
 
 def current_review(lp):
-    """A successful review belongs to exactly the commit that was tested and reviewed."""
+    """A successful review belongs to exactly the commit that was tested and reviewed, and to the
+    regression.sh it saw, which no commit holds. One an older ak saved names no script and stands."""
     if not transitions.review_pass(lp.state, lp.cfg):
         return False
-    return lp.scratch or all(lp.state["review"].get(k) == v
-                             for k, v in gitcall.commit_identity(lp.wt).items())
+    saved, script = lp.state["review"], script_sha256(lp)
+    return lp.scratch or (saved.get("script_sha256", script) == script and all(
+        saved.get(k) == v for k, v in gitcall.commit_identity(lp.wt).items()))
 
 
 def files_scope(lp):
@@ -535,6 +537,24 @@ def replay_checkout(lp, head=None, paths=(), *, base=None):
             worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=lp.log)
 
 
+def script_sha256(lp):
+    """The run's regression.sh with the files beside it, None without one."""
+    script = turns.regression_script(lp.run_dir)
+    if lp.scratch or not script.is_file():
+        return None
+    beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
+    files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
+             if path.is_file() and "__pycache__" not in path.parts]
+    return hashlib.sha256(repr(files).encode()).hexdigest()
+
+
+def script_shown(lp):
+    """The regression.sh the last gate ran, as the evidence of the review after it names it."""
+    shown = lp.state.get("regression_checked")
+    return {} if lp.scratch else {
+        "script_sha256": shown["script_sha256"] if isinstance(shown, dict) else None}
+
+
 def regression_reads(lp):
     """What the run's regression.sh reads on base: base, the script with the files beside it, and
     the changed checks overlaid; None without a script. Kept as `regression_checked` once it failed
@@ -543,19 +563,15 @@ def regression_reads(lp):
     A branch that changes only checks fixes a defect in a check itself; overlaying them
     would make base the branch, so its regression runs on base as it is.
     """
-    script = turns.regression_script(lp.run_dir)
-    if lp.scratch or not script.is_file():
+    script = script_sha256(lp)
+    if script is None:
         return None
     raw = gitcall.git_bytes(lp.wt, "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                             f"{lp.base_sha}...HEAD").split("\0")
     changed = dict(zip(raw[1::2], raw[::2]))        # each path's modes and blobs, listed before it
     tests = prompts.changed_test_paths(lp, changed=changed)
     overlaid = [(path, changed[path]) for path in tests] if len(tests) < len(changed) else []
-    beside = sorted((lp.run_dir / turns.REGRESSION.parent).rglob("*"))
-    files = [(str(path), hashlib.sha256(path.read_bytes()).hexdigest()) for path in (script, *beside)
-             if path.is_file() and "__pycache__" not in path.parts]
-    return {"base_sha": lp.base_sha,
-            "script_sha256": hashlib.sha256(repr(files).encode()).hexdigest(),
+    return {"base_sha": lp.base_sha, "script_sha256": script,
             "tests_sha256": hashlib.sha256(repr(overlaid).encode()).hexdigest() if overlaid else None}
 
 
@@ -1890,7 +1906,7 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
-                                **validation, **_reviewed_head(lp, head if ok else None)})
+                                **validation, **script_shown(lp), **_reviewed_head(lp, head if ok else None)})
         lp.state.pop("review_pending", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
@@ -2478,8 +2494,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             "round": lp.rnd, "verdict": verdict, "done_when": ok,
             "finding_count": len(findings),
             "files": dict(Counter(row["path"] for row in findings)),
-            "summary": summary.strip(), **validation, **passed,
-            **({"target_red": target_red} if target_red else {})})
+             "summary": summary.strip(), **validation, **script_shown(lp), **passed,
+             **({"target_red": target_red} if target_red else {})})
     else:
         # no round of its own, but the last review after round `rnd`: `extra_round` counts it
         lp.state["landing_review"] = {"round": lp.rnd, "finding_count": len(submitted.findings)}
@@ -2492,7 +2508,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
-                          **validation, **passed, **reviewed_head,
+                          **validation, **script_shown(lp), **passed, **reviewed_head,
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
@@ -2641,8 +2657,8 @@ def rounds(lp):
         lp.state.update(verdict=None, review=None,
                         review_pending={"round": lp.rnd + 1,
                                         "summary": entries[-1]["summary"] if entries else "",
-                                        "reason": "The saved reviewed commit changed; "
-                                                  "verify the current checkout.",
+                                        "reason": "The saved reviewed commit or its regression.sh "
+                                                  "changed; verify the current checkout.",
                                         "passed_head_sha": passed_review_head(lp.state)})
         lp.save()
     if current_review(lp):

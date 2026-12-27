@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_fix_run_regression as fixture
-from agentkit import handback, prompts, record, roundloop, run
+from agentkit import deliver, handback, prompts, record, roundloop, run, turns
 
 FIXED = "def first(items):\n    return items[0] if items else None\n"
 
@@ -81,6 +81,21 @@ class RegressionEvidence(unittest.TestCase):
         self.fix()
         self.beside.write_text("true\n")
         self.assert_shown_again()
+
+    def test_a_saved_pass_stands_only_for_the_script_its_review_saw(self):
+        self.fix()
+        lp = self.loop(state=record.read_state(self.directory))
+        ok, text = run.verify_work(lp)
+        passing = fixture.submitting((0, "VERDICT: PASS", None, False))
+        with patch.object(turns, "call_retrying", side_effect=passing):
+            self.assertEqual(run.review(lp, "Summary", ok, text), "PASS")
+        deliver.require_review_pass(lp)
+        self.beside.write_text("PYTHONPATH=. python3 tests/check.py; exit $?\n")
+        self.assertTrue(run.verify_work(lp)[0])       # landing's own gate takes the new script
+        with self.assertRaises(turns.Exhausted):
+            deliver.require_review_pass(lp)
+        del lp.state["review"]["script_sha256"]       # as an older ak saved it
+        deliver.require_review_pass(lp)
 
     def test_a_changed_base_is_shown_again(self):
         self.fix()

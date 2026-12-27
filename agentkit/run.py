@@ -2810,8 +2810,8 @@ def resume_run(argv, seen=None):
                     state["review"] = {
                         "executor": state["executor"], "executor_provider": exec_provider,
                         "reviewer": state["reviewer"], "reviewer_provider": review_provider,
-                        "returncode": 0, "verdict": "PASS", "done_when": True,
-                        "head_sha": identity["head_sha"], "tree_sha": identity["tree_sha"]}
+                        "returncode": 0, "verdict": "PASS", "done_when": True, **identity,
+                        **{key: match[key] for key in ("script_sha256",) if key in match}}
                     state["verdict"] = "PASS"
             if state.get("verdict") != "PASS":
                 # a finished-but-unverified tree, as the reported race left behind: no
