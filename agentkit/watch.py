@@ -4335,15 +4335,13 @@ def _news_owed(name, mine, read=True, marks=None):
         return "working", "telling it what it missed while it was gone"
     if not read:
         return None, None
-    if wait := wait_unheard(marks):
-        return "idle", f"waiting to deliver end of wait on {wait.get('on')}"
-    for run_dir, state in mine:
-        if (handback.owes_ending(state) and not handback.routine_ending(state)
-                and not handback.ending_rides(state)):
-            return "idle", f"waiting to deliver run {run_dir.name} result"
+    if wait_unheard(marks):
+        return "idle", "its wait is over: it hears so once the chat is free"
     from . import job as jobs
-    if job_ids := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
-        return "idle", f"waiting to deliver job {job_ids[0]} result"
+    if (any(handback.owes_ending(state) and not handback.routine_ending(state)
+            and not handback.ending_rides(state) for _, state in mine)
+            or look.once("pending job handbacks", jobs.pending_handbacks).get(name)):
+        return "idle", "a result waits until the chat is free"
     return None, None
 
 
@@ -4741,9 +4739,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         reason = (status_mod.parked_line(newest[1]) if transitions.landing_line(newest[1])
                   else " · ".join(parts))
         return {"word": "working", "reason": reason, "since": min(starts) if starts else None}
-    # 2a. ... or it ended its turn on `ak wait`, and what it named is not over yet
+    # 2a. ... or it ended its turn on `ak wait`, and what it named is not over yet: a wait whose
+    # end reopens no seat the owner closed (`wait_over`), which rests below
     wait = waiting_on(name, None if gone else record)
-    if wait and not usage():
+    if wait and not usage() and not (gone and seat_closed_by_owner(name)):
         return {"word": "working", "reason": f"waiting on {wait['on']}", "since": wait["at"]}
     # 2b. a turn is in flight: the seat is working, parked run or not.  Only a seat
     # somebody is still in has a screen to read.  The parked run below keeps its
@@ -4830,10 +4829,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # One the owner closed rests: they closed it, and nothing in it is asking them anything.
         if seat_closed_by_owner(name):
             # the flag outlives delivery: only an ending still owed its seat waits for it
-            waiting = sum(1 for _, st in mine if handback.undelivered(st))
+            from . import job as jobs
+            waiting = (sum(1 for _, st in mine if handback.undelivered(st))
+                       + len(look.once("pending job handbacks", jobs.pending_handbacks).get(name, ())))
             reason = f"{OWNER_CLOSED_REASON}: reopen it from past sessions"
             if waiting:
-                reason += f" · {waiting} hand-backs waiting"
+                reason += f" · {waiting} hand-back{'s' * (waiting != 1)} waiting"
             return {"word": "idle", "since": None, "reason": closed(reason)}
         # One that went on its own is the owner's while it owes work: no ending is typed into a
         # seat nobody is in, so nothing moves it until it is opened.  With nothing owed it says

@@ -39,7 +39,7 @@ class NewsOwedIsWorking(Sandbox):
         watch.seat_write(SEAT, wait={"on": "r7", "kind": "run", "at": 9000,
                                      "over": "run r7 ended PASS, merged"})
         self.assertEqual(self.decide(), (
-            "idle", "waiting to deliver end of wait on r7", "and add these posts"))
+            "idle", "its wait is over: it hears so once the chat is free", "and add these posts"))
         self.assertEqual(self.decide(PROMPT)[0], "idle")
 
     def test_an_ending_nobody_heard_is_idle_not_needs_you(self):
@@ -47,7 +47,7 @@ class NewsOwedIsWorking(Sandbox):
                   "merged": True, "handback_pending": True, "started_at": 8000,
                   "finished_at": 9500}
         self.assertEqual(self.decide(records=[(Path("r7"), merged)]),
-                         ("idle", "waiting to deliver run r7 result", "and add these posts"))
+                         ("idle", "a result waits until the chat is free", "and add these posts"))
 
     def test_an_active_revive_line_stays_working(self):
         watch.owe_line(SEAT, None, {"line": "run r7 ended PASS, merged"})

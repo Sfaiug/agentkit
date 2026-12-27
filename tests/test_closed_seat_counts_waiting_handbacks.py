@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, handback, orch, watch  # noqa: E402
+from agentkit import config, handback, job as jobs, orch, watch  # noqa: E402
 
 SEAT = "acme-api"
 CLOSED = "session closed by the owner: reopen it from past sessions"
@@ -46,6 +46,15 @@ class ClosedSeatCountsWaitingHandbacks(Sandbox):
         self.assertTrue(watch.unheard([queued]))
         self.assertEqual(self.reason(self.heard + [waiting, queued]),
                          ("idle", f"{CLOSED} · 2 hand-backs waiting"))
+        self.assertEqual(self.reason([waiting]), ("idle", f"{CLOSED} · 1 hand-back waiting"))
+
+    def test_a_job_s_result_waits_too_and_its_open_wait_leaves_it_closed(self):
+        (config.JOBS / "ship").mkdir(parents=True)
+        jobs.save_job(config.JOBS / "ship", {"job_id": "ship", "seat": SEAT, "tasks": [],
+                                             "handback_pending": "job ship: done"})
+        watch.seat_write(SEAT, wait={"kind": "until", "on": "the review", "until": "2099-01-01",
+                                     "at": 9000})
+        self.assertEqual(self.reason(self.heard), ("idle", f"{CLOSED} · 1 hand-back waiting"))
 
 
 if __name__ == "__main__":

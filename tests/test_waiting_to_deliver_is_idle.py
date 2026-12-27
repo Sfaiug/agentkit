@@ -2,7 +2,7 @@
 
 When the main turn has stopped and no work is running, a wait, run or job result waiting to be
 typed into a quiet prompt is neither `working` nor `needs you`: it reuses `idle` with a short
-reason naming what is waiting for delivery, keeping the Oct 19 safeguard against paging the owner
+reason, on its own bar too, keeping the Oct 19 safeguard against paging the owner
 while leaving real work, active revives, retries, live waits and unanswered questions unchanged.
 Offline: temporary HOME, real records and Codex fixtures, faked tmux.
 """
@@ -28,6 +28,8 @@ OWED = "- [ ] the parser reads both schemas · check: `false` · acme · written
 QUIET, DRAFT, ASKING, STALL = map(fixture, ("suggestion", "draft", "question-up", "stall"))
 ENDED = f"run {THEIRS} ended PASS, merged; your wait is over. Decide the next step."
 OVER = f"run {THEIRS} ended PASS, merged"
+OVER_SAID, RESULT_SAID = ("its wait is over: it hears so once the chat is free",
+                          "a result waits until the chat is free")
 
 
 class WaitingToDeliverIsIdle(Sandbox):
@@ -101,12 +103,14 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.hook("Stop")
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600, "over": OVER})
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]), ("idle", f"waiting to deliver end of wait on {THEIRS}"))
+        self.assertEqual((found["word"], found["reason"]), ("idle", OVER_SAID))
         self.bar_writes.clear()
         self.assertEqual(menu.v5o_seat_info(self.cfg, 1, self.seat, menu.run_records(), {}, {}, NOW)["word"], "idle")
         self.assertIn("idle", "\n".join(orch.explain(self.seat, self.cfg)))
         top = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.TOP]
         self.assertTrue(top and "idle" in top[-1] and "working" not in top[-1], top)
+        under = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.WHY]
+        self.assertIn(OVER_SAID, under[-1])
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
         wait = watch.seat_read(SEAT)["wait"]
@@ -119,7 +123,7 @@ class WaitingToDeliverIsIdle(Sandbox):
         watch.seat_write(SEAT, wait=None)
         run_dir = self.run_rec(OURS, SEAT, handback_pending=True)
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]), ("idle", f"waiting to deliver run {OURS} result"))
+        self.assertEqual((found["word"], found["reason"]), ("idle", RESULT_SAID))
         self.assertTrue(record.read_state(run_dir).get("handback_pending") and not record.read_state(run_dir).get("handed_back"))
 
     def test_real_draft_protects_composer_and_stays_idle_without_paging(self):
@@ -132,7 +136,7 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.assertEqual((wait["over"], "told" in wait), (OVER, False))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),
-                         ("idle", f"waiting to deliver end of wait on {THEIRS}", "Fix the login redirect"))
+                         ("idle", OVER_SAID, "Fix the login redirect"))
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
 
@@ -148,7 +152,7 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.assertIsNone(watch.news_owed(OTHER, []))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),
-                         ("idle", "waiting to deliver job job-acme result", "Fix the login redirect"))
+                         ("idle", RESULT_SAID, "Fix the login redirect"))
         self.assertEqual(notify.transition(SEAT, now=NOW, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
         self.pane = QUIET
