@@ -54,7 +54,7 @@ def narrow(screen):
     lines = shown(screen)
     return (framed(40)(screen) and "  Claude   ━━━━──────────────   21% left" in lines
             and "  ChatGPT  ━━━━━━━━━━━━╸─────   69% left" in lines
-            and re.search(rf"^›  1   {re.escape(NARROW_FIX)}\n    ━+╸?─* 3 of 7$", screen, re.M)
+            and re.search(rf"^›  1   {re.escape(NARROW_FIX)}\n    3 of 7 +━+╸?─*$", screen, re.M)
             and [line for line in lines if line.strip()][-2:]
             == ["  ↑↓←→ move   ⏎ open   n new   c config", "  esc leave"])
 
@@ -92,7 +92,7 @@ class MenuWidth(unittest.TestCase):
     def test_past_120_columns_the_frame_and_every_seat_s_row_stop_at_120(self):
         _, lines = self.menu(170, framed(120))
         wide = next(line for line in lines if FIX in line)
-        self.assertTrue(wide.endswith(" 3 of 7"), wide)
+        self.assertRegex(wide, r" 3 of 7 +━+╸?─*$")
         self.assertEqual(len(wide), 120)
         # A terminal of its own: one shrunk from 170 keeps the old row, cut by tmux, until a draw.
         # A working seat's line fills smoothly, so only where it runs is the same.

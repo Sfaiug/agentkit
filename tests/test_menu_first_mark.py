@@ -41,8 +41,9 @@ class FirstMark(Sandbox):
     def test_a_name_cut_at_a_word_is_measured_as_drawn(self):
         info = self.info("acme-integration-api checklist", True, bar=(1, 8))
         with patch.object(terminal, "utf8", return_value=True):
-            self.assertEqual(terminal.plain(menu.v5o_seat_blocks([info], 70)[0][0], True),
-                             "   1 ■ acme-integration-api…     Opus 5.5 xhigh  ● working  ╸── 1 of 8")
+            row, under = (terminal.plain(line, True) for line in menu.v5o_seat_blocks([info], 70)[0])
+        self.assertEqual(row, "   1 ■ acme-integration-api…     Opus 5.5 xhigh   ● working")
+        self.assertRegex(under, "^    1 of 8 +━+╸?─+$")
 
 
 if __name__ == "__main__":

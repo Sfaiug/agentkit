@@ -43,7 +43,7 @@ class Breathes(Sandbox):
                         run("g2", "acme-api", state="queued"),
                         run("g3", "acme-docs", state="running", step="executor")]
 
-    def drawn(self, cursor, width=99):       # where the working line ends on half a cell
+    def drawn(self, cursor, width=102):      # where the working line ends on half a cell
         clock = motion.Clock()
         clock.grows = {}            # opened long ago: no line grows in
         with patch.object(terminal, "width", return_value=width), \
@@ -78,7 +78,7 @@ class Breathes(Sandbox):
             lines, clock = self.drawn("acme-api", width)
             row = self.cell(lines, lambda line: " acme-api " in line, "●")[0] + 1
             line = lines[row - 1]
-            self.assertRegex(line, f"^ +━*{tip}─+ 2 of 4 · 2 tasks$")
+            self.assertRegex(line, f"^ +2 of 4 +2 tasks +━*{tip}─+$")
             self.assertIn((row, terminal.cells(line[:line.rfind(tip)]) + 1), clock.cells)
 
     def test_draft_glyphs_stay_still(self):
@@ -99,7 +99,7 @@ class Breathes(Sandbox):
 
     def test_only_the_last_bar_cell_breathes_in_each_palette(self):
         for light in (False, True):
-            for width in (100, 59, 40):
+            for width in (120, 59, 40):
                 with self.subTest(light=light, width=width), \
                         patch.object(terminal, "colour_depth", return_value=24), \
                         patch.object(terminal, "THEME", terminal.WHITE if light else terminal.BLACK):

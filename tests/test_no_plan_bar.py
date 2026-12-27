@@ -44,7 +44,7 @@ class NoPlanBar(Sandbox):
                 (menu, "seat_row_state", row_state),
                 (menu, "seat_progress", lambda name: PLANS.get(name, (0, 0))),
                 (orch, "job_notices", lambda: []),
-                (terminal, "width", lambda *args: 100),
+                (terminal, "width", lambda *args: 120),
                 (terminal, "height", lambda *args: 30)):
             self.stack.enter_context(patch.object(target, name, fake))
 
@@ -62,8 +62,8 @@ class NoPlanBar(Sandbox):
         lines, _ = self.draw()
         row = next(line for line in lines if " fix-api " in line).rstrip()
         planned = next(line for line in lines if " add-tab " in line).rstrip()
-        self.assertRegex(row, r"● working +─+ no plan yet$")
-        self.assertRegex(planned, r"● working +━+╸?─+ 3 of 8$")
+        self.assertRegex(row, r"● working +no plan yet +─+$")
+        self.assertRegex(planned, r"● working +3 of 8 +━+╸?─+$")
         self.assertEqual(terminal.cells(row), terminal.cells(planned))
         # the line itself, cell for cell, as a plan's would be with nothing done
         self.assertEqual(terminal.plain(menu.last_column("working", 0, 0, 30)), "─" * 18 + " no plan yet")
@@ -80,7 +80,7 @@ class NoPlanBar(Sandbox):
         number = next(n for n, line in enumerate(lines, 1) if " fix-api " in line)
         line = lines[number - 1]
         first = line.index("─") + 1
-        span = range(first, line.index(" no plan yet") + 1)
+        span = range(first, len(line.rstrip()) + 1)
         dot = (number, line.index("●") + 1)
         base = math.ceil((time.monotonic() + 60) / motion.BREATH) * motion.BREATH
 
@@ -108,7 +108,7 @@ class NoPlanBar(Sandbox):
         planned = next(n for n, line in enumerate(lines, 1) if " add-tab " in line)
         self.assertEqual("".join(text for (row, _), text in sorted(others.items())
                                  if row == planned and text in "━╸─"),
-                         re.search(r"[━╸─]+(?= 3 of 8)", lines[planned - 1]).group())
+                         re.search(r"[━╸─]+$", lines[planned - 1].rstrip()).group())
         # a frame after another rewrites that line's cells and the breathing dot, nothing else
         frame(base + 0.4)
         written = {(int(row), int(column)) for row, column in WRITE.findall(frame(base + 1.2))}
