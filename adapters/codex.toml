@@ -242,7 +242,7 @@ rows = '''(?x)
 id = "asking.choice"
 state = "asking"
 lines = 1
-raw_rows = '^(?:\x1b\[[0-9;]*m)*  \x1b\[1;7m› '
+raw_rows = '^(?:\x1b\[[0-9;]*m)*  \x1b\[1;7m›'
 
 # Questions a turn asked with `request_user_input_async` wait while it works on (0.177.4):
 # queued right over the composer, ruled on one terminal and not another, as `? 2 questions` over
