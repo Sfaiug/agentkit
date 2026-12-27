@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as base
-from agentkit import config, stuck, update
+from agentkit import back, config, notify, stuck, update
 
 git = base.git
 DAY = 86400
@@ -45,6 +45,33 @@ class StallGoingLive(unittest.TestCase):
         (check / "exit").write_text("0\n")
         os.utime(check / "exit", (landed + 600,) * 2)       # its pass dates it, not its landing
         self.assertEqual(self.stall(landed + stuck.FLOOR + 60), [(key, "the stall of ak going live", None)])
+
+    def test_main_moving_on_is_the_same_stall(self):
+        (config.STATE / update.MAY_PUSH).write_text("true\n")
+        landed, seed, before = self.landed(), self.root / "seed", git(self.clone, "rev-parse", "HEAD")
+        (self.clone / "notes").write_text("mine\n")         # no move at all
+        for minutes in (20, 40, 60, 80):
+            at = landed + minutes * 60
+            with patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"{at} +0000"}):
+                git(seed, "commit", "-q", "--allow-empty", "-m", f"at {minutes}")
+            git(seed, "push", "-q", "origin", "main")
+            if minutes == 60:       # from here on each moves HEAD on, and none installs
+                (self.clone / "notes").unlink()
+                (self.root / "broken").touch()
+            with patch.object(update, "may_push", return_value=True):
+                update.go_live(lambda line: None, now=at)
+            moved = git(self.clone, "rev-parse", "HEAD") == git(seed, "rev-parse", "HEAD")
+            self.assertEqual(moved, minutes >= 60)
+            (key, _what, line), = self.stall(at + 60)
+            self.assertEqual((key, bool(line)), (f"live:{self.new}", minutes > 20), minutes)
+        self.assertIn("for 1h;", line)
+        with patch.object(notify, "page"):
+            back.put_back("")       # and the version put back installs no better
+        self.assertEqual(self.stall(at + DAY)[0][0], f"live:{before}")
+        (self.root / "broken").unlink()
+        with patch.object(update, "may_push", return_value=True):
+            update.go_live(lambda line: None, now=at)
+        self.assertEqual(self.stall(at + DAY), [])
 
     def test_live_owes_none_an_owed_install_does_and_an_upgrade_holds_it(self):
         landed = self.landed()

@@ -45,7 +45,7 @@ class LiveRedOnlyOnRegression(Sandbox):
         if args[0] == "merge-base":
             return int(args[-2] not in (HEAD, *self.moves, args[-1])), ""
         if args[0] == "rev-list":
-            return 0, self.tip
+            return 0, self.tip if self.tip in args else ""
         return 0, "https://github.com/acme/agentkit.git"
 
     def move(self, _where, *, pull, **_kw):

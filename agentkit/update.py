@@ -1333,10 +1333,11 @@ def _holds(hold, commit):
 
 
 def owed_live(now):
-    """(commit, since) for the commit ~/agentkit has owed going live at the longest, or None
-    while it owes none: one whose tests/live.sh passed, the fast-forward's target, or HEAD while
-    its install.sh is owed, from that pass, else from its landing.  What `stuck.stalls` reads, so
-    a move that fails however it fails is not quiet; one a put-back holds (`_hold`) is not owed.
+    """(commit, since) for the first commit ~/agentkit owes going live, or None while it owes
+    none: each landing after the version last live where this host moves at it, else one whose
+    tests/live.sh passed or the fast-forward's target.  From that pass, else from its landing;
+    main moving on meanwhile changes neither.  What `stuck.stalls` reads, so a move that fails
+    however it fails is not quiet; one a put-back holds (`_hold`) is not owed.
     """
     if agentkit_dir().resolve() != config.REPO:
         return None
@@ -1347,18 +1348,25 @@ def owed_live(now):
                 passed[commit] = min(passed.get(commit, now), (check / "exit").stat().st_mtime)
         except OSError:
             continue
-    # exit 1 is a commit HEAD lacks; anything else, one this checkout never fetched, is not owed
     # A broken ref blocks a move, but the stall monitor still needs to see what is waiting.
     failed = _failed()
     pushes = (_read_regular(config.STATE / MAY_PUSH) or "").strip() == "true"
-    owed = {commit for commit in {*passed, _live_target(failed, hold, pushes)} - failed
-            if commit and _git("merge-base", "--is-ancestor", commit, "HEAD")[0] == 1
-            and _holds(hold, commit)}
+    live = "HEAD"
     if (config.STATE / PENDING).exists():
-        owed.add(_git("rev-parse", "HEAD")[1])
-    since = {commit: passed.get(commit) or float(_git("log", "-1", "--format=%ct", commit)[1] or now)
-             for commit in owed if commit}
-    return min(since.items(), key=lambda found: found[1], default=None)
+        # none is live before its install.sh has passed, however many moves followed that one
+        last = versions.kept()
+        code, live = versions.git(last, "rev-parse", "HEAD") if last else (1, "")
+        live = "HEAD^" if code else live
+    target = _live_target(failed, hold, pushes)
+    past = [*failed, *([f"{hold['fix']}^@"] if hold and hold["fix"] else [])] if target else []
+    # newest first, and none for a target never fetched; with none HEAD's install, put back or not
+    owed = _git("rev-list", "--ignore-missing", "--first-parent", target or "HEAD", "--not", live,
+                *past)[1].split()
+    owed = [commit for commit in owed if pushes or commit == owed[0] or commit in passed]
+    if not owed:
+        return None
+    return owed[-1], (passed.get(owed[-1])
+                      or float(_git("log", "-1", "--format=%ct", owed[-1])[1] or now))
 
 
 def may_push():
