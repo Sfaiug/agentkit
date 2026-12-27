@@ -843,16 +843,21 @@ def answers(record, cwd, conversation):
                 continue
 
 
+def _listed(raw, conversation):
+    """The forms those forms.json bytes list open in that session: one its plugin could not read
+    again (`read: null`) asks nothing until it can."""
+    return [form for form in json.loads(raw).get(conversation) or [] if form.get("read", 0) is not None]
+
+
 def forms(record, cwd, conversation):
     """The question forms the launch's plugin lists open in that session, as it last replaced its
     whole list (hooks/opencode-seat `publishForms`): [] for none, None where it publishes no list
     -- no receipt, an OpenCode or plugin from before forms, or one in no shape it writes -- and
     OSError where the list there cannot be read."""
     try:
-        listed = json.loads(_forms_bytes(path_for(record) / "forms.json")).get(conversation) or []
+        return _listed(_forms_bytes(path_for(record) / "forms.json"), conversation)
     except (FileNotFoundError, AttributeError, TypeError, ValueError):
         return None
-    return listed if isinstance(listed, list) else None
 
 
 def card(record, cwd, conversation):
@@ -873,11 +878,9 @@ def card(record, cwd, conversation):
             no_forms = not os.path.lexists(forms_path)
         else:
             try:
-                listed = json.loads(raw).get(conversation) or []
-                if isinstance(listed, list):
-                    listed = [form for form in listed if form.get("read", 0) is not None]
-                    return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
-                             "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
+                listed = _listed(raw, conversation)
+                return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
+                         "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
             except (AttributeError, TypeError, ValueError, LookupError):
                 pass    # a list in no shape the plugin writes
     from . import moment, seconds

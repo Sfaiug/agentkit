@@ -1172,7 +1172,7 @@ def _retire(card):
     with outbox_lock():
         event = _read_event(_card_key(card["episode"]))
         if event and event["status"] not in ("delivered", "disabled"):
-            event.update(status="disabled", error=RETIRED_ERROR, next_attempt=None)
+            event.update(status="disabled", error=RETIRED_ERROR)
             _write_event(event)
     return event if event and event["status"] == "delivered" else {}
 
@@ -1269,20 +1269,16 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) while their conversation's list holds one, read for a minute: not while none is
+    Native forms (`form_ids`) while their conversation's list holds one: not while none is
     published, and OSError where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
-    return any(read is not None and time.time() - read >= CARD_WAIT for read in _reads(session, event["form_ids"]))
-
-
-def _reads(session, ids):
-    """Since when each form still listed of `ids` has been read, None while its plugin cannot read them."""
     seat = conversation_of(session)
-    return [f.get("read", 0) for f in (seat and seat[0].forms(*seat[1:])) or () if isinstance(f, dict) and f.get("id") in ids]
+    return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
+               for form in (seat and seat[0].forms(*seat[1:])) or ())
 
 
 def _queue_settled(card):
@@ -1352,11 +1348,8 @@ def _carry_card(session, card):
         del carried["delivered_single_from"]
     elif isinstance(single, dict) and "drawn" in single:
         carried["delivered_single_from"] = {k: v for k, v in single.items() if k != "drawn"}
-    # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
-    if (ids := went.get("form_ids")) and not went.get("current_form"):
-        prior = carried.get("delivered_form")
-        if prior and (isinstance(prior[0], list) or prior[0] not in ids):
-            del carried["delivered_form"]
+    if card.get("asked_form"):
+        carried["asked_form"] = card["asked_form"]
     return carried
 
 
@@ -1567,10 +1560,19 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
             and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
-            or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
-                              for current, field in DELIVERED.items())):
+            or asking and not answer.get("partial") and any(
+                answer.get(current) and _covered(answer[current], card.get(field))
+                for current, field in DELIVERED.items())):
         return 0
     with ExitStack() as after, outbox_lock():
+        if (asking and not answer.get("partial") and (form := answer.get("current_form"))
+                and (asked := card.get("asked_form")) and _covered(form, asked["form"])):
+            # ... and forms it has not taken go on with the alert they had, which rang here already.
+            card["episode"] = asked["episode"]
+            key = _card_key(card["episode"])
+            if (event := _read_event(key)) and event.get("error") == RETIRED_ERROR:
+                event.update(status="pending", error=None, next_attempt=event["next_attempt"] or 0)
+                _write_event(event)
         event = _read_event(key)
         fresh = event is None
         if fresh:
@@ -1593,6 +1595,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 if field in answer:
                     event[field] = answer[field]
             _write_event(event)
+            if "current_form" in answer:
+                card["asked_form"] = {"episode": card["episode"], "form": answer["current_form"]}
         card["sent"] = True
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
@@ -1780,9 +1784,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     if seat is None:
         from . import orch
         seat = orch.find(session) or {}
-    # A form's minute starts again where a failed read, the plugin's (`read`) or ak's, hid it.
-    since = max(answer["read"], answer.get("since") or 0) if "read" in answer else 0
-    quiet = now - max(card["since"], since, _last_input(session, seat))
+    quiet = now - max(card["since"], _last_input(session, seat))
     present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
@@ -1865,6 +1867,9 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             since = answer.get("since")
             since = since if isinstance(since, (int, float)) and math.isfinite(since) else at
             word = answer["word"]
+            # Forms no plugin (`read`) or look could read since the card began are a new episode, as
+            # where a tick finds them unread: a minute of its own, and `_send_card` knows them again.
+            reread = poll and "read" in answer and (since := max(since, answer["read"])) > card.get("since", 0)
             # An older command's clock cannot make input before the current question its answer.
             asked = (declared.get("time") if watch.owner_question(declared)
                      and not resolved(declared) else None)
@@ -1881,9 +1886,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):
                 kept = _queue_notice_open(name, card)
-                with suppress(OSError):     # a form still listed is no new question once read again
-                    kept = kept or word == "working" and bool(_reads(name, card.get("displayed", {}).get("ids") or ()))
-            opened = card.get("word") != word and not kept or (
+            opened = card.get("word") != word and not kept or reread or (
                     word == "done" and completion and card.get("completed") and card.get("sent")
                     and card.get("completed") != completion)
             if opened:

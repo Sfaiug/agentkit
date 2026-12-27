@@ -274,7 +274,7 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: [color, other]}))
             partial = state(True)
             self.assertEqual(partial["question_ids"], ["frm_1"])
-            self.assertNotIn("current_form", partial)
+            self.assertTrue(partial["partial"])
             # Even identical words and first sight cannot identify a form this look never saw.
             forms.write_text(json.dumps({SESSION: [other]}))
             self.assertNotIn("question_ids", state(True))
@@ -491,7 +491,7 @@ class OpencodeLiveQuestions(Sandbox):
 
         self.status = "pending"
         self.write_hook("UserPromptSubmit")
-        forms.write_text(json.dumps({SESSION: [{"id": "frm_size", "text": "Which size?", "at": self.now}]}))
+        forms.write_text(json.dumps({SESSION: [{"id": "frm_size", "text": "Which size?", "at": self.now, "read": ""}]}))
         self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass()), ("Which size?", [CARD]))
         for key, sent, retired in (("color", True, False), ("shape", False, False), ("edge", True, True)):
             # An enqueue cut short leaves the event unmarked on the card; a carry whose card did not
@@ -562,16 +562,17 @@ class OpencodeLiveQuestions(Sandbox):
         check(6, color, opened=shape)
         check(6, color)    # the partial card still asked for the same sole form
         check(7, shape, color)
-        # A form opening between look and send leaves a partial card. Only delivery supersedes the group.
+        # A form opening between look and send leaves a partial card, which asked for the forms it
+        # names all the same. Only delivery supersedes the group.
         self.status = "pending"
         check(8, shape, color, opened=size)
         check(8, shape, color)
         self.status = "delivered"
         check(9, shape, color, opened=size)
-        check(10, shape, color)
-        check(11, shape, size)    # one new id in a group of the same size
-        check(12, color)
-        for posts, listed in ((13, (color, shape)), (14, (shape, color))):
+        check(9, shape, color)
+        check(10, shape, size)    # one new id in a group of the same size
+        check(11, color)
+        for posts, listed in ((12, (color, shape)), (13, (shape, color))):
             check(posts, *listed, opened=size)
             check(posts, color)
 
@@ -619,13 +620,16 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
     def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
-        """One question past any gap, its list unread by the plugin (None) or a look (""), its alert waiting, refused or out."""
+        """One question past any gap, its list unread by the plugin (None) or a look (""), its alert
+        waiting, refused (and then no sooner than its retry is due) or out."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        notify.terminal_notice.return_value = True
         self.write_hook("UserPromptSubmit")
         for at, read, sent in ((0, 0, 0), (30, "", 0), (31, 0, 0), (60, None, 0), (61, 61, 0), (120, 61, 0), (121, 61, 1),
-                               (300, 300, 1), (359, 300, 1), (360, 300, 2), (400, None, 2), (401, 401, 2), (900, 401, 2)):
-            self.now, self.status = 10_000 + at, "delivered" if at == 360 else "pending"
+                               (176, "", 1), (181, 61, 1), (240, 61, 1), (241, 61, 2), (300, 300, 2), (360, 300, 2),
+                               (420, 300, 2), (421, 300, 3), (450, None, 3), (451, 451, 3), (900, 451, 3)):
+            self.now, self.status = 10_000 + at, "delivered" if at == 421 else "pending"
             forms.write_text(json.dumps({SESSION: [dict(id="frm_a", text="Size?", at=10_000, read=read and 10_000 + read)]}))
             with patch.object(opencode, "_plain", side_effect=OSError) if read == "" else nullcontext():
                 word = self.look(CLIPPED, advance=0)["word"]
@@ -633,6 +637,36 @@ class OpencodeLiveQuestions(Sandbox):
             with patch.object(watch.time, "time", return_value=self.now):
                 notify.retry_pending()
             self.assertEqual((word, len(self.posts)), ("needs you" if isinstance(read, int) else "working", sent), at)
+        notify.terminal_notice.assert_called_once()
+
+    def test_a_form_past_a_gap_alerts_only_for_what_it_asks_anew(self):
+        """Whoever could not read the list, over an ended turn too, and Discord off or on: a question
+        rings and posts once, a minute after it could be read; one beside it or asked afresh, again."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        notify.terminal_notice.return_value = True
+        self.write_hook("Stop", at=9_999.0)
+
+        def step(advance, listed, alerts, gap=()):
+            read = None if "plugin" in gap else self.read
+            forms.write_text(json.dumps({SESSION: [dict(form, read=max(form["at"], read) if read else read) for form in listed]}))
+            for who, act in (("look", lambda: self.look(CLIPPED, advance=advance)), ("tick", lambda: self.card_pass(advance=0))):
+                with patch.object(opencode, "_plain", side_effect=OSError) if who in gap else nullcontext():
+                    act()
+            self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (alerts, alerts), (gap, listed))
+
+        alerts = 0
+        for self.status in ("disabled", "delivered"):
+            for gap in (("plugin",), ("look",), ("tick",), ("look", "tick")):
+                self.read = self.now
+                size = {"id": f"frm_{alerts}", "text": "Size?", "at": self.now}
+                for asked in ([size], [size, dict(size, id="frm_beside")], [dict(size, at=self.now + 500)]):
+                    for advance, failed, out in ((0, (), 0), (50, gap, 0), (10, (), 0), (59, (), 0), (1, (), 1),
+                                                 (60, gap, 1), (10, (), 1), (60, (), 1), (1, gap, 1)):
+                        step(advance, asked, alerts + out, failed)
+                        if "plugin" in failed:
+                            self.read = self.now + 10
+                    alerts += 1
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
