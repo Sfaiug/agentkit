@@ -118,14 +118,14 @@ class Reader:
                                     # (`menu.Folds`)
         self.due = 0.0         # when the next full read is, on time.monotonic
 
-    def read(self, attended, save, whole=True):
+    def read(self, attended, save):
         """The (directory, record) of each run `attended(record, resolved)` holds, `resolved` being
         this read's, and asked only on a full read or of a record changed since this reader last
         held it; `record.runs()` in its pass answers every run's from it (`look`).  The list is
         the same object while nothing changed, and is never changed in place: only read it.
         `save(looked, went)` is told of the runs looked at and the names of those gone, `went` None
-        when every run was looked at.  `whole` off leaves a full read that is due to the next."""
-        began, full = time.thread_time(), whole and time.monotonic() >= self.due
+        when every run was looked at."""
+        began, full = time.thread_time(), time.monotonic() >= self.due
         listing = _Listing()
         listed, went, moved = _listed(full, listing), [], False
         if listed != list(self.listed):        # the same: a lock file came or went among them

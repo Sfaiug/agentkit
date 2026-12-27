@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import re
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -34,7 +35,6 @@ class SubscriptionActs(Sandbox):
         self.stack.enter_context(patch.object(terminal, "choose", side_effect=lambda choices, *_a,
                                               **_kw: self.offered.append(choices)))   # let go
         self.stack.enter_context(redirect_stdout(io.StringIO()))
-        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
 
     def keyed(self, screen, acts):
         """`screen` read with `acts`, (act, row) each, for its keys, as `c`'s key reader gives
@@ -127,23 +127,55 @@ class SubscriptionActs(Sandbox):
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
 
-    def test_sign_in_comes_with_the_first_read_of_the_runs_and_the_page_before_it(self):
-        reader = menu._RUN_RECORDS.reader
+    def claude(self, plan="pro", days=30):
         (config.STATE / "logins.json").write_text(json.dumps({"anthropic": {"default": {
-            "plan": "pro", "ends": 10000 + 2 * 86400}}}))
-        reader.due = 0.0               # nothing read yet
+            "plan": plan, "ends": 10000 + days * 86400}}}))
+
+    def claude_waits(self):
+        receipt = config.RUNS / "fix-api" / "run.json"
+        receipt.parent.mkdir()
+        receipt.write_text(json.dumps({"state": "waiting_login", "waiting_for": "claude",
+                                       "login_wait": {"provider": "anthropic",
+                                                      "account": "default", "after": 1}}))
+
+    def test_the_page_is_drawn_before_the_runs_are_read_and_says_their_wait_once_they_are(self):
+        self.claude()
+        self.claude_waits()
+        read, going = menu.run_records, threading.Event()
+        self.addCleanup(going.set)
+
+        def slow(**kwargs):
+            going.wait(15)
+            return read(**kwargs)
 
         def keys():
-            menu.run_records(rest_may_lag=True)      # the main screen's thread, behind the page
-            with patch.object(menu.parsed, "CENSUS_LOCK", spec=["acquire"],
-                              **{"acquire.return_value": False}):       # its next read goes on
+            going.set()
+            with patch.object(menu, "RUNS_WAIT", 15):
                 yield None, None
-            reader.due = 1.0           # and every run is due again: that thread's to read
-            yield from ((None, None), ("back", None))
-        frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
-        self.assertEqual([re.findall(r"\[?sign in\]?", "\n".join(frame)) for frame in frames],
-                         [[], ["[sign in]"], ["[sign in]"]])
-        self.assertEqual(reader.due, 1.0)
+                yield "back", None
+        with patch.object(menu, "_RUN_RECORDS", None), patch.object(menu, "RUNS_WAIT", 0), \
+                patch.object(menu, "run_records", slow):
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
+        self.assertEqual([("physical security key required" in page,
+                           re.findall(r"\[.*?\]|sign in", page))
+                          for page in map("\n".join, frames)],
+                         [(False, ["[price]"]), (True, ["[sign in]"])])
+
+    def test_a_refresh_never_lights_an_act_in_place_of_the_one_lit(self):
+        for change, before, lit in ((self.claude, 2, []),
+                                    (lambda: self.claude("max 5x"), 30, []),
+                                    (self.claude_waits, 30, ["[price]"])):
+            with self.subTest(lit=lit, before=before):
+                self.claude(days=before)
+
+                def keys():
+                    yield "right", None
+                    yield "left", None
+                    change()
+                    yield None, None
+                    yield "back", None
+                frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
+                self.assertEqual(re.findall(r"\[.*?\]", "\n".join(frames[-1])), lit)
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

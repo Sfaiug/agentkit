@@ -3338,19 +3338,19 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False):
         return _RUN_RECORDS.snapshot(record.runs_now(strict=True) if strict else record.runs())
 
 
+RUNS_WAIT = 0.05    # seconds a page's draw waits on the runs: a read of the open ones takes about 0.01
+
+
 def runs_so_far():
-    """`run_records` for a page, which reads between its keys: of the open runs alone, what was
-    found last while another read goes on, and None till the main screen's thread has read them
-    all once (`Live.watch`), seconds of it."""
-    held = _RUN_RECORDS
-    if held is None or not held.reader.due:
-        return None
-    if not parsed.CENSUS_LOCK.acquire(blocking=False):
-        return held.reader.shown
-    try:
-        return held.reader.read(attended, held.save, whole=False)
-    finally:
-        parsed.CENSUS_LOCK.release()
+    """`run_records(rest_may_lag=True)` for a page's draw, read in a thread, the draw waiting
+    RUNS_WAIT at most: a read of every run takes seconds.  One that takes longer, or another's going
+    on, leaves what was read last, None before the first, and a later draw has it."""
+    if not parsed.CENSUS_LOCK.locked():
+        with suppress(RuntimeError):       # no thread to be had: a later draw reads
+            reading = threading.Thread(target=run_records, kwargs={"rest_may_lag": True}, daemon=True)
+            reading.start()
+            reading.join(RUNS_WAIT)
+    return _RUN_RECORDS.reader.shown if _RUN_RECORDS and _RUN_RECORDS.reader.due else None
 
 
 def seat_records(name):
@@ -6469,7 +6469,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, first, on, top, said, seen, places = None, None, None, 0, "", None, None
+    opened, on, top, said, seen, places = None, None, 0, "", None, None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6486,7 +6486,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
-        elif on and on[0] == "login":
+        elif (key and on is None) or (on and on[0] == "login"):
             on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
@@ -6557,9 +6557,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             asked, acts = offers[lit - 1]
             if not (priced or asked):
                 acts.pop(("price", ending[lit - 1][2]), None)
-            last, first = first, next((act for act in acts if act[0] in ("login", "price")), None)
-            if whose != opened or on == last:       # as it opens lit, until another is picked
-                opened, on = whose, first
+            if whose != opened:           # still opening till the runs are read, or a key is pressed
+                opened = whose if found is not None else None
+                on = next((act for act in acts if act[0] in ("login", "price")), None)
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
         def drawn(cells, was=None):
@@ -6631,6 +6631,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                              and (key[0] != "added" or key in coming)}
         if clicked is not None:
             on = choices[clicked]
+        if act or clicked is not None:
+            opened = whose            # the owner's pick now: the runs landing move it no more
         here = moved
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken

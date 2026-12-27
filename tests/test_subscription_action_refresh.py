@@ -28,7 +28,6 @@ class SubscriptionActionRefresh(Sandbox):
         self.stack.enter_context(patch.object(terminal, "width", return_value=120))
         self.stack.enter_context(patch.object(terminal, "utf8", return_value=True))
         self.stack.enter_context(redirect_stdout(io.StringIO()))
-        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
 
     def balance(self, count, kind=None):
         reading = {"resets": count}

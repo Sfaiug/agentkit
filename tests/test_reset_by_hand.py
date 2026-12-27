@@ -82,7 +82,8 @@ class ResetByHand(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
         stack.enter_context(patch.object(config, "run_adapter", side_effect=adapter))
-        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
+        # a busy host never draws the page before its read of the runs lands
+        stack.enter_context(patch.object(menu, "RUNS_WAIT", 15))
 
     def rows(self):
         """What the line under the usage grid says of each subscription, the pointer on it."""

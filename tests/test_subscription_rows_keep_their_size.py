@@ -27,7 +27,6 @@ class RowsKeepTheirSize(Sandbox):
         paid = {"openai": {"X Premium": 1172.9}, "meta": {"pro": 23.02}}
         self.cfg["money"] = {"paid": {"USD": paid}}
         config.save(self.cfg)
-        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
         for width, cols in ((120, head.replace("plan", "plan $ a month")), (105, head),
                             (60, head), (46, head[:19]), (40, head[5:19])):
             pages = []
