@@ -6,6 +6,10 @@ from . import config, role_choices, session_rosters
 
 _WORKER_ROLES = (("executor", "workers"), ("reviewer", "reviewers"))
 _LISTS = {"orchestrator": "orchestrator", **dict(_WORKER_ROLES)}    # each role's key in continue_with
+# On a session's record: the marks new seats' settings gave it that it has held since, a builder or reviewer
+# as [role, model, effort], a model to continue with as [role, model].  Its others were made on its own page.
+# A record without it has had neither a press there nor an Apply: all it holds was given.
+GIVEN = "given"
 
 
 @dataclass(frozen=True)
@@ -15,6 +19,7 @@ class SessionChanges:
     preserve_reviewers: dict[str, list[str]] | None = None
     continues: dict[str, list[str]] = field(default_factory=dict)
     drop_back_to: bool = False
+    given: list = field(default_factory=list, compare=False)    # the session's GIVEN once it is applied
     # What it takes out of each role and what it adds, for the panel's words; an orchestrator's, the
     # pair it runs and the pool it moves to.  Words alone: no Enter is asked again over them.
     marks: dict[str, tuple[dict[str, list[str]], dict[str, list[str]]]] = field(
@@ -46,11 +51,11 @@ class SessionChanges:
         if changed and updated.get("workers") == [] and "reviewers" not in updated:
             # Empty builders are valid only once reviewers is explicit on the record.
             updated["reviewers"] = []
-        return updated if changed else session
+        return {**updated, GIVEN: self.given} if changed else session
 
 
 def _merged(held, original, target):
-    """`held` less what the draft dropped, then what it adds: one in neither draft is the session's."""
+    """`held` less what the draft dropped, then what it adds: one in neither is its own page's."""
     dropped = set(original).difference(target)
     return [one for one in held if one not in dropped] + [one for one in target if one not in held]
 
@@ -129,6 +134,25 @@ def _shown(cfg, record, role):
             (record.get("continue_with") or {}).get(_LISTS[role]) or [])
 
 
+def _marks(cfg, record):
+    """What `record` holds of what GIVEN lists, as it lists them."""
+    pairs = [[role, *pair] for role, _ in _WORKER_ROLES for pair in _shown(cfg, record, role)[0]]
+    return pairs + [[role, name] for role in _LISTS for name in _shown(cfg, record, role)[1]]
+
+
+def _given(cfg, record):
+    given = record.get(GIVEN)
+    return given if isinstance(given, list) else _marks(cfg, record)
+
+
+def on_its_page(cfg, record, changed):
+    """`changed`, what a session's own page makes of its `record`, with GIVEN less what it took out:
+    put back there, that is its own."""
+    held = _marks(cfg, changed)
+    return changed if changed == record else {
+        **changed, GIVEN: [one for one in _given(cfg, record) if one in held]}
+
+
 def differing(cfg, one, other):
     """The roles two drafts show differently."""
     return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
@@ -162,12 +186,16 @@ def changes(cfg, session, original, draft, selected):
 
 def _changes(cfg, session, original, draft, targets):
     roles, switch_orchestrator, drop_back_to, continues, marks = {}, False, False, {}, {}
+    had = _given(cfg, session)
+    given = [one for one in had if one[0] not in targets]
     for role, target in targets.items():
         # A marked model may stay in this list: readers let the mark win, and a seat moved off its
         # main returns there only while the model it runs is in it (watch.continue_marks).
         lists = [(one.get("continue_with") or {}).get(_LISTS[role], []) for one in (session, original, draft)]
-        if (names := _merged(*lists)) != lists[0]:
+        gave = [name for name in lists[0] if [role, name] in had]
+        if (names := _merged(lists[0], [*lists[1], *gave], lists[2])) != lists[0]:
             continues[_LISTS[role]] = names
+        given += [[role, name] for name in lists[2]]
         if role == "orchestrator":
             target_set, running = set(target), _running_orchestrator(cfg, session)
             has_back = isinstance(session.get("back_to"), str) and bool(session["back_to"])
@@ -180,7 +208,9 @@ def _changes(cfg, session, original, draft, targets):
         current = _pairs(role_choices.marked(cfg, session, role))
         was = role_choices.marked(cfg, original, role)
         gone = was.keys() - {m for m, _ in target}       # models dropped whole leave at every effort
-        merged = _merged([(m, e) for m, e in current if m not in gone], _pairs(was), target)
+        gave = [(m, e) for m, e in current if [role, m, e] in had]
+        merged = _merged([(m, e) for m, e in current if m not in gone], _pairs(was) + gave, target)
+        given += [[role, m, e] for m, e in target]
         if set(merged) != set(current):
             roles[role] = _grouped(merged)
             marks[role] = (_grouped(one for one in current if one not in merged),
@@ -190,7 +220,7 @@ def _changes(cfg, session, original, draft, targets):
                 and role_choices.implicit_reviewers(session) else None)
     return SessionChanges(roles=roles, switch_orchestrator=switch_orchestrator,
                           preserve_reviewers=preserve, continues=continues,
-                          drop_back_to=drop_back_to, marks=marks)
+                          drop_back_to=drop_back_to, given=given, marks=marks)
 
 
 def batch(cfg, records, checked, original, draft, selected):

@@ -23,7 +23,8 @@ class ApplyWorkerMarks(Sandbox):
         self.original = {"orchestrator": "opus", "workers": ["opus", "astra"]}
 
     def seat(self, name, orchestrator="opus", workers=("opus", "astra"), **extra):
-        return config.new_session(self.cfg, name, orchestrator, list(workers), extra)
+        # new seats' settings gave it nothing: all it holds was marked on its own page
+        return config.new_session(self.cfg, name, orchestrator, list(workers), {"given": [], **extra})
 
     def apply_pure(self, cfg, session, change):
         before = copy.deepcopy((cfg, session, change))
@@ -164,6 +165,7 @@ class ApplyWorkerMarks(Sandbox):
             raw = json.loads(seat_path.read_text())
             raw.pop("reviewers", None)
             raw["efforts"]["one"].update(efforts)
+            raw["given"] = []
             seat_path.write_text(json.dumps(raw, indent=2) + "\n")
             return seat_path
 
