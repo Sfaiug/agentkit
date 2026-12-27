@@ -293,6 +293,12 @@ class SeatErrorRecord(unittest.TestCase):
                 self.account(name)      # no limit's, so its login stays in use and nothing is typed
                 self.assertEqual((self.marked, self.typed), ([], []))
 
+    def test_a_manifest_naming_no_safety_kinds_leaves_an_error_its_own_words(self):
+        name = self.record("codex", failed("codex", *CASES[4][1:4]), "❯")
+        for manifest in ({}, {"stall": {}}):
+            with self.subTest(manifest=manifest), patch.object(config, "manifest", return_value=manifest):
+                self.assertEqual(watch.recorded_error("codex", name), CASES[4][3])
+
     def test_only_a_current_subscription_refusal_says_its_code(self):
         from test_owner_words import queued_prompt
 

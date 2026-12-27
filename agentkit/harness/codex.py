@@ -817,7 +817,8 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     failed = failed if isinstance(failed, dict) else {}
     message = failed.get(field)
     # Its kind tells it: the words are the provider's own, change, and may name a limit or a login too.
-    if field == "message" and failed.get("codex_error_info") in config.manifest("codex")["stall"]["safety_kinds"]:
+    if field == "message" and failed.get("codex_error_info") in (
+            config.manifest("codex").get("stall", {}).get("safety_kinds") or ()):
         message = SAFETY_REFUSAL
     text = message.strip() if isinstance(message, str) else ""
     return text, moment(entry.get("timestamp")) if text else None
