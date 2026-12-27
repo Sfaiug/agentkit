@@ -31,6 +31,8 @@ class ProjectMatchFixture(LiveRuns):
             (box, "check", None), (gate, "seat_full", None), (run, "spawn_bg", 0),
             (run, "preset_models", ("opus", "astra")), (run, "redress_seat", None),
             (handback, "redress_seat", None), (jobs, "spawn_job_bg", 0),
+            # told of a run's end, a seat is typed to, or opened again with its model's real program
+            (run, "announce", None), (handback, "announce", None),
         ):
             self.stack.enter_context(patch.object(obj, attr, return_value=value))
         self.stack.enter_context(redirect_stdout(io.StringIO()))
