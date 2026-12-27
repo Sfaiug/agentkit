@@ -388,7 +388,8 @@ sys.exit(item.get("rc", 0))
         gitcall.git(repo, "remote", "add", "origin", "git@github.com:me/repo.git")
         self.reply("api --paginate search/issues -X GET -f "
                    "q=is:pr is:open draft:false user:me -author:me -f per_page=100",
-                   [{"items": []}, {"items": [{"pull_request": {"html_url": URL}, "number": 7}]}])
+                   [{"items": []}, {"items": [{"pull_request": {"html_url": URL}, "number": 7,
+                                               "author_association": "COLLABORATOR"}]}])
         self.reply("api repos/me/repo/pulls/7", {"state": "open", "html_url": URL,
                    "head": {"sha": SHA}, "user": {"login": "bob"}, "number": 7})
         self.reply(f"pr view {URL} --json reviews", {"reviews": []})
@@ -450,15 +451,15 @@ sys.exit(item.get("rc", 0))
              "items": [{"pull_request": {"html_url": foreign}}]}])
         state = {"reviewed": {}, "own": {}}
         self.assertEqual(watch.own_prs(state, "me", self.fail), {foreign: None})
-        key = f"pr view {foreign} --json state,reviewDecision,title,number"
-        self.reply(key, {"state": "OPEN", "reviewDecision": "CHANGES_REQUESTED", "title": "Foreign", "number": 8})
+        key = f"pr view {foreign} --json state,reviewDecision,number"
+        self.reply(key, {"state": "OPEN", "reviewDecision": "CHANGES_REQUESTED", "number": 8})
         # Neither decision is Discord's business: with the launching seat gone and no run
         # left to note it on, following the PR simply ends.
         with patch.object(watch.notify, "shaped", side_effect=AssertionError("posted")) as shaped:
             watch.outgoing(state, "me", False, lambda s: None)
             self.assertEqual(state["own"][foreign]["decision"], "CHANGES_REQUESTED")
             self.reply(search, [{"items": []}])  # a merged PR disappears from open search
-            self.reply(key, {"state": "MERGED", "title": "Foreign", "number": 8})
+            self.reply(key, {"state": "MERGED", "number": 8})
             watch.outgoing(state, "me", False, lambda s: None)
             self.assertTrue(state["own"][foreign]["done"])
             shaped.assert_not_called()

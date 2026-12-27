@@ -173,7 +173,7 @@ class Rule(unittest.TestCase):
                 for line in lines:
                     self.assertIn(expected, line)
                     self.assertIn(PR, line)
-                    self.assertIn("PR #7 Fix the parser", line)
+                    self.assertNotIn("Fix the parser", line)      # a title others may edit
                 own = state["own"][PR]
                 self.assertEqual(own["done"] if pr_state != "OPEN" else own["decision"],
                                  True if pr_state != "OPEN" else "CHANGES_REQUESTED")
@@ -191,7 +191,7 @@ class Rule(unittest.TestCase):
                 run_dir = self.finished_run(f"20260915-0001-{pr_state.lower()}", worktree)
                 state = self.decision(pr_state, seat=None)
                 saved = record.read_state(run_dir)
-                self.assertEqual(saved["merge_note"], f"PR #7 Fix the parser: {expected}")
+                self.assertEqual(saved["merge_note"], f"PR #7: {expected}")
                 self.assertEqual(saved["merged"], pr_state == "MERGED")
                 result = (run_dir / "result.md").read_text()
                 self.assertIn(expected, result)
@@ -218,7 +218,7 @@ class Rule(unittest.TestCase):
                 for line in lines:
                     self.assertIn(expected, line)
                 saved = record.read_state(run_dir)
-                self.assertEqual(saved["merge_note"], f"PR #7 Fix the parser: {expected}")
+                self.assertEqual(saved["merge_note"], f"PR #7: {expected}")
                 self.assertEqual(saved["merged"], pr_state == "MERGED")
                 self.assertIn(expected, (run_dir / "result.md").read_text())
                 own = state["own"][PR]
@@ -230,7 +230,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     def test_v5d_pr_retry_after_failed_typing_records_and_starts_once(self):
-        text = "PR #7 Fix the parser: merged by the maintainer"
+        text = "PR #7: merged by the maintainer"
         run_dir = self.finished_run("20260915-0001-merged")
         with patch.object(watch, "type_at_prompt") as typ, \
                 patch.object(orch, "find", return_value=self.seat()), \
@@ -248,7 +248,7 @@ class Rule(unittest.TestCase):
             shutil.rmtree(stale)
         self.log.clear()
         run_dir = self.finished_run("20260915-0001-changes")
-        changes = "PR #7 Fix the parser: the maintainer requested changes"
+        changes = "PR #7: the maintainer requested changes"
         real_record = handback.record_decision
         records = []
 

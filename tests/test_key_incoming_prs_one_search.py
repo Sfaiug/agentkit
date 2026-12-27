@@ -66,9 +66,11 @@ class IncomingSearch(unittest.TestCase):
         noted = json.loads((self.home.path / ".agentkit/state/watch.json").read_text())
         self.assertEqual(noted["reviewed"][url]["sha"], self.rigs["web"].head("fix-api"))
 
-    def test_drafts_and_the_owners_prs_launch_nothing(self):
+    def test_drafts_the_owners_prs_and_a_strangers_launch_nothing(self):
         self.open_pr("api", draft=True)
         self.open_pr("docs", author="acme")
+        self.open_pr("web")
+        self.gh.edit(1, "acme/web", authorAssociation="CONTRIBUTOR")
         launched, calls = self.tick()
         self.assertEqual((launched, len(calls)), ([], 1), calls)
 
@@ -95,7 +97,7 @@ class IncomingSearch(unittest.TestCase):
 
     def test_a_pr_on_a_later_search_page_is_reviewed_but_an_uncloned_repo_is_not_read(self):
         url = self.open_pr()
-        found = {"number": 1, "pull_request": {"html_url": url}}
+        found = {"number": 1, "author_association": "MEMBER", "pull_request": {"html_url": url}}
         other = {"number": 2, "pull_request": {
             "html_url": "https://github.com/acme/uncloned/pull/2"}}
         self.gh.reply("api --paginate search/issues -X GET", out=

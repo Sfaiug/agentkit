@@ -1,8 +1,8 @@
 """`ak watch`: other people's PRs and this machine's stalled seats, every three minutes from cron.
 
 For every checkout under ~/code whose GitHub repo this account owns, each open PR by somebody
-else that agentkit has not reviewed at its current head gets a review-only run (`ak run
---review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
+else with access to it that agentkit has not reviewed at its current head gets a review-only run
+(`ak run --review-pr <url> --bg`).  That run posts its verdict as a GitHub review and, on PASS with green
 checks, hands the question to the `inbox` seat -- started here if it is not running -- and pings
 the user with `ak notify needs`.  The orchestrator in that seat merges on yes.
 
@@ -10530,7 +10530,12 @@ def launch(*words):
 
 
 def incoming(state, me, dry_run, log):
-    """Other people's open PRs on this account's repos: review each head once."""
+    """Other people's open PRs on this account's repos: review each head once.
+
+    A review runs a model, and after it the suite, over the PR's code with the repository's own
+    variables, so one by somebody without access to the repository, as anybody can open on a
+    public one, starts none: that is `ak run --review-pr`, by hand.
+    """
     from .deliver import remote_key
 
     repos = {}
@@ -10553,6 +10558,7 @@ def incoming(state, me, dry_run, log):
         name = "/".join(parts.path.strip("/").split("/")[:2]).lower()
         repo = repos.get(f"{parts.hostname}/{name}") or repos.get(name)
         if (not url or not found.get("number") or repo is None or found.get("draft")
+                or found.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR")
                 or (found.get("user") or {}).get("login", "").lower() == me.lower()):
             continue
         pr, why = gh_json(repo, "api", f"repos/{name}/pulls/{found['number']}")
@@ -10640,11 +10646,12 @@ def outgoing(state, me, dry_run, log):
         if session:
             own["session"] = session
         view, why = gh_json(config.RUNS, "pr", "view", url, "--json",
-                            "state,reviewDecision,title,number")
+                            "state,reviewDecision,number")
         if not isinstance(view, dict):
             log(f"WARN {url}: gh pr view failed: {why}")
             continue
-        label = f"PR #{view.get('number')} {view.get('title')}"
+        # Its title is the maintainer's to edit, and this goes into a seat as ak's own words.
+        label = f"PR #{view.get('number')}"
         if view.get("state") == "MERGED":
             if say(dry_run, log, f"{label}: merged by the maintainer", url, session, merged=True):
                 own["done"] = True

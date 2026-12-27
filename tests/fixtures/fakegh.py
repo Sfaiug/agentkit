@@ -105,7 +105,7 @@ class GitHub:
 
     def edit(self, number, slug=None, **fields):
         """Set gh's fields on a PR: `state`, `isDraft`, `reviewDecision`,
-        `mergeStateStatus`..."""
+        `mergeStateStatus`, `authorAssociation` (a collaborator's unless given)..."""
         slug = slug or self.pr(number)["repo"]
         with _locked(self.file) as state:
             _find(state, slug, str(number)).update(fields)
@@ -456,6 +456,7 @@ def _api(state, opts, endpoint):
         return {"total_count": len(found), "incomplete_results": False, "items": [
             {"number": pr["number"], "title": pr["title"], "state": "open", "user": pr["author"],
              "html_url": pr["url"], "draft": pr["isDraft"],
+             "author_association": pr.get("authorAssociation", "COLLABORATOR"),
              "pull_request": {"html_url": pr["url"]}} for pr in found]}
     parts = path.split("/", 3)
     slug, rest = ("/".join(parts[1:3]), parts[3]) if len(parts) == 4 else ("", "")
