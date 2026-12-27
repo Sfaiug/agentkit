@@ -123,7 +123,8 @@ class FinishedTmux(SideSessions):
             result = subprocess.run([str(shimdir / "tmux"), *args], env=env,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 3, result.stderr)
-            tag = ["-e", "AGENTKIT_SESSION=acme", "-e", f"{guard.TMUX_OWNER}=acme"]
+            tag = [*(word for pin in config.PINS.items() for word in ("-e", "=".join(pin))),
+                   "-e", "AGENTKIT_SESSION=acme", "-e", f"{guard.TMUX_OWNER}=acme"]
             self.assertEqual(json.loads(result.stdout),
                              [*args[:3], *tag, *args[3:8], *tag, *args[8:]])
         for override in ({"AK_RUN_ROLE": "worker"}, {"AGENTKIT_SESSION": ""}):

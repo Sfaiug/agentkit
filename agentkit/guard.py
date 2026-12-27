@@ -17,9 +17,12 @@ What a seat starts in tmux speaks for that seat, as what it runs in its own shel
 a pane's process in its server's environment, not the caller's, so a `tmux new-session` the seat
 ran would otherwise start an `ak run --review-pr` that knows no seat -- reviewed as someone
 else's PR, merged by no one, its ending told to no one.  Each command that starts a process
-(`STARTS`) gets `-e AGENTKIT_SESSION=<seat>` after its name; a `-e` of the seat's own later in the
-command wins, as tmux takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
-`pipe-pane` and `display-popup`.
+(`STARTS`) gets `-e AGENTKIT_SESSION=<seat>` after its name, and one `-e` for each of
+`config.PINS`, so no harness it starts updates itself, whatever its server or session holds; a
+`-e` of the seat's own later in the command wins, as tmux takes the last.  `run-shell` takes no
+`-e`: its shell command sets the pins first, and names no seat.  A call the pins would take past
+tmux's one message runs without them, on what its server holds.  Out of reach, by design:
+`if-shell`, `pipe-pane`, `display-popup` and `run-shell -C`.
 
 Which session a `-t` names is answered by the real tmux, with a read-only command of the SAME
 target type as the one guarded -- `list-windows -t` (a session target) for `kill-session`,
@@ -94,10 +97,11 @@ STARTS = {"new-session": ("AdDEPX", "ceFfnstxy"),
           "split-window": ("bdfhIPvZ", "ceFlpt"),
           "respawn-pane": ("k", "cet"),
           "respawn-window": ("k", "cet")}
+RUNS = (*STARTS, "run-shell")
 ALIASES = {"killp": "kill-pane", "killw": "kill-window", "send": "send-keys",
            "pasteb": "paste-buffer", "pipep": "pipe-pane", "new": "new-session",
-           "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
-           "respawnw": "respawn-window"}
+           "neww": "new-window", "splitw": "split-window", "split-pane": "split-window",
+           "splitp": "split-window", "respawnp": "respawn-pane", "respawnw": "respawn-window"}
 SERVER_VALUED = set("fLScT")                            # tmux server options that take a value
 
 
@@ -142,40 +146,59 @@ def _pane_launcher():
             pass
 
 
+def _fits(words):
+    """Do these command words fit tmux's one message, its header and argument count included?"""
+    return 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024
+
+
 def tmux_owned(args):
     """Tag each new session at creation, including unnamed ones and commands chained with `;`,
-    and give each command that starts a process (`STARTS`) the seat's name.
+    and give each command that starts a process (`STARTS`) the seat's name and `config.PINS`.
 
     `-e` belongs to new-session itself: no later lookup can tag the wrong session, and `-A`
     attaching an existing session leaves its ownership alone.
     """
     client, i = _tmux_options(args, SERVER_VALUED)
+    if not any(guarded(cmd[0], RUNS) for cmd in commands(args[i:])):
+        return args
     # Only the current server: no -L, -S, client shell (-c) or unknown option.
     local = os.environ.get("TMUX") and all(flag in "2CDdflNqTuUvV" for flag, _ in client)
-    result = args[:i]
-    changed = False
-    shells = []
+    for pins in (config.PINS, {}):
+        words, shells = _owned(args[i:], pins)
+        if _fits(words):
+            break
+    if (local and shells and (launcher := _pane_launcher())
+            and _fits(words + launcher * len(shells))):
+        for index in reversed(shells):
+            words[index:index] = launcher
+    return args[:i] + words
+
+
+def _owned(args, pins):
+    """Those commands with the seat's name and `pins` in each that starts a process, and where in
+    them the shell command of each new pane is."""
     own = config.current_session()
-    for cmd in commands(args[i:]):
-        if len(result) > i:
+    result, shells = [], []
+    for cmd in commands(args):
+        if result:
             result.append(";")
-        command = guarded(cmd[0], STARTS)
-        shell = local and command and _shell_command(command, cmd[1:])
-        if command == "new-session":
-            cmd = [cmd[0], "-e", f"{TMUX_OWNER}={own}", *cmd[1:]]
-        if command:
-            cmd = [cmd[0], "-e", f"{config.SESSION_ENV}={own}", *cmd[1:]]
-            changed = True
+        command = guarded(cmd[0], RUNS)
+        shell = command in STARTS and _shell_command(command, cmd[1:])
+        if command in STARTS:
+            values = {**pins, config.SESSION_ENV: own}
+            if command == "new-session":
+                values[TMUX_OWNER] = own
+            cmd = [cmd[0], *(word for key, value in values.items()
+                             for word in ("-e", f"{key}={value}")), *cmd[1:]]
+        elif command and pins:
+            flags, at = _tmux_options(cmd[1:], "cdt")
+            if ("C", None) not in flags and at == len(cmd) - 2:
+                sets = " ".join(f"{key}={value}" for key, value in pins.items())
+                cmd = [*cmd[:-1], f"export {sets}; {cmd[-1]}"]
         result.extend(cmd)
         if shell:
             shells.append(len(result) - 1)
-    if shells and (launcher := _pane_launcher()):
-        # One message for the chain, including the imsg header and argument count.
-        words = result[i:] + launcher * len(shells)
-        if 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024:
-            for index in reversed(shells):
-                result[index:index] = launcher
-    return result if changed else args
+    return result, shells
 
 
 def guarded(name, known=(*ENDS, *TYPES)):

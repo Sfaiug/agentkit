@@ -1,5 +1,6 @@
 """Whatever a seat starts in tmux speaks for that seat: the seat's tmux shim gives every command
-that starts a process `-e AGENTKIT_SESSION=<seat>`, so an `ak run --review-pr` started in a tmux
+that starts a process `-e AGENTKIT_SESSION=<seat>`, after what keeps each harness from updating
+itself (`config.PINS`), so an `ak run --review-pr` started in a tmux
 session the seat made is the seat's own, as it is from the seat's shell.
 
 Offline: the shim is `tmux` first on PATH and a fake real tmux behind it records the argv it is
@@ -19,11 +20,12 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import pane_scope
+from agentkit import config, pane_scope
 
 SHIM = REPO / "tools/tmux-shim"
 REAL = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RAN_LOG\"\n"
-SEAT = ["-e", "AGENTKIT_SESSION=mine"]
+PINS = [f"{key}={value}" for key, value in config.PINS.items()]
+SEAT = [*(word for pin in PINS for word in ("-e", pin)), "-e", "AGENTKIT_SESSION=mine"]
 OWNED = [*SEAT, "-e", "AK_TMUX_OWNER=mine"]      # a new session also names its creator
 REVIEW = "ak run --review-pr https://github.com/acme/api/pull/7 --bg"
 
@@ -165,6 +167,11 @@ $(false)' | cat; kill -PIPE $$; exit 7"""
                 (["new-session", "-d", "sleep 1;", "neww;", "splitw"],
                  ["new-session", *OWNED, "-d", "sleep 1", ";", "neww", *SEAT, ";", "splitw",
                   *SEAT]),
+                # tmux's own names for split-window
+                (["split-pane", ";", "splitp"], ["split-pane", *SEAT, ";", "splitp", *SEAT]),
+                # no -e there: its shell sets the pins
+                (["run", "-bt", "watch", "-d", "1", REVIEW],
+                 ["run", "-bt", "watch", "-d", "1", f"export {' '.join(PINS)}; {REVIEW}"]),
                 # the seat's own -e comes later, and tmux keeps the last
                 (["new-session", "-d", "-e", "AGENTKIT_SESSION="],
                  ["new-session", *OWNED, "-d", "-e", "AGENTKIT_SESSION="])):
@@ -176,6 +183,7 @@ $(false)' | cat; kill -PIPE $$; exit 7"""
                      ["send-keys", "-t", "mine", "new-session", "Enter"],   # an argument, no command
                      ["display-message", "-p", "neww"],
                      ["send-keys", "-t", "mine", "x\\;", "neww"],   # an escaped `;` ends nothing
+                     ["run-shell", "-C", "neww"], ["run-shell", "-d", "1"],
                      ["n", "-d"]):                          # ambiguous: tmux refuses it itself
             with self.subTest(args=args):
                 self.assertEqual(self.handed(args), args)

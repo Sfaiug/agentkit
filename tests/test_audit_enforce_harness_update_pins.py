@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, orch, statusbar, update
+from agentkit import config, guard, orch, statusbar, update
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, SOCKET
 from fixtures.gitrig import Rig
@@ -192,6 +192,38 @@ class HarnessUpdatePins(PinnedHome):
                 self.assertLess(time.monotonic(), deadline, "not every muse ran")
                 time.sleep(.02)
             self.assertEqual(seen.read_text().splitlines(), ["1 0"] * len(starts))
+
+    def test_what_a_seat_starts_on_any_tmux_server_updates_nothing(self):
+        stale = {"MUSE_NO_AUTO_UPDATE": "0", "MUSE_LAUNCHER_INSTALL": "1"}
+        starts = ("new-session -d -s side", "new-window -d -t work:", "splitw -d -t work:0",
+                  "splitp -d -t work:0", "respawn-pane -k -t one:", "respawn-window -k -t two:",
+                  "run-shell -b -t work:")
+        with Home() as home:
+            akconfig.write(home, ["opus"])
+            home.fake("muse", '#!/bin/sh\necho "$MUSE_NO_AUTO_UPDATE $MUSE_LAUNCHER_INSTALL"\n')
+            lines, files = ["#!/bin/sh", '[ "$1" != --version ] || exit'], []
+            for server in (SOCKET, "scratch"):      # sessions that turn it on themselves, on both
+                for name in ("work", "one", "two"):
+                    done = home.run("tmux", "-L", server, "new-session", "-d", "-s", name,
+                                    *(w for k, v in stale.items() for w in ("-e", f"{k}={v}")),
+                                    "sleep 600", env=stale)
+                    self.assertEqual(done.code, 0, done.err)
+                for words in starts:
+                    files.append(home.path / f"{server}.{words.split()[0]}")
+                    lines.append(f"tmux -L {server} {words} 'muse > {files[-1]}'")
+            home.fake("claude", "\n".join([*lines, "exec sleep 600", ""]))
+            done = home.ak("orch", "acme", "--model", "opus", "--workers", "opus", tty=True)
+            self.assertEqual(done.code, 0, done.out + done.err)
+            deadline = time.monotonic() + 60
+            while not all(f.exists() and f.read_text().endswith("\n") for f in files):
+                self.assertLess(time.monotonic(), deadline, home.tmux("capture-pane", "-p", "-t", "acme").out)
+                time.sleep(.05)
+            self.assertEqual({f.name: f.read_text() for f in files},
+                             {f.name: "1 0\n" for f in files})
+        # a call they would take past tmux's one message runs without them, not "command too long"
+        with patch.dict(os.environ, {config.SESSION_ENV: "acme"}):
+            self.assertEqual(guard.tmux_owned(["new-window", "x" * 16250]),
+                             ["new-window", "-e", "AGENTKIT_SESSION=acme", "x" * 16250])
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing
