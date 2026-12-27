@@ -3779,8 +3779,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       (`keeps_back`), through any turn the owner did not open and paused or not; so is a move
       to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
-    * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
-      runs and its usage do;
+    * its last turn ended on an error he was asked to get it past (`safety_held`, `health`),
+      whatever its runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -4550,13 +4550,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
-    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
-    # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
-    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+    # Codex runs no hook where a turn fails, so its last one still says that the turn runs. Whether it
+    # failed on what its owner was asked about is on its record, which has the next turn before that
+    # turn's hook runs (0.180.0, 26 Dec 2026).
+    stall = stalls.get(name) or {}
+    stuck = (harness and stall.get("told") and stall_mark(harness, "", name, lambda _: None)
+             == (SAFETY_REFUSAL if stall.get("kind") == "safety" else stall.get("signature", "")))
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
-        if not harness or gone or waiting or refused:
+        if not harness or gone or waiting or stuck:
             return
         flight, began = _turn_in_flight(harness, found)
         # The relaunch supplied the first prompt even if the last look still shows
@@ -4604,8 +4607,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
-    # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
-    if refused and last and not gone:
+    # So is a turn that failed so, whatever its runs, its `ak wait` and its usage do.
+    if stuck and last and not gone:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time")}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
@@ -4623,7 +4626,6 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
 
     def retry():
         """3c. its turn stopped on an error the tick types it back past"""
-        stall = stalls.get(name) or {}
         error = found.get("stall") or (
             "its login works again" if found.get("login") and stall.get("kind") == "login"
             and not stall.get("nudged_at") else None)

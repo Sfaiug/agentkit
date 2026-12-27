@@ -1,4 +1,5 @@
 """With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,10 @@ class SafetyPauseSetting(unittest.TestCase):
         def row(*looks, on=False, blank=False, event="UserPromptSubmit"):
             """Its row as published, a line and those looks on, no other hook having run: that hook's
             own look comes first, or is yet to come where the screen is blank."""
+            turn = seats.failed("codex", "cyber_policy", None, "Declined.")
+            rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+            with rollout.open("a") as out:      # it begins there before its hook runs, and ends by its looks
+                out.writelines(json.dumps(entry) + "\n" for entry in turn[:None if looks else 1])
             config.record_hook_fact(self.name, {"event": event, "at": config.heard_at(self.name)})
             with patch.object(self, "pane", "" if blank else self.pane):
                 if not blank:

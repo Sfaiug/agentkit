@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, orch, watch
+from agentkit import config, harness, orch, record, watch
 from agentkit.harness import codex
 
 
@@ -132,6 +132,27 @@ class Health(seats.SeatErrorRecord):
             self.assertEqual([asked(60), asked(watch.STALL_WAIT), self.typed], ["", "", ["continue"]])
             for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened
                 self.assertIn("stalled on Declined", asked(after))
+
+    def test_once_asked_it_needs_its_owner_while_its_last_turn_ended_so(self, shaped=watch.notify.shaped):
+        def word(after, *turn):
+            if turn:        # a line's, on record before its hook runs: none runs as it fails
+                self.records(*turn)
+                config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+            self.look(after)
+            return watch.seat_read(self.name)["word"]
+
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.answer, own = "unsent", config.RUNS / "20270115-0800-fix-api"
+        own.mkdir()
+        for kind, other, again in (("cyber_policy", "server_overloaded", "working"),    # no more asked by then
+                                   ("server_overloaded", "cyber_policy", "needs you")):
+            self.seat_refused(kind=kind)
+            self.assertEqual(word(0, *self.refused(kind=kind)), "working")
+            record.save_state(own, {"run_id": own.name, "state": "running", "started_at": self.now,
+                                    "launched_session": self.name, "repo": str(self.work)})
+            self.assertEqual([word(watch.GIVE_UP), word(60), word(60, seats.started("turn-2")),
+                              word(60, *self.refused(kind=kind)), word(60, *self.refused(kind=other))],
+                             ["needs you", "needs you", "working", again, "working"])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
