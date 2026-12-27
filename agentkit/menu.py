@@ -6406,7 +6406,7 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     as drawn), where it can sign in afresh (config.signs_in_again), `spend a reset` while it
     holds one that a model of it can use (config_spend_reset, telling `on_spent`) -- where its
     reading names kinds, `spend a Fable reset` for each it can spend
-    now, in its order -- and `remove` (config_remove_provider), before them its price when `price`
+    now, in its order -- and `remove` (config_remove_provider), plus `enter its price` when `price`
     gives `(plan, enter)`.  A login whose harness's
     `auth seat` refuses it reads as ended (`logins.ending`), so it is offered here through
     `ends` whether or not an end was recorded."""
@@ -6414,9 +6414,11 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     # its label as usage_cells has it, which config_spend_reset reads its week back by
     picked = (name, account, label)
     harness = key or (ends and logins.harness(cfg, name))
-    acts = {} if price is None else {("price", price[0]): price[1]}
+    acts = {}
     if harness and config.signs_in_again(harness, account):
         acts["login", key] = lambda: sign_in(cfg, keyboard, picked, key=key)
+    if price is not None:
+        acts["price", price[0]] = price[1]
     if in_hand(prov) and usage.uses_resets(cfg, name):
         kinds = prov.get("reset_kinds")
         spends = [item["kind"] for item in kinds if item.get("usable")] if kinds else [None]
@@ -6538,9 +6540,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # cover its bar, and the sum before the page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
                                               for _, acts in offers], width)
-        # with the column gone only a price that is asked for is offered, as a word of its row
-        offers = [{act: run for act, run in acts.items() if priced or asked or act[0] != "price"}
-                  for asked, acts in offers]
+        # its cell comes before the row's words; gone, only a price asked for is offered, as a word
+        offers = [{act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
+                   if priced or asked or act[0] != "price"} for asked, acts in offers]
         if not priced:
             named = [row[:2] for row in named]
         tall = max([1, *map(len, told)])

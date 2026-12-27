@@ -153,15 +153,35 @@ class SubscriptionPriceQuestion(Sandbox):
         self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ change" in frames[2][1])
         self.assertIn("a month · empty: the list price", frames[3][0])
 
+    def test_a_press_on_a_price_opens_it_unless_another_currency_stands_there_by_then(self):
+        self.write_state({"second": ("Max 40x", 10000 + 2 * DAY)}, [])      # opens lit on `sign in`
+        for way, opened in ("point", 1), ("click", 1), ("click", 0):
+            def keys():
+                row, line = next((n, line) for n, text in enumerate(frame.call_args.args[1], 3)
+                                 if "Claude II " in (line := terminal.plain(text, spaced=True)))
+                if not opened:                      # another window's change, before the next draw
+                    config.save({**self.cfg, "money": {"currency": "USD"}})
+                yield terminal.Key(way, col=line.index("?") + 1, row=row)
+                yield from map(terminal.Key, ("enter", "esc") if way == "point" else ("esc",))
+            script = keys()
+            with patch.object(terminal, "read_key", side_effect=lambda *_a, **_kw: next(script)), \
+                    patch.object(menu, "price_field", return_value="") as field, \
+                    patch.object(terminal, "frame", wraps=terminal.frame) as frame, \
+                    redirect_stdout(io.StringIO()):
+                menu.config_subscriptions(self.cfg, None)
+            self.assertEqual(field.call_count, opened, way)
+
     def test_a_price_asked_for_is_a_word_of_its_row_where_its_column_has_no_room(self):
-        keys = iter(map(terminal.Key, ("down", "enter", "esc")))
+        self.write_state({"default": ("pro", None), "second": ("Max 40x", 10000 + 2 * DAY)},
+                         [("second", 9000, "pro")])
+        keys = iter(map(terminal.Key, ("down", "right", "enter", "esc")))
         with patch.multiple(terminal, width=lambda: 40, colour_depth=lambda: 0,
                             read_key=lambda *_a, **_kw: next(keys)), \
                 patch.object(menu, "price_field", return_value="") as field, \
                 patch.object(terminal, "frame", return_value={}) as frame:
             menu.config_subscriptions(self.cfg, None)
-        first, asked = ("\n".join(call.args[1]) for call in frame.call_args_list[:2])
-        self.assertRegex(asked, r"› Claude II .*\[price\] remove")
+        first, _, asked = ("\n".join(call.args[1]) for call in frame.call_args_list[:3])
+        self.assertRegex(asked, r"› Claude II .* sign in \[price\] remove")
         self.assertEqual((first.count("price"), field.call_args.args[2]), (0, "Max 40x"))
 
     def test_a_price_typed_says_it_changed_only_where_its_save_changed_it(self):
