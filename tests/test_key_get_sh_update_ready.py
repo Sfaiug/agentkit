@@ -1,7 +1,8 @@
 """A fresh install by get.sh is one ak updates: a clean main at origin/live's commit, its clone's
-post-checkout hook told of a new checkout.  A Linux user without Git, sudo or a sudo that lets
-them in is told the line root runs to install both and let them in, by their own login name, which
-keeps an administrator's own wheel policy."""
+post-checkout hook told of a new checkout, and there only once it is whole, so one cut off is made
+again.  A Linux user without Git, sudo or a sudo that lets them in is told the line root runs to
+install both and let them in, by their own login name, which keeps an administrator's own wheel
+policy."""
 import os
 from pathlib import Path
 import shutil
@@ -66,6 +67,16 @@ class UpdateReady(unittest.TestCase):
     def test_live_alone(self):
         self.remote("live")
         self.assert_main_at_live()
+
+    def test_a_download_cut_off_is_made_again(self):
+        self.remote("main", "live")
+        git, path = shutil.which("git"), self.env["PATH"]
+        for step in ("clone", "reset"):     # half a clone there, then a whole one not yet at live
+            script(self.bin / "git", f'case " $* " in *" {step} "*) for to; do :; done\n'
+                   f'[ {step} = reset ] || mkdir -p "$to/.git"; kill -9 "$PPID"; exit;; esac; exec {git} "$@"')
+            self.get(status=-9, PATH=f"{self.bin}{os.pathsep}{path}")
+            self.assertEqual(self.get().stdout, "live\n")
+            shutil.rmtree(self.dir)
 
     def test_a_named_ref_is_kept(self):
         self.remote("main", "live")

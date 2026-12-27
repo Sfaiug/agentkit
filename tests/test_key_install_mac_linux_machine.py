@@ -353,6 +353,26 @@ class SmallMac(unittest.TestCase):
             self.assertIn(flag, create)
 
 
+class CutOff(unittest.TestCase):
+    def test_a_copy_cut_off_on_its_way_is_made_again(self):
+        mac = Mac()
+        self.addCleanup(mac.close)
+        mac.own_checkout()
+        cut, tar = mac.home.root / "cut", shlex.quote(shutil.which("tar"))      # once
+        cut.touch()
+        mac.home.fake("tar", f'#!/bin/bash\n[ ! -e {cut} ] || [[ " $* " != *" -cf "* ]] || '
+                      f'{{ rm {cut}; {tar} "$@" | head -c 99999; exit 1; }}\nexec {tar} "$@"\n')
+        copy = str(mac.guest / "agentkit")
+        (mac.guest / "agentkit").mkdir(parents=True)
+        (mac.guest / "agentkit/gone.txt").write_text("half of an older copy\n")
+        self.assertNotEqual(mac.home.run("bash", str(mac.script), "--server").code, 0)
+        self.assertEqual(mac.inside(), [])
+        mac.install()
+        self.assertEqual(len([*mac.guest.glob("agentkit.*/agentkit/gone.txt")]), 1)
+        self.assertEqual(git("-C", copy, "rev-parse", "HEAD"), git("-C", str(mac.script.parent), "rev-parse", "HEAD"))
+        self.assertEqual(git("-C", copy, "status", "--porcelain"), "")
+
+
 class KeptMachine(unittest.TestCase):
     def test_a_version_it_swapped_in_stays_and_a_failed_server_install_records_no_server(self):
         mac = Mac()

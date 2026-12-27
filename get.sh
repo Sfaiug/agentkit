@@ -54,12 +54,14 @@ clone_one() {
         [ -n "$branch" ] || return 1
     fi
     absent "$2" || die "Already exists: $2"
+    # It gets its name once it is whole and at live: one cut off on the way is just made again.
+    mkdir -p "$(dirname "$2")" && part=$(mktemp -d "$2.XXXXXX") || return 1
     # ak updates only a checkout on main (update.py's left_as_is), so a fresh one is main at live.
-    git clone -o origin --branch "$branch" -- "$1" "$2" && case $live:$branch in
-        live:main) git -C "$2" reset -q --hard refs/remotes/origin/live ;;
-        live:live) git -C "$2" checkout -q -B main refs/remotes/origin/live && git -C "$2" branch -q -D live ;;
-    esac && return 0
-    absent "$2" || die "Clone failed. Inspect $2 before retrying."
+    git clone -o origin --branch "$branch" -- "$1" "$part/ak" && case $live:$branch in
+        live:main) git -C "$part/ak" reset -q --hard refs/remotes/origin/live ;;
+        live:live) git -C "$part/ak" checkout -q -B main refs/remotes/origin/live && git -C "$part/ak" branch -q -D live ;;
+    esac && absent "$2" && mv "$part/ak" "$2" && rmdir "$part" && return 0
+    rm -rf "$part"
     return 1
 }
 
@@ -70,7 +72,7 @@ main() {
     tty=${AK_TTY-/dev/tty}
     while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
     case $dir in ''|/|.|..|*/.|*/..|*'
-'*) die 'Invalid install directory.' ;; esac
+'*) die 'Invalid install directory.' ;; /*) ;; *) dir=./$dir ;; esac
     url=${AK_REPO_URL-https://agorsy.com/agentkit.git}
     fallback=${AK_FALLBACK_REPO_URL-}
 
@@ -89,7 +91,6 @@ main() {
         [ -n "$fallback" ] && absent "$dir" && clone_one "$fallback" "$dir" || die 'Could not clone the repository.'
     fi
     inst=$dir/install.sh
-    case $inst in /*) ;; *) inst=./$inst ;; esac
     [ -f "$inst" ] && [ -x "$inst" ] || die "Missing executable: $inst"
     if ! [ -t 0 ] && [ -n "$tty" ] && (exec < "$tty") 2>/dev/null; then
         exec "$inst" "$@" < "$tty"

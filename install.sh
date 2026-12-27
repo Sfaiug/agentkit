@@ -584,7 +584,10 @@ if [ "$MACHINE" = 1 ]; then
     else
       git -C "$copy/agentkit" remote remove origin
     fi
-    tar -C "$copy/agentkit" -cf - . | linux_machine_run sh -c 'mkdir -p agentkit && tar -xf - -C agentkit'
+    # It gets its name once it is whole, so one cut off is made again. A folder of that name
+    # without a .git goes beside it: an older copy cut off, or not ak's.
+    tar -C "$copy/agentkit" -cf - . | linux_machine_run sh -c 'rm -rf agentkit.part && mkdir agentkit.part && tar -xf - -C agentkit.part'
+    linux_machine_run sh -c '[ ! -e agentkit ] || mv agentkit "$(mktemp -d agentkit.XXXXXX)" && mv agentkit.part agentkit'
     rm -rf -- "$copy"
     echo "linux: ak $(git -C "$REPO" rev-parse --short HEAD) copied into this Mac's Linux machine"
   fi

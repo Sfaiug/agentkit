@@ -31,7 +31,7 @@ class InstallLineGetsGit(unittest.TestCase):
             "sbin", "events.log", "git", "install.sh"))
         sbin.mkdir()
         home.env.update(PATH=str(fake_bin), USER=ACCOUNT, FAKE_UID=str(uid))
-        for tool in ("sh", "grep"):
+        for tool in ("sh", "grep", "dirname", "mkdir", "mktemp", "mv", "rmdir", "rm"):
             (fake_bin / tool).symlink_to(shutil.which(tool))
         home.fake("uname", "#!/bin/sh\necho Linux\n")
         home.fake("id", '#!/bin/sh\ncase "$1" in -u) echo "$FAKE_UID" ;; *) echo "$USER" ;; esac\n')
@@ -59,7 +59,8 @@ class InstallLineGetsGit(unittest.TestCase):
 
     def assert_installed(self, calls, home):
         self.assertFalse(any(c[0] in ("su", "sudo") for c in calls), calls)
-        self.assertEqual([c[-1] for c in calls if c[:2] == ["git", "clone"]], [str(home / "agentkit")])
+        self.assertEqual(len([c for c in calls if c[:2] == ["git", "clone"]]), 1)
+        self.assertEqual(list(home.glob("agentkit*")), [home / "agentkit"])     # and nothing beside it
         self.assertEqual(calls[-1], ["install.sh"])
 
     def test_missing_git_runs_apt_get_then_clones_and_installs(self):
