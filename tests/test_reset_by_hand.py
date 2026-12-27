@@ -82,6 +82,7 @@ class ResetByHand(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
         stack.enter_context(patch.object(config, "run_adapter", side_effect=adapter))
+        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
 
     def rows(self):
         """What the line under the usage grid says of each subscription, the pointer on it."""

@@ -55,6 +55,7 @@ class LoginClick(Sandbox):
         self.stack.enter_context(patch.object(terminal, "Keyboard",
                                               return_value=Mock(**{"take.return_value": True})))
         self.stack.enter_context(patch.object(terminal, "width", return_value=100))
+        menu.run_records(rest_may_lag=True)     # what `Live.watch` does behind the first frame
 
     def click(self, drawn, label):
         """A click on the middle of `label`'s cell in the grid as `drawn`."""

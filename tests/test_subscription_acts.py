@@ -34,6 +34,7 @@ class SubscriptionActs(Sandbox):
         self.stack.enter_context(patch.object(terminal, "choose", side_effect=lambda choices, *_a,
                                               **_kw: self.offered.append(choices)))   # let go
         self.stack.enter_context(redirect_stdout(io.StringIO()))
+        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
 
     def keyed(self, screen, acts):
         """`screen` read with `acts`, (act, row) each, for its keys, as `c`'s key reader gives
@@ -125,6 +126,24 @@ class SubscriptionActs(Sandbox):
         for frame in frames:
             self.assertIn("[sign in]", "\n".join(frame))
         run.assert_not_called()
+
+    def test_sign_in_comes_with_the_first_read_of_the_runs_and_the_page_before_it(self):
+        reader = menu._RUN_RECORDS.reader
+        (config.STATE / "logins.json").write_text(json.dumps({"anthropic": {"default": {
+            "plan": "pro", "ends": 10000 + 2 * 86400}}}))
+        reader.due = 0.0               # nothing read yet
+
+        def keys():
+            menu.run_records(rest_may_lag=True)      # the main screen's thread, behind the page
+            with patch.object(menu.parsed, "CENSUS_LOCK", spec=["acquire"],
+                              **{"acquire.return_value": False}):       # its next read goes on
+                yield None, None
+            reader.due = 1.0           # and every run is due again: that thread's to read
+            yield from ((None, None), ("back", None))
+        frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
+        self.assertEqual([re.findall(r"\[?sign in\]?", "\n".join(frame)) for frame in frames],
+                         [[], ["[sign in]"], ["[sign in]"]])
+        self.assertEqual(reader.due, 1.0)
 
     def drive(self, *keys):
         """The page read with `keys`, then Esc, nothing spent: (signed in again, removed)."""

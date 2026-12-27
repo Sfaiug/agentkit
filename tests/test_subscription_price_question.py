@@ -139,6 +139,7 @@ class SubscriptionPriceQuestion(Sandbox):
                          [("second", 9000, "pro")])
         detail = terminal.plain(menu.usage_detail(self.cfg, number(self.cfg, "Claude II")))
         self.assertLess(detail.index("ends "), detail.index("needs you: enter its price"))
+        menu.run_records(rest_may_lag=True)     # the main screen's, behind its first frame
         frames, real_frame = [], terminal.frame
         keys = iter(map(terminal.Key, ("down", "right", "enter", "esc", "esc")))
         with patch.object(terminal, "frame", side_effect=lambda t, b, k, *a, **kw: (

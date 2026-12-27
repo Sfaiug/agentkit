@@ -3338,6 +3338,21 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False):
         return _RUN_RECORDS.snapshot(record.runs_now(strict=True) if strict else record.runs())
 
 
+def runs_so_far():
+    """`run_records` for a page, which reads between its keys: of the open runs alone, what was
+    found last while another read goes on, and None till the main screen's thread has read them
+    all once (`Live.watch`), seconds of it."""
+    held = _RUN_RECORDS
+    if held is None or not held.reader.due:
+        return None
+    if not parsed.CENSUS_LOCK.acquire(blocking=False):
+        return held.reader.shown
+    try:
+        return held.reader.read(attended, held.save, whole=False)
+    finally:
+        parsed.CENSUS_LOCK.release()
+
+
 def seat_records(name):
     """Whole runs for one seat and every peer's part in `supersession_index`."""
     if look.passing():
@@ -6454,7 +6469,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, on, top, said, seen, places = None, None, 0, "", None, None
+    opened, first, on, top, said, seen, places = None, None, None, 0, "", None, None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6466,11 +6481,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+        found = runs_so_far()                   # `sign in` waits for them: one may need a key
+        runs = [run for run in found or () if "login_wait" in run[1]]
         key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
-        elif (key and on is None) or (on and on[0] == "login"):
+        elif on and on[0] == "login":
             on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
@@ -6521,7 +6537,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                                    else usage.amount("", cost).replace(",", ""))
 
             offers.append((was_plan, subscription_acts(
-                cfg, keyboard, sub, ends, on_spent, key=waits,
+                cfg, keyboard, sub, found is not None and ends, on_spent, key=waits,
                 price=(raw_plan, enter_price) if raw_plan else None)))
 
         def filled(cells):
@@ -6541,9 +6557,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             asked, acts = offers[lit - 1]
             if not (priced or asked):
                 acts.pop(("price", ending[lit - 1][2]), None)
-            if whose != opened:
-                opened = whose
-                on = next((act for act in acts if act[0] in ("login", "price")), None)
+            last, first = first, next((act for act in acts if act[0] in ("login", "price")), None)
+            if whose != opened or on == last:       # as it opens lit, until another is picked
+                opened, on = whose, first
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
         def drawn(cells, was=None):
