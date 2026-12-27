@@ -6,7 +6,7 @@ import io, os, threading, unittest
 from unittest.mock import patch
 
 import test_audit_recover_interrupted_runs as audit
-from agentkit import config, job as jobs, watch
+from agentkit import config, job as jobs, stop, watch
 
 
 class FinalTask(unittest.TestCase):
@@ -25,6 +25,10 @@ class FinalTask(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             jobs.job_settle(self.cfg, job_dir, job, job["tasks"][0], None, ending, print,
                             threading.Lock())
+            verdict = jobs.read_job(job_dir)["tasks"][0]["verdict_line"]      # `print` above lost it
+            (job_dir / "log.txt").write_text(f"12:00:00 my {verdict}\n")      # another task's
+            if code is None:
+                return stop.stop_job(job_dir, False, why="stopped") and self.said(job_dir, verdict)
             if not by_hand:
                 watch.resume_dead_jobs()
             for _ in range(2):      # the second finds it finished
@@ -33,9 +37,17 @@ class FinalTask(unittest.TestCase):
         self.assertEqual(len(started), 0 if by_hand else 1)
         self.assertTrue(watch.wait_fact({"kind": "job", "on": job_dir.name})[0])
         self.assertEqual([said in call.args[1] for call in self.typed.call_args_list], [True])
+        self.said(job_dir, verdict)
+
+    def said(self, job_dir, verdict):
+        rows = [row.partition(" ")[2] for row in (job_dir / "log.txt").read_text().splitlines()]
+        self.assertEqual(rows.count(verdict), 1)
 
     def test_the_tick_finishes_it(self):
         self.finish({"merged": True}, 0, "all 1 tasks finished", by_hand=False)
+
+    def test_a_stop_says_it_too(self):
+        self.finish({"merged": True}, None, "", by_hand=True)
 
     def test_a_resume_by_hand_finishes_a_failed_one(self):
         self.finish({"state": "fail"}, 1, "1 task(s) need you", by_hand=True)

@@ -122,7 +122,7 @@ class Ordered(AResumeAnswersItsJobsLine):
         self.tick()
         self.seat.wait_lines(1)
         self.tick()
-        self.assertEqual(self.notices(), [f"job {self.directory.name}: a.md: FAIL after 1 rounds: "
+        self.assertEqual(self.notices(), [f"job {self.directory.name}: a.md: FAIL after 1 round: "
                                           "needs you; not started: b.md"])
         self.assertNotIn("handback_pending", self.job())
         self.assertTrue(self.wait().get("told"))

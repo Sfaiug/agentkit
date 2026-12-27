@@ -124,6 +124,17 @@ def job_logger(job_dir):
     return log
 
 
+def say_verdicts(job_dir, job, log):
+    """Say each task's verdict that job's log does not hold: a launcher that ended between a task's
+    last save and its line left that line unsaid."""
+    written = Path(job_dir, "log.txt")
+    rows = written.read_text(errors="replace").splitlines() if written.exists() else ()
+    said = {row.partition(" ")[2] for row in rows}      # each begins with its time
+    for line in filter(None, (task.get("verdict_line") for task in job["tasks"])):
+        if gitcall.shown(line).splitlines()[0] not in said:
+            log(line)
+
+
 def in_order(state):
     """Whether that run is a task of an ordered job, whose one line says its endings and its
     going live for it: none of its tasks wakes its seat on its own."""
@@ -448,22 +459,22 @@ def job_verdict_line(task, run_state=None):
     if task["state"] == "blocked":
         why = " ".join(((run_state or {}).get("error") or task.get("findings") or "").split())
         return f"{name}: BLOCKED: {why or 'the task cannot be completed as written'}"
+    done = len((run_state or {}).get("round_summaries") or ())
+    rounds = f"{done or 1} round{'s' * (done > 1)}"     # a failed one had one, on record or not
     if task["state"] in ("merged", "passed"):
-        rounds = len((run_state or {}).get("round_summaries") or [])
         word = "merged" if task["state"] == "merged" else "passed"
         pr = (run_state or {}).get("pr")
         tail = f" {pr}" if word == "merged" and pr and str(pr).startswith("http") else ""
-        return f"{name}: PASS, {word} after {rounds} rounds{tail}".replace(" after 0 rounds", "")
-    rounds = len((run_state or {}).get("round_summaries") or [1])
+        return f"{name}: PASS, {word}{f' after {rounds}' * bool(done)}{tail}"
     rerun = task.get("rerun_executor")
     if task.get("resume_attempted") and rerun:
-        return (f"{name}: FAIL after {rounds} rounds, resumed once, rerun on {rerun}, "
+        return (f"{name}: FAIL after {rounds}, resumed once, rerun on {rerun}, "
                 "still failing: needs you")
     if task.get("resume_attempted"):
-        return f"{name}: FAIL after {rounds} rounds, resumed once, still failing: needs you"
+        return f"{name}: FAIL after {rounds}, resumed once, still failing: needs you"
     if rerun:
-        return f"{name}: FAIL after {rounds} rounds, rerun on {rerun}, still failing: needs you"
-    return f"{name}: FAIL after {rounds} rounds: needs you"
+        return f"{name}: FAIL after {rounds}, rerun on {rerun}, still failing: needs you"
+    return f"{name}: FAIL after {rounds}: needs you"
 
 
 def seat_line(job_dir, line):
@@ -1943,6 +1954,7 @@ def run_job_loop(cfg, job_dir, job):
         log(f"job {job['job_id']}: already finished; card already sent")
         orch.stop_scope(job.get("scope"), log, wait=False)
         return 1 if any(task["state"] in JOB_UNDELIVERED for task in job["tasks"]) else 0
+    say_verdicts(job_dir, job, log)
     job["finished_at"] = time.time()
     undelivered = [task for task in job["tasks"] if task["state"] in JOB_UNDELIVERED]
     failed = job_failed(job)
@@ -2087,7 +2099,11 @@ def cmd_job_resume(argv):
     own_child = (launcher_alive and os.environ.get(config.JOB_DIR_ENV) == str(job_dir)
                  and job.get("pid") == os.getpid())
     if launcher_alive and not own_child:
-        raise config.Error(f"{argv[0]} is still running as pid {job['pid']}")
+        # Since the read above it may have ended the job and live on to hand its result back.
+        finished = finished_answer(read_job(job_dir) or {})
+        if finished is None:
+            raise config.Error(f"{argv[0]} is still running as pid {job['pid']}")
+        return finished
     if background:
         return spawn_job_bg(job_dir, job)
     finished = finished_answer(job)
