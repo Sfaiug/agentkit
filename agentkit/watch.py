@@ -701,10 +701,9 @@ def cut_off(cfg, name, moved=None):
     the owner, in a turn or not: its question kept or on screen, or its own unanswered `ak notify
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
-    was answered -- but no turn a safety check refused that ak is not to go on with
-    (`refused_goes_on`).  A move to another account knows what it cut instead: `moved` says whether
-    that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
-    relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
+    was answered -- but no refused turn left to its owner (`refusal_left`).  A move to another
+    account knows what it cut instead: `moved` says whether that was a turn, which goes on with
+    ACCOUNT_LINE.  Where neither gives a line, an earlier relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
     idle or done and held nothing.
@@ -766,13 +765,8 @@ def _cut_line(cfg, name):
             or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0]:
-        # Codex runs no hook where a turn fails, so a refused one still reads as running.  Its
-        # record has the next turn before that turn's hook runs (0.180.0, 26 Dec 2026).
-        plugin = orch.harness_plugin(harness)
-        with suppress(OSError):
-            if safety_refusal(plugin, name) and not refused_goes_on(plugin, name, cfg):
-                return None
-        return MIDTURN_LINE
+        # Codex runs no hook where a turn fails, so a refused one still reads as running.
+        return None if refusal_left(cfg, name) else MIDTURN_LINE
     return None
 
 
@@ -4556,7 +4550,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                                       "question_ids": clipped[0]} if card else {})}
     # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
     # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
-    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+    refused = refusal_told(name, found, stalls)
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -6976,7 +6970,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
 
 
 def revive(name, line, log, cfg=None, *, prepare, typed=None):
-    """Bring a gone seat back on its own conversation, and owe it one line.
+    """Bring a gone seat back on its own conversation, and owe it one line, if any.
 
     The way its number in the menu opens it: the saved conversation where the record holds
     one, and fresh where it does not -- then the line says so.  The line, once `prepare` fits it
@@ -6989,6 +6983,8 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
         back = orch.ensure(config.load() if cfg is None else cfg, name, log, saved=True)
     except (config.Error, OSError) as exc:
         return str(exc)
+    if line is None:
+        return None
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
@@ -8412,12 +8408,38 @@ def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner paused or closed the seat or stopped its
     goal."""
+    with suppress(OSError):
+        return bool(safety_refusal(plugin, name)) and may_go_on(plugin, name, cfg)
+    return False
+
+
+def may_go_on(plugin, name, cfg=None):
+    """Whether ak may go on with a turn of that seat's that a safety check refused."""
     with suppress(OSError, config.Error):       # unread, or the switch mistyped: off
         return bool(config.continue_safety_pause(config.load() if cfg is None else cfg)
                     and not (config.paused(name) or seat_closed_by_owner(name))
-                    and safety_refusal(plugin, name)
                     and not plugin.goal_stopped(config.session_record(name) or {}))
     return False
+
+
+def refusal_told(name, looked, stalls):
+    """Whether that seat's owner was told that its last turn was refused (`safety_held`), no hook
+    of a later one heard in that look since."""
+    return (_stamp(looked.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+
+
+def refusal_left(cfg, name):
+    """Whether that seat's last turn is one a safety check refused and ak leaves to its owner.  Its
+    record says so, which has the next turn before that turn's hook runs (Codex 0.180.0, 26 Dec
+    2026); where that cannot be read, what its owner was told."""
+    record = config.session_record(name) or {}
+    plugin, cwd, refused = orch.seat_plugin(record, cfg=cfg), record.get("cwd"), None
+    with suppress(OSError):
+        if main := plugin.conversation(record, cwd):
+            refused = plugin.safety_paused(record, cwd, main)
+    if refused is None:
+        refused = refusal_told(name, last_look(name, plugin.name) or {}, load_state()["stalls"])
+    return refused and not may_go_on(plugin, name, cfg)
 
 
 def refused_too(plugin, name, line, cfg):
@@ -10355,7 +10377,8 @@ def revive_seats(cfg, log):
     A seat the listing shows exited, restarting or resumable -- its process gone, however it
     went -- is reopened on its saved conversation when it was cut off owing (`cut_off`), on a
     conversation its own, and typed the line read with it, before the reopen; else, with a run
-    of its own still running or queued, told the run is still going.  One that died idle
+    of its own still running or queued, told the run is still going, or nothing where its last
+    turn was refused and is its owner's to go on with (`refusal_left`).  One that died idle
     holding nothing or only a watch stays gone.  `reopened_at` in the seat's state file lists
     each death since the seat was last seen live, written before the launch so one that fails
     is not repeated every tick: one still dead DEAD_BACKOFF after the last is a new death, and
@@ -10411,6 +10434,12 @@ def revive_seats(cfg, log):
             continue    # the same death, or the third, already the owner's until seen live
         deaths = [at for at in deaths if died - at < DEAD_WINDOW]
         cutoff, line = cut.get(name, (None, None))
+        # asked now that its process is gone: the refusal can be the last thing it wrote
+        left = refusal_left(cfg, name)
+        if left and (line or "").startswith(MIDTURN_LINE):
+            cutoff, line = cut_off(cfg, name)
+            if not cutoff and name not in going:
+                continue
         if name in going:
             run_dir, state = going[name]
             run_id, title = run_dir.name, state.get("title") or run_dir.name
@@ -10424,7 +10453,7 @@ def revive_seats(cfg, log):
         seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
-        elif line:
+        elif line or left:
             asking_again(name, line)
             why = revive(name, line, log, cfg, prepare=lambda line: line)
         else:
@@ -10434,7 +10463,7 @@ def revive_seats(cfg, log):
                              line, state, run_dir, f"run {run_id} is still going.",
                              "Pick up where you left off."))
         if why is None:
-            log(f"reopened {name} and asked it to {about}")
+            log(f"reopened {name}" + (f" and asked it to {about}" if line or not left else ""))
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")

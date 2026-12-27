@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, notify, record, watch
+from agentkit import config, harness, notify, orch, record, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -100,6 +100,48 @@ class SafetyPauseSetting(unittest.TestCase):
         with rollout.open("a") as out:      # the next turn runs
             out.write(json.dumps(seats.started("turn-2")) + "\n")
         self.assertEqual(told(False), watch.MIDTURN_LINE)
+
+    def test_a_refusal_its_owner_was_told_of_stands_where_its_record_is_not_to_be_read(self):
+        def told():
+            return watch.cut_off({**self.cfg, "continue_safety_pause": False}, self.name)[1]
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        with patch.object(harness.Harness, "error_at", side_effect=OSError):    # when it was
+            self.assertIsNone(told())
+        self.look()
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):
+            self.assertIsNone(told())
+            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now + 60})
+            self.assertEqual(told(), watch.MIDTURN_LINE)
+
+    def test_the_tick_tells_a_dead_seat_nothing_of_its_refused_turn(self):
+        def revived(on, meanwhile=lambda: None):
+            """How often it was reopened, and the lines it was then owed."""
+            watch.seat_write(self.name, reopened_at=None, owed_lines=None)
+            listing = lambda: meanwhile() or [{"name": self.name, "exited": True}]
+            with patch.object(orch, "listing", listing), \
+                    patch.object(orch, "ensure", return_value="resumed") as ensure, \
+                    patch.object(watch, "tell_owed"):
+                watch.revive_seats({**self.cfg, "continue_safety_pause": on}, self.lines.append)
+            return ensure.call_count, [owed["line"] for owed in
+                                       watch.seat_read(self.name).get("owed_lines") or []]
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.assertEqual([revived(on) for on in (False, True)], [(0, []), (1, [watch.MIDTURN_LINE])])
+        rollout, = self.root.glob("rollout-*.jsonl")
+        whole = rollout.read_text()
+
+        def cut_short():
+            rollout.write_text("".join(whole.splitlines(True)[:-1]))
+        cut_short()     # its refusal is written as the tick finds its process gone
+        self.assertEqual(revived(False, lambda: rollout.write_text(whole) and None), (0, []))
+        run_dir = config.RUNS / "20270115-0800-fix-api"
+        run_dir.mkdir()
+        record.save_state(run_dir, {"run_id": run_dir.name, "state": "running", "started_at": self.now,
+                                    "launched_session": self.name, "repo": str(self.work)})
+        self.assertEqual(revived(False), (1, []))       # a run of its own still goes
+        cut_short()
+        self.assertEqual(revived(False, lambda: rollout.write_text(whole) and None), (1, []))
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
