@@ -5889,8 +5889,8 @@ def _joined(name, held, *, owner=True):
     queued into the conversation directly, whose receipt holds its `message_id`: it never went
     through the composer, so a draft matching it is the owner's.  With `owner` false, a latest
     match touching an owner receipt returns None so no fixed line overrides it.  A latest match
-    touching a job receipt whose job rejects it (`job.receipt_eligible`) makes the whole group
-    ineligible."""
+    touching a job receipt whose job rejects it (`job.receipt_eligible`), or a line no Enter of
+    ak's sends (`_enter_left`), makes the whole group ineligible."""
     seat = notify.conversation_of(name)
     if seat is None or (owner and not seat[3]):
         return None if seat is None and not owner else []
@@ -5913,7 +5913,8 @@ def _joined(name, held, *, owner=True):
                 from . import job as jobs
                 if not all(jobs.receipt_eligible(sent) for sent in group):
                     return []
-            return [str(sent.get("text")) for sent in group]
+            lines = [str(sent.get("text")) for sent in group]
+            return lines if lines == [*map(run_record.by_number, lines)] else []
     return []
 
 
@@ -6354,7 +6355,19 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
             and _edit(session, where, "back", text) == "sent" and not pane_unread(session))
 
 
-def _line_left(session, text, log, cfg, stale, answered=None):
+def _enter_left(session, held, text, log, receipt):
+    """The Enter of a line an earlier pass left in the composer, and whether tmux took it.  One an
+    older ak typed with a PR's title gets none, as others can edit that title: it stays there as a
+    draft, its mark off, and its caller's line goes in by number as past any draft."""
+    if run_record.by_number(text) != text:
+        if receipt:
+            receipt(None)
+        return False
+    kept_asked_first(dict(session, name=held))
+    return _send_enter(session, log)
+
+
+def _line_left(session, text, log, cfg, stale, answered=None, receipt=None):
     """A mark's pass on a line ak's editor put in, on the pane it went into (`_line_through`):
     the line is that editor's to read, as the screen draws what it puts there late -- its Enter
     where it is still alone in the composer, and delivered once it has left, the text kept given
@@ -6365,8 +6378,7 @@ def _line_left(session, text, log, cfg, stale, answered=None):
                  and seat_editor(session, cfg))
         word = where and _editor_read(session, where, cfg) and _edit(session, where, "back", text)
         if word == "unsent":
-            kept_asked_first(dict(session, name=held))
-            _send_enter(session, log)
+            _enter_left(session, held, text, log, receipt)
         return word == "sent" and not pane_unread(session)
 
 
@@ -6592,25 +6604,26 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
     With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
-    A line typed may ask for a refused turn too (`refused_too`): its mark holds it as typed, and
-    `text` is taken either way.
+    A line typed may ask for a refused turn too (`refused_too`), or name a PR with its title as an
+    older ak did (`record.by_number`): its mark holds it as typed, and `text` is taken either way.
     """
     # as `type_checked` types it: marks match
-    text = line = terminal_mod.keyed(text).removesuffix(REFUSED_TOO)
+    text = line = run_record.by_number(terminal_mod.keyed(text).removesuffix(REFUSED_TOO))
+    if (isinstance(typed, dict) and isinstance(typed.get("line"), str)
+            and run_record.by_number(typed["line"]).removesuffix(REFUSED_TOO) == line):
+        text = typed["line"]
     if isinstance(typed, dict) and "message_id" in typed:
         arrived = offer_arrived(session["name"], typed, cfg)
         if arrived is None:
             return False
         if arrived and typed["line"] == text or not arrived and receipt is None:
             return True     # an earlier line's arrival tells nothing of this one
-    if isinstance(typed, dict) and typed.get("line") == line + REFUSED_TOO:
-        text = typed["line"]
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
         there = pinned(dict(session, pane=typed["pane"]))
         if typed == dict(_mark(there, text), pane=typed["pane"]):
-            return _line_left(there, text, log, cfg, _respawned(there, stale), answered)
+            return _line_left(there, text, log, cfg, _respawned(there, stale), answered, receipt)
     session = pinned(session)
     stale = _respawned(session, stale)
     if typed == _mark(session, text):
@@ -6621,10 +6634,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if stale(held) or answered and _asks(session, held, text, log, cfg, answered):
                 return False    # the screen is somebody else's, or asks first: next pass
             holds = composer_holds(held, session, text, cfg)
-            if holds == "line":
-                kept_asked_first(dict(session, name=held))
-                if _send_enter(session, log) and entered:
-                    entered()
+            if holds == "line" and _enter_left(session, held, text, log, receipt) and entered:
+                entered()
             if holds != "empty" or pane_unread(session):
                 return False    # the next pass reads whether that Enter sent it
             # measured on 9 Dec 2026 at a prompt after a refused turn: the harness read a line's
@@ -10756,15 +10767,11 @@ def say(dry_run, log, text, url, session, merged=False):
         return False        # the line is owed it, and the tick reopens it first
     seat = orch.find(config.resolve_session(session)) if session else None
     if seat and not any(seat.get(key) for key in ("exited", "resumable", "restart")):
-        line, told = notice(), False
-        said = (held or {}).get("line", "").removesuffix(REFUSED_TOO)
-        if held and said != line:
-            # one an older ak typed here with the PR's title is this decision: sent, it is told
-            told = (run_record.by_number(said) == line
-                    and held.get("seat") == seat.get("created"))
-            if not finished():
-                return False
-        if not told and not type_at_prompt(seat, line, log, typed=held, receipt=kept):
+        line = notice()
+        if (held and run_record.by_number(held.get("line", "")).removesuffix(REFUSED_TOO) != line
+                and not finished()):
+            return False
+        if not type_at_prompt(seat, line, log, typed=held, receipt=kept):
             return False
         kept(None)
         log(f"told the {seat['name']} seat: {text}")

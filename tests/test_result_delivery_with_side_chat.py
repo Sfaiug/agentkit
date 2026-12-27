@@ -130,6 +130,23 @@ class SideChat(MainResult):
             self.assertEqual((len(self.queued), mark and (mark["seat"], mark["conversation"], mark["text"])),
                              (sent, None if told else (9000, "main", mark["line"])))
 
+    def test_a_decision_an_older_ak_offered_with_its_title_is_told_once(self):
+        url, said = "https://github.com/other/api/pull/3", ": the maintainer requested changes"
+        for at, arrived in (10000, True), (20000, False):
+            watch.time.time.return_value, self.lost, self.starts = at, True, False
+            directory = self.ended(f"20260101-0900-{arrived}", "acme", pr=f"{url}{at}", foreign=True)
+            say = lambda name: watch.say(False, QUIET, name + said, f"{url}{at}", "acme")
+            with patch.object(record, "by_number", side_effect=str):
+                self.assertFalse(say("PR #3 Fix api"))
+            if not arrived:
+                self.turns.clear()
+            self.assertFalse(say("PR #3"))                  # it may still come
+            watch.time.time.return_value, self.lost, self.starts = at + 301, False, True
+            self.assertTrue(say("PR #3"))
+            texts = [turn["items"][0]["content"][0]["text"].partition(said)[0] for turn in self.turns]
+            self.assertEqual((texts, record.read_state(directory).get("decision_typed")),
+                             (["PR #3 Fix api" if arrived else "PR #3"], None))
+
     def test_a_line_main_never_got_is_sent_once_more(self):
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False

@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.seats import PROMPT
 from test_handback import SEAT, HandBack
 from test_health_after_merge import NOW, PR, SEAT as MERGED_SEAT, HealthAfterMerge
 from test_run_notice_fits_a_composer import RunNotice
@@ -224,26 +225,48 @@ class InTheComposer(RunNotice):
                 self.assertEqual(self.composer, "")         # nothing holds a later line back
                 self.assertNotIn("decision_typed", record.read_state(directory))
 
-    def test_a_decision_an_older_ak_named_by_title_is_told_once_and_by_number(self):
+    def test_a_decision_an_older_ak_typed_with_its_title_is_told_once_and_by_number(self):
+        pid, titled = 41, "PR #7 Fix: merged by the maintainer, api: the maintainer requested changes"
+        directory, _ = self.result("run-d", merged=False, pr=PR)
+        for owner, name, fake in (
+                (watch, "pane_text", lambda *_a, **_kw: PROMPT.replace("❯\xa0\n", f"❯ {self.composer}\n")),
+                (watch, "pinned", lambda seat: dict(seat, pid=pid)),
+                (watch, "seat_editor", lambda *_a: None),       # launched without ak's editor
+                (orch, "sessions", lambda: [self.seat]),
+                (transitions, "run_for_pr", lambda _url: (directory, record.read_state(directory)))):
+            self.enterContext(patch.object(owner, name, side_effect=fake))
+
+        def tick(text=DECISION):
+            watch.finish_own_lines(self.cfg, self.logs.append)
+            return watch.say(False, self.logs.append, text, PR, "fix-api")
+
+        def typed_by_an_older_ak():
+            with patch.object(record, "by_number", side_effect=str), \
+                    patch.object(orch, "tmux_out", side_effect=self.enter_lost):
+                self.assertFalse(tick(titled))
+            self.assertIn(titled, self.composer)
+            self.sent.clear()
+
+        typed_by_an_older_ak()
+        self.assertEqual([tick(), tick(), self.sent], [False, False, []])   # no Enter sends a title
+        self.assertIn(titled, self.composer)
+        self.composer = ""                                  # its owner deleted it
+        self.assertEqual([tick(), len(self.sent)], [True, 1])
+        self.assertTrue(self.sent[0].startswith(f"{DECISION} -- {PR}. "))
+        typed_by_an_older_ak()
+        self.composer = ""                                  # that ak's Enter was read late
+        self.assertEqual([tick(), self.sent], [True, []])
+        typed_by_an_older_ak()
+        self.composer, pid = "", 42                         # gone with the harness relaunched since
+        with patch.object(orch, "tmux_out", side_effect=self.enter_lost):
+            self.assertFalse(tick())
+        self.assertEqual([tick(), len(self.sent)], [True, 1])
+        self.assertTrue(self.sent[0].startswith(f"{DECISION} -- {PR}. "))
+        self.assertNotIn("decision_typed", record.read_state(directory))
+
+    def test_an_ending_an_older_ak_saved_with_a_title_rides_by_number(self):
         name, titled = self.served_plan(), "PR #7 Fix: merged by the maintainer, api"
         config.update_session(name, orchestrator="opus")
-        line = (f"{titled}: the maintainer requested changes -- {PR}. Nothing was posted to Discord; "
-                "this is the maintainer's decision on a PR of ours, for you to act on or not.")
-        for pid, sent in ((None, line), (41, line.replace(titled, "PR #7"))):
-            with self.subTest(relaunched=bool(pid)):
-                # its Enter lost: still in the composer, or gone with the harness relaunched since
-                self.composer = "" if pid else line
-                self.sent.clear()
-                directory, _ = self.result(
-                    f"run-{pid}", merged=False, pr=PR, handed_back=1, reported=True,
-                    merge_note=f"{titled}: the maintainer requested changes",
-                    decision_typed={"line": line, "seat": 100, **({"pid": pid} if pid else {})})
-                with patch.object(transitions, "run_for_pr", side_effect=lambda _url: (
-                        directory, record.read_state(directory))):
-                    while not watch.say(False, self.logs.append, DECISION, PR, name):
-                        self.assertEqual(self.sent, [line])     # its Enter, then seen sent
-                self.assertEqual((self.sent, self.composer), ([sent], ""))
-                self.assertNotIn("decision_typed", record.read_state(directory))
         merged = f"{titled}: merged by the maintainer"
         self.result("run-m", merged=True, pr=PR, handback_pending=True, merge_note=merged,
                     merge_handback=f"{merged} -- {PR}. ")

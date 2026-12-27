@@ -1284,9 +1284,7 @@ def finish_typed(session, mark, log, cfg=None):
         seat = orch.find(session) if live else None
         if not (watch.after_merge_live(seat) and seat.get("created") == mark.get("seat")):
             return True
-        # typed anew, as where its harness was relaunched, it goes by number (`by_number`)
-        line = watch.typed_line(seat, mark) or run_record.by_number(mark["line"])
-        return watch.type_at_prompt(seat, line, log, cfg=cfg, typed=mark)
+        return watch.type_at_prompt(seat, mark["line"], log, cfg=cfg, typed=mark)
 
 
 def _systemctl_fields(unit):

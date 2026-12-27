@@ -109,14 +109,15 @@ def _rename_policy(state):
 
 
 # An older ak named a PR of ours elsewhere with its title, which can itself hold such an ending:
-# up to the last one is the title.
-_TITLED = re.compile(r"(PR #\d+) .*(?=: (?:(?:merged|closed) by the maintainer"
-                     r"|the maintainer requested changes))")
+# up to the last one is the title.  A decision ends its note, or goes on with its URL or next step.
+_TITLED = re.compile(r"^((?:run \S+ [^:]*: )?PR #\d+) .*(?=: (?:merged by the maintainer|closed by the "
+                     r"maintainer without a merge|the maintainer requested changes)(?:$| -- http|\. ))")
 
 
 def by_number(line):
-    """A maintainer's decision an older ak wrote, its PR named by number alone."""
-    return _TITLED.sub(r"\1", line, count=1)
+    """A maintainer's decision, or a run's ending on one, that an older ak wrote, its PR named by
+    number alone; any other line as it is."""
+    return _TITLED.sub(r"\1", line)
 
 
 def record_limits(state):
