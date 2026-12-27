@@ -1181,13 +1181,16 @@ class Harness:
         return hook(record, cwd, conversation) if hook else (
             self.error(record, cwd, conversation), None)
 
-    def safety_paused(self, record, cwd, conversation):
-        """Whether that conversation's last turn ended on its provider's safety check refusing it:
-        its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  False where it lists or
-        reads none; None where no record exists, OSError where one cannot be read, as `error`."""
+    def safety_paused(self, record, cwd, conversation, turn=None):
+        """(when, held) where that conversation's last turn ended on its provider's safety check
+        refusing it: its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  `when` is
+        None where the record names no moment; `held`, whether that turn or one before it has the
+        id `turn`, None where none is asked.  None otherwise, OSError as `error`."""
         kinds, hook = self._section("stall", {}).get("safety_kinds"), self._hook("error_kind")
-        kind = hook(record, cwd, conversation) if isinstance(kinds, list) and kinds and hook else ""
-        return None if kind is None else bool(kind) and kind in kinds
+        if not (isinstance(kinds, list) and kinds and hook):
+            return None
+        kind, *found = hook(record, cwd, conversation, turn)
+        return tuple(found) if kind and kind in kinds else None
 
     def turn_refused(self, out_dir):
         """Whether its provider's safety check refused the worker's turn that left `out_dir`: the

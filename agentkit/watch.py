@@ -4566,9 +4566,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # Codex runs no hook where a safety check refuses a turn: once told (`safety_held`), its
         # owner is who moves it (rung 5).
         if flight and (stalls.get(name) or {}).get("kind") == "safety":
-            with suppress(OSError):     # unread: still in flight
-                refused = safety_refusal(orch.harness_plugin(harness), name)
-                flight = not refused or (refused[1] or 0) <= (began or 0)
+            with suppress(OSError, RecursionError):     # unread: still in flight
+                latched, native = _prompt_turn(name)
+                refused = safety_refusal(orch.harness_plugin(harness), name,
+                                         native=native if latched == began else None)
+                if refused:     # by the turn's id where known: the host's clock can step
+                    _, when, held = refused
+                    flight = (when or 0) <= (began or 0) if held is None else not held
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -8390,19 +8394,20 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
                    token_out=state.get("worker_tokens"), stalls=state["stalls"], records=records)
 
 
-def safety_refusal(plugin, name, queues=False):
-    """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
-    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+def safety_refusal(plugin, name, queues=False, native=None):
+    """(conversation, when, held) of the safety refusal that seat's record ends on, or None; OSError
+    where it cannot be read.  `held` says whether the record has the turn `native`
+    (`config.native_turn`), None where that names none of this conversation.  With `queues`, of the
+    one its server takes a line on (`queues_on`), and of one its goal still stands on after the turn
+    of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
-    if main and plugin.safety_paused(record, cwd, main):
-        at = plugin.error_at(record, cwd, main)[1]
-        if plugin.safety_paused(record, cwd, main):     # still, so that moment is no later error's
-            return main, at
+    turn = native[1] if native and native[0] == main else None
+    if main and (paused := plugin.safety_paused(record, cwd, main, turn)):
+        return main, *paused
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
-    return (main, at) if at else None
+    return (main, at, None) if at else None
 
 
 def refused_goes_on(plugin, name, cfg=None):
