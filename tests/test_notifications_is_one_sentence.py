@@ -62,6 +62,39 @@ class Notifications(unittest.TestCase):
                 "on": "push", "push": {"topic": topic}, "needs": True, "done": True})
             self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
 
+    def test_a_short_screen_shows_every_step_before_enter_connects(self):
+        for size, to_phone in (((100, 12), ("Left", "Left")), ((40, 12), ("Up",))):
+            with self.subTest(size=size), Home() as home, Sink(home) as sink:
+                term = Terminal(home, size=size, env={"NO_COLOR": "1"})
+                term.open("Notifications")
+                term.keys(*to_phone)
+                topic, seen = None, term.wait("⏎ next")
+                path = home.path / ".agentkit/secrets/notify.json"
+                while "⏎ next" in seen:
+                    self.assertFalse(path.exists())
+                    before = seen
+                    term.keys("Enter")
+                    seen = term.wait(lambda s: "esc back" in s and s != before)
+                    topic = re.search(r"ak(-\w{4}){3}", before + seen) or topic
+                self.assertIn("message", seen)
+                term.keys("Enter")
+                term.wait("✓ sent")
+                self.assertEqual(json.loads(path.read_text())["push"], {"topic": topic[0]})
+                self.assertEqual(sink.pages(), ["🙋 Needs you · agentkit"])
+
+    def test_a_phone_connected_in_another_window_stays(self):
+        with Home() as home, Sink(home) as sink:
+            term = Terminal(home, size=(100, 22), env={"NO_COLOR": "1"})
+            term.open("Notifications")
+            term.keys("Left", "Left")
+            term.wait("Enter for a first")
+            other = {"on": "push", "push": {"topic": "ak-7f3k-q2mv-x4hd"}}
+            path = home.write(".agentkit/secrets/notify.json", other)
+            term.keys("Enter")
+            term.wait("Already connected in another window.")
+            self.assertEqual(json.loads(path.read_text()), other)
+            self.assertEqual(sink.pages(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

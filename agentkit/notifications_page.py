@@ -50,12 +50,18 @@ def body(data, name, here, steps=()):
     for at, (_, cells) in spots.items():
         if any(key == here for *_, key in cells):
             lines[at] = terminal.highlight(lines[at], band=False)
-    if steps:       # what connects it, in place of the message
+    if steps:       # what connects it, in place of the message and its button, as one row
+        begins = len(lines)
         for number, step in enumerate(steps, 1):
             first, *rest = terminal.wrap(step, width - 5)
             lines += [f"  {terminal.styled(str(number), 'accent')}  {first}", *(
                 f"     {part}" for part in rest), ""]
-        return lines[:-1], spots, moves
+        lines.pop()
+        for at in range(begins, len(lines)):
+            spots[at] = SEND, []
+            if here == SEND:
+                lines[at] = terminal.highlight(lines[at], mark=at == begins, band=False)
+        return lines, spots, moves
     kind = next((key for key in WHEN if data[key]), None)
     if not channels.connected(data, name):
         message = "not connected yet"
@@ -98,7 +104,7 @@ def show():
     terminal.keep_lit(True)
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
-    phone = channels.new_phone()
+    phone, rows = channels.new_phone(), [*PLACES, *WHEN, SEND]
     while True:
         data = channels.settings()
         if here in PLACES:
@@ -106,27 +112,38 @@ def show():
         steps = name == "push" and not channels.connected(data, name) and [
             "Install the app ntfy on your phone", f"Subscribe in it to {phone['topic']}",
             "Press Enter for a first message"]
-        rows = [*PLACES, *WHEN, *[SEND] * (not steps)]
         lines, spots, moves = body(data, name, here, steps)
         space = "mark" if here in WHEN else "choose" if here in PLACES and not steps else None
         enter = "connect" if here in PLACES or steps else "send" if here == SEND else None
-        keys = terminal.keys("esc back", space=space, enter=enter)
-        act, here, _, top = menu.matrix_key(TITLE, lines, spots, rows,
-                                             here, top, said, keys, clock=clock, moves=moves)
+        keys = sized = terminal.keys("esc back", space=space, enter=enter)
+        below = 0       # where the steps go on, on a screen too short for them all
+        if steps:
+            start, room = menu.matrix_page(lines, spots, here, top, menu.note_lines(said), sized)
+            if start + room < len(lines):
+                below, keys = start + room, terminal.keys("esc back", space=space, enter="next")
+        act, here, _, top = menu.matrix_key(TITLE, lines, spots, rows, here, top, said, keys,
+                                             clock=clock, moves=moves, room_keys=sized)
         if act == "back":
             return
         if act or here != SEND:
             said = ""
         if act == "enter" and steps:      # wherever the light is, as its last step says
-            channels.choose(name, phone)
-            data, here = channels.settings(), SEND
-        if here == SEND and act in ("space", "enter"):
+            here = SEND
+            if below:       # nobody connects a phone by steps they have not seen
+                top = below
+                continue
+            try:
+                channels.choose(name, phone)
+                data, steps = channels.settings(), ()
+            except config.Error as exc:
+                said = str(exc)
+        if here == SEND and act in ("space", "enter") and not steps:
             try:
                 error = menu.waited(lambda name=name: channels.sample(name), TITLE, sending, doing="sending")
                 said = error or ("✓ sent" if terminal.utf8() else "sent")
             except menu.Back:
                 pass
-        elif act == "space":
+        elif act == "space" and here != SEND:
             try:
                 channels.choose(here)
             except config.Error as exc:

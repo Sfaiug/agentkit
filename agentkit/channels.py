@@ -131,12 +131,14 @@ def configured():
 
 
 def choose(key, login=None):
-    """Turns the mark `key` over, or sends cards to the place `key`, `login` connecting it first."""
+    """Turns the mark `key` over, or sends cards to the place `key`, `login` connecting it first.
+    A login saved since stays: its page has shown it, and sends its first message there."""
     def chosen(saved):
         data = _settings(saved)
         if key in MARKS:
             return {**data, key: not data[key]}
-        data = {**data, key: login} if login else data
+        if login and data.setdefault(key, login) != login:
+            raise config.Error("Already connected in another window.")
         return {**data, "on": key} if connected(data, key) else None
 
     _save(chosen)
