@@ -126,7 +126,7 @@ class StopAJob(Sandbox):
         with patch.object(box, "check", side_effect=lambda: self.ak("stop", JOB)), \
                 patch.object(config, "load", return_value={}), redirect_stdout(out):
             self.assertEqual(run.main(["resume", JOB]), 1)
-        self.assertIn(f"{JOB} was stopped; nothing to resume", out.getvalue())
+        self.assertEqual(out.getvalue(), f"job {JOB}: 1 merged, 2 stopped (already finished)\n")
         self.assertTrue(jobs.read_job(self.job_dir)["finished_at"])
         scheduler.assert_not_called()
 
