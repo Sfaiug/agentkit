@@ -4002,7 +4002,7 @@ HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK=off AGENTKIT_DISCORD_USER_ID=424242 AGENTKI
 NUM=$(HOME="$NSH" ak orch list 2>/dev/null | sed -e '/^\(no \)\?slice /d' | sed -e ':a;N;$!ba;s/,\n  /,/g;s/\n  / /g' | awk 'NR>1{print $1}' | grep -n '^smoke-shape$' | cut -d: -f1)
 jq -e '.content == "🙋 Needs you · smoke-shape <@424242>" and .username == "agentkit"
   and .allowed_mentions == {"users": ["424242"]} and (has("embeds") | not)' "$WORK/needs.json" >/dev/null 2>&1 || SHAPE=1
-[ "$(cat "$WORK/needs.err")" = 'terminal notice: Needs you · smoke-shape: Merge PR #7 by bob? yes/no' ] || SHAPE=1
+[ "$(cat "$WORK/needs.err")" = 'terminal notice: 🙋 Needs you · smoke-shape' ] || SHAPE=1
 [ -e "$NSH/.agentkit/state/notify-smoke-shape.json" ] && SHAPE=1   # and records nothing
 # the real form, with no webhook: stderr, exit 0, and the record the menu reads.  Asked from
 # outside the seat: its own question is held until its turn ends
@@ -4524,7 +4524,7 @@ ls "$FBH/.agentkit/state"/notify-*.json >/dev/null 2>&1 && FB=1
 HOME="$FBH" AGENTKIT_SESSION= AGENTKIT_DISCORD_USER_ID= AGENTKIT_DISCORD_WEBHOOK="$HOOKURL" \
   ak notify needs "Merge PR #9 by bob? yes/no" --dry-run \
   >"$WORK/orphan-needs.json" 2>"$WORK/orphan-needs.err" || FB=1
-[ "$(cat "$WORK/orphan-needs.err")" = 'terminal notice: Needs you · agentkit: Merge PR #9 by bob? yes/no' ] || FB=1
+[ "$(cat "$WORK/orphan-needs.err")" = 'terminal notice: 🙋 Needs you · agentkit' ] || FB=1
 jq -e '.content == "🙋 Needs you · agentkit"' "$WORK/orphan-needs.json" >/dev/null 2>&1 || FB=1
 [ ! -s "$WORK/hook-posts.txt" ] || FB=1   # and --dry-run posted nothing either
 kill "$HOOKPID" 2>/dev/null

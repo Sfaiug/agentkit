@@ -1600,7 +1600,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
             if enabled and not already:
-                if terminal_notice(session, event["message"]) is True and terminal_queue:
+                if terminal_notice(session, title(kind, session)) is True and terminal_queue:
                     card["terminal_queue"] = terminal_queue
                     with suppress(OSError):
                         _card_write(session, card)
@@ -1998,7 +1998,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
     name = config.resolve_session(session) if session else config.current_session()
     if dry_run:
         print(json.dumps(channels.card_payload(title(kind, name)), indent=2))
-        terminal_notice(name, f"{TITLES[kind]} · {name or 'agentkit'}: {text}", dry_run=True)
+        terminal_notice(name, title(kind, name), dry_run=True)
         return 0
     if not name:
         raise config.Error("notify needs a session: use --session NAME")
