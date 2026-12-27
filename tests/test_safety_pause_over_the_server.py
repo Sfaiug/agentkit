@@ -21,20 +21,16 @@ class Health(seats.SeatErrorRecord):
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
+        self.taken = bool       # what an accepted try does at once: queued only, nothing
         self.switch.write_text("continue_safety_pause = true\n")
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, **_kw):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
         self.meanwhile()
         sent = self.answer if allow() else "unsent"
-        if sent == "accepted":      # Codex 0.180.0 has its turn on record by then
-            self.records(seats.started("turn-2"))
+        if sent == "accepted":
+            self.taken()
         return sent
-
-    def records(self, *entries):
-        rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
-        with rollout.open("a") as out:
-            out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
@@ -43,6 +39,11 @@ class Health(seats.SeatErrorRecord):
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
+        self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+
+    def records(self, *entries):
+        with self.rollout.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
     def refuse_again(self):
         self.records(*self.refused())
@@ -59,7 +60,6 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.tries, [(self.name, watch.SAFETY_LINE)])
         self.refuse_again()
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
-        self.refuse_again()
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
         self.look(watch.GIVE_UP)
@@ -74,9 +74,28 @@ class Health(seats.SeatErrorRecord):
             self.look(after)
             return (watch.notify.last(self.name) or {"text": ""})["text"]
 
+        def continued():        # Codex 0.180.0 has the try's turn on record as it confirms it
+            self.answer, self.pane = "accepted", ""
+            self.taken = lambda: self.records(seats.started("turn-2"))
+
+        def exited():
+            self.records(*seats.answered("codex", "Done."))
+            self.seat["exited"] = True
+
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch.usage, "collect", return_value={
+            "openai": {"provider": "openai", "meters": []}}))
+        limited = {"response_too_many_failed_attempts": {"http_status_code": 429}}
         overloaded = lambda: self.records(*self.refused(kind="server_overloaded"))
-        for goes_on in lambda: setattr(self, "answer", "accepted"), overloaded:
+        self.answer = "unsent"
+        self.seat_refused()
+        self.assertEqual(asked(0), "")
+        self.assertIn("check's refusal", asked(watch.GIVE_UP))
+        self.records(*seats.answered("codex", "Which port?"))
+        watch.notify.record(self.name, "needs", "Which port?")      # its own, in that one's place
+        self.assertEqual((asked(60), self.state["stalls"]), ("Which port?", {}))
+        for goes_on in continued, overloaded, lambda: self.records(*seats.failed(
+                "codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
             self.answer = "unsent"
             self.seat_refused()
             for after, said in (0, ""), (watch.GIVE_UP, "check's refusal"), (60, "check's refusal"):
@@ -85,6 +104,8 @@ class Health(seats.SeatErrorRecord):
                 self.assertTrue(asked(60))
             goes_on()
             self.assertEqual(asked(60), "")
+            self.seat.pop("exited", None)
+            self.pane = "› half a line"
             overloaded()
             self.assertEqual([asked(60), asked(watch.STALL_WAIT), self.typed], ["", "", ["continue"]])
             for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened
@@ -115,9 +136,9 @@ class Health(seats.SeatErrorRecord):
 
     def test_after_forty_minutes_the_next_try_waits_four(self):
         self.seat_refused()
-        for after, tries in (0, 1), (40 * 60, 1), (239, 0), (1, 1):
-            self.assertEqual(self.look(after), tries)
-            self.refuse_again()
+        self.assertEqual([self.look(), self.look(40 * 60)], [1, 1])
+        self.refuse_again()
+        self.assertEqual([self.look(239), self.look(1)], [0, 1])
         self.assertEqual(self.typed, [])
 
     def test_a_pause_that_stands_all_night_costs_a_try_an_hour(self):
@@ -129,9 +150,8 @@ class Health(seats.SeatErrorRecord):
                 self.refuse_again()     # at once in each turn: still the same pause
         self.assertEqual((minutes[:7], minutes[-1] - minutes[-2]), ([0, 3, 6, 9, 12, 15, 18], 60))
         self.now += 2 * watch.GIVE_UP   # it worked past that wait: a new pause
-        for after in 0, 180:
-            self.refuse_again()
-            self.assertEqual(self.look(after), 1)
+        self.refuse_again()
+        self.assertEqual([self.look(), self.look(180)], [1, 1])
 
     def test_a_blank_or_asking_screen_holds_up_no_try(self):
         for pane in ("", "Would you like to run the following command?\n› 1. Yes, proceed (y)"):
@@ -152,7 +172,7 @@ class Health(seats.SeatErrorRecord):
     def test_an_open_question_holds_back_no_try_and_is_not_answered(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: not (veto(self.name) or self.typed.append(text))
         self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing))
-        said, self.answer = watch.SAFETY_LINE + watch.STILL_ASKED, "uncertain"
+        said = watch.SAFETY_LINE + watch.STILL_ASKED
         for kind, tries, typed in (("cyber_policy", 1, [said]), ("server_overloaded", 0, [])):
             self.seat_refused(kind=kind)
             watch.seat_write(self.name, unasked={"text": "Which port?"})    # until its turn's end

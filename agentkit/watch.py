@@ -8583,7 +8583,11 @@ def health(cfg, state, dry_run, log, names=None):
 
     def clear_stall(who, entry):
         if entry.get("told") and not dry_run:
-            forget(who, acknowledge=False, notice=entry.get("notice"))
+            # its own alert alone, whose event ends in when this stall began: a rename changes the
+            # name in it, and a seat's own question may stand in its place
+            alert = notify.last(who) or {}
+            own = str(alert.get("source")).endswith(f":{entry.get('since')}")
+            forget(who, acknowledge=False, notice=alert["text"] if own else None)
             sync_seen(state, load_state())
         else:
             stalls.pop(who, None)       # no stall while it stands paused: play begins anew
@@ -8650,6 +8654,13 @@ def health(cfg, state, dry_run, log, names=None):
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
+            # ak's tries at a refusal go on after its owner was asked: once its record ends on one
+            # no more, whatever its screen shows, that is over, and a later error a stall of its own
+            entry = stalls.get(name, {})
+            if (entry.get("told") and entry.get("signature") == SAFETY_REFUSAL
+                    and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+                clear_stall(name, entry)
+                log(f"{name}: moving again")
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
             # pane showing that harness's own logout words is a trigger, and makes the verb
@@ -8756,12 +8767,6 @@ def health(cfg, state, dry_run, log, names=None):
                 stop_nudge(session, harness, pane, notice, records, dry_run, log)   # its words
                 continue        # an unanswered owner decision is never a reason to type a resume
             if entry.get("told"):
-                # ak's tries at a refusal go on after its owner was asked (`safety_continued`): once
-                # its record ends on one no more, that is over, and a later error a stall of its own
-                if (entry.get("signature") == SAFETY_REFUSAL
-                        and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
-                    clear_stall(name, entry)
-                    log(f"{name}: moving again")
                 continue
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
@@ -8881,7 +8886,7 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"], entry["notice"] = now, text
+                        entry["told"] = now
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
