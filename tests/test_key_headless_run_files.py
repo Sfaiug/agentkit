@@ -173,6 +173,11 @@ class ClaudeCode(Turns, unittest.TestCase):
         self.assertEqual(self.new.env.get("CLAUDE_CODE_OAUTH_TOKEN"), TOKEN)
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", self.again.env)
 
+    def test_it_gets_none_of_its_owner_s_connected_tools(self):
+        for name, (run, _) in self.turns.items():
+            with self.subTest(turn=name):
+                self.assertIn("--strict-mcp-config", run.words)
+
 
 class GrokBuild(Turns, unittest.TestCase):
     harness, program, model = "grokbuild", "grok", "grok-acme-4"
