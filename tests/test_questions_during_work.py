@@ -179,6 +179,43 @@ class QuestionsDuringWork(Sandbox):
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 
+    def test_a_failed_seat_lookup_still_gives_its_question_a_minute(self):
+        self.harness = "claude"
+        self.looked("working", self.fact("working"))
+        with patch.object(orch, "find", side_effect=[None, {"name": SEAT, "attached": False}]):
+            self.asks(FIRST)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.carded(), [CARD])
+
+    def test_a_question_taken_back_leaves_the_bar_and_asked_again_sends_no_second_alert(self):
+        def delivered(payload, files, message, receipt):
+            self.posts.append(payload["content"])
+            receipt.update(status="delivered", message_id=str(len(self.posts)), webhook="sink")
+            return 0
+        notify.post.side_effect = delivered
+        self.harness = "claude"
+        self.looked("working", self.fact("working"))
+        self.asks(FIRST)
+        self.assertEqual(self.carded(), [CARD])
+        with self.clock(5):
+            self.assertEqual(notify.main(["settled"]), 0)
+        self.assertEqual(watch.seat_read(SEAT)["word"], "working")
+        self.assertNotIn(FIRST, self.options[statusbar.WHY])
+        self.asks(FIRST)
+        self.assertEqual(self.looked("working", self.fact("working")), ("needs you", FIRST))
+        self.assertEqual(self.carded(), [CARD])
+        self.assertEqual(self.looked("prompt", self.fact("at_prompt")), ("needs you", FIRST))
+        self.assertEqual(self.carded(), [CARD])
+        # another beside it is news, after its own minute; so is the first once he answered it
+        self.asks(SECOND)
+        self.assertEqual(self.posts, [CARD])
+        self.assertEqual(self.carded(), [CARD] * 2)
+        notify.answered(SEAT, self.now + 1)
+        self.now += 2
+        self.asks(FIRST)
+        self.carded()
+        self.assertEqual(self.carded(), [CARD] * 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

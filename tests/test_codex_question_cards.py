@@ -97,6 +97,31 @@ class CodexQuestionCards(Sandbox):
         self.assertIsNone(codex.ask(CALL))
         self.assertEqual(questions.pending(SEAT), [earlier, *TEXTS])
 
+    def test_a_plain_question_in_other_case_than_a_kept_card_stays_its_own(self):
+        upper, lower = 'Use README.md?', 'Use readme.md?'
+        self.assertEqual(notify.main(['needs', upper]), 0)
+        with patch.object(notify.time, 'time', return_value=10001):
+            self.assertIsNone(codex.ask(dict(CALL, tool_input={'questions': [{'title': upper}]})))
+        with patch.object(notify.time, 'time', return_value=10002):
+            self.assertEqual(notify.main(['needs', lower]), 0)
+        with patch.object(notify.time, 'time', return_value=10003):
+            self.stopped()
+        notify.answered(SEAT, 10004, replies=[codex.question_id('call-acme', 0)])
+        self.assertEqual(questions.pending(SEAT), [lower])
+
+    def test_a_typed_answer_counts_mid_turn_once_every_card_is_skipped(self):
+        receipt = codex.prepare(SEAT, self.root, None)
+        self.ask()
+        with codex._locked_receipt(receipt) as data:
+            data['skipped_questions'] = [codex.question_id('call-acme', i) for i in range(2)]
+        with patch.object(notify.time, 'time', return_value=10002):
+            self.assertEqual(notify.main(['needs', 'Which port?']), 0)
+        self.add('event_msg', {'type': 'item_completed', 'item': {
+            'type': 'UserMessage', 'content': [{'type': 'text', 'text': 'Use 8080.'}]}}, 10005)
+        with patch.object(notify.time, 'time', return_value=10100):
+            self.assertTrue(notify.answer_written(SEAT))
+        self.assertEqual(questions.pending(SEAT), [])
+
     # Independent work remains `working`; an actual answer resolves its question,
     # never an automatic update. [21 Oct 2026]
     def test_a_card_answer_during_independent_work_resolves_only_that_question(self):
