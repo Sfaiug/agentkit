@@ -37,10 +37,10 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
         """`a` with builds and reviews ticked and Enter, until nothing is left to change; back on `c`."""
         self.term.keys("a")
         self.term.wait("Apply to current sessions")
-        for role in ("orch", "builds", "reviews"):
-            if (f"■ {role}" in self.term.screen()) == (role == "orch"):
+        for role in ("orchestrates", "builds", "reviews"):
+            if (f"■ {role}" in self.term.screen()) == (role == "orchestrates"):
                 self.click("Apply to current sessions", role)
-                self.term.wait(f"{'□' if role == 'orch' else '■'} {role}")
+                self.term.wait(f"{'□' if role == 'orchestrates' else '■'} {role}")
         self.term.wait(lambda s: "⏎ apply to 2" in key_line(s))
         self.term.keys("Enter")
         self.term.wait("2 sessions updated")

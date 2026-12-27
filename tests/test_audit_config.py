@@ -73,10 +73,10 @@ class AuditSetting(unittest.TestCase):
 
     def test_the_row_says_on_or_off_and_the_three_roles_by_full_name(self):
         self.assertEqual(menu.audit_value(config.load()),
-                         "off · orch Opus 5.5 · builds Opus 5.5, 6 Astra · reviews Opus 5.5, 6 Astra")
+                         "off · orchestrates Opus 5.5 · builds Opus 5.5, 6 Astra · reviews Opus 5.5, 6 Astra")
         self.write('on = true\nworkers = []\nreviewers = ["astra"]\n')
         self.assertEqual(menu.audit_value(config.load()),
-                         "on · orch Opus 5.5 · builds nobody · reviews 6 Astra")
+                         "on · orchestrates Opus 5.5 · builds nobody · reviews 6 Astra")
 
     def page(self, *keys):
         """The page against `keys`, then Esc until it is gone, on a phone's 40 columns; the

@@ -85,7 +85,7 @@ class Terminal:
         then ↑ to the page of that name.  The terminal has room for a line under the lit one."""
         def last(screen):        # no row under it, nor a count of those out of sight, nor a folded
             if "esc back" in screen:      # model's own lines, which may fill the page over both
-                row, under = lit(screen), r"^  (?!Version)([A-Z]|. \d+ more|  orch )"
+                row, under = lit(screen), r"^  (?!Version)([A-Z]|. \d+ more|  orchestrates )"
                 if row and not re.search(under, screen[row.end():], re.M):
                     return row
                 self.type("\033[<65;4;5M" * 50)

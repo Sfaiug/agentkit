@@ -19,9 +19,9 @@ from fixtures.akterm import models_page
 
 EFFORTS = {"effort": "medium", "exec_effort": "medium", "review_effort": "medium"}
 FOLDED = ["› Opus 5.5",
-          "    orch     [●]medium",
-          "    builds    ■ medium",
-          "    reviews   ■ medium"]
+          "    orchestrates  [●]medium",
+          "    builds         ■ medium",
+          "    reviews        ■ medium"]
 
 
 def lines(screen):
@@ -59,12 +59,12 @@ class ModelRowsFold(unittest.TestCase):
 
     def test_the_keys_walk_the_folded_cells_and_step_the_role_they_are_on(self):
         self.term.keys("Right", "Right")
-        self.term.wait(lambda screen: opus(screen)[0][2:] == ["    builds   [■]medium",
-                                                              "    reviews   ■ medium"])
+        self.term.wait(lambda screen: opus(screen)[0][2:] == ["    builds        [■]medium",
+                                                              "    reviews        ■ medium"])
         self.term.keys("Right", "Space")
-        self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orch      ● medium",
-                                                              "    builds    ■ high",
-                                                              "    reviews   ■ medium"])
+        self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orchestrates   ● medium",
+                                                              "    builds         ■ high",
+                                                              "    reviews        ■ medium"])
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(exec_effort="high")
 
@@ -77,32 +77,32 @@ class ModelRowsFold(unittest.TestCase):
         self.term.keys("Escape")
         self.term.wait(lambda screen: "  Opus 5.5  reviews" not in screen)
         self.term.keys("Space")
-        self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orch      ● medium",
-                                                              "    builds    ■ medium",
-                                                              "    reviews   ■ high"])
+        self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orchestrates   ● medium",
+                                                              "    builds         ■ medium",
+                                                              "    reviews        ■ high"])
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(review_effort="high")
 
     def test_a_page_too_short_for_the_row_stays_on_the_cell_the_keys_are_on(self):
         self.term.resize(32, 12)
-        self.term.wait("    orch     [●]medium")
+        self.term.wait("    orchestrates  [●]medium")
         self.term.keys("Right", "Right", "Right", "Right")      # to the review mark, the last line
-        self.term.wait("    reviews  [■]medium")
+        self.term.wait("    reviews       [■]medium")
         self.term.keys("Right", "Space")
-        self.term.wait("    reviews   ■ high")
+        self.term.wait("    reviews        ■ high")
         self.term.keys("Left", "Down")                          # the review mark, onto the next row
-        self.term.wait("    reviews  [□]")
+        self.term.wait("    reviews       [□]")
         self.term.keys("Up")                                    # and back, whatever line it is on
-        self.term.wait("    reviews  [■]high")
+        self.term.wait("    reviews       [■]high")
         self.term.keys("Left", "Left", "Left", "Left")
-        self.term.wait("    orch     [●]medium")
+        self.term.wait("    orchestrates  [●]medium")
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(review_effort="high")
 
     def test_a_wider_terminal_has_the_columns_back(self):
         self.term.resize(100, 60)
         wide = self.term.wait(lambda screen: "builds" in screen and any(
-            line.split() == ["orch", "builds", "reviews"] for line in lines(screen)))
+            line.split() == ["orchestrates", "builds", "reviews"] for line in lines(screen)))
         row = next(line for line in lines(wide) if line.lstrip("› ").startswith("Opus 5.5"))
         self.assertEqual([word for word in row.replace("]", "] ").split() if word == "medium"], ["medium"] * 3, wide)
         self.term.resize(32, 60)

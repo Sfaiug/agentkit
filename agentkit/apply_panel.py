@@ -204,10 +204,14 @@ def render(cfg, included, records, checked, changes=None, expanded=False, *, lab
             lead = title + "  "
         spans = []
         for target, text in controls:
-            if spans:
+            size = terminal.cells(text)
+            if spans and terminal.cells(lead) + 3 + size > room:
+                places[len(lines)] = (None, spans)
+                lines.append(lead)
+                lead, spans = "  ", []
+            elif spans:
                 lead += " "
             first = terminal.cells(lead) + 3
-            size = terminal.cells(text)
             spans.append((first, first + size - 1, 0, target))
             targets.append(target)
             if target == at:
