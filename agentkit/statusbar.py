@@ -201,10 +201,11 @@ def whys(info):
     again with them cut to six, then to one and the count of the rest, so a narrow client still
     sees its tasks (`_line_two`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
-    "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
+    "if we dont need it, lets remove it"); while a turn runs past it or its closing message leaves
+    it out (`unseen`), the bar says it."""
     from . import menu
     crew, tasks = menu.crew(info, tmux=True), info.get("tasks") or []
-    if info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn")):
+    if info.get("word") == "needs you" and (not info.get("question") or info.get("unseen")):
         crew = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
             return [crew] * len(WHYS)
@@ -435,7 +436,7 @@ def redress(session, answer, cfg=None, records=None, mine=None):
                                   unsent=answer.get("unsent"), back=answer.get("resumes_at"))
                  for cells in BARS]
         info = {"word": word, "sentence": answer.get("reason"), "question": answer.get("question"),
-                "in_turn": answer.get("in_turn"),
+                "unseen": answer.get("unseen"),
                 "crew": menu.seat_crew(cfg, selection),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}

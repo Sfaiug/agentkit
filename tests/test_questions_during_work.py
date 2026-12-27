@@ -135,8 +135,19 @@ class QuestionsDuringWork(Sandbox):
             with self.subTest(harness=harness):
                 self.setUp()
                 self.harness = harness
+                self.looked("prompt", self.fact("at_prompt"))
                 self.asks(FIRST)
+                # redrawn before any look at the turn that asked: it runs on, no upgrade in it
+                with self.clock(1):
+                    self.assertEqual(watch.announce_state({"name": SEAT}, cfg=self.cfg)["word"],
+                                     "working")
+                    self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                if watch.stop_enforced(harness):    # left out of the chat, the bar says it
+                    with patch.object(notify, "conversation_of", chat(lambda: "Built.")):
+                        self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
+                                         ("needs you", FIRST))
+                        self.assertIn(FIRST, self.options[statusbar.WHY])
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
                 self.assertNotIn(FIRST, self.options[statusbar.WHY])

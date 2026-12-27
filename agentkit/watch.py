@@ -4551,6 +4551,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
+    # A question kept back with no end on record (`turn_ended`) was asked in a turn still running,
+    # even where the last look is older than that turn.
+    asking = next((q for q in questions_kept(marks.get("unasked")) if "ended" not in q), None)
+
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
         if not harness or gone or waiting:
@@ -4563,6 +4567,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        if not flight and asking:
+            flight, began = True, asking.get("at")
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -4577,10 +4583,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if not gone and owner_question(last):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
-        in_turn = bool(turn()) and not _background_wait(harness, found)
+        in_turn = bool(turn()) and bool(asking or not _background_wait(harness, found))
+        unseen = in_turn or harness and questions.unseen(name, harness, found)
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time"), "question": True,
-                **({"in_turn": True} if in_turn else {}), **source}
+                **({"in_turn": True} if in_turn else {}),
+                **({"unseen": True} if unseen else {}), **source}
     # ... and so is a move to another account that failed: no wait ends it by itself, so
     # neither its runs nor its `ak wait` going says he was not needed.
     if waiting and not waiting.get("until"):
