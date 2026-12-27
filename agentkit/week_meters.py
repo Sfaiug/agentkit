@@ -84,7 +84,7 @@ def days(cfg, since, until, *, meters=None):
     for login, readings in logins.items():
         kept = sorted(ran.get(login, []), key=lambda row: row[0])
         times = [at for at, *_ in kept]
-        for (began, plan, _), (at, then, rise) in zip(readings, readings[1:]):
+        for (began, plan, *_), (at, then, rise, *_) in zip(readings, readings[1:]):
             if plan is None or plan != then or rise is None:
                 continue
             step = kept[bisect_right(times, began):bisect_right(times, at)]
@@ -97,6 +97,24 @@ def days(cfg, since, until, *, meters=None):
                     day[1][model].update(counts)
     return [(provider, plan, day, points, tokens)
             for (provider, _, plan, day, _), (points, tokens) in found.items()]
+
+
+def before(cfg, until, weeks=4):
+    """{provider: {account: [points or None, ...]}}: what each login's shared week took in each of
+    the `weeks` times seven days before its week at `until`, oldest first, as its meter showed it:
+    over 100 where a reset came early, None without a reading, and no login without one in any."""
+    found, since = defaultdict(dict), until - (weeks + 1) * WEEK
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            logins = _readings(db, shared_weeks(cfg, since, until, db=db), since, until)
+    except (OSError, sqlite3.Error):
+        return {}
+    for (provider, account), readings in logins.items():
+        for at, _, rise, used, _ in readings if (ends := readings[-1][-1]) else ():
+            if 0 < (back := int((ends - at) // WEEK)) <= weeks:
+                took = found[provider].setdefault(account, [None] * weeks)
+                took[-back] = (took[-back] or 0) + (used if rise is None else rise)
+    return found
 
 
 def run_usage(cfg, since, until, fitted, *, meters=None):
@@ -290,8 +308,8 @@ def _reset(value):
 
 
 def _readings(db, meters, since, until):
-    """{(provider, account): [(at, plan, rise)] in order} of each login's countable readings
-    (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  A reading whose
+    """{(provider, account): [(at, plan, rise, used, reset)] in order} of each login's countable
+    readings (`_countable`) of its shared week in [since, until] (`meters`, `of_week`).  One whose
     usable `resets_at` (`_reset`) is over two hours (`RESET_SHIFT`) before its week's is a late
     echo of the week before and dropped as no reading at all; one with no usable `resets_at`
     changes no week by it.  A new week begins at the first reading, at one whose usable
@@ -323,11 +341,11 @@ def _readings(db, meters, since, until):
             rise = used - week[0] if used > week[0] else 0
             if used > week[0]:
                 week[0] = used
-        logins.setdefault(login, []).append((at, usage._text(plan), rise))
+        logins.setdefault(login, []).append((at, usage._text(plan), rise, used, weeks[login][1]))
     for login, found in logins.items():
-        if not any(plan for _, plan, _ in found):
+        if not any(plan for _, plan, *_ in found):
             now = usage.plan(*login)
-            logins[login] = [(at, now, rise) for at, _, rise in found]
+            logins[login] = [(at, now, *rest) for at, _, *rest in found]
     return logins
 
 

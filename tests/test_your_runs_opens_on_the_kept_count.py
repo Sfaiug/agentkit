@@ -2,13 +2,13 @@
 
 from contextlib import ExitStack, closing
 from fractions import Fraction
-import fcntl, json, os, sqlite3, subprocess, sys, unittest
+import fcntl, json, os, sqlite3, subprocess, sys, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -91,6 +91,18 @@ class KeptCountAndOpen(Sandbox):
             ran = subprocess.run([sys.executable, "-m", "agentkit.kept_count"],
                                  cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
             self.assertEqual((ran.returncode, db_path.read_bytes() == before_db), (0, True), ran.stderr)
+
+    def test_a_count_keeps_what_the_four_weeks_before_took(self):
+        (prov, plans, teams, worked), now, day = sample_count(self.cfg), time.time(), 86400
+        # first read 20 days before its week now began, at 40 of 100; reset early 6 days after that
+        history.keep_readings([(prov, "new", "weekly_all", 8, now + 4 * day, 7.0 * day, now, "probe", None, None)] + [
+            (prov, "default", "weekly_all", used, now + (resets - 3) * day, 7.0 * day, now + (at - 3) * day, "probe", None, None)
+            for at, used, resets in ((-20, 40, -17), (-18, 95, -17), (-16, 1, -10), (-15, 60, -10), (-13, 0, -7), (-8, 97, -7), (-6, 2, 0), (-1, 90, 0), (1, 5, 7))])
+        with patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked)):
+            kept_count.build(self.cfg, until=now)
+        self.assertEqual((kept_count.used_before(), len(kept_count.read()[0][1])), ({prov: {"default": [None, 155, 97, 90]}}, 1))
+        kept_count.path().write_text("{")
+        self.assertEqual(kept_count.used_before(), {})
 
 
 if __name__ == "__main__":

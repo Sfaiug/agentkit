@@ -58,12 +58,19 @@ def read(since=_UNSET, *, with_at=False):
     return (None if got is None else got if with_at else got[1]), info
 
 
-def write(plans, own_teams, worked, at=None):
+def used_before():
+    """`week_meters.before` of the last count, {} where none can be read."""
+    with suppress(OSError, ValueError, AttributeError, RecursionError):
+        return json.loads(path().read_bytes()).get("before") or {}
+    return {}
+
+
+def write(plans, own_teams, worked, at=None, before=None):
     """Write the kept count atomically as plain JSON; returns its stat stamp."""
     dest = path()
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     u = lambda d: [[[p, pl, m, _num(v)] for (p, pl, m), v in d.points.items()], [[m, _num(v)] for m, v in d.unrated.items()]]
-    body = {"version": VERSION, "at": time.time() if at is None else at, "plans": {p: list(f) for p, f in (plans or {}).items()},
+    body = {"version": VERSION, "at": time.time() if at is None else at, "before": before or {}, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
                        "hours": {p: _num(t["hours"][p]) for p in ledger.HOURS},
                        "usage": {r: u(t["usage"][r]) for r in ledger.ROLES}, "usage_own": {r: u(t["usage_own"][r]) for r in ledger.ROLES},
@@ -104,11 +111,11 @@ def due(now=None, *, locked=False):
 
 def build(cfg, *, until=None, quiet=True):
     """Count the last 30 days and write it (`quiet`: ignore write errors): `(got, stamp)`."""
-    from . import matrix
+    from . import matrix, week_meters
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
     with suppress(OSError) if quiet else suppress():
-        return res, write(*res, at=time.time() if until is None else until)
+        return res, write(*res, at=until, before=week_meters.before(cfg, until or time.time()))
     return res, None
 
 
