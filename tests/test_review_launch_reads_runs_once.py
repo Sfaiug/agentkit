@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))     # its fixtures, when loaded by path
 from fixtures.sandbox import Sandbox
-from agentkit import config, record, transitions
+from agentkit import config, parsed, record, transitions
 
 URL = "https://github.com/acme/widget/pull/{}"
 
@@ -82,6 +82,21 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
             "round_summaries": [{"round": n, "verdict": "FAIL"} for n in range(1, rounds + 1)],
             **fields})
         return directory
+
+    def test_review_budget_skips_known_other_changes(self):
+        other = self.run_record(3, pr=URL.format(2))
+        self.run_record(2, pr=URL.format(1), state="pass")
+        self.run_record(1, review_pr=URL.format(1), base_sha=self.base,
+                        head_sha="a" * 40, finished_at=time.time())
+        with patch.object(parsed, "FRESH", 0):
+            list(record.matching(lambda state: False))
+
+        with patch.object(record, "read_state", wraps=record.read_state) as read:
+            self.assertEqual(transitions.budget_failed_reviews(self.repo, 3),
+                             [(URL.format(1), self.base, "a" * 40, 3)])
+            self.assertEqual(read.call_count, 2)
+        record.save_state(other, {**record.read_state(other), "merged": True, "pr": URL.format(1)})
+        self.assertEqual(transitions.budget_failed_reviews(self.repo, 3), [])
 
     def test_one_pass_over_the_records_and_one_diff_per_failed_pull_request(self):
         heads = {number: self.head(f"pr-{number}") for number in range(1, 9)}

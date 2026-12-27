@@ -412,23 +412,37 @@ def budget_failed_reviews(repo, budget, exclude=None):
     `REPLACED_WITHIN`, each once: what a replacement inherits rounds from.  The run itself (`exclude`) counts for
     nothing.  One pass over the records: a launch reads thousands of them."""
     found, merged, spent = {}, set(), Counter()
-    for run_dir in run_record.run_dirs():
-        if exclude is not None and run_dir.name == Path(exclude).name:
-            continue
-        state = run_record.read_state(run_dir)
-        if not state:
-            continue
+
+    def count(state):
+        keys = pr_keys(state)
         rounds = rounds_spent(state)
-        for key in pr_keys(state):
+        for key in keys:
             spent[key] += rounds
         if state.get("merged"):
-            merged |= pr_keys(state)
-        elif (state.get("review_pr") and state.get("state") == "fail"
+            merged.update(keys)
+
+    others = []
+    for run_dir, named in run_record.named_runs(exclude):
+        if named and named.get("state") in run_record.ENDED and not (
+                named.get("state") == "fail" and named.get("review_pr")):
+            others.append((run_dir, named))
+            continue
+        if not (state := run_record.read_state(run_dir)):
+            continue
+        count(state)
+        if (not state.get("merged") and state.get("review_pr") and state.get("state") == "fail"
                 and same_repo(state.get("repo"), repo) and size_base(state) and state.get("head_sha")
                 and time.time() - (state.get("finished_at") or 0) <= REPLACED_WITHIN):
             key = pr_key(state["review_pr"])
             found.setdefault((key, size_base(state), state["head_sha"]),
                              (state["review_pr"], size_base(state), state["head_sha"]))
+
+    # A task run or a different review can have spent rounds or merged that PR.
+    if found:
+        needed = {key for key, _, _ in found}
+        for run_dir, named in others:
+            if not needed.isdisjoint(pr_keys(named)) and (state := run_record.read_state(run_dir)):
+                count(state)
     return [(*failed, spent[key]) for (key, _, _), failed in found.items()
             if key not in merged and spent[key] >= budget]
 
