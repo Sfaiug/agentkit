@@ -2439,12 +2439,14 @@ def main(argv, launch=None):
     receipt = os.environ.pop(RECEIPT_ENV, None)
     os.environ.pop(CAPTURE_ENV, None)
     if receipt:
+        # Only its answer tells an older Codex: on a busy host it can come late, or be killed.
         try:
-            help_text = subprocess.run([cmd[0], "--help"], capture_output=True,
-                                       text=True, timeout=5).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            help_text = ""
-        if "--dangerously-bypass-hook-trust" in help_text:
+            asked = subprocess.run([cmd[0], "--help"], capture_output=True, text=True, timeout=5)
+            older = asked.returncode >= 0 and "--dangerously-bypass-hook-trust" not in asked.stdout
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            # none to start either; a host out of processes says something else
+            older = isinstance(exc, (FileNotFoundError, PermissionError))
+        if not older:
             # CLI overrides form their own hook layer; existing configured hooks still run.
             # The help flag is a capability check only: never bypass trust for other hooks.
             hooks = {"SessionStart": [(shlex.join(
@@ -2479,6 +2481,9 @@ def main(argv, launch=None):
                 cmd += ["-c", f'hooks.{event}=[{{{matcher}hooks=[{run}]}}]']
             cmd += ["-c", trust(hooks, matchers)]
         else:
+            # Nor does it get a server: only its keyboard takes a line (`result_thread`).
+            if name := config.current_session():
+                config.update_session(name, codex_queues=None)
             print("orch: Codex cannot capture seat ownership on this version; "
                   "an unbound seat starts fresh next time", file=sys.stderr)
     cmd += prompt

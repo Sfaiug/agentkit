@@ -92,6 +92,29 @@ class HookTrust(unittest.TestCase):
         self.assertEqual(trusted, [codex.trust(installed, matchers)])
         self.assertNotIn("--dangerously-bypass-hook-trust", seen[0])
 
+    def test_a_check_with_no_answer_tells_no_older_codex(self):
+        run, launched, opened = subprocess.run, [], []
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "codex"
+            env = {codex.RECEIPT_ENV: str(Path(tmp) / "receipt"), "HOME": tmp, "AGENTKIT_SESSION": ""}
+            def ask(cmd, **how):
+                if limit is None:
+                    raise BlockingIOError("no process left on the host")
+                return run(cmd, **how | {"timeout": limit})
+
+            for says, limit, started in (("echo old CLI", 5, opened), ("exit 1", 5, opened),
+                                         ("kill -9 $$", 5, launched), ("exit 1", 0, launched),
+                                         ("exit 1", None, launched)):
+                fake.write_text(f"#!/bin/sh\n{says}\n")
+                fake.chmod(0o755)
+                with self.subTest(says=says, limit=limit), patch.dict(os.environ, env), \
+                     patch.object(codex.subprocess, "run", ask), \
+                     patch.object(codex.os, "execvp", lambda _program, cmd: opened.append(cmd)):
+                    codex.main(["--", str(fake)], launch=lambda cmd, _receipt: launched.append(cmd))
+                    self.assertEqual((len(started), len(opened + launched)), (1, 1))
+                    # the server's launch has the hooks, the other has none
+                    self.assertEqual("hooks." in " ".join(started.pop()), started is launched)
+
     def test_fresh_home_fails_instead_of_declining_hook_review(self):
         source = (REPO / "tests/e2e-fresh.sh").read_text()
         driver = source.split("cat >\"$WORK/ptydrive.py\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]

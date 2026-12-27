@@ -398,6 +398,8 @@ Path.write_text = paused_write
         self.assertNotIn('--remote', args)
         self.assertFalse(home.exists())
         self.assertTrue(any(a.startswith('developer_instructions=') for a in args))
+        # only its keyboard takes a line of ak's (`result_thread`)
+        self.assertIsNone(config.session_records()['acme-seat'].get('codex_queues'))
 
     def test_forget_removes_enrollment_only_after_server_stops(self):
         with patch.dict(os.environ, {'FAKE_PAIRING': '1', 'FAKE_DELETE_BUSY': '1'}):
