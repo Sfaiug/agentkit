@@ -104,7 +104,7 @@ class ModelRowsFold(unittest.TestCase):
         wide = self.term.wait(lambda screen: "builds" in screen and any(
             line.split() == ["orch", "builds", "reviews"] for line in lines(screen)))
         row = next(line for line in lines(wide) if line.lstrip("› ").startswith("Opus 5.5"))
-        self.assertEqual([word for word in row.split() if word == "medium"], ["medium"] * 3, wide)
+        self.assertEqual([word for word in row.replace("]", "] ").split() if word == "medium"], ["medium"] * 3, wide)
         self.term.resize(32, 60)
         self.term.wait(lambda screen: opus(screen)[0] == FOLDED)
 

@@ -24,8 +24,8 @@ from fixtures.akscreen import lines, seat_models, words
 from fixtures.akterm import SERVER, Terminal
 
 PICKS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
-FABLE = "  Fable 5.1   ●  ━━━━─   xhigh    ■  ━━━──   high     ■  ━━━──   high"
-ASTRA = "› 6 Astra     ○                  [□]                  ■  ━━━───  high"
+FABLE = "  Fable 5.1            ● xhigh                   ■ high                    ■ high"
+ASTRA = "› 6 Astra              ○                        [□]                        ■ high"
 
 
 def under(screen, heading):

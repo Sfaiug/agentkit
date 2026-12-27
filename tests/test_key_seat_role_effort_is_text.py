@@ -18,7 +18,7 @@ from fixtures.akterm import models_page
 
 
 def opus(screen):
-    return next((line.split() for line in screen.split("\n")
+    return next((line.replace("]", "] ").split() for line in screen.split("\n")
                  if line.lstrip("› ").startswith("Opus 5.5")), [])
 
 
@@ -33,9 +33,9 @@ class RoleEffortIsText(unittest.TestCase):
             "opus": {"effort": "low", "exec_effort": None, "review_effort": None}}})
         term = models_page(self, home, "acme-fix", env={"NO_COLOR": "1"})
         term.wait(lambda screen: opus(screen)[3:] == [
-            "[●]", "━────", "low", "■", "━────", "low", "■", "━────", "low"])
+            "[●]", "low", "■", "low", "■", "low"])
         term.keys("Right", "Space")                      # Opus's orchestrator effort
-        term.wait(lambda screen: opus(screen)[3:6] == ["●", "━━───", "medium"])
+        term.wait(lambda screen: opus(screen)[3:5] == ["●", "medium"])
         term.keys("Down", "Right", "Right", "Space")     # Astra's review mark saves the step too
         path = home.path / ".agentkit/state/session-acme-fix.json"
         stood = {"effort": "medium", "exec_effort": "low", "review_effort": "low"}

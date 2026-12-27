@@ -65,7 +65,7 @@ class ModelFollowedInsideGrokBuild(unittest.TestCase):
         self.assertEqual(record["efforts"]["fast"]["effort"], "medium")
         term = models_page(self, self.home, self.seat.name, env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and re.search(
-            r"^[› ] Grok 4\.7 Fast +\[?●\]? +\S+ +medium\b", screen, re.M))
+            r"^[› ] Grok 4\.7 Fast +\[?●\]? ?medium\b", screen, re.M))
 
     def test_old_missing_or_unreadable_summary_moves_nothing(self):
         self.summary(at=self.launched - 60)

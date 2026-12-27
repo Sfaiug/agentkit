@@ -13,7 +13,9 @@ tests/fixtures/akseat.py whose transcript the test writes, with a fake harness o
 for the model.
 """
 
+import hashlib
 import json
+import os
 import re
 import resource
 import shlex
@@ -37,11 +39,11 @@ class DoneCheckSeesPictures(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()
         self.addCleanup(home.close)
-        fake = fakeadapter.install(home, claude="pass")["claude"]
+        self.fake = fake = fakeadapter.install(home, claude="pass")["claude"]
         akconfig.write(home, ["opus"])
         self.seat = seat = Seat(home, "acme", alive=False, record={"conversation": CONVERSATION})
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
-        home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
+        self.said = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", json.dumps({
             "type": "user", "timestamp": "2026-11-05T10:00:00Z",
             "message": {"role": "user", "content": ASKED}}) + "\n")
         home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED} · check: `true` · acme · "
@@ -72,6 +74,69 @@ class DoneCheckSeesPictures(unittest.TestCase):
         self.look(CHART)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
+
+    def fetched(self, path, number, **kw):
+        name = f"{hashlib.sha256(path.encode()).hexdigest()[:8]}{number:08x}.png"
+        return self.home.write(f".agentkit/macbridge/inbox/{name}", "", **kw)
+
+    def test_a_screenshot_the_owner_sent_is_there_beside_their_message(self):
+        shot, seen, lists = "/Users/acme/shot.png", self.fake.dir / "seen", set()
+        self.said.write_text(self.said.read_text().replace(ASKED, f"{ASKED} Like here: /Users/acme//shot.png"))
+        old = self.fetched(shot, 0, ago=31 * 86400)     # awaiting collection
+        old.with_name(old.stem[:8] + "0000000a-crop.png").write_text("the seat's own")
+        self.fake.behave({"sh": "for f in $(sed -n 's|^ak: \\(sent/.*\\) is /Users/acme//shot.png as fetched on .* this "
+                                "message is of 2026-11-05 .*:00+..:... .*|\\1|p' owner/1.md); do wc -c < $f; done "
+                                f"> {seen}", "hand_in": [["done"]]})
+        for sizes in [], [9], [9, 160 << 20]:       # the last one more than the check may hold
+            for size in sizes[-1:]:
+                os.truncate(self.fetched(shot, size), size)
+            # glibc can reserve 64 MiB of address space per thread before it reads a byte.
+            done = subprocess.run([AK, "orch", "check", "acme"], cwd=self.home.path,
+                                  env={**self.home.env, "MALLOC_ARENA_MAX": "1"},
+                                  capture_output=True, text=True, timeout=120, preexec_fn=lambda:
+                                  resource.setrlimit(resource.RLIMIT_AS, (128 << 20, 128 << 20)))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([*map(int, seen.read_text().split())], sizes)
+            lists.add((self.home.path / ".agentkit/state/asks-acme.md").read_text())
+        self.assertEqual(len(lists), 3)     # what a file that came later asks for is listed too
+        old.parent.chmod(0)
+        self.addCleanup(old.parent.chmod, 0o700)
+        self.assertEqual(self.home.ak("orch", "check", "acme").code, 2)     # nobody could look
+
+    def test_a_late_copy_updates_the_list_from_the_first_message_naming_it(self):
+        shot, d = "/var/folders/ab/T/Screenshot 1.png", self.fake.dir
+        doubled, old = shot.replace("/T/", "/T//"), "/Users/acme/average.png"
+        with self.said.open("a") as transcript:
+            for minute, path, more in ((1, shot, ""), (2, doubled, f" and {old}"), (3, shot, "")):
+                words = f"Like here: {shlex.quote(path)}{more}"
+                print(json.dumps({"type": "user", "timestamp": f"2026-11-05T10:0{minute}:00Z",
+                                  "message": {"role": "user", "content": words}}), file=transcript)
+        copies = [self.fetched(old, n) for n in (1, 2)]
+        previous = ("owner/1.md | Add a chart | Show daily uploads\n"
+                    "owner/2.md | nothing | Screenshot unavailable\n"
+                    "owner/3.md | Like here | Draw a dashed average line\n"
+                    "owner/4.md | nothing | Screenshot unavailable\n")
+        self.fake.behave({"write": {"asks.md": previous}, "hand_in": [["done"]]}, "pass", asks=True)
+        self.assertEqual(self.home.ak("orch", "check", "acme").code, 0)
+        for copy in copies:
+            copy.unlink()
+            self.assertEqual(self.home.ak("orch", "check", "acme").code, 0)
+        self.assertEqual([r["role"] for r in self.fake.runs()], ["asks", "reviewer", "reviewer", "reviewer"])
+
+        for n, path in enumerate((shot, doubled), 1):     # a copy can be named by either spelling
+            self.fetched(path, n).write_text(f"chart {n}")
+        self.fake.behave(
+            {"sh": f'cp "$1" {d}/prompt; cp asks.md {d}/before; cp -r owner sent {d}; '
+                   "sed -i 's/| nothing .*/| Like here | chart/' asks.md",
+             "hand_in": [["done"]]}, "pass", asks=True)
+        done = self.home.ak("orch", "check", "acme")
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn("Update it from owner/2.md", (d / "prompt").read_text())
+        self.assertEqual((d / "before").read_text(), previous)
+        for n in (2, 3, 4):
+            text = (d / f"owner/{n}.md").read_text()
+            copies = re.findall(r"^ak: (sent/\S+) is ", text, re.M)
+            self.assertCountEqual([(d / copy).read_text() for copy in copies], ["chart 1", "chart 2"])
 
     def test_a_picture_named_as_long_as_the_filesystem_allows_is_seen(self):
         self.look(CHART, name="s" * 250 + ".png")      # 254 bytes: no room for a prefix

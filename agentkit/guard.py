@@ -88,12 +88,58 @@ ENDS = ("kill-server", "kill-session", "kill-window", "kill-pane")
 TYPES = ("send-keys", "paste-buffer", "send-prefix", "pipe-pane")
 VALUED = {"send-keys": "cN", "paste-buffer": "bs"}   # options besides -t that take a value
 REQUIRES = {"pipe-pane": "I"}         # pipe-pane types into the pane only with -I (else it reads out)
-STARTS = ("new-session", "new-window", "split-window", "respawn-pane", "respawn-window")
+# Switches and options taking a value, so a last option value never becomes a shell command.
+STARTS = {"new-session": ("AdDEPX", "ceFfnstxy"),
+          "new-window": ("abdkPS", "ceFnt"),
+          "split-window": ("bdfhIPvZ", "ceFlpt"),
+          "respawn-pane": ("k", "cet"),
+          "respawn-window": ("k", "cet")}
 ALIASES = {"killp": "kill-pane", "killw": "kill-window", "send": "send-keys",
            "pasteb": "paste-buffer", "pipep": "pipe-pane", "new": "new-session",
            "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
            "respawnw": "respawn-window"}
 SERVER_VALUED = set("fLScT")                            # tmux server options that take a value
+
+
+def _tmux_options(args, valued):
+    """The flags and their values, and where operands start. A value takes the rest of
+    its flag cluster or the next word, even if that word looks like another option."""
+    flags, i = [], 0
+    while i < len(args) and args[i].startswith("-"):
+        word = args[i]
+        i += 1
+        if word == "--":
+            break
+        if word == "-":
+            flags.append(("-", None))     # unknown to the launcher, skipped by the guard
+        for at, flag in enumerate(word[1:], 2):
+            if flag in valued:
+                inline = word[at:]
+                flags.append((flag, inline or (args[i] if i < len(args) else "")))
+                i += not inline
+                break
+            flags.append((flag, None))
+    return flags, i
+
+
+def _shell_command(command, args):
+    """Only a single nonempty operand goes to the pane's shell with -c."""
+    switches, valued = STARTS[command]
+    flags, i = _tmux_options(args, valued)
+    return (i == len(args) - 1 and bool(args[i])
+            and all(value is not None or flag in switches for flag, value in flags))
+
+
+def _pane_launcher():
+    from . import host, pane_scope
+    group = host._usable_cgroup(host.process_cgroup())
+    if group and group != "/":
+        try:
+            siblings = host.cgroup_path(group).parent.glob(pane_scope.SCOPE)
+            if any(path.is_dir() for path in siblings):
+                return [sys.executable, "-IS", pane_scope.__file__]
+        except (OSError, ValueError):
+            pass
 
 
 def tmux_owned(args):
@@ -103,20 +149,32 @@ def tmux_owned(args):
     `-e` belongs to new-session itself: no later lookup can tag the wrong session, and `-A`
     attaching an existing session leaves its ownership alone.
     """
-    _, i = server_opts(args)
+    client, i = _tmux_options(args, SERVER_VALUED)
+    # Only the current server: no -L, -S, client shell (-c) or unknown option.
+    local = os.environ.get("TMUX") and all(flag in "2CDdflNqTuUvV" for flag, _ in client)
     result = args[:i]
     changed = False
+    shells = []
     own = config.current_session()
     for cmd in commands(args[i:]):
         if len(result) > i:
             result.append(";")
         command = guarded(cmd[0], STARTS)
+        shell = local and command and _shell_command(command, cmd[1:])
         if command == "new-session":
             cmd = [cmd[0], "-e", f"{TMUX_OWNER}={own}", *cmd[1:]]
         if command:
             cmd = [cmd[0], "-e", f"{config.SESSION_ENV}={own}", *cmd[1:]]
             changed = True
         result.extend(cmd)
+        if shell:
+            shells.append(len(result) - 1)
+    if shells and (launcher := _pane_launcher()):
+        # One message for the chain, including the imsg header and argument count.
+        words = result[i:] + launcher * len(shells)
+        if 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024:
+            for index in reversed(shells):
+                result[index:index] = launcher
     return result if changed else args
 
 
@@ -131,23 +189,9 @@ def guarded(name, known=(*ENDS, *TYPES)):
 
 
 def server_opts(args):
-    """(the -L/-S server a tmux call names, the index of its first non-option word), as getopt:
-    bundled booleans and a valued option's value in the same word (`-uL name`, `-Lname`)."""
-    server, i = [], 0
-    while i < len(args) and args[i].startswith("-") and args[i] != "--":
-        flags, i, at = args[i][1:], i + 1, 0
-        while at < len(flags):
-            flag = flags[at]
-            if flag in SERVER_VALUED:
-                value = flags[at + 1:] or (args[i] if i < len(args) else "")
-                i += not flags[at + 1:]
-                if flag in ("L", "S"):
-                    server += ["-" + flag, value]
-                break
-            at += 1
-    if i < len(args) and args[i] == "--":          # tmux's end-of-options marker
-        i += 1
-    return server, i
+    """The -L/-S server a tmux call names and the index of its first non-option word."""
+    flags, i = _tmux_options(args, SERVER_VALUED)
+    return [word for flag, value in flags if flag in "LS" for word in ("-" + flag, value)], i
 
 
 def has_flag(args, letter, valued):
@@ -167,27 +211,10 @@ def has_flag(args, letter, valued):
 
 
 def options(args, valued):
-    """(-t target or None, -a given, -C given) from a command's args, read as tmux's getopt: a
-    valued option's value may ride in the same word (`-tname`) or be the next word (`-t name`)."""
-    target, every, clear, i = None, False, False, 0
-    while i < len(args) and args[i].startswith("-") and args[i] != "--":
-        flags, i, at = args[i][1:], i + 1, 0
-        while at < len(flags):
-            flag = flags[at]
-            if flag == "a":
-                every = True
-            elif flag == "C":
-                clear = True
-            elif flag == "t" or flag in valued:
-                inline = flags[at + 1:]
-                value = inline or (args[i] if i < len(args) else "")
-                if not inline:
-                    i += 1            # a separate value word belongs to this option, not the next
-                if flag == "t":
-                    target = value
-                break                 # the rest of the cluster is this option's value
-            at += 1
-    return target, every, clear
+    """The last -t target or None, -a given, -C given."""
+    flags, _ = _tmux_options(args, "t" + valued)
+    target = next((value for flag, value in reversed(flags) if flag == "t"), None)
+    return target, ("a", None) in flags, ("C", None) in flags
 
 
 def commands(args):

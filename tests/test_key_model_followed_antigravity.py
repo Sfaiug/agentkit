@@ -71,9 +71,9 @@ def agy(home, seat, answers, failed=None):
 
 
 def marked(screen):
-    """The model `c` marks as the seat's orchestrator, and the effort after that mark's bar; the
+    """The model `c` marks as the seat's orchestrator, and the effort after its mark; the
     row under the cursor brackets its mark."""
-    found = re.search(r"^[› ] (.+?) +\[?●\]? +\S+ +(\S+)", screen, re.M)
+    found = re.search(r"^[› ] (.+?) +\[?●\]? ?(\S+)", screen, re.M)
     return found and found.groups()
 
 

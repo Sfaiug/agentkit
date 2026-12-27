@@ -68,7 +68,7 @@ class MuseModelFollowedAtOnce(unittest.TestCase):
             **self.efforts, "wonder": {**self.efforts["wonder"], "effort": "high"}})
         term = models_page(self, self.home, self.seat.name, size=(120, 30), env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and re.search(
-            rf"^[› ] {re.escape(WONDER_NAMED)} +\[?●\]? +\S+ +high\b", screen, re.M))
+            rf"^[› ] {re.escape(WONDER_NAMED)} +\[?●\]? ?high\b", screen, re.M))
 
     def test_a_reconfigure_before_any_answer_also_moves_the_seat(self):
         self.log.write_text(reconfigured(self.now - 60, WONDER))

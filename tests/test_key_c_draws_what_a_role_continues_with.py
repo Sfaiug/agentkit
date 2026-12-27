@@ -62,7 +62,7 @@ class NewSeats(unittest.TestCase):
 
     def test_astra_s_builds_cell_reads_continue_with_in_the_accent_with_its_effort(self):
         screen = self.term.wait(lambda screen: marks(screen, "6 Astra") == "□▒□")
-        self.assertIn("▒  ━━━───  high", row(screen, "6 Astra"))
+        self.assertIn("▒ high", row(screen, "6 Astra"))
 
         def accent():   # `▒` as `■` is and `□` is not: the page fades in, every mark alike first
             lit = self.term.screen(colours=True)

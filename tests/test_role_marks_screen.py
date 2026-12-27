@@ -105,10 +105,10 @@ class RoleMarks(Sandbox):
         selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
         second = ("model", config.offered(self.cfg)[1])
         with patch.object(terminal, "utf8", return_value=False), \
-                patch.object(terminal, "layout_width", return_value=40):
+                patch.object(terminal, "layout_width", return_value=66):
             lines, places = menu.config_body(self.cfg, second, 2, selected, rows=())
         self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
-        self.assertTrue(all(terminal.cells(line) <= 40 for line in lines))
+        self.assertTrue(all(terminal.cells(line) <= 66 for line in lines))
         for row, cells in places.values():
             want = {1, 2} if row == ("model", selected["orchestrator"]) else {0, 1, 2}
             self.assertLessEqual(want, {cell[2] for cell in cells})
@@ -127,16 +127,16 @@ class RoleMarks(Sandbox):
             lines, places = menu.config_body(self.cfg, selected=legacy, rows=())
             self.assertEqual(menu.config_body(self.cfg, selected=unused, rows=()), (lines, places))
         rows = {r[1]: terminal.plain(lines[ln], True).split() for ln, (r, _) in places.items()}
-        self.assertEqual(rows["opus"], ["Opus", "5.5", "●", "━━━──", "high", "■", "─────", "turbo", "□"])
-        self.assertEqual(rows["astra"], ["6", "Astra", "▒", "━━━━──", "xhigh", "□", "□", "in", "use"])
-        self.assertEqual(rows["mimo"], ["MiMo", "V2.6", "Pro", "○", "▒", "━━", "high", "□"])
+        self.assertEqual(rows["opus"], ["Opus", "5.5", "●", "high", "■", "turbo", "□"])
+        self.assertEqual(rows["astra"], ["6", "Astra", "▒", "xhigh", "□", "□", "in", "use"])
+        self.assertEqual(rows["mimo"], ["MiMo", "V2.6", "Pro", "○", "▒", "high", "□"])
         self.assertEqual(rows["fable"], ["Fable", "5.1", "○", "□", "□"])
 
     def test_roles_the_label_cannot_make_fit_fold_under_it_on_every_narrow_width(self):
         selected = {"orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}
         here = ("model", "opus")
         shapes = {}
-        for room in range(16, 41):
+        for room in range(16, 67):
             for chosen in (selected, self.cfg["defaults"]):
                 moves = []
                 with patch.object(terminal, "layout_width", return_value=room), \
@@ -160,11 +160,11 @@ class RoleMarks(Sandbox):
                             self.assertIn(key[2], [cell[2] for cell in places[line][1]])
                 mine = [line for line, (row, _) in places.items() if row == here]
                 shapes[room, chosen is not selected] = [terminal.plain(lines[line], True) for line in mine]
-        folds = [room for room in range(16, 41) if len(shapes[room, False]) > 1]
+        folds = [room for room in range(16, 67) if len(shapes[room, False]) > 1]
         self.assertEqual(folds, list(range(16, folds[-1] + 1)))     # every width under the first
         above = shapes[folds[-1] + 1, False]
-        self.assertEqual(len(above), 1)                 # one column more: the label still gives way
-        self.assertTrue(above[0].split()[1].endswith("…"), above)
+        self.assertEqual(len(above), 1)                 # one column more: the table fits whole
+        self.assertTrue(above[0].startswith("› Opus 5.5"), above)
         last = shapes[folds[-1], False]
         self.assertEqual(last[0].split()[1:], ["Opus", "5.5"])      # folded, the name is whole
         self.assertEqual([part.split()[:2] for part in last[1:]],
@@ -284,14 +284,14 @@ class RoleMarks(Sandbox):
 
 class RoleMarksScreen(unittest.TestCase):
     def test_scrolling_reaches_the_last_model_and_clicks_use_the_scrolled_row(self):
-        screen = Screen(self, rows=12, cols=40)
+        screen = Screen(self, rows=12, cols=66)
         screen.menu()
         screen.models()
         screen.picker()
         screen.send(DOWN * 20)
         lines = screen.picker(lambda lines: "MiMo" in highlighted(lines))
         self.assertLessEqual(len(lines), 12)
-        self.assertTrue(all(terminal.cells(line) <= 40 for line in lines))
+        self.assertTrue(all(terminal.cells(line) <= 66 for line in lines))
         row = lines.index(highlighted(lines)) + 1
         col = [at for at, char in enumerate(highlighted(lines)) if marks(char)][2] + 1
         # `esc back` where the key line draws it: once the mark is clicked the pointer rests on
@@ -311,7 +311,7 @@ class RoleMarksScreen(unittest.TestCase):
 
     def test_config_reviewer_click_saves_self_pair_and_the_last_one_goes(self):
         # tall enough for Astra's row and the lines the longest full name's line takes
-        screen = ConfigScreen(self, workers=["opus"], cols=40, rows=27)
+        screen = ConfigScreen(self, workers=["opus"], cols=66, rows=27)
         lines = screen.frame()
         number, line = row(lines, "astra")
         first = next(line for line in lines if line.split()[:1] == ["orch"]).index("review") + 1
