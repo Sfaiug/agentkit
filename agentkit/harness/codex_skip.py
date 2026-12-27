@@ -1,7 +1,8 @@
-"""Record explicit Ctrl+] skips of a single visible blue Codex queued question on the launch receipt.
+"""Record explicit Ctrl+] skips of the question in an open Codex card on the launch receipt.
 
 Codex writes no reply or hook on skip. Before a standalone Ctrl+] reaches Codex, capture the launch
-pane, match one single-line blue title against kept questions, and store its id on the receipt (`skipped`).
+pane, match the card's title and choices, all in sight (`_whole`), or else its single-line blue title
+against kept questions, and store the id of the one it is on the receipt (`skipped`).
 """
 import contextlib, json, os, re
 from pathlib import Path
@@ -17,10 +18,31 @@ OPTION = re.compile(r"^    (\d+)\. (\S.*)$")
 WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
 SEP = re.compile(r"(?<= )· +[0-9]+\.(?= |\Z)")
 POS = re.compile(r"^  (\d+) of (\d+)(?: · \d+s)?$")
+# What a card stands under: the queue's header, its messages, or anything not indented; then its place.
+ABOVE = re.compile(r"(?m)^(?:• Queued\s+follow-\s*up\s+inputs *|  \u21b3.*(?:\n    .*)*|\S.*)$")
+PLACE = re.compile(r"\A\s*\n  \d+ of \d+(?: · \d+s)? *(?=\n)")
 
 
 def _blue(line):
     return " ".join(m.group(1).split()) or None if (m := BLUE.fullmatch(line)) else None
+
+
+def _drawn(text):
+    """Its characters as a card draws them, however it wraps: no space, no list or Markdown mark."""
+    return re.sub(r"(?<!\S)[-*+•](?!\S)|[\s*_`~\\]", "", text)
+
+
+def _whole(pane, kept):
+    """Those of `kept` whose title and choices are the ones of the card open on `pane`, all in sight."""
+    with contextlib.suppress(config.Error):
+        state, rule, keys = watch.screen_state("codex", pane or "")
+        card, _, below = ("\n" + watch.strip_sgr(pane or "")).rpartition("\n  enter")
+        if (state, rule) == ("asking", "asking.queued") and keys.startswith("enter") and "  option" not in below:
+            title, *choices = map(_drawn, re.split(r"\n  [› ] (?=\d+\. )", PLACE.sub("", ABOVE.split(card)[-1])))
+            # the last choice is Codex's own, for an answer in words; with none, one stands under the title
+            own = title + "Options:" + "·".join(choices[:-1])
+            return [q for q in kept if (text := _drawn(q["text"])) and (text == own if choices else title.startswith(text))]
+    return []
 
 
 def _visible_title(pane):
@@ -158,10 +180,11 @@ def observer(seat, capture, receipt=None):
         unasked = (state := watch.seat_read(name)).get("unasked")
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
-        title, clipped, detail = _visible_title(capture()) if kept else (None, False, None)
-        if not title:
+        whole = _whole(pane := capture() if kept else None, kept)
+        title, clipped, detail = _visible_title(pane) if len(whole) != 1 else ("", False, None)
+        if title is None:
             return None
-        matched = [q for q in kept if _matches_title(q["text"], title)]
+        matched = [q for q in kept if _matches_title(q["text"], title)] if title else whole
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and detail:
             matches = _match_option(matched, title, detail)
@@ -172,7 +195,7 @@ def observer(seat, capture, receipt=None):
         allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        if not fallback and qid not in allowed:
+        if title and not fallback and qid not in allowed:
             if not clipped:
                 return None
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}

@@ -155,6 +155,25 @@ class CodexQueueSkip(Sandbox):
             for row in rows:
                 self.assertIsNone(self.observe(clip(row)), (i, row))
 
+    def test_a_card_is_read_by_its_parts(self):
+        """As Codex 0.180.0 draws them: titles and choices wrapped, an answer in words, no colour."""
+        asks = [("What title?", []), ("Which color scheme should the documentation use?", ["Rows with the totals on the right", "Wide"]),
+                ("Which size?", ["Small", "Large"]), ("Which size?", ["Mini", "Tall"])]
+        ids = [codex.question_id("call-parts", n) for n in range(4)]
+        kept = {"questions": [{"id": i, "text": codex.question_line({"title": t, "options": o})} for i, (t, o) in zip(ids, asks)]}
+        self.seat(unasked=kept)
+        card = lambda *rows: self.observe(["◦ Working (7s • esc to interrupt)", "", "• Queued follow-up inputs", "", *rows, "",
+                                           "  enter submit   ^] skip   shift+→ main prompt", ""])
+        for n, rows in enumerate((
+                ("  1 of 4", "  What title?", "", "  a draft of an answer"),
+                ("  ↳ a queued message", "    of two rows", "  1 of 3 · 45s", "  Which color scheme should the", "  documentation use?", "",
+                 "    1. Rows with the totals on the", "       right", "  › 2. Wide", "    3. None of the above"),
+                ("  1 of 2", "  Which size?", "", "  › 1. Small", "    2. Large", "    3. Other"),
+                ("  Which size?", "", "    1. Mini", "    2. Tall", "  › 3. Other"))):
+            self.assertIsNotNone(card(*rows), rows)
+            self.assertEqual(codex_skip.skipped(config.session_record(SEAT), kept), ids[:n + 1])
+        self.assertIsNone(card("  Which size?", "", "  › 1. Small", "    2. Huge", "    3. Other"))    # none of these
+
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])
         row = lambda title, opt1, opt2: [*FULL[:2], f"  \x1b[38;5;75m{title}\x1b[39m   ", FULL[3],
