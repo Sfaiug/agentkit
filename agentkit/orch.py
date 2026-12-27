@@ -2839,7 +2839,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                      "back_to": selection.get("back_to") or selection["orchestrator"]})
         saved = []
         save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
-        launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
+        launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save,
+               record=record)
     save()
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
@@ -3006,7 +3007,7 @@ def name_receipts(name):
 
 
 def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=None,
-           started=lambda: None):
+           started=lambda: None, record=None):
     """Put the harness in the seat, and write down the conversation it was launched with.
 
     `session` is an exited pane to respawn.  `started` is called once the new harness runs:
@@ -3024,6 +3025,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
     its freeze would set an option on, and whose pane ids its last look, reading ak's, can
     share: one found by a name the seat that was to move no longer holds.
+    `record` is the seat's as `resume` read it: removed since, it is not started, nor is a new
+    seat under its name.
     """
     if still and not session:
         raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
@@ -3048,8 +3051,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         # leaves it, and puts back only the rest.
         with claims():
             before = config.session_records().get(current)
-            if before is None:      # taken off the list since this launch was asked for
-                raise config.Error(f"{name} was removed meanwhile, so it stays closed")
+            if before is None or record and before.get("created") != record.get("created"):
+                raise config.Error(f"{name} was removed meanwhile")
             env = plugin.launched(current, cwd, conversation)
             wrote = config.session_records().get(current) or {}
         if env:
@@ -3139,8 +3142,13 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         for owed in watch.seat_read(current).get("owed_lines") or ():
             if owed.get("switch"):
                 watch.owe_line(current, owed)
-        # An earlier launch's untyped mark is not for this pane; cleared under the typing lock.
-        watch.seat_write(current, midturn=None)
+        # Launched under the name again: not the stopped one, and not the owner's closed one, and
+        # running none of the background work the last one's screen showed (`watch.screen_holds`),
+        # and sent back by nothing yet: whatever refused the last one's `continue` says nothing of
+        # it, and an earlier launch's untyped mark is not for this pane.  Cleared under the typing
+        # lock, so a stop that waited for it marks the seat after.
+        watch.seat_write(current, stopped_at=None, closed_by_owner=None, usage_wait=None,
+                         usage_refusal=None, holds=None, stop_nudged=None, midturn=None)
     plugin.retire(before)   # its harness is gone now, replaced by this one
     if plugin.title_command(name):
         # A held rename survives a relaunch on the same conversation: our own last
@@ -3154,11 +3162,6 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         else:
             config.update_session(name, session_title=name if plugin.title_facts["at_launch"] else None,
                                   title_sync=None)
-    # launched under the name again: not the stopped one, and not the owner's closed one, and
-    # running none of the background work the last one's screen showed (`watch.screen_holds`),
-    # and sent back by nothing yet: whatever refused the last one's `continue` says nothing of it
-    watch.seat_write(name, stopped_at=None, closed_by_owner=None,
-                     usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
     if failed:
         raise failed
 
