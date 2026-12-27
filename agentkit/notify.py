@@ -733,7 +733,7 @@ def ak_prompt(session, said, notice):
                for sent in typed_since(session, 0))
 
 
-def answer_context(session, said):
+def answer_context(session, said, fits=lambda _note: True):
     """The open questions this prompt may answer, read before its background look answers them.
     The owner's words answer them all (`answered`): only their seat can tell which they leave open,
     and it asks those again.  An answer on a native card answers its own alone, and every other
@@ -741,8 +741,10 @@ def answer_context(session, said):
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
     this hook. They are those its notice would ask were the running turn over, each dated when the
-    seat last said it, or by an older notice's timestamp, less those a card's answer already in
-    the conversation names.
+    seat last said it, or by an older notice's timestamp, less those a card's answer in the
+    conversation names, or words typed into the turn that kept them answered.  The harness cuts a
+    note that does not fit (`fits`) wherever it likes: the longest questions are then told by
+    their first words alone, which hold what they ask (`asks_first`).
     """
     from . import watch
     from .questions import unskipped
@@ -753,26 +755,36 @@ def answer_context(session, said):
     text, asking, _ = _beside(notice, "needs", **_as_asked(kept))
     if not text:
         return ""
-    stood, dated = notice["time"] if notice else 0, asking["question_times"]
-    # a card said again in plain words keeps the card's date there, not this later one
-    latest = {question_key(q["text"]): q["at"] for q in kept if "at" in q}
-    asked = {q: max(dated.get(key := question_key(q), stood), latest.get(key, 0))
-             for q in questions({"text": text, **asking})}
+    stood, dated, ids = notice["time"] if notice else 0, asking["question_times"], asking["question_ids"]
+    asked = {q: dated.get(question_key(q), stood) for q in questions({"text": text, **asking})}
     if ak_prompt(session, said, {"questions": list(asked), "time": max(stood, *asked.values())}):
         return ""
     seat = conversation_of(session)
     if seat and seat[0].card_reply(said):
         return ""
-    if any(asking["question_ids"].values()):
-        for reply in (m for m in owner_messages(session, seat) if "replies" in m):
-            asked = {q: at for q, at in asked.items() if at >= reply["at"] or not replied(
-                reply["replies"], q, asking["question_ids"].get(question_key(q)))}
-    context = []
-    for question, at in asked.items():
-        stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        context.append(f"Asked {stamp}:\n{question}")
-    return ("Asked the owner; if this is their reply, ask again now any left open:\n\n"
-            + "\n\n".join(context)) if context else ""
+    # When the turn they were kept in ended, no look having asked them since: words typed into it
+    # answer them all (`answer_written`), and this prompt came after it.
+    ended = asking.get("time")
+    for message in owner_messages(session, seat) if ended or any(ids.values()) else ():
+        if "replies" in message:
+            asked = {q: at for q, at in asked.items() if at >= message["at"] or not replied(
+                message["replies"], q, ids.get(question_key(q)))}
+        elif ended and spoken_at(asking) < message["at"] <= ended:
+            return ""
+    if not asked:
+        return ""
+    cut = {}
+
+    def note():
+        return "\n\n".join((
+            "Asked the owner; if this is their reply, ask again now any left open:",
+            *(f"Asked {datetime.fromtimestamp(at, timezone.utc):%Y-%m-%d %H:%M:%S} UTC:\n{cut.get(q, q)}"
+              for q, at in asked.items())))
+    for question in sorted(asked, key=len, reverse=True):
+        if len(question) <= ASK_CAP or fits(note()):
+            break
+        cut[question] = question_key(question)[:ASK_CAP] + "\u2026"
+    return note()
 
 
 def progress(session, capture, seat_harness):
@@ -2091,7 +2103,7 @@ def _said(name, kind, text, event_id=None, **asked):
 
 
 def _beside(previous, kind, text, event_id=None, at=None, said_at=None, question_times=None,
-            question_ids=None, replaces=-math.inf, since=None):
+            question_ids=None, card_times=None, replaces=-math.inf, since=None):
     """The notice saying that after `previous`, nothing recorded: its text, its other fields, and
     when each question it asks for the first time was asked.  A question -- `text` one, or the
     several a turn kept back -- is asked beside every one still standing unanswered, each once
@@ -2142,8 +2154,9 @@ def _beside(previous, kind, text, event_id=None, at=None, said_at=None, question
             # Keep the native card's own ask time apart from plain repeats so late replies and
             # newer native cards are judged against the card while reopen cutoffs use said_dates.
             if qid:
-                if not cur_id or question_times is None or original > card_dates.get(target, -math.inf):
-                    card_dates[target], ids[target] = original, qid
+                carded = (card_times or {}).get(words, original)
+                if not cur_id or question_times is None or carded > card_dates.get(target, -math.inf):
+                    card_dates[target], ids[target] = carded, qid
                 if plain.get(target.casefold()) == target:
                     plain.pop(target.casefold(), None)
             elif not cur_id:
@@ -2327,18 +2340,20 @@ def _as_asked(asking):
     before = again(asking)
     took = [q for q in asking if q.get("asked_again", -math.inf) < before]     # one takes their place
     active = [q for q in asking if q not in took]
-    times, ids = {}, {}
+    times, cards, ids = {}, {}, {}
     for q in active:
         key, qid = question_key(q["text"]), q.get("id") or None
-        if (qid and (not ids.get(key) or q.get("at", math.inf) >= times.get(key, -math.inf))
-                or not qid and not ids.get(key)):
+        ids.setdefault(key, None)
+        if "at" in q:
+            times[key] = max(q["at"], times.get(key, -math.inf))
+        if qid and (not ids[key] or q.get("at", math.inf) >= cards.get(key, -math.inf)):
             ids[key] = qid
             if "at" in q:
-                times[key] = q["at"]
+                cards[key] = q["at"]
     return {"text": [q["text"] for q in active],
             "at": None if None in stamps else max(stamps, default=None),
             "said_at": None if None in spoken else max(spoken, default=None),
-            "question_times": times, "question_ids": ids, "replaces": before,
+            "question_times": times, "question_ids": ids, "card_times": cards, "replaces": before,
             "since": min((q["at"] for q in took if "at" in q), default=None)}
 
 

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, notify, watch
+from agentkit import config, harness, notify, watch
 
 SEAT = "fix-api"
 CONVERSATION = "acme-conversation"
@@ -129,6 +129,18 @@ exec "$TEST_PYTHON" "$@"
         self.assertEqual(self.hook().split("\n\n")[1:], [
             "Asked 2026-10-16 14:34:56 UTC:\nWhich branch?",
             "Asked 2026-10-16 13:34:56 UTC:\nWhich schema?"])
+
+    def test_a_note_too_long_for_the_prompt_tells_the_longest_by_what_they_ask(self):
+        fields = "\n".join(f"field_{i} would now be required." for i in range(120))
+        for at, question in enumerate((f"Which schema?\n{fields}", "Which branch?",
+                                       f"Same for the archive?\n{fields}{fields}{fields}")):
+            self.ask(question, ASKED + at)
+        context = self.hook()
+        self.assertTrue(harness.load("claude").context_fits(context))
+        _, schema, branch, archive = context.split("\n\n")
+        self.assertTrue(schema.endswith(fields))        # only as much is cut as must be
+        self.assertTrue(branch.endswith("\nWhich branch?"))
+        self.assertRegex(archive, r"\nSame for the archive\? .{58}\u2026\Z")
 
     def test_one_becoming_the_notice_as_the_prompt_reads_is_not_missed(self):
         self.ask()

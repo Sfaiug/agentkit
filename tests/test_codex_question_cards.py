@@ -92,10 +92,23 @@ class CodexQuestionCards(Sandbox):
         self.assertEqual([text in told for text in TEXTS], [False, True])
         with patch.object(notify.time, 'time', return_value=10002):
             watch.keep(SEAT, TEXTS[0])      # asked again since, in plain words
-        self.assertIn(f'02:46:42 UTC:\n{TEXTS[0]}', notify.answer_context(SEAT, 'Square'))
+        told = notify.answer_context(SEAT, 'Square')
+        self.assertIn(f'02:46:42 UTC:\n{TEXTS[0]}', told)
+        self.stopped()                          # the same once its notice asks them
+        self.assertEqual(notify.answer_context(SEAT, 'Square'), told)
         self.reply(0, at=10003)
         self.reply(1, at=10003)
         self.assertEqual(notify.answer_context(SEAT, 'Thanks'), '')
+
+    def test_words_typed_into_a_turn_answer_its_cards_for_the_next_words_once_it_has_ended(self):
+        self.ask()
+        self.add('event_msg', {'type': 'item_completed', 'item': {'type': 'UserMessage',
+                 'content': [{'type': 'text', 'text': 'Blue and square.'}]}})
+        told = notify.answer_context(SEAT, 'Deploy it.')
+        self.assertEqual([text in told for text in TEXTS], [True, True])    # still running: open
+        with patch.object(notify.time, 'time', return_value=10002):
+            watch.turn_ended(SEAT)              # and no look has read those words yet
+        self.assertEqual(notify.answer_context(SEAT, 'Deploy it.'), '')
 
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
