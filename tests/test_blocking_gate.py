@@ -210,6 +210,7 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
 
     def test_a_line_the_fix_broke_blocks_outside_the_fix_delta(self):
+        self.lp.cmds = ["python3 api.py"]     # a check naming the file is no reason to test the new one
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         # the fix mends the mode and clobbers lines 2 (the change's) and 3 (never touched) below:
         # both proofs pass on the commit round one judged and fail now, the first failing on base too
@@ -221,6 +222,7 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.records("finding"), [("api.py", 2, ""), ("api.py", 3, "")])
 
     def test_what_the_change_broke_blocks_in_the_round_that_finds_it(self):
+        self.lp.cmds = ["python3 api.py"]
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         # round one judged the flag's line and missed this: it passes on base alone

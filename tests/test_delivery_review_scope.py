@@ -85,11 +85,13 @@ class FixerReport(unittest.TestCase):
         check = """python3 -c 'import api; print("checking"); assert api.mode == "base"'"""
         said = f"Base {self.base} (cited path restored from the reviewed commit):"
         silent = f"Base {self.base}:"
-        # the branch's changed tests are restored whether or not the task names api.py
+        # the branch's changed tests are restored whether or not the task names api.py, and api.py
+        # where it does, unless the finding is about it
         for cmds, path, exits, restored in (
-                (["python3 api.py"], "api.py", (1, 1), True),
+                (["python3 api.py"], "api.py", (1, 0), False),
                 (["python3 api.py"], "same.py", (1, 1), False),
-                (["true"], "api.py", (1, 0), False)):
+                (["true"], "api.py", (1, 0), False),
+                (["true"], "tests/proof [1].py", (1, 0), True)):
             with self.subTest(cmds=cmds, path=path):
                 self.lp.cmds = cmds
                 self.review(proof.finding(f"{path}:1", "mode changed", check))
