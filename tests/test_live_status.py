@@ -558,6 +558,20 @@ class LiveStatus(unittest.TestCase):
         self.assertEqual(watch.hook_look("herdr")["word"], "idle")
         self.assertIn("○ idle            tern", drawn(self.options[statusbar.TOP]))
 
+    def test_a_rename_waits_for_the_report_a_hook_is_writing_and_takes_it_along(self):
+        config.rename_session("herdr", "tern")
+        write = config._write_json
+
+        def written(path, *args, **kwargs):
+            with self.assertRaises(config.RecordBusy), \
+                    config._record_lock(config.session_path("tern"), wait=False):
+                pass
+            write(path, *args, **kwargs)
+        with patch.object(config, "_write_json", written):
+            config.record_hook_fact("herdr", {"session": "herdr", "event": "UserPromptSubmit",
+                                              "kind": "", "text": "go", "at": time.time()})
+        self.assertEqual(watch.hook_facts("tern")["event"], "UserPromptSubmit")
+
     def test_the_row_and_the_bar_say_the_same_after_a_flip(self):
         self.plan(4, 8)
         # already sent back for what its screen says, so a Stop leaves it the owner's

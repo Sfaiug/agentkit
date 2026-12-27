@@ -69,7 +69,7 @@ if watch.stop_enforced(watch.seat_model(config.load(), turn_end.resolve(seat))[0
 }
 
 seat_state() {
-  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid='' bg=false
+  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts pid='' bg=false
   seat=${AGENTKIT_SESSION:-}
 
   event=$("$jq" -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null) || return 0
@@ -119,15 +119,6 @@ seat_state() {
   fi
   ts=$(heard "$seat")
 
-  dir="$HOME/.agentkit/state"
-  # The record the seat's row reads is under the name the seat goes by now: `ak orch rename`
-  # leaves a pointer at the old one, and the harness carries its launch name for its whole life.
-  row=$seat
-  for hop in 1 2 3 4 5 6 7 8; do
-    next=$("$jq" -r '.renamed | strings' "$dir/session-$row.json" 2>/dev/null) || break
-    case "$next" in */*|.|..|"") break ;; esac
-    row=$next
-  done
   # A Stop that hands over the background work in flight -- Claude Code's, Grok Build's, a Codex
   # seat's -- is written down by hooks/orchestrator-stop.sh, which runs beside this and knows
   # whether the turn ended there.  Written here too, it would read as the turn over until that
@@ -140,17 +131,18 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config, lifecycle, watch
-row, seat, at, sub = sys.argv[2:]
+seat, at, sub = sys.argv[2:]
 payload = json.load(sys.stdin)
 failed = payload.get("hook_event_name") == "StopFailure"
-if not failed and not watch.stop_enforced(watch.seat_model(config.load(), row)[0]):
+if not failed and not watch.stop_enforced(
+        watch.seat_model(config.load(), config.resolve_session(seat))[0]):
     sys.exit(1)
 try:
-    config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at), sub=sub == "true"))
+    config.record_hook_fact(seat, lifecycle.stop_fact(seat, payload, float(at), sub=sub == "true"))
 except Exception:
     if failed:
         raise
-' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" "$sub" <<<"$payload" && {
+' "${BASH_SOURCE[0]}" "$seat" "$ts" "$sub" <<<"$payload" && {
       look "$seat"
       [[ $event != Stop ]] || unpark "$seat" "$payload"
     }
@@ -164,10 +156,10 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config
-row, seat, event, kind, at = sys.argv[2:]
-config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
-                              "text": sys.stdin.read()[:-1], "at": float(at)})
-' "${BASH_SOURCE[0]}" "$row" "$seat" "$event" "$kind" "$ts" <<<"$text"
+seat, event, kind, at = sys.argv[2:]
+config.record_hook_fact(seat, {"session": seat, "event": event, "kind": kind,
+                               "text": sys.stdin.read()[:-1], "at": float(at)})
+' "${BASH_SOURCE[0]}" "$seat" "$event" "$kind" "$ts" <<<"$text"
   look "$seat"
   unpark "$seat" "$payload"
 }

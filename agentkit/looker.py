@@ -138,7 +138,7 @@ def prompted(seat, said, kind, pid, text, payload, say, records=None):
         if news:
             say(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                    "additionalContext": news}}).encode() + b"\n")
-    config.record_hook_fact(config.resolve_session(seat), {
+    config.record_hook_fact(seat, {
         "session": seat, "event": "UserPromptSubmit", "kind": kind, "text": text, "at": at})
     return at
 

@@ -202,7 +202,7 @@ class SubscriptionChildParent(unittest.TestCase):
                 files = {p.name for p in (self.home.path / ".agentkit/state").glob(f"*{seat}*")}
                 self.assertEqual(files, {f"session-{seat}.json", f"hook-{seat}.json",
                                          f"heard-{seat}.json", f".hook-{seat}.lock",
-                                         f".heard-{seat}.lock"})
+                                         f".heard-{seat}.lock", f".session-{seat}.lock"})
 
         for label, blank_parent in (("bare blank", {}), ("empty blank", {"background_tasks": []})):
             with self.subTest(label):

@@ -415,13 +415,12 @@ def held(launched, payload, records=None):
 
 def written(launched, payload, held, at=None):
     """This Stop (`lifecycle.stop_fact`), as hooks/seat-state.sh writes every other event down
-    for the seat's row: under the name the seat goes by now, which is the name its row reads,
-    and in the order the two hooks heard their events (`config.record_hook_fact`), dated `at`
-    when heard before judgement."""
+    for the seat's row, in the order the two hooks heard their events
+    (`config.record_hook_fact`), dated `at` when heard before judgement."""
     try:
         at = config.heard_at(launched) if at is None else at
         fact = lifecycle.stop_fact(launched, payload, at, held)
-        config.record_hook_fact(resolve(launched), fact)
+        config.record_hook_fact(launched, fact)
     except (OSError, config.Error):
         pass        # a Stop nobody could write down is no reason to let the turn end
 

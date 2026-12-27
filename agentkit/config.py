@@ -3634,12 +3634,12 @@ def heard_at(name):
 
 
 def record_hook_fact(name, fact, keep=lambda standing: False):
-    """Merge a hook's event and work under one lock. A hook the harness does not wait on
-    can finish after a newer event, yet still have the latest list of background tasks."""
+    """Merge the event and work a hook of the seat launched as `name` heard, under one lock. A
+    hook the harness does not wait on can finish after a newer event, yet still have the latest
+    list of background tasks.  Written under the name the seat goes by, which its row reads: a
+    rename comes whole before it or after it."""
     from . import lifecycle     # here: it reads this module's paths
-    path = hook_facts_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _record_lock(path):
+    with locked_session_name(name) as name, _record_lock(path := hook_facts_path(name)):
         try:
             standing = _read_json(path)
         except Error:
