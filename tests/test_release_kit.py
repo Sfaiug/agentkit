@@ -212,6 +212,33 @@ class ReleaseKit(unittest.TestCase):
         self.assertFalse((self.root / "attempt").exists())
         self.assertEqual(self.tick(), (0, ""))
 
+    def test_a_disk_the_new_release_filled_still_goes_back_to_the_live_one(self):
+        self.tick("--adopt")
+        broken, git = self.commit(healthy=False), release.git
+
+        def full(made):     # once the new release ran there is no room for one more file
+            return lambda *args: (Path("/dev/full").write_text("x") if self.restarted()
+                                  else made(*args))
+
+        def ungit(repo, *args):
+            if args[0] == "update-ref":
+                raise release.Failed("git update-ref: No space left on device")
+            return git(repo, *args)
+        with patch.object(release, "write", full(release.write)), \
+                patch.object(tempfile, "TemporaryFile", full(tempfile.TemporaryFile)), \
+                patch.object(release, "git", ungit):
+            self.assertEqual([self.tick()[0] for _ in range(3)], [1, 1, 1])
+        self.assertEqual(self.restarted(), [broken, self.first])    # once, however long it is full
+        self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", self.tick()[1])
+        self.assertEqual(self.tick(), (0, ""))
+
+    def test_a_file_s_text_is_on_the_disk_before_its_name_is(self):
+        path, synced = self.root / "attempt", []
+        with patch.object(release.os, "fsync", lambda fd: synced.append(
+                (os.fstat(fd).st_size, path.exists()))):
+            release.write(path, "one two\n")
+        self.assertEqual((synced, path.read_text()), ([(8, False)], "one two\n"))
+
     def test_a_tick_cut_off_after_the_switch_is_restored_by_the_next(self):
         self.tick("--adopt")
         newer = self.commit()

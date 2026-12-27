@@ -55,7 +55,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 
@@ -142,7 +141,7 @@ def load(repo, sha):
 def run(release, argv, seconds=COMMAND_SECONDS):
     """A project command in `release`, in its own process group, all of which ends the moment
     the command does; its exit code, its output and whether `seconds` cut it short."""
-    with tempfile.TemporaryFile() as out:
+    with os.fdopen(os.memfd_create("output"), "w+b") as out:    # a full disk takes no file
         try:
             child = subprocess.Popen(argv, cwd=release, stdout=out, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True)
@@ -234,7 +233,10 @@ def switch(root, sha):
 
 def write(path, text):
     fresh = path.with_name(path.name + ".new")
-    fresh.write_text(text)
+    with open(fresh, "w") as out:
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())      # else the new name can outlive a power cut without its text
     fresh.replace(path)
 
 
@@ -250,25 +252,33 @@ def live(root):
     return words[0] if words else None
 
 
+def step(root, word):
+    with open(root / "attempt", "a") as attempt:
+        attempt.write(f"{word}\n")
+
+
 def finish_attempt(root, failure):
     """An attempt that did not finish. Done when its release went live; dropped when its
     switch never happened; else the live release is restored and the attempt's commit
     remembered as failed."""
-    words = read_words(root / "attempt")
-    sha, previous, restoring = words[0], words[1], words[2:] == ["restoring"]
+    sha, previous, *steps = read_words(root / "attempt")
     if live(root) == sha:
         (root / "attempt").unlink()     # it had finished before a cut-off
         return 0
-    if not restoring and os.readlink(root / "current") != f"releases/{sha}":
+    if not steps and os.readlink(root / "current") != f"releases/{sha}":
         (root / "attempt").unlink()     # the next tick tries it again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {failure}")
-    write(root / "attempt", f"{sha} {previous} restoring\n")
-    try:
-        switch(root, previous)
-        start(root, previous)
-    except Exception as exc:  # noqa: BLE001 - the next tick tries again
-        raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
-                     f"the next tick tries again: {why(exc)}") from exc
+    # each step a word more in the room the attempt's line has, as the disk may be full
+    if not steps:
+        step(root, "restoring")
+    if "restored" not in steps:
+        try:
+            switch(root, previous)
+            start(root, previous)
+        except Exception as exc:  # noqa: BLE001 - the next tick tries again
+            raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
+                         f"the next tick tries again: {why(exc)}") from exc
+        step(root, "restored")
     git(root / "repo", "update-ref", FAILED + sha, sha)
     (root / "attempt").unlink()
     raise Failed(f"{sha[:12]} failed and {previous[:12]} is back live: {failure}")
