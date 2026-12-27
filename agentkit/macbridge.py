@@ -119,13 +119,13 @@ class Answer:
 
 def mark(path):
     """What the name of every copy of the Mac's `path` begins with, so that whoever reads the path
-    later finds them (`held`), also where `normalize` spelled its slashes otherwise."""
-    return hashlib.sha256(str(Path(path)).encode(errors="replace")).hexdigest()[:8]
+    later finds them (`held`)."""
+    return hashlib.sha256(path.encode(errors="replace")).hexdigest()[:8]
 
 
 @contextmanager
 def ask(root, path, connection):
-    ident = mark(path) + secrets.token_hex(4)
+    ident = mark(str(Path(path))) + secrets.token_hex(4)     # one name, however its slashes are spelled
     request = root / "requests" / ident
     temp = request.with_name(f".{ident}.tmp")
     dest = root / "inbox" / (ident + extension(path))
@@ -229,8 +229,9 @@ def pasted_context(said):
 def held(path):
     """When each copy of the Mac's `path` ak still has was fetched, and where it is, oldest first."""
     inbox, found = home() / "inbox", []
-    # a fetch's own names (`ask`): what a seat made of a copy may lie beside it
-    fetched = re.compile(mark(path) + "[0-9a-f]{8}" + re.escape(extension(path)))
+    # A fetch's own names (`ask`): what a seat made of a copy may lie beside it. A copy from before
+    # 27 Dec 2026 can be named by the path as its message spelled it.
+    fetched = re.compile(f"({mark(str(Path(path)))}|{mark(path)})[0-9a-f]{{8}}{re.escape(extension(path))}")
     for copy in map(inbox.joinpath, filter(fetched.fullmatch, os.listdir(inbox) if inbox.exists() else ())):
         # An empty .missing is the Mac's word that it has no such file, left by an answer too late.
         if (info := copy.stat()).st_size or copy.suffix != ".missing":
@@ -247,7 +248,10 @@ def copies(said):
     for path in pasted(said):
         if os.path.exists(path) or any(c in path for c in "\0\r\n\t"):
             continue
-        fetched = held(path)
+        try:
+            fetched = held(path)
+        except OSError:     # its reader can still ask the Mac
+            fetched = []
         lines.append(f"{path} is at {fetched[-1][1]}" if fetched else
                      f"{path} is on the Mac: {fetch_command(path)}")
     return lines
