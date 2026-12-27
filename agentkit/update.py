@@ -2004,8 +2004,8 @@ def _probe_spent(name, now, log):
                                          if isinstance(providers.get(provider), dict)
                                          else {"mode": "subscription"})}}
         config.ensure_dirs()
-        with tempfile.TemporaryDirectory(prefix=f"upgrade-probe-{name}-", dir=config.TMP,
-                                         ignore_cleanup_errors=True) as tmp:
+        with run_record.scratch(config.TMP, prefix=f"upgrade-probe-{name}-",
+                                ignore_cleanup_errors=True) as tmp:
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
             workspace.mkdir()
             out.mkdir()
@@ -2258,8 +2258,7 @@ def upgrade(plan, before):
         snapshot, attempted = None, False
         # npm keeps every release it ever downloaded, 66 of one harness by 25 Dec 2026: an
         # upgrade's downloads go with the upgrade
-        cache = stack.enter_context(tempfile.TemporaryDirectory(prefix="update-npm-",
-                                                                dir=config.TMP))
+        cache = stack.enter_context(run_record.scratch(config.TMP, prefix="update-npm-"))
         plan = [{**harness, "env": {"npm_config_cache": cache, **harness["env"]}}
                 for harness in plan]
         snapshots = stack.enter_context(ExitStack())    # renewed once a restore uses it up

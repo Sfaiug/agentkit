@@ -775,10 +775,11 @@ def scratch_lives(directory):
 
 
 def left_scratch():
-    """Each folder `record.scratch` made in a run's folder whose maker is gone, the run in any
-    state: a killed one removes none of its own, and a run's folder stays 30 days (645 in 226
-    runs, 27 GiB, 12 Nov 2026)."""
-    for directory in retention.children(config.RUNS, directories=True):
+    """Each folder `record.scratch` made in a run's folder or ak's temporary one whose maker is
+    gone, the run in any state: a killed one removes none of its own, and a run's folder stays 30
+    days (645 in 226 runs, 27 GiB, 12 Nov 2026), ak's temporary one for good (97 left there in
+    seven weeks, 27 Dec 2026)."""
+    for directory in (*retention.children(config.RUNS, directories=True), config.TMP):
         for folder, living in scratches(directory, directories=True):
             if not living:
                 yield {"action": "remove", "kind": "run-scratch", "path": str(folder)}

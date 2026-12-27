@@ -3373,7 +3373,7 @@ def check_cheaper(argv):
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
     config.ensure_dirs()
     sides, took = [], []
-    with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
+    with run_record.scratch(config.TMP, prefix="cheaper-") as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
         # Handed over as every suite's is: a runner may print its times only where ak gives it these.

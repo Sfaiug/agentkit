@@ -17,11 +17,10 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-from . import config, gitcall, orch, owner
+from . import config, gitcall, orch, owner, record
 
 TAIL = 10   # the last lines of a failed setup's output that are kept
 HOLD = 3600     # seconds work waits for a setup at most: past it, one that hangs holds nothing
@@ -129,8 +128,7 @@ def _run(repo, commit, line, entry):
     once it ends: what the commit records, whatever the checkout holds."""
     if not entry.startswith("100"):     # a link, a directory or nothing: no file of its own
         return [f"the default branch holds no {line}"]
-    with tempfile.TemporaryDirectory(prefix="setup-", dir=config.TMP,
-                                     ignore_cleanup_errors=True) as scratch:
+    with record.scratch(config.TMP, prefix="setup-", ignore_cleanup_errors=True) as scratch:
         tree = Path(scratch) / "tree"
         env = {**dict.fromkeys(name for name in os.environ if name.startswith("GIT_")), **CLEAN}
         for at, args in ((repo, ("clone", "--quiet", "--shared", "--no-checkout", "--",

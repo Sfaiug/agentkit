@@ -285,7 +285,7 @@ def timed(cwd, versions, command):
     found = []
     times = handed(cwd)
     config.ensure_dirs()
-    with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
+    with record.scratch(config.TMP, prefix="timing-") as tmp:
         checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
         gitcall.clone_borrowing(cwd, checkout, "--no-checkout")
         for ref, files in versions:

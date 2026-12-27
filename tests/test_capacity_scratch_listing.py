@@ -3,7 +3,8 @@
 Offline, in a temporary Sandbox home: verifies `gc.left_scratch` with ordinary files, pipes,
 symlinks, empty directories, live and dead marks in arbitrarily named folders, uncertain entry
 types, no-atime preservation, unreadable directories, the fallback listing path when
-descriptor-based `os.scandir` is unavailable, and unchanged `gc.scratch_lives`.
+descriptor-based `os.scandir` is unavailable, unchanged `gc.scratch_lives`, and the folders a
+killed process left in ak's own temporary folder.
 """
 
 import errno
@@ -254,6 +255,15 @@ class ScratchListing(Sandbox):
 
         with patch.object(retention, "reading", side_effect=OSError("no O_NOATIME")):
             self.assertEqual(list(gc.left_scratch()), [])
+
+    def test_what_a_killed_process_left_in_ak_s_temporary_folder_goes(self):
+        left = _mark(config.TMP / "check-fix-api-1", GONE)
+        _mark(config.TMP / "check-fix-api-2", self.live)
+        (config.TMP / "lease").mkdir()      # no scratch: ak's own, which stays
+        self.assertEqual([item["path"] for item in gc.left_scratch()], [str(left)])
+        gc.clear_scratch(left)
+        self.assertEqual(sorted(path.name for path in config.TMP.iterdir()),
+                         ["check-fix-api-2", "lease"])
 
     def test_scratch_lives_stays_unchanged(self):
         outside_live = _mark(self.root / "outside-live", self.live)

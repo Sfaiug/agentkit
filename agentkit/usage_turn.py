@@ -9,10 +9,9 @@ C (this) a real turn of the harness's `[check]` model, in a conversation nobody 
 """
 
 import subprocess
-import tempfile
 from pathlib import Path
 
-from . import config, usage_probe
+from . import config, record, usage_probe
 from .harness import load as harness_plugin
 
 
@@ -27,8 +26,7 @@ def meters(harness, account=None):
     """
     check = config.manifest(harness)["check"]
     config.ensure_dirs()
-    with tempfile.TemporaryDirectory(prefix="usage-turn-", dir=config.TMP,
-                                     ignore_cleanup_errors=True) as tmp:
+    with record.scratch(config.TMP, prefix="usage-turn-", ignore_cleanup_errors=True) as tmp:
         prompt, out = Path(tmp, "prompt.md"), Path(tmp, "out")
         prompt.write_text("hi\n")
         try:

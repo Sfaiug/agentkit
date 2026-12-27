@@ -41,7 +41,6 @@ import re
 import shutil
 import struct
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -616,7 +615,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
         print(f"ak orch check: {' and '.join(team[0] for team in teams)} read what {name} was asked and did",
               file=sys.stderr)
         config.ensure_dirs()
-        with (tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp,
+        with (record.scratch(config.TMP, prefix=f"check-{name}-") as tmp,
               ExitStack() as checkouts):
             workspace = Path(tmp, "workspace")
             files, said, sent = owner_files(workspace, owner)

@@ -745,12 +745,13 @@ def containing_run(path):
 
 
 @contextmanager
-def scratch(near, *, prefix=None):
+def scratch(near, **how):
     """A temporary folder, gone when the `with` ends, straight in the folder of the run `near`
-    lies in, else in `near`, naming this process as its maker: one a killed process left there
-    goes at the next collection (`gc.left_scratch`), never one whose maker lives."""
+    lies in, else in `near`, naming this process as its maker: one a killed process left in a
+    run's folder or in `config.TMP` goes at the next collection (`gc.left_scratch`), never one
+    whose maker lives.  `how` is `TemporaryDirectory`'s."""
     near = Path(near).resolve()
-    with tempfile.TemporaryDirectory(dir=containing_run(near) or near, prefix=prefix) as folder:
+    with tempfile.TemporaryDirectory(dir=containing_run(near) or near, **how) as folder:
         Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
         yield folder
 

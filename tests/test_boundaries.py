@@ -333,6 +333,15 @@ RULES = [
                 r"tell_gone|ask_inbox|after_merge_deliver|sync_title)\(",
      "home": ("agentkit/watch.py", "agentkit/guard.py"),
      "max": 8},
+    # A killed process removes no folder of its own.  One made by `record.scratch` names its maker,
+    # so the next collection takes it; any other in ak's temporary folder stays for good, as Muse's
+    # backup of the build an update replaces must, until a restore from it is proven.  The one line
+    # is an update's log, a file.
+    {"name": "folders in ak's temporary one",
+     "flags": (),
+     "pattern": r"\bdir=config\.TMP\b",
+     "home": ("agentkit/harness/muse.py",),
+     "max": 1},
     # Every unit ak starts is started by orch.py, which decides what ends it: a seat's scope
     # and detached work's end with what they started, and a run's is stopped by its reaper.
     {"name": "unit starts",

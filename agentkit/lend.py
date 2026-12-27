@@ -110,8 +110,9 @@ def first_lapse():
     started on a Grok login lent by name with two minutes left, which nothing had looked at, and
     its failure put ak back.  Only the tick asks this: a gate's own lending must not `renew` a
     real login from the landing suite."""
+    from . import record    # here, not at the top: a check's own lend would load it
     try:
-        with tempfile.TemporaryDirectory(prefix="lend-", dir=config.TMP) as home:
+        with record.scratch(config.TMP, prefix="lend-") as home:
             return into(home, subscriptions=True, renew=True)[1]
     except FAILED:
         return None
