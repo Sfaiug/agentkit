@@ -2672,8 +2672,10 @@ def _green(command, cwd, name):
 
 def checked_green(cwd, took):
     """Keep each command's green price and the Git store that measured it in one write.
+    Return the cost paths written, by command, for the split run's receipt.
     `took` gives elapsed and local CPU seconds per command from `run_done_when`. A piece
     the suite helper ran used no CPU here. A stopped git raises after all prices are kept."""
+    paths = {}
     stopped = None
     for command, (seconds, cpu) in took.items():
         cpus = cpu / seconds if seconds else 0
@@ -2688,12 +2690,15 @@ def checked_green(cwd, took):
             source = None    # an unidentifiable price still replaces the previous one
         try:
             with watch.state_lock():
-                write_suite_cost(suite_cost(command, cwd, None)[0], {
+                path = suite_cost(command, cwd, None)[0]
+                write_suite_cost(path, {
                     "green_seconds": seconds, "green_cpus": cpus, "green_source": source})
+                paths[command] = path
         except OSError:
             pass    # a length not kept leaves the last one
     if stopped:
         raise stopped
+    return paths
 
 
 def read_suite_cost(path):
@@ -2860,15 +2865,10 @@ def unlike(pieces, whole):
     return ", ".join(off[:5] + [f"{len(off) - 5} more"] * (len(off) > 5))
 
 
-def split_suite_run(lp, command):
-    """Only a whole suite measured by this run can start its repository's split run."""
-    if not command or names_shard(command):
-        return
-    path, _, _ = suite_cost(command, lp.wt, lp.run_dir)
-    cost = read_suite_cost(path)
-    seconds = cost.get("wall_seconds", 0)
-    if (cost.get("run_id") != lp.state.get("run_id")
-            or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 120):
+def split_suite_run(directory, state, command, seconds, path, log):
+    """Ask the session behind this green landing check to split its slow whole suite.
+    The receipt lives with the green length, shared by every checkout of the repository."""
+    if names_shard(command) or seconds <= 120:
         return
     check = shlex.quote(str(config.REPO / "bin" / "ak")) + " pieces"
     text = (f"The repository's `tests:` suite ran whole for {seconds:g} seconds:\n"
@@ -2879,33 +2879,32 @@ def split_suite_run(lp, command):
             "conftest option. Otherwise split the test file list by position. Pieces share "
             "no temp dir, port, database or other file; together they run every test exactly "
             "once.\n\n"
-            "Make it name its tests too, one a line, in the names the suite itself writes: "
-            "each test it ran in the file `AK_RAN` names, each that failed in the file "
-            "`AK_FAILED` names, and a test file that cannot be loaded in both. With `AK_ONLY` "
+            f"For ak to know its tests, {suite_times.RUNNER}. It names them one a line, in the "
+            "names the suite itself writes: each test it ran in the file `AK_RAN` names, "
+            "each that failed in the file `AK_FAILED` names, and a test file that cannot be "
+            "loaded in both. With `AK_ONLY` "
             "set it runs just the tests that file lists, by those same names, and names each "
-            "of them it does not have in the file `AK_NOT_THERE` names. Each of these happens "
-            "only where its variable is set.\n\n"
+            "of them it does not have in the file `AK_NOT_THERE` names. Each file is read or "
+            "written only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
             "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
             "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
             "listing named tests (which must pass), one none of them named, and both together.\n")
     try:
-        handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
-                            split={"command": command, "text": text, "check": check,
-                                   "cost": str(path)})
-    except (config.Error, OSError, run_record.StopRequested) as exc:
-        lp.log(f"WARN could not start the suite split: {exc}")
+        handback.start_followups(state, directory, log, split={
+            "command": command, "text": text, "check": check, "cost": str(path)})
+    except Exception as exc:    # the check it follows stands, whatever stopped the start
+        log(f"WARN could not start the suite split: {exc}")
 
 
 class _SuiteMeasure:
-    """Wall time and the CPU each box needed everywhere, a line's checker included, over the
-    seconds it ran; memory, swap included and less the file cache reclaim frees, where a cgroup
-    is this run's or holds only this process."""
+    """The CPU each box needed everywhere, a line's checker included, over the seconds it ran;
+    memory, swap included and less the file cache reclaim frees, where a cgroup is this run's or
+    holds only this process."""
 
     def __init__(self, run_dir):
         state = run_record.read_state(run_dir) or {} if run_dir else {}
-        self.run_id = state.get("run_id")
         relative = host.process_cgroup() if state.get("scope") else None
         self.group = (host.cgroup_path(relative) if relative and
                       Path(relative).name in turns._scope_units(state["scope"])
@@ -2919,7 +2918,6 @@ class _SuiteMeasure:
         self.ooms, self.kills = self.oom(), self.oom("oom_kill")
         self.mem_mb = 0   # what `save` recorded
         self.lock = threading.Lock()
-        self.started = time.monotonic()
 
     def oom(self, event="oom"):
         """How often this process's cgroup ran out of memory, or with `oom_kill` how many of
@@ -2947,25 +2945,20 @@ class _SuiteMeasure:
         """`pieces` the ones that ran here, each to its end, on `places` at once, or None where
         a place joined or stood empty mid-pass: a peak of fewer at once is no piece's memory.  A piece's CPU is
         what each needed while its box ran, so a place waited for or left empty counts none.
-        A pass not `green` says how long it took and nothing of what a piece needs: one red in
-        its first seconds ran no whole length, and those seconds set the next pass's pieces."""
-        elapsed = time.monotonic() - self.started
-        if elapsed <= 0:
+        A pass not `green` says nothing of what a piece needs: one red in its first seconds ran
+        no whole length, and those seconds set the next pass's pieces."""
+        if not green:
             return
-        cost = {"wall_seconds": elapsed, "run_id": self.run_id}
+        cost = {}
         ran = sum(seconds for _, seconds in self.cpu)
-        if green and len(self.cpu) == pieces and ran > 0:
+        if len(self.cpu) == pieces and ran > 0:
             cost["cpus"] = max(HEAVY_CPUS, sum(spent for spent, _ in self.cpu) / ran)
-        if green and self.baseline is not None and places:
+        if self.baseline is not None and places:
             cost["mem_mb"] = self.mem_mb = max(HEAVY_MEM_MB, (self.peak - self.baseline) / places)
+        if not cost:
+            return
         try:
             with watch.state_lock():
-                previous = read_suite_cost(path)
-                # A fast retry must not erase the slow whole attempt that earned a split.
-                seconds = previous.get("wall_seconds", 0)
-                if (previous.get("run_id") == self.run_id and type(seconds) in (int, float)
-                        and math.isfinite(seconds)):
-                    cost["wall_seconds"] = max(elapsed, seconds)
                 write_suite_cost(path, cost)
         except OSError:
             pass    # a missing measurement keeps the initial estimate

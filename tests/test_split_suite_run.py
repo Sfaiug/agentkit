@@ -1,8 +1,8 @@
-"""A measured slow whole suite earns one split run, with ak's concurrent branch check; a
-maintenance launch interrupted before its first record leaves only staging proven unused, and its child
-is complete only once its record and history row agree it was not needed or merged.
+"""A slow whole suite the landing line passes earns one split run, with ak's concurrent branch
+check; a maintenance launch interrupted before its first record leaves only staging proven unused,
+and its child is complete only once its record and history row agree it was not needed or merged.
 
-Offline: temporary HOME, fake clock, admission and launches; short local proof commands.
+Offline: temporary HOME, fake check lengths, admission and launches; short local proof commands.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -16,16 +16,15 @@ import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import care_release, config, gate, gc, history, run, task, watch, worker
-from agentkit import record
+from agentkit import (care_release, config, gate, gc, handback, history, land, record, run, task,
+                      watch)
+import test_lander_red_main as red_main
 import test_suite_pieces as pieces
-from test_red_target import make_loop, make_repos
 
 
 class SplitSuiteRun(unittest.TestCase):
@@ -35,14 +34,11 @@ class SplitSuiteRun(unittest.TestCase):
         self.repo.mkdir()
         run.git(self.repo, "init", "-q", "-b", "main")
         self.cfg = config.load()
-        self.lp = SimpleNamespace(state={**record.read_state(self.run_dir),
-                                        "repo": str(self.repo), "target": "main",
-                                        "base": "origin/main", "launched_session": "seat",
-                                        "workers": ["opus"], "reviewers": ["astra"]},
-                                  wt=self.repo, run_dir=self.run_dir, cfg=self.cfg,
-                                  log=self.logs.append)
-        record.save_state(self.run_dir, self.lp.state)
-        self.clock, self.prepared, self.spawned = 0, [], []
+        self.state = {**record.read_state(self.run_dir), "repo": str(self.repo), "target": "main",
+                      "base": "origin/main", "launched_session": "seat",
+                      "workers": ["opus"], "reviewers": ["astra"]}
+        record.save_state(self.run_dir, self.state)
+        self.prepared, self.spawned = [], []
         self.stack.enter_context(patch.object(run, "prepare", side_effect=self.prepare))
         self.stack.enter_context(patch.object(run, "spawn_bg", side_effect=self.spawn))
         self.stack.enter_context(patch.object(watch, "seat_closed", return_value=False))
@@ -57,27 +53,96 @@ class SplitSuiteRun(unittest.TestCase):
     def spawn(self, directory, argv, **_kw):
         self.spawned.append(directory)
 
-    def measure(self, command="true", attempts=((121, 0, False),)):
-        attempts = iter(attempts)
-        def limited(argv, limit, output, **_kw):
-            seconds, code, killed = next(attempts)
-            self.clock += seconds
-            output.write(b"fixture suite\n")
-            return code, "", killed
-        with patch.object(gate.time, "monotonic", side_effect=lambda: self.clock), \
-                patch.object(worker, "boxed", side_effect=limited):
-            gate.run_done_when([command], self.lp.wt, self.run_dir / "gate.log", set(),
-                               limit=1000, run_dir=self.run_dir, heavy=True)
-        return gate.suite_cost(command, self.lp.wt, self.run_dir)[0]
+    def start(self, command="true", seconds=121):
+        """The start a green check of the line makes; where `command`'s cost record is."""
+        path = gate.suite_cost(command, self.repo, None)[0]
+        gate.split_suite_run(self.run_dir, self.state, command, seconds, path, self.logs.append)
+        return path
 
-    def start(self, command="true"):
-        gate.split_suite_run(self.lp, command)
+    def line(self, seconds):
+        """A landing line of its own whose checks report `seconds` for each passing command."""
+        line = red_main.RedMain()
+        self.addCleanup(line.doCleanups)
+        line.setUp()
+        check = line.gate_run
+        def slow(*args, took, **kw):
+            answer = check(*args, took=took, **kw)
+            took.update(dict.fromkeys(took, (seconds, 0)))
+            return answer
+        line.gate_run = slow
+        return line
 
-    def test_measured_wall_time_without_a_cgroup_and_the_two_minute_floor(self):
+    def test_a_green_whole_check_of_the_line_starts_the_split(self):
+        line = self.line(240)
+        first = line.member("fix-a", **{"a.txt": "a\n"})
+        linked = line.root / "linked"
+        run.git(line.repo, "worktree", "add", "-q", "--detach", str(linked))
+        with record.record(first) as state:
+            state["repo"] = str(linked)
+        land.check_line(line.turn)
+        self.assertIn("land", line.wait(first))
+        [(directory, _)] = line.prepared
+        child = record.read_state(directory)
+        self.assertEqual(
+            (child["split_suite"], child["launched_session"], child["followup"]["run"]),
+            (red_main.SUITE, "seat", "fix-a"))
+        text = (directory / "task.md").read_text()
+        self.assertIn("# Split the slow test suite", text)
+        self.assertIn("ran whole for 240 seconds", text)
+        path = gate.suite_cost(red_main.SUITE, line.repo, None)[0]
+        cost = gate.read_suite_cost(path)
+        self.assertEqual((cost["green_seconds"], cost["split_run"]), (240, directory.name))
+        shutil.rmtree(directory)    # only the lander's cost record remains
+        second = line.member("fix-b", joined=2, **{"b.txt": "b\n"})
+        land.check_line(line.turn)
+        self.assertIn("land", line.wait(second))
+        self.assertEqual((len(line.checks), len(line.prepared)), (2, 1))
+        self.assertEqual(gate.read_suite_cost(path)["split_run"], directory.name)
+
+    def test_only_a_green_whole_check_of_the_slow_line_as_declared_starts_it(self):
+        def red(task_file):     # beside a suite that passes
+            task_file.write_text(task_file.read_text().replace("true  # once", "false  # once"))
+        cut = {"AGENTS.md": f"---\ntests: {red_main.SUITE} # AK_SHARD\n---\n"}
+        for case, seconds, files, spoil, verdict in (
+                ("quick", 120, {}, None, "land"), ("red", 240, {}, red, "fix"),
+                ("the change cuts it", 240, cut, None, "land")):
+            with self.subTest(case):
+                line = self.line(seconds)
+                member = line.member("fix-a", **files)
+                if spoil:
+                    spoil(member / "task.md")
+                land.check_line(line.turn)
+                self.assertIn(verdict, line.wait(member))
+                self.assertEqual(line.prepared, [])
+
+    def test_a_green_length_that_could_not_be_saved_starts_no_split(self):
+        line = self.line(240)
+        first = line.member("fix-a")
+        save = gate.write_suite_cost
+
+        def fail(path, updates):
+            if "green_seconds" in updates:
+                raise OSError("disk full")
+            save(path, updates)
+        with patch.object(gate, "write_suite_cost", fail):
+            land.check_line(line.turn)
+        self.assertIn("land", line.wait(first))
+        self.assertEqual(line.prepared, [])
+
+    def test_a_failed_start_leaves_the_split_to_the_next_green_whole_check(self):
+        line, logs = self.line(240), []
+        first = line.member("fix-a", **{"a.txt": "a\n"})
+        with patch.object(handback, "start_followups", side_effect=RuntimeError("no start")):
+            land.check_line(line.turn, logs.append)
+        self.assertIn("land", line.wait(first))
+        self.assertIn("WARN could not start the suite split: no start", logs)
+        second = line.member("fix-b", joined=2, **{"b.txt": "b\n"})
+        land.check_line(line.turn)
+        self.assertEqual(record.read_state(line.prepared[0][0])["followup"]["run"], second.name)
+
+    def test_the_two_minute_floor_and_what_the_run_is_told(self):
         for seconds, count in ((119, 0), (120, 0), (120.01, 1)):
-            path = self.measure(attempts=((seconds, 0, False),))
-            self.assertAlmostEqual(gate.read_suite_cost(path)["wall_seconds"], seconds)
-            self.start()
+            self.start(seconds=seconds)
             self.assertEqual(len(self.spawned), count)
         child = record.read_state(self.spawned[0])
         self.assertEqual(child["launched_session"], "seat")
@@ -93,77 +158,33 @@ class SplitSuiteRun(unittest.TestCase):
         for phrase in ("AK_SHARD=k/N", "1-based", "everything when unset", "--shard=k/N",
                        "conftest", "by position", "no temp dir, port, database or other file",
                        "every test exactly once", "`AK_RAN`", "`AK_FAILED`", "`AK_ONLY`",
-                       "`AK_NOT_THERE`", "cannot be loaded", "only where its variable is set",
-                       "`AK_SHARD=1/1`", "each once"):
+                       "`AK_NOT_THERE`", "cannot be loaded in both", "only where its variable is set",
+                       "`AK_SHARD=1/1`", "each once",
+                       "`PASS  <file> (<seconds>s)` for each file that passes"):
             self.assertIn(phrase, body)
 
-    def test_wait_and_cost_lookup_are_not_suite_time(self):
-        def waiting(*_args, **_kw):
-            self.clock += 500
-        suite_cost = gate.suite_cost
-        def lookup(*args):
-            self.clock += 500
-            return suite_cost(*args)
-        with patch.object(gate, "_acquire_gate_turn", side_effect=waiting), \
-                patch.object(gate, "suite_cost", side_effect=lookup):
-            path = self.measure(attempts=((119, 0, False),))
-        self.assertEqual(gate.read_suite_cost(path)["wall_seconds"], 119)
-        self.start()
-        self.assertEqual(self.spawned, [])
-
-    def test_retries_are_measured_separately_and_keep_a_slow_attempt(self):
-        path = self.measure(attempts=((60, 1, False), (70, 0, False)))
-        self.assertEqual(gate.read_suite_cost(path)["wall_seconds"], 70)
-        self.start()
-        self.assertEqual(self.spawned, [])
-        self.measure(attempts=((121, 1, False), (1, 0, False)))
-        self.start()
-        self.assertEqual(len(self.spawned), 1)
-
-    def test_busy_and_killed_attempts_do_not_earn_a_split(self):
-        with patch.object(gate, "busy_turn", return_value=0):
-            path = self.measure(attempts=((200, 75, False), (119, 0, False)))
-        self.assertEqual(gate.read_suite_cost(path)["wall_seconds"], 119)
-        self.start()
-        path.unlink()
-        self.measure(attempts=((200, worker.TIMEOUT, True),))
-        self.assertFalse(path.exists())
-        self.start()
-        self.assertEqual(self.spawned, [])
-
-    def test_existing_shards_and_another_runs_measurement_start_nothing(self):
-        command = "true # AK_SHARD"
-        path = gate.suite_cost(command, self.repo, self.run_dir)[0]
-        gate.write_suite_cost(path, {"wall_seconds": 300, "run_id": "fixture"})
-        self.start(command)
-        path = self.measure()
-        gate.write_suite_cost(path, {"run_id": "another-run"})
-        self.start()
+    def test_a_line_already_cut_starts_nothing(self):
+        self.start("true # AK_SHARD")
         self.assertEqual(self.spawned, [])
 
     def test_each_line_gets_one_run_whatever_its_ending_even_after_retention(self):
-        path = self.measure()
-        self.start()
+        path = self.start()
         directory = self.spawned[0]
         receipt = record.read_state(directory)
         for ending in ("running", "queued", "pass", "fail", "blocked", "not_needed", "stopped"):
             record.save_state(directory, {**receipt, "state": ending})
-            self.measure()
             self.start()
             self.assertEqual(self.spawned, [directory], ending)
             self.assertEqual(gate.read_suite_cost(path)["split_run"], directory.name)
         shutil.rmtree(directory)
         self.start()
         self.assertEqual(self.spawned, [directory])
-        self.measure("echo changed")
         self.start("echo changed")
         self.assertEqual(len(self.spawned), 2)
 
     def test_a_changed_line_waits_for_the_repositories_open_split(self):
-        self.measure()
         self.start()
-        path = self.measure("echo changed")
-        self.start("echo changed")
+        path = self.start("echo changed")
         self.assertEqual(len(self.spawned), 1)
         self.assertNotIn("split_run", gate.read_suite_cost(path))
         directory = self.spawned[0]
@@ -172,15 +193,12 @@ class SplitSuiteRun(unittest.TestCase):
         self.assertEqual(len(self.spawned), 2)
 
     def test_repository_and_session_are_taken_from_the_discovering_run(self):
-        self.measure()
         self.start()
         other = self.root / "another-project"
         other.mkdir()
         run.git(other, "init", "-q", "-b", "main")
-        self.lp.state.update(repo=str(other), launched_session="other-seat")
-        self.lp.wt = other
-        record.save_state(self.run_dir, self.lp.state)
-        self.measure()
+        self.state.update(repo=str(other), launched_session="other-seat")
+        self.repo = other
         self.start()
         self.assertEqual(len(self.spawned), 2)
         child = record.read_state(self.spawned[-1])
@@ -188,7 +206,6 @@ class SplitSuiteRun(unittest.TestCase):
         self.assertEqual(child["launched_session"], "other-seat")
 
     def test_competing_launches_and_a_queued_launch_failure_keep_one_receipt(self):
-        self.measure()
         with patch.object(run, "spawn_bg", side_effect=OSError("fixture launch failure")), \
                 ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda _: self.start(), range(3)))
@@ -199,41 +216,21 @@ class SplitSuiteRun(unittest.TestCase):
         self.assertTrue(any("fixture launch failure" in line for line in self.logs))
 
     def test_closed_executorless_and_seatless_runs_do_not_consume_the_line(self):
-        path = self.measure()
         with patch.object(watch, "seat_closed", return_value=True):
             self.start()
         workers = config.session_records()["seat"].get("workers")
         config.update_session("seat", workers=[])          # it launches no task
         self.start()
         config.update_session("seat", workers=workers)
-        self.lp.state["launched_session"] = None
-        self.start()
+        self.state["launched_session"] = None
+        path = self.start()
         self.assertEqual(self.spawned, [])
         self.assertNotIn("split_run", gate.read_suite_cost(path))
-
-    def test_final_check_starts_the_split_for_its_declared_suite(self):
-        folder = self.root / "landing"
-        folder.mkdir()
-        _, _, wt = make_repos(folder)
-        (wt / "AGENTS.md").write_text("---\ntests: true\n---\n")
-        run.git(wt, "add", "AGENTS.md")
-        run.git(wt, "commit", "-m", "Declare fixture suite")
-        self.lp, self.run_dir, _ = make_loop(folder, wt, ["true # once"], cfg=self.cfg)
-        self.lp.state["launched_session"] = "seat"
-        record.save_state(self.run_dir, self.lp.state)
-        limited = worker.boxed
-        def suite(argv, limit, **kwargs):
-            if argv != ["bash", "-c", "true"]:
-                return limited(argv, limit, **kwargs)
-            self.clock += 121
-            return 0, "", False
-        with patch.object(gate.time, "monotonic", side_effect=lambda: self.clock), \
-                patch.object(worker, "boxed", side_effect=suite):
-            self.assertTrue(run.final_check(self.lp, "origin/main"))
+        self.state["launched_session"] = "seat"
+        self.start()
         self.assertEqual(len(self.spawned), 1)
 
     def test_aks_check_reads_the_branch_and_runs_all_three_pieces_concurrently(self):
-        self.measure()
         self.start()
         _, body, _ = task.parse_task(self.spawned[0] / "task.md")
         check, = task.done_when(body, self.spawned[0] / "task.md")
@@ -302,7 +299,7 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         key = "a" * 64
         directory = self.stage(f"20261216-1054-maintain-{key}")
         def launch():
-            run.launch_for_seat(directory, self.lp.state, {"repo": str(self.repo)}, self.cfg)
+            run.launch_for_seat(directory, self.state, {"repo": str(self.repo)}, self.cfg)
         def interrupted(*_args):     # the launch's own writer, stopped before its replace
             started.set()
             crash.wait(10)
