@@ -191,9 +191,11 @@ class WaitsForLastingLogins(unittest.TestCase):
         done.write_text("0\n")
         os.utime(done, (T + 30, T + 30))
         self.write(ends=int(T + 8 * 3600))
-        with patch.dict(os.environ, AK_LIVE_NO_MODEL_CALLS="1"):    # the caller's own, not a check's
+        with patch.dict(os.environ, AK_LIVE_NO_MODEL_CALLS="1",     # the caller's own, not a check's
+                        AGENTKIT_SMOKE_OFFLINE="1"):
             self.assertEqual(self.live_tick(T + TICK), [CHECKING])
         self.assertEqual(self.checks.call_args.args[2]["AK_LIVE_NO_MODEL_CALLS"], "")
+        self.assertEqual(self.checks.call_args.args[2]["AGENTKIT_SMOKE_OFFLINE"], "")
         self.assertEqual(update.margin("live"), update.LIVE_CAP)    # not from the short one's pass
 
     def test_a_harness_upgrade_waits_against_the_live_margin_plus_the_fresh_one(self):

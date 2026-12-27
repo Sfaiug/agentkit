@@ -1535,6 +1535,7 @@ def live_tick(log, now, fetched, pushes=None):
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
          # set either way: a caller's export must leave no check out of a pass origin's `live` gets
          "AK_LIVE_NO_MODEL_CALLS": "" if pushes else "1",
+         "AGENTKIT_SMOKE_OFFLINE": "",      # the comparison commit's own live.sh may not drop it
          worker.RUN_MARKER: str(check)}, os.devnull, log, target_slice=orch.slice_name())
 
 
@@ -2052,6 +2053,7 @@ def keep_current(log, now=None):
                 go = False
             elif current == until:
                 _unlink(_spent_path(name))
+                entry.pop("tried", None)    # still owed its start, if a login holds it now
         # after that turn, which can take a minute of a login's life
         waits = go and not held and _waits_for_login(
             "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
