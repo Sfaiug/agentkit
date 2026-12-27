@@ -3561,16 +3561,14 @@ def turn_ended(name):
 
 
 def kept_asked(name, kept):
-    """Those kept questions, the first the record keeps, are a notice now: drop them, and keep
-    any kept since.  Only this drops one while its notice lock is held, so they are still the
-    first, unless the record was replaced meanwhile: then nothing is dropped, and what was
-    asked already is asked once (`notify._said`)."""
+    """Those kept questions are a notice now: drop them, and keep every other.  Only this drops
+    one while its notice lock is held; a stop may stamp it `ended` meanwhile."""
+    gone = [(q["text"], q["id"], q.get("at")) for q in kept]
     try:
         with seat_lock(name):
             data = seat_read(name)
-            current = questions_kept(data.get("unasked"))
-            if [q["text"] for q in current[:len(kept)]] == [q["text"] for q in kept]:
-                _seat_put(name, data, {"unasked": _kept(current[len(kept):])})
+            _seat_put(name, data, {"unasked": _kept([
+                q for q in questions_kept(data.get("unasked")) if (q["text"], q["id"], q.get("at")) not in gone])})
     except (OSError, config.Error):
         pass
 

@@ -24,6 +24,11 @@ def own(items):
     return [q for q in items if not q.startswith(turn_end.STUCK)]
 
 
+def plain(kept):
+    """Those of `kept` (`watch.questions_kept`) asked by command: open though their turn runs on."""
+    return [q for q in kept if not q["id"] and own([q["text"]])]
+
+
 def stuck(name):
     """Whether ak asks that seat's owner how it goes on: a move to another model answers it."""
     items = pending(name)

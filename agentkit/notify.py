@@ -477,7 +477,7 @@ def answered(session, at, typed=None, replies=None):
         reply_at = typed or at
         took = _answered_kept(session, replies, reply_at, renewed, renewed_at, after=after) if replies is not None else []
         partial = bool(took)
-        ask_kept(session, ended=True)
+        ask_kept(session, ended=True, typed=reply_at if replies is None else None)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
         if replies is None and typed is not None and not typed > (asked_at(session) or math.inf):
             return
@@ -607,11 +607,11 @@ def answer_written(name, at=None, wait=0):
     another session's message, a notice that one was refused -- as it hands the owner's, and
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
     lines out).  `wait` gives a prompt's own message that long to arrive: a harness may write it
-    only after its prompt hook returns.  Read only while something asked stands; a question kept
-    back whose turn's end is on record is asked first, as `answered` asks it, and one whose turn
-    still runs waits for the look that asks it, which dates it.  None where the seat's harness
+    only after its prompt hook returns.  Read only while something asked stands, a question asked
+    by command in the turn still running too; one kept back whose turn's end is on record is
+    asked first, as `answered` asks it.  None where the seat's harness
     cannot say whose its messages are, and only its hook can."""
-    from . import watch
+    from . import questions, watch
     seat = None
     native_answered = False
     if last(name) or watch.seat_read(name).get("unasked"):
@@ -625,7 +625,8 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
-    since, kept = asked_at(name), watch.seat_read(name).get("unasked")
+    kept = questions.plain(watch.questions_kept(watch.seat_read(name).get("unasked")))
+    since = min((at for at in (asked_at(name), *(q.get("at") for q in kept)) if at is not None), default=None)
     if since is None:
         return native_answered
     seat = seat or conversation_of(name)
@@ -633,16 +634,9 @@ def answer_written(name, at=None, wait=0):
         return None
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
-    while since is not None and not kept:
-        typed, kept = reply_at(name, since, seat), watch.seat_read(name).get("unasked")
-        if typed is not None and not kept:
-            return answered(name, at or time.time(), typed=typed)
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(next(steps), deadline - now))
-        since, kept = asked_at(name), watch.seat_read(name).get("unasked")
-    return native_answered
+    while (typed := reply_at(name, since, seat)) is None and (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(next(steps), left))
+    return native_answered if typed is None else answered(name, at or time.time(), typed=typed)
 
 
 def answer_typed(log=print):
@@ -2259,21 +2253,24 @@ def _intent(name, done_at):
     history.done(receipt, done_at, began, runs, work=work, seat=history.seat_key(current[1]))
 
 
-def ask_kept(name, ended=False, *, observed=None):
+def ask_kept(name, ended=False, *, observed=None, typed=None):
     """The turn that seat asked in has ended: the questions it kept back become its notice,
     as the command would have recorded them, dated at that end (`watch.turn_ended`).
 
     The caller holds `session_lock(name)`.  An ended prefix always goes first and alone.
     With `ended`, only questions marked ended can be asked.  A look can still ask the
     prefix it observed if writing the markers failed.  Another reader may have taken
-    that prefix already, leaving only the next turn's questions.
+    that prefix already, leaving only the next turn's questions.  The owner's message `typed`
+    answers what was asked by command before it, though that turn runs on: that is asked too.
 
     The tick's card pass sends the card.  One the owner skipped is dropped unasked
     (`questions.unskipped`), and where none is left no notice is made.
     """
     from . import questions, watch
     kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
-    if ended or kept and "ended" in kept[0]:
+    if typed is not None:
+        kept = [q for q in kept if "ended" in q or q.get("at", typed) < typed and questions.plain([q])]
+    elif ended or kept and "ended" in kept[0]:
         kept = list(itertools.takewhile(lambda question: "ended" in question, kept))
     elif observed is not None:
         for i, question in enumerate(kept):
@@ -2286,7 +2283,7 @@ def ask_kept(name, ended=False, *, observed=None):
     if not asking:
         watch.kept_asked(name, kept)
         return False
-    stamps = [question.get("ended") for question in asking]
+    stamps = [question.get("ended", question.get("at") if typed else None) for question in asking]
     spoken = [question.get("at") for question in asking]
     before = again(asking)
     took = [q for q in asking if q.get("asked_again", -math.inf) < before]     # one takes their place

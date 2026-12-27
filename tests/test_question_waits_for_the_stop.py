@@ -2,7 +2,7 @@
 
 It stands in the seat's record (`notify.keep_back`, and a native card's words), apart from every
 notice: the seat reads, recovers and is typed into as its turn and runs say, no card goes out,
-and nothing typed meanwhile answers it.  The first fresh look that finds that turn ended -- a
+and what he types meanwhile answers only one asked by command.  The first fresh look that finds that turn ended -- a
 prompt, or a Stop on background work -- asks it, and from there it is the question it always
 was: `needs you` until his answer, whatever its runs do and through any turn a hand-back opens
 meanwhile.  A question asked during that turn waits for its stop too, beside the one standing
@@ -185,12 +185,12 @@ class QuestionWaitsForTheStop(Sandbox):
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         self.assertEqual(self.carded(1200 + notify.CARD_WAIT), [CARD, CARD])
 
-    def test_what_he_types_while_the_turn_that_asked_runs_answers_nothing(self):
+    def test_what_he_types_while_the_turn_that_asked_runs_answers_it(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
         self.says("needs", QUESTION)            # by the command, which ends no turn
         notify.answered(SEAT, CLOCK())          # his line into the running turn
         answer = self.looked(PROMPT, self.stop())
-        self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+        self.assertEqual((answer["word"], answer["reason"]), ("idle", ""))
 
     def test_a_line_queued_into_the_turn_that_asked_does_not_send_its_stop_back(self):
         """A prompt typed mid-turn goes in at the next tool step and dates the turn anew."""

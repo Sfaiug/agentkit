@@ -126,7 +126,8 @@ class OpenQuestions(Sandbox):
         first, which his prompt never saw."""
         self.asks(FIRST)
         watch.turn_ended(SEAT)
-        self.asks(SECOND)
+        with patch.object(notify.time, "time", return_value=10002):
+            self.asks(SECOND)
         notify.answered(SEAT, 10001)
         self.assertIsNone(notify.last(SEAT))
         self.assertEqual(self.kept(), [SECOND])
@@ -178,7 +179,8 @@ class OpenQuestions(Sandbox):
 
         def kept_again(*args, **kwargs):
             previous = said(*args, **kwargs)
-            watch.keep(SEAT, FIRST)
+            with patch.object(notify.time, "time", return_value=10002):
+                watch.keep(SEAT, FIRST)
             return previous
         with patch.object(notify, "_said", side_effect=kept_again):
             self.turn_ends()

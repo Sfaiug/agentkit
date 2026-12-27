@@ -8,8 +8,8 @@ answers a standing question whose seat's conversation holds a message of the own
 after the question was said, by the path their prompt takes (`notify.answered`): its waits, the
 stall latch it lets go are their prompt's.  A message from
 before the question, or before another question standing beside it, answers nothing, and
-neither do ak's own lines (`user_messages` leaves them out).  A question still kept back waits
-for the look that asks it.
+neither do ak's own lines (`user_messages` leaves them out).  A question asked by command is
+answered so while its turn runs on; a native card's waits for the look that asks it.
 
 Offline: a sandbox HOME, a fake seat harness, Discord off.
 """
@@ -55,10 +55,10 @@ class AnswerTypedIntoTurn(Sandbox):
         self.stack.enter_context(patch.object(orch, "listing", return_value=[
             {"name": SEAT, "attached": False}]))
 
-    def asks_at(self, at):
+    def asks_at(self, at, question=QUESTION, card=None):
         """A question asked during its turn, kept back for its end."""
         with patch.object(watch.time, "time", return_value=at):
-            self.assertTrue(notify.keep_back(SEAT, QUESTION))
+            self.assertTrue(notify.keep_back(SEAT, question, card))
 
     def turn_ends_at(self, at):
         """The turn ends, and a look finds it over and asks what it kept back."""
@@ -130,21 +130,22 @@ class AnswerTypedIntoTurn(Sandbox):
         # kept back for its own turn's end, which their message came before
         self.assertEqual([q["text"] for q in watch.questions_kept(
             watch.seat_read(SEAT).get("unasked"))], [second])
-        self.assertEqual(self.logs, [])
+        self.assertIsNone(notify.last(SEAT))    # the first, asked before their message, is answered
 
-    def test_a_question_still_kept_back_waits_for_the_look_that_asks_it(self):
+    def test_a_message_typed_while_the_turn_runs_answers_what_it_asked_by_command(self):
+        card = "Ship v2 to acme today?"
         self.asks_at(1000.0)
-        self.harness.said = [1200.0]
-        self.tick_at(1250.0)                    # the turn still runs: nothing stands to answer
-        self.assertEqual([q["text"] for q in watch.questions_kept(
-            watch.seat_read(SEAT).get("unasked"))], [QUESTION])
+        self.asks_at(1100.0, card, "card-1")
+        self.harness.said = [990.0, 1200.0]     # 990: from before it
+        self.tick_at(1250.0)
+        self.assertEqual([(kind, waited) for _, kind, waited in history.owner(0, 2000)],
+                         [("asked", None), ("answered", 250.0)])
         self.turn_ends_at(1300.0)
-        self.tick_at(1310.0)
-        self.assertIsNone(notify.last(SEAT))
+        self.assertEqual(notify.last(SEAT)["text"], card)       # a card's waited for the turn's end
 
-    def test_a_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
+    def test_a_cards_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
         """A turn runs for hours, and each look at its seat read all that was ever said there."""
-        self.asks_at(1000.0)
+        self.asks_at(1000.0, card="card-1")
         for self.harness.names_answered in (False, True):
             with patch.object(self.harness, "user_messages", return_value=[]) as read:
                 self.tick_at(1010.0)
