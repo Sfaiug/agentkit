@@ -2437,6 +2437,20 @@ def error_said(harness, lines):
     return lines[-1] if lines else ""
 
 
+def _safety_stopped(harness, name):
+    """Whether that seat's record ends on its provider's safety check, False where unread."""
+    with suppress(OSError):
+        return bool(name and safety_refusal(orch.harness_plugin(harness), name))
+    return False
+
+
+def _failure(harness, said, name):
+    """`Harness.failure` of the error that seat ended on: a safety check's is no usage refusal,
+    whatever limit its words name."""
+    found = orch.harness_plugin(harness).failure(said)
+    return (None, None) if found[0] in (SPENT, LIMITED) and _safety_stopped(harness, name) else found
+
+
 def failed_on(harness, lines, name=None):
     """What a seat's error says, read as a worker turn's failure is: (outcome, word).
 
@@ -2444,7 +2458,7 @@ def failed_on(harness, lines, name=None):
     """
     said = recorded_error(harness, name)
     said = (error_said(harness, lines) if lines else "") if said is None else said
-    return orch.harness_plugin(harness).failure(said)
+    return _failure(harness, said, name)
 
 
 def stalled_on(harness, pane, session, log, *, recorded=...):
@@ -2518,7 +2532,7 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
             line = error_said(harness, lines[:-1] + [line])
         return line, failed_on(harness, [line])[0] if mark else None, line
     # What starts it again is still the screen's to say: no record holds a goal's trailer.
-    return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
+    return line, _failure(harness, line, name)[0], error_said(harness, lines)
 
 
 def stuck_on(harness, tail, name=None):
@@ -3300,8 +3314,11 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     said = (recorded_error(harness, name)
             if saw is not None and (orch.harness_plugin(harness).keeps_errors
                                     or at_prompt and (not blank or found["authority"])) else ...)
+    # a draft holds back no try its server takes (`safety_continued`)
+    retried = at_prompt or (found["state"] == "draft" and previous.get("safety_pause")
+                            and _safety_stopped(harness, name))
     found["stall"] = (previous.get("stall") if blank else
-                      stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
+                      stall_mark(harness, pane, name, lambda _: None, recorded=said) if retried else None)
     found["login"] = (previous.get("login") if blank else
                       auth_expired_on(harness, pane_tail(pane), name) if at_prompt else None)
     if saw is not None:
@@ -8462,11 +8479,11 @@ def safety_held(cfg, session, harness, state, dry_run, log):
 def safety_continued(cfg, session, harness, dry_run, log):
     """Whether that seat, stopped by its provider's safety check, goes on through its own server
     (`Harness.continue_main`), so nothing is typed into it: what that server did not take is
-    tried there again ("unsent").  False where its launch takes only keys, None where no check
-    stopped it or it is to stay so.  The owner, 21 Dec 2026: "I want an automatic system inside of
-    AK, which always when when this happens, the sessions get continued"; and of how long: "every
-    hour or so just send again".  A question the seat asked them never stopped that turn, so it
-    holds back no try.
+    tried there again ("unsent", as a dry run takes a due try to be).  False where its launch
+    takes only keys, None where no check stopped it or it is to stay so.  The owner, 21 Dec 2026:
+    "I want an automatic system inside of AK, which always when when this happens, the sessions
+    get continued"; and of how long: "every hour or so just send again".  A question the seat
+    asked them never stopped that turn, so it holds back no try.
 
     Its record and its server decide, never its screen.  The seat's `safety_pause` says when ak's
     tries at this pause began and when the last one went.  A refusal later than the wait after
@@ -8499,8 +8516,9 @@ def safety_continued(cfg, session, harness, dry_run, log):
                 return True
             since = pause["since"]
     if dry_run:
-        log(f"would continue {name} through its own server: a safety check stopped it")
-        return True
+        log(f"would continue {name} through its own server: a safety check stopped it; "
+            "what follows is for where that server does not take it")
+        return "unsent"
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
                                     # the seat and switch as they stand now: this pass read them earlier,
