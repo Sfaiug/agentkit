@@ -4023,17 +4023,23 @@ def sweep(log):
     today keeps its row and its number the whole week.  One an older ak put to sleep is kept
     until the tick reopens it (`watch.slept`).
     """
-    from . import job as jobs, watch   # here, not at the top: both import this module
+    from . import handback, job as jobs, watch   # here, not at the top: all import this module
     found = {s["name"]: s for s in sessions()}
     sweep_finished(found, log)
-    protected = set()
+    protected = {name for name, seat in found.items()
+                 if seat.get("legacy") or not seat.get("exited") or seat.get("attached")}
     for directory, state in run_record.sweep_records():
         try:
-            unfinished = transitions.unfinished(state)
-            if unfinished or watch.unheard(((directory, state),)):
+            if not transitions.unfinished(state):
+                if not handback.undelivered(state):
+                    continue
+                # Deciding how to deliver one ending can read every run again.
                 owner = transitions.launched_session(state)
-                if unfinished or owner and not watch.seat_closed_by_owner(owner):
-                    protected.add(owner)
+                if not owner or owner in protected or watch.seat_closed_by_owner(owner):
+                    continue
+                if not watch.unheard(((directory, state),)):
+                    continue
+            protected.add(transitions.launched_session(state))
         except (config.Error, TypeError, ValueError, AttributeError) as exc:
             log(f"WARN cannot identify the owner of {directory.name}: {exc}")
     protected.update(name for name in jobs.pending_handbacks()
@@ -4054,8 +4060,7 @@ def sweep(log):
             continue
         if not seat and not session_absent(name):
             continue
-        if seat and (seat.get("legacy") or not seat.get("exited") or seat.get("attached")
-                     or not retire_exited(name)):
+        if seat and not retire_exited(name):
             continue
         log(f"forgot the session {name}, {'exited' if seat else 'gone'} for {age(since)}")
         forget_seat(name, record, log)
