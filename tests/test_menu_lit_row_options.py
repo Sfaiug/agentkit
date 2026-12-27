@@ -68,12 +68,12 @@ class FirstOption(LitRow):
         self.menu.saw("<opened seat-02>")
 
     def test_a_phones_key_line_has_the_words_its_row_has_no_room_for(self):
-        for cols, seats, keys in (46, 3, "move   {:<9}n new   c config"), (40, 30, "move{:>9}"):
+        for cols, seats, rest in (46, 3, "n new   c config"), (40, 30, ""):
             self.open([f"seat-{n:02}" for n in range(seats)], cols=cols)
             self.menu.send(pty.DOWN)
-            for said in "␣ pause", "⏎ open", "␣ first", "⏎ stop":
+            for said in "   ␣ pause  ", "  ⏎ models  ", "   ␣ first  ", "   ⏎ stop   ":
                 self.menu.send(RIGHT)
-                self.menu.frame(lambda lines: lines[-2].rstrip().endswith(keys.format(said))
+                self.menu.frame(lambda lines: lines[-2].rstrip().endswith(f"move{said}{rest}".rstrip())
                                 and any("║  models  □  stop" in line for line in lines))
 
     def test_of_more_pages_than_one_the_options_come_first_once_the_row_is_pointed_at(self):

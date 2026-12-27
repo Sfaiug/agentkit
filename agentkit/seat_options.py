@@ -18,7 +18,7 @@ from . import config, terminal
 # keys and then space or enter to select".
 OPTIONS = {
     "pause": ("║ pause", "▸ play", "␣ {}", lambda row: row.get("paused")),
-    "models": ("models", "models", "⏎ open", lambda row: False),
+    "models": ("models", "models", "⏎ {}", lambda row: False),
     "first": ("□ first", "■ first", "␣ {}", lambda row: row.get("first")),
     "stop": ("stop", "close", "⏎ {}", lambda row: row["word"] == "done"),
 }
@@ -84,14 +84,15 @@ def _plain(said):
 
 def keys(line, option, row):
     """The key line `line`, as drawn, while `option` of the seat `row` says is lit, which Space and
-    Enter both press: it has the option's word, which a phone's row has no room for.  The cell a
-    word is longer than `open` by comes out of the gap after it, or before it where it ends its
-    line, so nothing else moves."""
+    Enter both press: it has the option's word, which a phone's row has no room for.  The cells a
+    word is longer than `open` by come out of the gaps beside it, so nothing else moves, and leave
+    both the two blanks that part it for a click (`terminal.key_spans`)."""
     off, on, said, is_on = OPTIONS[option]
     said = said.format((on if is_on(row) else off).split()[-1])
     opens, says = (terminal.key_line(_plain(text))[0].strip() for text in ("⏎ open", said))
-    gap = " " * (terminal.cells(says) - terminal.cells(opens))
-    return line.replace(opens + gap if opens + gap in line else gap + opens, says)
+    longer = terminal.cells(says) - terminal.cells(opens)
+    left, right = " " * (longer // 2), " " * (longer - longer // 2)
+    return (line + right).replace(left + opens + right, says).rstrip()
 
 
 def press(row, option, daemon=True):
