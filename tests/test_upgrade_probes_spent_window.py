@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_update_waits_for_spent_seat_check import (  # noqa: E402
@@ -92,6 +92,8 @@ class UpgradeProbesSpentWindow(WaitsForSpentSeatCheck):
         self.hold_acme()
         self.write(spent="", until="", exit="0")
         with patch.object(update.lend, "first_lapse", return_value=(RESET + 120, "acme")) as login:
+            with self.assertRaises(OSError):    # nor does a log that fails while it is held
+                self.tick(RESET, log=Mock(side_effect=OSError))
             [said] = self.tick(RESET)
             self.assertTrue(said.startswith("acme's upgrade waits: acme's login lapses at "), said)
             self.assertFalse((self.root / "acme.calls").exists())

@@ -5,7 +5,8 @@ upgrade` command, then the acceptance gates (live, the fresh install), and keeps
 release only when they pass.  The live gate runs with its model turns also on a host GitHub did
 not say may push, as every Home here is: that host's tick checks new agentkit code without them
 (tests/test_key_a_host_that_may_not_push_takes_what_passed.py), and only those turns catch a
-harness that broke on it; a caller's exported AK_LIVE_NO_MODEL_CALLS=1 or AK_ONLY leaves none out.
+harness that broke on it; a caller's exported AK_LIVE_NO_MODEL_CALLS=1, AK_ONLY or
+AGENTKIT_SMOKE_OFFLINE=1 leaves none out.
 On a red gate it reinstalls the release it started from with
 `[update] revert` and says so; a reinstall that does not take is named with the command to run
 by hand, since a broken revert leaves every seat on a broken harness.  A second red gate in a row
@@ -44,11 +45,12 @@ esac
 """
 # smoke.sh as the real tests/live.sh starts it, keeping in HOME/selected the checks
 # tests/suite_shares.py chose, run by this test's Python; NEW fails check 3, a model call,
-# where it was chosen.  The fresh-install gate passes.
+# where it was chosen; the offline mode ends before any live check.  The fresh-install gate passes.
 SUITE = """#!/bin/sh
 case "$1" in
   */tests/smoke.sh)
     {python} "$(dirname "$1")/suite_shares.py" "$1" >"$HOME/selected" || exit 2
+    [ "${{AGENTKIT_SMOKE_OFFLINE:-0}}" != 1 ] || exit 0
     if grep -qxF "SMOKE_BLOCK='tests/smoke.sh#3'" "$HOME/selected" &&
        grep -qF '{new} (Claude Code)' "$HOME/../claude-installed"; then
       exit 1
@@ -152,8 +154,8 @@ class WhateverTheCallerExported(unittest.TestCase):
                 home.fake("bash", SUITE.format(python=shlex.quote(sys.executable), new=NEW))
                 only = home.path / "only"
                 only.write_text("tests/smoke.sh#6f\n")     # a live check making no model call
-                done = home.ak("update", env={"AK_ONLY": str(only)} if exported else {},
-                               timeout=120)
+                done = home.ak("update", env={"AK_ONLY": str(only), "AGENTKIT_SMOKE_OFFLINE": "1"}
+                               if exported else {}, timeout=120)
                 self.assertEqual(done.code, 1, done.out + done.err)
                 self.assertEqual(installed.read_text().split()[0], OLD)
                 self.assertIn("SMOKE_BLOCK='tests/smoke.sh#3'",
