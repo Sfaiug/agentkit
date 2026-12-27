@@ -159,7 +159,8 @@ class SubscriptionPriceQuestion(Sandbox):
         for kept, typed, said, left in (
                 ("180", None, "", 180), ("180", "", changed, None), ("180.0", "180", "", 180),
                 ("180.0000000000000000000001", "180", changed, 180), ("true", "1", changed, 1),
-                (hex(10 ** 640), "19.50", changed, 19.5), ("", "", "", None), ("", "0", changed, 0),
+                (hex(10 ** 640), None, "", None), (hex(10 ** 640), "19.50", changed, 19.5),
+                ("", "", "", None), ("", "0", changed, 0),
                 *(("", bad, "a price is a number like 180 or 180.50", None)
                   for bad in ("abc", " 180", "1.234", "1000001"))):
             with self.subTest(kept=kept[:30], typed=typed):
