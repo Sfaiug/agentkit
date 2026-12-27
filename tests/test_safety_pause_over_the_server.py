@@ -68,6 +68,7 @@ class Health(seats.SeatErrorRecord):
                 if self.look(watch.STALL_WAIT) and not asked:
                     self.refuse_again()
             self.assertEqual(bool(watch.notify.last(self.name)), asked, self.answer)
+        self.assertEqual(self.look(60), 1)      # asked, and tried on all the same
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
