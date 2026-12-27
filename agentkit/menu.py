@@ -2431,10 +2431,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
               for head, own in zip(headings, seat_blocks)]
     flat = _flat(blocks) or [("  no sessions; n starts one", None)]     # a row, budgeted as one
 
-    # Each page reserves the most lines any seat on it can show, up to half the screen.
-    # Moving the highlight never changes which rows fit (`project_pages`).
-    opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
-             if owned else 0)
     # a worker login that ends soon, or has, stands under the usage on every screen, grid or
     # folded, keyboard or not; a compact screen gives it a row
     from . import watch    # here, not at the top: the menu draws without the tick
@@ -2470,6 +2466,19 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     meters, compact = next((meters, compact) for meters, compact
                            in ((block, False), (summary, False), (summary, True))
                            if compact or _room(meters, True, compact, kept) >= least)
+    # Options that hide the lit row's state never hide that it needs its owner: it says so as long
+    # as it asks (the owner, 15 Dec 2026), on the blank line under its models at the top, or, on a
+    # compact screen, which has none, first of the lines it opens.
+    beside = widths["models"] - 1
+    reached = beside + sum(seat_options.rooms(layout).values())
+    hides = {info["name"] for info in infos
+             if info["word"] == "needs you" and widths["states"] < reached <= layout}
+    if compact:
+        said.update({name: [terminal.state_cell("needs you"), *said[name]] for name in hides})
+    # Each page reserves the most lines any seat on it can show, up to half the screen.
+    # Moving the highlight never changes which rows fit (`project_pages`).
+    opens = (min(max(map(len, said.values()), default=0), max(1, height // 2))
+             if owned else 0)
     # the grid's meters are rows the keys reach too, over the seats
     reach = ([("usage", subscription(row)) for row in rows]
              if meters and meters is meters_full else [])
@@ -2483,9 +2492,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     up = page       # the page that was up, whatever a layout given up on made of it
     while True:
         if compact:
-            # the readings a turning page leaves a seat under its heading, with a line under it, by
-            # the screen's size too; else what leaves one row
-            spare = _room(meters, True, True, 0) - 3
+            # the readings a turning page leaves a seat under its heading, with a line under it and
+            # the one that says it needs its owner, by the screen's size too; else what leaves one row
+            spare = _room(meters, True, True, bool(hides)) - 3
             if spare < 0 and len(meters) > 1:
                 meters = usage_summary(cfg, layout, max(1, len(meters) + spare), rows, cells=cells)
             meters = meters[:max(0, len(meters) + _room(meters, True, True, 0) - 1)]
@@ -2585,22 +2594,18 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     pointed = metered(on[1], rows) if on in reach else None
     # the options of the seat the owner points at, in its model's place beside its name; none from
     # a pipe, nor where the window ends before they do
-    beside = widths["models"] - 1
-    offers = (selected if owned and own_rows and selected and not newborn and beside
-              + sum(seat_options.rooms(layout).values()) <= layout else None)
+    offers = (selected if owned and own_rows and selected and not newborn and reached <= layout
+              else None)
     stand = own_rows[0] if offers and (pointing or option) and not terminal.away() else None
     options, places, option = seat_options.drawn(
         offers, layout, beside + 1, option,
         pointer.col if pointer and pointer.row == stand else None) if stand else ("", {}, None)
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
-    asks = None     # the cell of the `!` said at the top
+    asks = None     # the cell of the `!` said off the lit row
     if strip:
         out[strip - 1:strip + 1] = crew_lines(shown_models, widths, layout)
-        if (stand and selected["word"] == "needs you"
-                and widths["states"] < beside + terminal.cells(options)):
-            # its options hide that it needs its owner: the blank line under its models says it,
-            # as long as it asks, and nothing moves (the owner, 15 Dec 2026)
+        if stand and cursor in hides:
             at_top = top_names(widths, layout)[0]
             out[strip + 1] = " " * at_top + terminal.state_cell("needs you")
             asks = strip + 2, at_top + 1
@@ -2650,6 +2655,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             lines = lines[:limit - 1] + [terminal.styled(last, "needs you")]
         out += [""] * (space - len(lines))
         opened = range(len(out) + 1, len(out) + 1 + len(lines))
+        if compact and lines and cursor in hides:
+            asks = opened.start, widths["names"] + 1
         out.extend(indent + line for line in lines)
     if not compact:
         out.append("")

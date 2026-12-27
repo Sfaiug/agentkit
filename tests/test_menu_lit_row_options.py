@@ -114,7 +114,7 @@ class Drawn(Sandbox):
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
     def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None,
-            model="Opus 5.5 xhigh"):
+            model="Opus 5.5 xhigh", height=40):
         """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
         that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
@@ -123,7 +123,7 @@ class Drawn(Sandbox):
         with patch.object(terminal, "written"), \
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(terminal, "width", return_value=width), \
-                patch.object(terminal, "height", return_value=40):
+                patch.object(terminal, "height", return_value=height):
             drawn = {}
             menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
@@ -139,7 +139,7 @@ class Drawn(Sandbox):
                     how = {"names": names, "first": name if mark == "■" else None}
                     rest, at = self.row(width, name, pointing=False, **how)
                     lit, lit_at = self.row(width, name, **how)
-                    # who needs its owner says so at every width, under its model where they hide it
+                    # who needs its owner says so at every width, at the top where they hide it
                     self.assertTrue(any(line.split("  review")[0].strip() == "Opus 5.5 xhigh" for line in lit))
                     self.assertEqual(*(sum("! needs you" in line for line in drawn) for drawn in (rest, lit)))
                     options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
@@ -171,18 +171,21 @@ class Drawn(Sandbox):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
 
-    def test_that_it_needs_its_owner_reads_and_pulses_the_same_at_the_top(self):
-        """Whole beside short names and models, in its colour, its `!` pulsing as it is news."""
-        for pointing in (False, True):
-            with self.subTest(pointing=pointing), patch.object(terminal, "colour_depth", return_value=24), \
+    def test_that_it_needs_its_owner_reads_and_pulses_the_same_off_its_row(self):
+        """Whole beside short names and models, in its colour, its `!` pulsing as it is news: at the
+        top, or above the keys on a screen too short for the lines there."""
+        for height, pointing in itertools.product((40, 9), (False, True)):
+            with self.subTest(height=height, pointing=pointing), \
+                    patch.object(terminal, "colour_depth", return_value=24), \
                     patch.object(motion, "moment", return_value=100) as now:
                 clock = motion.Clock()
                 for word in "working", "needs you":
                     with patch.dict(self.SEATS, {"fix-api": (word, None)}):
                         lines, at = self.row(40, "fix-api", pointing=pointing, names=("fix-api",),
-                                             model="Opus 5", clock=clock)
+                                             model="Opus 5", clock=clock, height=height)
                 said = [n for n, line in enumerate(lines) if "! needs you" in line]
-                self.assertEqual(said, [lines.index("acme") - 1 if pointing else at])
+                self.assertEqual(said, [
+                    at if not pointing else lines.index("acme") - 1 if height == 40 else len(lines) - 2])
                 word = looks(terminal.state_cell("needs you"))
                 self.assertEqual(ink(look(looks("\n".join(terminal.on_screen())), "! needs you")),
                                  ink(look(word, "! needs you")))
