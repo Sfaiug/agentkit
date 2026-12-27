@@ -116,6 +116,24 @@ def handback_waiting(state):
     return f"hand-back waiting: {why}"
 
 
+def job_row(directory, job):
+    """That job as `ak run status --json` prints it."""
+    return {**job, "paths": {"record": str(jobs.receipt_path(directory)),
+                             "logs": str(directory / "log.txt")}}
+
+
+def job_head(directory, job, cfg, index):
+    """Print the lines that open that job's block, and return its tasks as they stand now."""
+    alive = jobs.reap_job(directory, job)
+    shown = jobs.job_now(job, alive, cfg, index, reap=_reap)
+    print(jobs.job_block_line(shown))
+    if not alive:
+        print(jobs.job_gone_line(directory, job))
+    if waiting := handback_waiting(job):
+        print(f"  {waiting}")
+    return shown["tasks"]
+
+
 def run_scope_dir(scope):
     """This run's scope directory under the runs slice, or None where there is none.
 
@@ -742,17 +760,10 @@ def cmd_status(argv):
         for directory, job in receipts:
             if directory.name == wanted:
                 if machine:
-                    print(json.dumps({**job, "paths": {
-                        "record": str(jobs.receipt_path(directory)),
-                        "logs": str(directory / "log.txt")}}, indent=2))
+                    print(json.dumps(job_row(directory, job), indent=2))
                     return 0
                 print(gate.host_status_line())
-                alive = jobs.reap_job(directory, job)
-                shown = jobs.job_now(job, alive, transitions.report_config(), index, reap=_reap)
-                print(jobs.job_block_line(shown))
-                if not alive:
-                    print(jobs.job_gone_line(directory, job))
-                for task in shown["tasks"]:
+                for task in job_head(directory, job, transitions.report_config(), index):
                     line = f"  {task['name']} {task['state']} {task.get('run_id') or '-'}"
                     if task.get("verdict_line"):
                         line += f"  {task['verdict_line']}"
@@ -810,13 +821,15 @@ def cmd_status(argv):
             continue
         found.append((directory, state))
     if pending:
-        found = [(d, s) for d, s in found if handback_waiting(s)]
+        found, receipts = ([(d, s) for d, s in listed if handback_waiting(s)]
+                           for listed in (found, receipts))
     found.sort(key=status_key, reverse=True)
     if machine:
         rows = []
         for directory, state in found:
             row = history.get(state.get("run_id") or directory.name) or {}
             rows.append({**row, **state, "paths": result_paths(directory, state)})
+        rows += [job_row(d, job) for d, job in receipts if pending and not wanted]
         print(json.dumps(rows, indent=2))
         return 0
     owed = owed_lines(found, caller, wanted)
@@ -827,15 +840,12 @@ def cmd_status(argv):
         for directory, job in sorted(receipts, key=lambda pair: pair[1].get("started_at") or 0,
                                      reverse=True):
             finished = job.get("finished_at")
-            # finished jobs older than the run history window are history, like old runs
-            if not show_history and isinstance(finished, (int, float)) and now - finished > gc.GC_AGE:
+            # finished jobs older than the run history window are history, like old runs, unless
+            # their result still waits
+            if (not show_history and not handback_waiting(job)
+                    and isinstance(finished, (int, float)) and now - finished > gc.GC_AGE):
                 continue
-            alive = jobs.reap_job(directory, job)
-            shown = jobs.job_now(job, alive, job_cfg, index, reap=_reap)
-            print(jobs.job_block_line(shown))
-            if not alive:
-                print(jobs.job_gone_line(directory, job))
-            for task in shown["tasks"]:
+            for task in job_head(directory, job, job_cfg, index):
                 if task.get("verdict_line"):
                     print(f"  {task['verdict_line']}")
             shown_jobs += 1

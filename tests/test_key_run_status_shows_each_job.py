@@ -5,7 +5,8 @@ A job is a seat's launch of several tasks at once (`ak run a.md b.md`), its rece
 `jobs/<id>/job.json`.  Its block opens `job <id>: ` with how many of its tasks are in each state,
 running and queued first, then merged, passed, skipped, failed, blocked and stopped, then any
 other word a task's run gave.  A job whose launcher is no longer alive says so on the next line,
-and whose it is to go on.  Then each task that has a verdict says it, indented: a task that
+and whose it is to go on; one whose result waits for a seat says why, and `--pending` shows
+those alone, however old.  Then each task that has a verdict says it, indented: a task that
 ended reads its run as it stands now, a blocked one with the error its run recorded.  Blocks go
 newest started first; one that finished more than seven days ago is history, shown only with
 `--history`; and run from a seat, only that seat's jobs show.
@@ -15,6 +16,7 @@ Black-box: runs and receipts are records written by hand where ak keeps them, an
 `/bin/false`.
 """
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -155,6 +157,22 @@ class RunStatusShowsEachJob(unittest.TestCase):
         self.assertEqual(self.heads(), ["job 20261101-090000-ship-recent: 1 merged"])
         self.assertEqual(self.heads("--history"), ["job 20261101-090000-ship-recent: 1 merged",
                                                    "job 20261030-090000-ship-old: 1 merged"])
+
+    def test_a_result_that_waits_says_why_and_is_what_pending_shows(self):
+        now = time.time()
+        ended(self.home, "20261107-090000-ship-told", now - 7200, now - 6000)
+        ended(self.home, "20261030-090000-ship-held", now - 8 * DAY - 600, now - 8 * DAY,
+              handback_pending="job ship-held: done",
+              handback_wait_reason="session closed by the owner")
+        held = ["job 20261030-090000-ship-held: 1 merged",
+                "  hand-back waiting: session closed by the owner"]
+        self.assertEqual([block[:2] for block in self.status("--pending")], [held])
+        self.assertEqual(self.status("20261030-090000-ship-held")[0][:2], held)
+        rows = json.loads(self.home.ak("run", "status", "--pending", "--json").out)
+        self.assertEqual([row["job_id"] for row in rows], ["20261030-090000-ship-held"])
+        record(self.home, "20261107-120000-fix-api", state="pass", finished_at=now)
+        run = self.home.ak("run", "status", "20261107-120000-fix-api", "--pending", "--json")
+        self.assertEqual(json.loads(run.out), [])
 
     def test_run_from_a_seat_only_that_seats_jobs_show(self):
         now = time.time()
