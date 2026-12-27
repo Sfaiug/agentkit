@@ -4564,9 +4564,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
         # A turn that ends on an error may run no Stop hook: one no newer than the alert that it
-        # stalled is over.
+        # stalled is over where the seat's record ends on that error.
         if (flight and last and str(last.get("source")).startswith("stall:")
-                and (_stamp(began) or 0) <= last["time"]):
+                and (_stamp(began) or 0) <= last["time"] and recorded_error(harness, name)):
             return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
