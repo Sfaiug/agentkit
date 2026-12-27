@@ -1,8 +1,6 @@
-"""A question a seat asks during its own turn is asked of its owner when that turn ends.
+"""A question kept back during a seat's own turn is asked of its owner when that turn ends.
 
-A seat asked with `ak notify needs` and worked on: its owner got a `Needs you` card for a seat
-whose screen showed no question and which was not waiting for his answer.  So the command, run
-in the seat it speaks for, keeps the question back in the seat's record, apart from every
+It stands in the seat's record (`notify.keep_back`, and a native card's words), apart from every
 notice: the seat reads, recovers and is typed into as its turn and runs say, no card goes out,
 and nothing typed meanwhile answers it.  The first fresh look that finds that turn ended -- a
 prompt, or a Stop on background work -- asks it, and from there it is the question it always
@@ -69,9 +67,10 @@ class QuestionWaitsForTheStop(Sandbox):
         return json.loads((self.root / f".agentkit/state/hook-{SEAT}.json").read_text())
 
     def asks(self, question=QUESTION):
-        """The seat's own `ak notify needs`, as its model runs it during a turn: on the clock
-        its hooks read, which date the turn it is asked in."""
-        self.says("needs", question)
+        """A question kept back during the seat's turn: on the clock its hooks read, which date
+        the turn it is asked in."""
+        with patch.object(notify.time, "time", CLOCK):
+            self.assertTrue(notify.keep_back(SEAT, question))
 
     def says(self, *argv):
         with patch.object(notify.time, "time", CLOCK):
@@ -188,8 +187,8 @@ class QuestionWaitsForTheStop(Sandbox):
 
     def test_what_he_types_while_the_turn_that_asked_runs_answers_nothing(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
-        self.asks()
-        notify.answered(SEAT, NOW)              # his line into the running turn
+        self.says("needs", QUESTION)            # by the command, which ends no turn
+        notify.answered(SEAT, CLOCK())          # his line into the running turn
         answer = self.looked(PROMPT, self.stop())
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
 
@@ -220,8 +219,8 @@ class QuestionWaitsForTheStop(Sandbox):
 
     def test_both_of_two_questions_asked_in_one_turn_are_asked(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
-        self.asks()
-        self.asks("Ship v2 to acme today?")
+        self.says("needs", QUESTION)            # by the command, which drops neither
+        self.says("needs", "Ship v2 to acme today?")
         answer = self.looked(PROMPT, self.stop())
         self.assertEqual((answer["word"], answer["reason"]),
                          ("needs you", QUESTION + " Also: Ship v2 to acme today?"))
