@@ -58,6 +58,29 @@ class RowsKeepTheirSize(Sandbox):
             self.assertIn("96% this month", rest[1])
         self.assertTrue(table.laid(("", "x"), (), [(1, ("a", "b"))], 40, 1)[0][1].startswith("› a"))
 
+    def test_a_price_and_the_sum_take_no_other_column_or_line_off_the_page(self):
+        accounts = ["default", "two", "three"]
+        self.cfg["providers"] = {"anthropic": {"mode": "subscription", "accounts": accounts}}
+        config.save(self.cfg)
+        week = {"name": "weekly", "used": 40, "resets_at": 96400, "window_secs": 7 * 86400}
+        (config.STATE / "usage.json").write_text(json.dumps({"providers": {"anthropic": {
+            "accounts": {account: {"meters": [week]} for account in accounts}}}}))
+        for plan, width, height, price, total in (
+                ("pro", 100, 16, True, True), ("pro", 100, 15, True, False),
+                ("pro", 100, 12, True, False), (None, 61, 16, True, False),
+                (None, 60, 16, False, False)):
+            (config.STATE / "logins.json").write_text(json.dumps({"anthropic": {
+                account: {"plan": plan, "email": "owner@acme.test"} for account in accounts}}))
+            with self.subTest(plan=plan, width=width, height=height), patch.multiple(
+                    terminal, width=lambda: width, height=lambda: height,
+                    read_key=lambda *_a, **_kw: terminal.Key("esc")), \
+                    patch.object(terminal, "frame", return_value={}) as frame:
+                menu.config_subscriptions(self.cfg, None)
+                shown = terminal.plain("\n".join(frame.call_args[0][1]), spaced=True)
+                self.assertEqual([text in shown for text in (
+                    "$ a month", "─" * 9, "new week", "owner@acme.test")],
+                    [price, total, True, True], shown)
+
     def test_pointing_at_a_standing_word_keeps_the_words_in_place(self):
         words = [("reset weekly", "w"), ("reset Fable", "f"), ("remove", "r")]
         rows = [(1, ("Claude", "max", "60%", "Sun"))]

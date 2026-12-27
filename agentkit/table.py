@@ -25,10 +25,11 @@ def _shown(sizes, most, on, lo):
 
 
 def clear(rows, words, width):
-    """Whether no row's `words`, texts of one each, would stand over a cell of `rows` at `width`."""
-    return (sum(max(map(terminal.cells, column)) + 2 for column in zip(*rows))
-            + max((sum(terminal.cells(word) + 2 for word in said) for said in words), default=0)
-            < width)
+    """Whether every column of `rows` fits in `width`, no row's `words`, texts of one each, over
+    any but the last."""
+    *wide, last = (max(map(terminal.cells, column)) + 2 for column in zip(*rows))
+    return sum(wide) + max([last, *(1 + sum(terminal.cells(word) + 2 for word in said)
+                                    for said in words)]) <= width
 
 
 def laid(columns, going, rows, width, lit=None, words=(), on=None, was=None):

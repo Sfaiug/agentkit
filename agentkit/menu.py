@@ -6524,13 +6524,18 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 cfg, keyboard, sub, ends, on_spent, key=waits,
                 price=(raw_plan, enter_price) if raw_plan else None)))
 
-        def weeks(cells):
-            return [week_cell(*cell[2:], *beside[at][:2]) for at, cell in enumerate(cells)]
-        # what a plan costs, and the word changing it, go before any row's words cover its bar
-        priced = tables.clear([(*row, week) for row, week in zip(named, ["", *weeks(cells)])],
-                              [map(act_word, acts) for _, acts in offers], width)
+        def filled(cells):
+            return [(*named[0], "left this week", "new week"), *(
+                (*name, week_cell(*cell[2:], warn, month), when)
+                for name, cell, (warn, month, when) in zip(named[1:], cells, beside))]
+        # what a plan costs, and the word changing it, go before `new week` does or any row's
+        # words cover its bar, and the sum before the page is too short for the lines under it
+        priced = tables.clear(filled(cells), [map(act_word, acts) for _, acts in offers], width)
         if not priced:
-            named, total = [row[:2] for row in named], []
+            named = [row[:2] for row in named]
+        tall = max([1, *map(len, told)])
+        if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
+            total = []
         acts = {}
         if lit:
             asked, acts = offers[lit - 1]
@@ -6540,13 +6545,12 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 opened = whose
                 on = next((act for act in acts if act[0] in ("login", "price")), None)
             on = on if on in acts else None
-        choices, tall, lights, coming = list(acts), max([1, *map(len, told)]), {}, set()
+        choices, lights, coming = list(acts), {}, set()
         def drawn(cells, was=None):
+            head, *rows = filled(cells)
             return tables.laid(
-                (*named[0], "left this week", "new week"), (len(named[0]) + 1, 1),
-                [(row, (*name, week, when)) for row, name, week, (*_, when) in zip(
-                    ids, named[1:], weeks(cells), beside)]
-                + [(None, ("", "", text, "", "")) for text in total], width, at,
+                head, (len(head) - 1, 1),
+                [*zip(ids, rows), *((None, ("", "", text, "", "")) for text in total)], width, at,
                 [(act_word(act), (whose, act)) for act in choices],
                 choices.index(on) if on in acts else None, was)
         body, places = drawn(cells, places)
