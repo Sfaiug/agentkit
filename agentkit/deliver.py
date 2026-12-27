@@ -1342,6 +1342,8 @@ def _join(lp, upstream, tip):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
+    # Asked before integrating moves the base, whose suite its task may name (`once_commands`).
+    ahead = tip if tip and _merges_ahead(lp, tip) else None
     with landing_mark(lp):
         if not roundloop.integrate(lp, upstream, tip=tip):
             return False
@@ -1360,7 +1362,7 @@ def _join(lp, upstream, tip):
     # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    if _merges_ahead(lp, tip):
+    if tip == ahead or _merges_ahead(lp, tip):
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
     lp.state["waiting_on"] = wait
     if not wait.get("behind"):
@@ -1538,12 +1540,11 @@ def land_from_line(lp, upstream, deliver):
                 if tip is None:
                     return False
                 if (not wait.get("behind") and _merges_ahead(lp, tip)
-                        and wait["land"] != gitcall.git(
-                            lp.wt, "merge-tree", "--write-tree", tip, "HEAD", check=False)):
+                        and not landing.takes_as_checked(lp.wt, lp.state, tip, upstream)):
                     # Approvals move this target: another whole check would end as this one did.
                     # Its own checks need room this attempt was not weighed for, as a fixer below.
                     reason = f"{upstream} moved past what the lander checked"
-                    lp.state["waiting_on"] = {**wait, "fix": {"line": reason, "anew": tip}}
+                    lp.state["waiting_on"] = {**wait, "fix": {"line": reason, "anew": True}}
                     return roundloop.park_waiting(lp, reason, upstream)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
@@ -1562,7 +1563,7 @@ def land_from_line(lp, upstream, deliver):
                         raise _Reintegrate(reason, tip)
                     return rejoin_line(lp, upstream, reason + "; the lander checks it again",
                                        checked_turn=turn)
-                roundloop.set_base(lp, tip)
+                roundloop.set_base(lp, tip, passed=True)
                 identity = gitcall.commit_identity(lp.wt)
                 lp.state["review"] = {**saved, **identity,
                                       "passed_head_sha": roundloop.passed_review_head(lp.state),
@@ -1623,9 +1624,10 @@ def land_from_line(lp, upstream, deliver):
         return rejoin_line(lp, upstream, "waiting for the lander")
     failure = wait["fix"]
     if "anew" in failure:
-        if not on_checked_line(lp, upstream, saved_turn_path(wait["line"])):
+        tip = _fetch_target_tip(lp, upstream, saved_turn_path(wait["line"]))
+        if tip is None:
             return False
-        raise _Reintegrate(failure["line"], failure["anew"])
+        raise _Reintegrate(failure["line"], tip)
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
         return fail_pr_landing(lp, failure, landing=not failure.get("moved"))

@@ -164,8 +164,8 @@ class V5aa(unittest.TestCase):
         real_set_base = roundloop.set_base
         saved = []
 
-        def record_set_base(lp2, rev):
-            out = real_set_base(lp2, rev)
+        def record_set_base(lp2, rev, **kw):
+            out = real_set_base(lp2, rev, **kw)
             saved.append(lp2.state["base_sha"])
             return out
 
@@ -211,8 +211,8 @@ class V5aa(unittest.TestCase):
         real_set_base = roundloop.set_base
         saved = []
 
-        def record_set_base(lp2, rev):
-            out = real_set_base(lp2, rev)
+        def record_set_base(lp2, rev, **kw):
+            out = real_set_base(lp2, rev, **kw)
             saved.append(lp2.state["base_sha"])
             return out
 
@@ -542,8 +542,8 @@ class V5aa(unittest.TestCase):
         real_set_base = roundloop.set_base
         saved = []
 
-        def record_set_base(lp2, rev):
-            out = real_set_base(lp2, rev)
+        def record_set_base(lp2, rev, **kw):
+            out = real_set_base(lp2, rev, **kw)
             saved.append(lp2.state["base_sha"])
             return out
 

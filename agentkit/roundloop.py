@@ -969,21 +969,23 @@ def rebase_for_review(lp):
     set_base(lp, tip)
 
 
-def set_base(lp, tip):
+def set_base(lp, tip, passed=False):
     """Keep the integrated tip for the diff and suite, even if another fetch moves the ref."""
     tip = gitcall.git(lp.wt, "rev-parse", f"{tip}^{{commit}}")
     lp.state.update(base_sha=tip, target_sha=tip)
     lp.write()
-    pin_checkout(lp)
+    pin_checkout(lp, passed)
 
 
-def pin_checkout(lp):
+def pin_checkout(lp, passed=False):
     """A review run reviews the commit its own rebase, merge or landing fixer left, until the
     PR head moves (`pinned_head`); a rebase or merge still stopped has made nothing yet.  What a
     fixer left uncommitted is committed first: the review's `restore_review_checkout` would
-    otherwise put it away as the tests' and judge the commit it fixed again."""
+    otherwise put it away as the tests' and judge the commit it fixed again.  A head a review
+    `passed` has no such fixer: what lies uncommitted beside it no review saw."""
     if lp.state.get("review_pr") and not gitcall.in_progress(lp.wt, "rebase", "merge"):
-        gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
+        if not passed:
+            gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
         lp.state["integrated"] = {"from": lp.state["head_sha"],
                                   "to": gitcall.git(lp.wt, "rev-parse", "HEAD")}
         lp.write()
@@ -2552,7 +2554,7 @@ def integrate(lp, upstream, *, tip=None):
         lp.checked_every_sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
     else:
         old_base = lp.state.get("base_sha")
-        set_base(lp, tip)
+        set_base(lp, tip, passed=was_pass)
         if current_review(lp) and not landing_review:
             lp.log("--- merge: unchanged commit; reusing done-when and review evidence")
         else:

@@ -3,6 +3,7 @@
 import fcntl
 import json
 import unittest
+from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
@@ -145,7 +146,7 @@ class Join(unittest.TestCase):
         self.assertFalse(deliver.join_line(lp, lp.upstream, refused))
         self.assertTrue(lp.state["merge_failed"])
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
-        lp.state["waiting_on"]["fix"] = {"line": "the target moved", "anew": lp.base_sha}
+        lp.state["waiting_on"]["fix"] = {"line": "the target moved", "anew": True}
         self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
 
@@ -156,7 +157,7 @@ class Join(unittest.TestCase):
         lp = self.passed(**project)
         self.parked(lp)
         lp.state["waiting_on"]["land"] = lp.state["review"]["tree_sha"]
-        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\nmoved\n")
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: test -f base.txt\n---\n")
         self.advance()
         return lp
 
@@ -166,15 +167,32 @@ class Join(unittest.TestCase):
             self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
         wait = lp.state["waiting_on"]       # the lander wakes it at once, where the host has room
         self.assertFalse(land.green_delivery(wait) or land.unchecked(wait) or land.red_stack(wait))
+        (self.owner / "later.txt").write_text("the target moved while it waited\n")
+        self.advance()
+        step.gate.run_done_when.side_effect = lambda *_a, **_kw: (
+            (lp.wt / "later.txt").is_file(), "")
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         step.gate.run_done_when.assert_called_once()
 
-    def test_a_target_holding_what_the_check_passed_takes_the_change_as_checked(self):
+    def test_what_no_review_saw_stays_beside_the_approved_change(self):
         lp = self.checked(users="real")
+        lp.state.update(review_pr=step.URL, head_sha=lp.state["delivery_sha"])
+        lp.state["waiting_on"]["fix"] = {"line": "the target moved", "anew": True}
+        (lp.wt / "stray.txt").write_text("written while it waited\n")
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(run.git(lp.wt, "ls-files", "stray.txt"), "")
+
+    def test_a_target_holding_what_the_check_passed_takes_the_change_as_checked(self):
+        lp = self.checked(users="real", also="a second commit\n")
+        run.git(self.owner, "fetch", str(lp.wt), "HEAD")
+        run.git(self.owner, "cherry-pick", "FETCH_HEAD^")   # a rebase skips what a merge trips on
+        (self.owner / "work.txt").write_text("edited since\n")
+        self.advance()
         gitcall.fetch(lp.wt, "origin")
-        tree = run.git(lp.wt, "merge-tree", "--write-tree", "origin/main", "HEAD")
-        lp.state["waiting_on"]["land"] = tree
+        with ExitStack() as opened:
+            stack, _ = land._stack_member(lp.wt, lp.state, "origin/main", lp.upstream, opened)
+            lp.state["waiting_on"]["land"] = run.git(stack, "rev-parse", "HEAD^{tree}")
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"]["where"], "landing")
 

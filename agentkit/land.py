@@ -1446,6 +1446,14 @@ def _stack_member(repo, state, top, upstream, opened, scratch=None):
     return scratch, text
 
 
+def takes_as_checked(repo, state, tip, upstream):
+    """Whether `tip` takes the reviewed commit as the very tree its line checked."""
+    with ExitStack() as opened:
+        scratch, text = _stack_member(repo, state, tip, upstream, opened)
+        return not text and state["waiting_on"]["land"] == gitcall.git(
+            scratch, "rev-parse", "HEAD^{tree}")
+
+
 def once_commands(directory, state, scratch, tip):
     """The task's landing commands, including the target suite even if the task omitted it."""
     from . import task
