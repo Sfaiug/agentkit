@@ -1593,18 +1593,22 @@ def top_names(widths, layout):
     return at, min(widths["left"], max(0, layout - at - 19))
 
 
-def crew_lines(info, widths, layout):
+def crew_lines(info, widths, layout, hidden=False):
     """The lit row's two lines under the usage (two blank lines for none): name bold, `build`
     dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, cut at
-    `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
+    `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026).
+    With its state `hidden` under its options, that it needs its owner stands in its model's
+    place here: it says so as long as it asks (the owner, 15 Dec 2026)."""
     if not info:
         return ["", ""]
     at, left = top_names(widths, layout)
     indent, rest = " " * at, layout - at - 10       # beside `  review  `
     builds, reviews = info.get("crew") or ((), ())
     name = "" if "born" in info else terminal.cut(info["name"], min(left, 24))
-    rows = [(_styled_cell(name, left, "bold"), "build", builds),
-            (_styled_cell(_orchestrator(info, left), left, "muted"), "review", reviews)]
+    own = (_styled_cell(terminal.state_cell("needs you"), left)
+           if hidden and info["word"] == "needs you" else
+           _styled_cell(_orchestrator(info, left), left, "muted"))
+    rows = [(_styled_cell(name, left, "bold"), "build", builds), (own, "review", reviews)]
     return [(indent + head + (
         "  " + _styled_cell(role, 6, "dim") + "  "
         + terminal.styled(terminal.cut(", ".join(map(terminal.plain, models)), rest - left),
@@ -2595,7 +2599,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
     if strip:
-        out[strip - 1:strip + 1] = crew_lines(shown_models, widths, layout)
+        out[strip - 1:strip + 1] = crew_lines(
+            shown_models, widths, layout, widths["states"] < beside + terminal.cells(options))
     breaths = []    # what breathes while a model works: (cell, character, highlighted)
     bars = {}       # each progress line's screen row and slice of terminal.cell_texts
     for line, name in body:

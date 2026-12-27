@@ -137,6 +137,8 @@ class Drawn(Sandbox):
                     how = {"names": names, "first": name if mark == "■" else None}
                     rest, at = self.row(width, name, pointing=False, **how)
                     lit, lit_at = self.row(width, name, **how)
+                    # who needs its owner says so at every width, at the top where they hide it
+                    self.assertEqual(*(sum("! needs you" in line for line in drawn) for drawn in (rest, lit)))
                     options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
                                f" ║  models  {mark}  stop  ")
                     line = lit.pop(at).ljust(min(width, 120))
