@@ -98,7 +98,7 @@ class OverTheServer(wire.MainResult):
                     harness.load("claude").safety_paused(record, self.root, "main"),
                     plugin.safety_paused({}, self.root, "missing")):
             self.assertIsNone(got)
-        for kind, want in (("server_overloaded", None), ("cyber_policy", (1797897600.0, None))):
+        for kind, want in (("server_overloaded", None), ("cyber_policy", ("cyber_policy", 1797897600.0))):
             with self.path.open("a") as out:
                 out.write(json.dumps({"timestamp": "2026-12-22T00:00:00Z", "type": "event_msg", "payload": {
                     "type": "task_complete", "error": {"codex_error_info": kind, "message": "Declined."}}}) + "\n")

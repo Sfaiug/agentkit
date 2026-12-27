@@ -1,11 +1,13 @@
 """With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
 from datetime import datetime, timezone
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
 from agentkit import config, harness, looker, notify, watch
+from agentkit.harness import codex
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -73,10 +75,28 @@ class SafetyPauseSetting(unittest.TestCase):
             self.look(60)
             watch.save_state(self.state)
             self.assertEqual(watch.session_state(self.name)["word"], word)
-        first = self.rollout.read_text().partition("\n")[2]
-        with self.rollout.open("a") as out:     # a turn of its goal, which runs no prompt hook
-            out.write(first.replace("turn-1", "turn-3"))
+        with patch.object(config, "heard_at", return_value=refused + 2):    # it asked, and was answered
+            looker.record(self.name, "PostToolUse", "request_user_input", "")
         self.assertEqual(watch.session_state(self.name)["word"], "needs you")
+        # Its owner edits a message, so the thread goes on in another rollout, where a turn of its
+        # goal, which runs no prompt hook, is refused too.
+        day = self.root / ".codex/sessions/2027/01/15"
+        day.mkdir(parents=True)
+        first = self.rollout.rename(day / f"rollout-2027-01-15T08-00-00-{main}.jsonl")
+        config.update_session(self.name, conversation=main, transcript=str(first))
+        later = day / f"rollout-2027-01-15T08-01-00-{main}_edit.jsonl"
+        later.write_text(first.read_text().replace("turn-1", "turn-3"))
+        os.utime(first, (1, 1))
+        self.assertEqual(watch.session_state(self.name)["word"], "needs you")
+
+    def test_a_refusals_moment_is_never_a_later_errors(self, read=codex._last_entry):
+        self.refused()
+        plugin = harness.load("codex")
+        first = watch.safety_refusal(plugin, self.name)
+        with patch.object(codex, "_last_entry", lambda *args: (
+                read(*args), self.ended("server_overloaded"))[0]):      # after each read
+            self.assertEqual(watch.safety_refusal(plugin, self.name), first)
+        self.assertIsNone(watch.safety_refusal(plugin, self.name))
 
     def test_switched_on_it_goes_on_and_the_notice_goes_until_it_is_off_again(self):
         for sent in "accepted", "unsent":
