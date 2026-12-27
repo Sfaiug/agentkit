@@ -30,6 +30,9 @@ class SubscriptionActs(Sandbox):
         soon = {"default": {"ends": 10000 + 2 * 86400}}
         (config.STATE / "logins.json").write_text(json.dumps(
             {provider: soon for provider in self.cfg["providers"]}))
+        self.stack.enter_context(patch.object(terminal, "width", return_value=120))
+        # a busy host never draws the page before its read of the runs lands
+        self.stack.enter_context(patch.object(menu, "RUNS_WAIT", 15))
         self.rows = [label for _, label, _, _ in menu.usage_rows(self.cfg)]
         self.offered = []
         self.stack.enter_context(patch.object(terminal, "choose", side_effect=lambda choices, *_a,
@@ -139,27 +142,33 @@ class SubscriptionActs(Sandbox):
                                                       "account": "default", "after": 1}}))
 
     def test_the_page_is_drawn_before_the_runs_are_read_and_says_their_wait_once_they_are(self):
-        self.claude()
         self.claude_waits()
-        read, going = menu.run_records, threading.Event()
-        self.addCleanup(going.set)
+        read = menu.run_records
+        for days, before, after in ((30, ["[price]"], ["sign in", "[price]"]),
+                                    (2, ["[sign in]"], ["[sign in]"])):
+            going, done = threading.Event(), threading.Event()
+            self.addCleanup(going.set)
 
-        def slow(**kwargs):
-            going.wait(15)
-            return read(**kwargs)
+            def slow(going=going, done=done, **kwargs):
+                going.wait(15)
+                read(**kwargs)
+                done.set()
 
-        def keys():
-            going.set()
-            with patch.object(menu, "RUNS_WAIT", 15):
+            def keys():
+                going.set()
+                self.assertTrue(done.wait(15))
                 yield None, None
+                with menu.parsed.CENSUS_LOCK:       # another read goes on
+                    yield None, None
                 yield "back", None
-        with patch.object(menu, "_RUN_RECORDS", None), patch.object(menu, "RUNS_WAIT", 0), \
-                patch.object(menu, "run_records", slow):
-            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
-        self.assertEqual([("physical security key required" in page,
-                           re.findall(r"\[.*?\]|sign in", page))
-                          for page in map("\n".join, frames)],
-                         [(False, ["[price]"]), (True, ["[sign in]"])])
+            self.claude(days=days)
+            with self.subTest(days=days), patch.object(menu, "_RUN_RECORDS", None), \
+                    patch.object(menu, "RUNS_WAIT", 0), patch.object(menu, "run_records", slow):
+                frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None), keys())
+                self.assertEqual([("physical security key required" in page,
+                                   re.findall(r"\[price\]|\[?sign in\]?", page))
+                                  for page in map("\n".join, frames)],
+                                 [(False, before), *[(True, after)] * 2])
 
     def test_a_refresh_never_lights_an_act_in_place_of_the_one_lit(self):
         for change, before, lit in ((self.claude, 2, []),
@@ -169,8 +178,6 @@ class SubscriptionActs(Sandbox):
                 self.claude(days=before)
 
                 def keys():
-                    yield "right", None
-                    yield "left", None
                     change()
                     yield None, None
                     yield "back", None
@@ -215,7 +222,6 @@ class SubscriptionActs(Sandbox):
 
     def test_clicking_a_meter_or_blank_space_keeps_the_reset_note_while_acts_and_keys_clear_it(self):
         note, spent, frames, real_frame = "Claude: no reset was spent", [], [], terminal.frame
-        self.stack.enter_context(patch.object(terminal, "width", return_value=120))
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))
 
         def frame(title, body, keys, *args, **kwargs):

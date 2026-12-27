@@ -139,8 +139,6 @@ class Sandbox(unittest.TestCase):
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         self.stack.enter_context(patch.object(terminal, "height", return_value=24))
         self.stack.enter_context(patch.object(menu.time, "time", return_value=10000))
-        # a busy host never draws `Subscriptions` before its read of the runs lands
-        self.stack.enter_context(patch.object(menu, "RUNS_WAIT", 15))
         self.stack.enter_context(patch.object(host, "host_readings", return_value={
             "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
