@@ -79,6 +79,17 @@ class ChecksBoxed(unittest.TestCase):
                                          f"config.HOME = config.Path({str(config.HOME)!r}); config.ensure_dirs()"))
         self.assertEqual((result["returncode"], result["killed"]), (0, False), result)
 
+    def test_ak_s_secrets_and_variables_read_empty_in_the_account_s_home_and_in_home(self):
+        homes = self.root, self.root / "sandbox"
+        files = [home / ".agentkit" / name for home in homes for name in ("secrets/acme", "env/api.env")]
+        for path in files:
+            path.parent.mkdir(parents=True)
+            path.write_text("fixture-secret")
+        with patch.dict(os.environ, {"HOME": str(homes[1])}):
+            result = self.proof(self.command(
+                f"import os; print([os.listdir(path) for path in {[str(path.parent) for path in files]!r}])"))
+        self.assertEqual((result["returncode"], result["output"].strip()), (0, str([[]] * 4)), result)
+
     def test_done_when_cannot_read_credential_file_or_token(self):
         for suffix in ("", " # AK_SHARD"):
             with self.subTest(command=suffix or "whole"):

@@ -178,6 +178,7 @@ def _credentials(env, cwd, agent=None):
     places.update(home / ".netrc" for home in homes)
     # ak's own keys, and the repositories' variables: a command finds its own in its environment.
     places.update((config.SECRETS, config.ENV))
+    places.update(home / ".agentkit" / config.PLACES[name] for home in homes for name in ("SECRETS", "ENV"))
     if agent:
         # The address is the caller's, so a relative one names a place in the caller's directory;
         # the box passes no address on, so nothing inside reads it any other way.
