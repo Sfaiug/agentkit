@@ -3547,17 +3547,25 @@ def keep_questions(name, questions, ask_origin=None):
     return True
 
 
-def turn_ended(name):
+def _asked_by(question, heard):
+    """Was that kept question's turn begun by `heard`, the moment of the hook a look decided on?
+    One of a later prompt is a turn's that look never saw.  With no moment, every one was."""
+    return heard is None or not question.get("prompted_at", 0) > heard
+
+
+def turn_ended(name, heard=None):
     """Write down that the turn that seat asked in has ended, on each question it kept back in
-    that turn: by its stop hook as the stop stands, or by a look that finds it over.  The
-    record's own lock is all it takes, so it is on record whoever holds the notice then."""
+    that turn: by its stop hook as the stop stands, or by a look that finds it over, on those
+    `_asked_by` the hook it `heard`.  The record's own lock is all it takes, so it is on record
+    whoever holds the notice then."""
     if not isinstance(seat_read(name).get("unasked"), dict):
         return      # nothing kept: a stop writes nothing
     try:
         with seat_lock(name):
             data = seat_read(name)
             now = time.time()
-            kept = [{"ended": now, **q} for q in questions_kept(data.get("unasked"))]
+            kept = [{"ended": now, **q} if _asked_by(q, heard) else q
+                    for q in questions_kept(data.get("unasked"))]
             if kept:
                 _seat_put(name, data, {"unasked": _kept(kept)})
     except (OSError, config.Error):
@@ -3622,19 +3630,6 @@ def answered_kept(name, replies, at):
     return answered
 
 
-def _look_superseded(name, harness, found):
-    """True when a newer in-progress prompt hook superseded the hook `found` recorded."""
-    seen_at = _stamp(found.get("hooked_at"))
-    if seen_at is None or not math.isfinite(seen_at):
-        return False
-    try:
-        hooked, fresh, _text, when = hook_state(harness, hook_facts(name))
-    except config.Error:
-        return False
-    return (hooked == "working" and fresh.partition("/")[0] == "UserPromptSubmit"
-            and when is not None and when > seen_at)
-
-
 def ask_kept_back(name, harness, found, held=False):
     """A fresh look found that seat's turn ended: the question it kept back is asked now.
 
@@ -3645,20 +3640,19 @@ def ask_kept_back(name, harness, found, held=False):
     `live_state` is itself read under that lock, which is the notice's own, so it asks
     nothing.  The end goes on record first (`turn_ended`): a look that finds the notice lock
     taken leaves the asking to whoever next holds it -- a typer, the owner's prompt
-    (`notify.answered`) or the next look.  A look already superseded by a newer user prompt
-    neither marks nor promotes unended questions, leaving already-ended ones eligible.
+    (`notify.answered`) or the next look.  A question of a prompt newer than
+    the hook this look read is neither marked nor asked, however late the look gets here.
     """
     kept = seat_read(name).get("unasked") if harness and found else None
     if (not isinstance(kept, dict) or found.get("state") == "asking"
             or not _composer_open(harness, found)):
         return
-    superseded = _look_superseded(name, harness, found)
-    if not superseded:
-        turn_ended(name)
+    heard = _stamp(found.get("hooked_at"))
+    turn_ended(name, heard)
     try:
         with nullcontext(name) if held else notify.session_lock(name, wait=False) as current:
             if current:
-                notify.ask_kept(current, ended=superseded, observed=questions_kept(kept))
+                notify.ask_kept(current, observed=[q for q in questions_kept(kept) if _asked_by(q, heard)])
     except (config.Error, OSError):
         pass
 

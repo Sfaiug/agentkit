@@ -874,8 +874,8 @@ class CodexLiveQuestions(Sandbox):
             return [(q["id"], "ended" in q)
                     for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
 
-        def mark_then_read(name):
-            mark(name)
+        def mark_then_read(name, *heard):
+            mark(name, *heard)
             self.assertTrue(watch.keep(name, "Which shape?", question_id=new))
             notify.answer_written(name)
             self.assertEqual(kept(), [(new, False)])
@@ -887,9 +887,9 @@ class CodexLiveQuestions(Sandbox):
         self.assertIsNone(notify.last(SEAT))
         self.assertEqual(kept(), [(new, False)])
 
-        def failed_mark(name):
+        def failed_mark(name, *heard):
             with patch.object(watch, "_seat_put", side_effect=OSError):
-                mark(name)
+                mark(name, *heard)
             self.assertTrue(watch.keep(name, "Which size?", question_id=later))
 
         # A typer must still ask what it saw before typing, even if the marker write failed.
@@ -908,12 +908,17 @@ class CodexLiveQuestions(Sandbox):
                         for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
         state = lambda: (notify.notice_question_ids(notify.last(SEAT)) if notify.last(SEAT) else None, kept())
 
-        def look(event, at, qid, next_at=None):
+        def prompt(at):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": at, "blocks": 0})
+
+        def look(event, at, qid, next_at=None, then="UserPromptSubmit"):
             self.fact.update(event=event, at=at)
+            prompt(at - 1)
             def after_live(*args, **kwargs):
                 observed = live_state(*args, **kwargs)
                 self.assertEqual(observed["state"], "at_prompt")
-                self.fact.update(event="UserPromptSubmit", at=next_at)
+                self.fact.update(event=then, at=next_at)
+                prompt(next_at)
                 self.assertTrue(watch.keep(SEAT, "Which size?", question_id=qid))
                 return observed
             if next_at is None:
@@ -924,9 +929,24 @@ class CodexLiveQuestions(Sandbox):
 
         ids = [codex.question_id(n, 0) for n in ("call_next_turn", "ended", "next", "stop", "int", "same")]
         for event in ("Stop", "Interrupt"):
-            look(event, self.now, ids[0], self.now + 1)
-            self.assertEqual(state(), (None, [(ids[0], False)]), event)
-            watch.seat_write(SEAT, unasked=None)
+            # whatever the next turn's newest hook is by then
+            for then in ("UserPromptSubmit", "PermissionRequest", "PostToolUse"):
+                look(event, self.now, ids[0], self.now + 1, then)
+                self.assertEqual(state(), (None, [(ids[0], False)]), (event, then))
+                watch.seat_write(SEAT, unasked=None)
+        # a prompt heard between the look and its marking: only the turn it saw end is asked
+        prompt(self.now - 1)
+        self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=ids[1]))
+        mark = watch.turn_ended
+        def prompted_first(name, *heard):
+            prompt(self.now + 1)
+            self.assertTrue(watch.keep(SEAT, "Which size?", question_id=ids[0]))
+            mark(name, *heard)
+        with patch.object(watch, "turn_ended", side_effect=prompted_first):
+            watch.ask_kept_back(SEAT, "codex", {"state": "at_prompt", "hooked": "at_prompt",
+                                                "hooked_event": "Interrupt", "hooked_at": self.now})
+        self.assertEqual(state(), ([ids[1]], [(ids[0], False)]))
+        notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
         self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=ids[1]))
         watch.turn_ended(SEAT)
         look("Stop", self.now + 2, ids[2], self.now + 3)
@@ -943,6 +963,7 @@ class CodexLiveQuestions(Sandbox):
             for fresh, expect in (({"event": "UserPromptSubmit", "at": self.now + 8}, (None, [(ids[0], False)])),
                                   ({"event": "Stop", "kind": kind, "at": self.now + 7}, ([ids[0]], []))):
                 notify.clear(SEAT), watch.seat_write(SEAT, unasked=None)
+                prompt(fresh["at"] if fresh["event"] == "UserPromptSubmit" else self.now)
                 self.assertTrue(watch.keep(SEAT, "Which size?", question_id=ids[0]))
                 with patch.object(watch, "hook_facts", return_value=fresh):
                     watch.ask_kept_back(SEAT, "claude", found)
