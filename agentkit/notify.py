@@ -507,7 +507,9 @@ def answered(session, at, typed=None, replies=None):
                         previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
                                            if k not in matched_keys}
                 card = _card_read(session)
-                if card.get("sent") and _replaced(session, card, {"question_source": "chat"}, notice=previous):
+                if card.get("word") == "needs you" and _replaced(
+                        session, card, {"question_source": "chat"}, notice=previous):
+                    _retire(card)
                     previous["earlier_answer_at"] = at      # its alert stands for none that is left
                 record_answer()
                 return True
@@ -585,8 +587,7 @@ def said(notice, question):
 
 
 def asked_at(session):
-    """When what the owner would answer in that seat was last said: its own questions standing, else
-    a needs you only the screen said, unanswered, no card's question kept back; None for neither."""
+    """When the newest standing question was said, or an unanswered screen alone began asking."""
     from . import watch
     notice = last(session)
     if notice:
@@ -635,19 +636,25 @@ def answer_written(name, at=None, wait=0):
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
-    if asked_at(name) is None:
+    since = asked_at(name)
+    if since is None:
         return native_answered
     seat = seat or conversation_of(name)
     if seat is None or not seat[3] or not seat[0].reads_messages:
         return None
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
-    while (since := asked_at(name)) is not None:
-        notice, typed, left = last(name) or {}, reply_at(name, 0, seat) or 0, deadline - time.monotonic()
-        if typed > since or left <= 0:
-            first = min((said(notice, q) for q in questions(notice)), default=since)
-            return typed > first and answered(name, at or time.time(), typed=typed) or native_answered
-        time.sleep(min(next(steps), left))
+    while since is not None:
+        notice = last(name) or {}
+        first = min((said(notice, q) for q in questions(notice)), default=since)
+        typed = reply_at(name, first, seat)
+        now = time.monotonic()
+        if typed is not None and (typed > since or now >= deadline):
+            return answered(name, at or time.time(), typed=typed) or native_answered
+        if now >= deadline:
+            break
+        time.sleep(min(next(steps), deadline - now))
+        since = asked_at(name)
     return native_answered
 
 
@@ -1760,31 +1767,23 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     standing = declared.get("kind") == "needs" and not resolved(declared)
     answered_after = answered_at > card["since"]
     answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
-    asked = standing and declared.get("watcher") is not True
+    chat = answer.get("question_source") == "chat"
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
     # question the seat asked, and his answer or the word changing (`transition`) ends its
     # episode.
     previous = card
-    if answered_here:
-        carried = _carry_card(session, card)
-        # The answer ends the needs you it answered, its card left as it went out: one still
-        # read now came after it -- a dialog, or the seat waiting again -- and is an episode
-        # of its own, though no tick saw the seat work in between.  Its minute counts from
-        # now, no earlier than its current question: an older callback can still be
-        # publishing.
-        card = {"word": "needs you", "since": max(now, declared.get("time", 0) if asked else 0),
-                "episode": secrets.token_hex(16), "sent": False, **carried}
-    elif _replaced(session, card, answer, pending_sole=poll and wait > 0):
-        # The old forms, sole question or queue were answered and others drawn between two looks:
-        # an episode of its own from this look on, held below as any other is.
-        card = {"word": "needs you", "since": now,
+    if answered_here or _replaced(session, card, answer, pending_sole=poll and wait > 0):
+        # A question left standing gets its minute from the answer, a new one from when
+        # it was asked. A replacement only the screen says starts at this look.
+        since = max(answered_at, declared.get("time", 0)) if answered_here and chat else now
+        card = {"word": "needs you", "since": since,
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)
-    if answered_here:
+    if answered_here and not chat:
         return 0
     # His keys hold back a card that is not out yet, and a client in the seat holds back a
     # question's for as long as he is there: a seat works on with its question standing, so a
@@ -1843,11 +1842,7 @@ def done_transition(session, card, answer, now, completion):
 
 def transition(session, answer=None, now=None, dry_run=False, log=print, seat=None,
                wait=CARD_WAIT):
-    """The command and tick share a session lock, the decision and the episode file.
-
-    `wait` is how long the word and the owner's last key hold its card: one asked for a seat from
-    outside is asked on purpose and waits for neither.
-    """
+    """The command and tick share a session lock, the decision and the episode file."""
     if os.environ.get("AK_RUN_ROLE") == "worker" or dry_run:
         return 0
     # A legacy seat is another program's session: the tick never cards it, while an
@@ -1998,7 +1993,7 @@ def asks_first(text):
 def keep_back(name, text, question_id=None):
     """Keep the seat's question back for its turn's end, after any it kept already, in the
     seat's record, which `ask_kept` asks once that turn has ended.  The seat's newer word ends its `ak wait` here as `shaped`
-    does.  No notice lock is taken, so the stop hook keeps one of ak's own without waiting on it."""
+    does.  No notice lock is taken, so the stop hook keeps one without waiting on it."""
     from . import watch
     asks_first(text)
     return watch.keep(name, text, question_id=question_id)
@@ -2035,15 +2030,11 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             if gone:
                 watch.kept_asked(name, gone)
             if event_id is None:
-                # the seat's newer word ends its `ak wait`; a card's question it kept back waits
-                # for its own turn's end, and is asked beside this one then (`ask_kept`)
+                # the seat's newer word ends its `ak wait`; a question it kept back waits for
+                # its own turn's end, and is asked beside this one then (`ask_kept`)
                 watch.seat_write(name, wait=None)
-            # A command is the visible start of the episode. Decide from now's facts, waiting
-            # for no earlier key, so a question asked from outside is not left waiting for the
-            # three-minute watcher tick (the seat's own stands its minute, whatever a watcher
-            # says beside it); the owner in the seat, or there within the minute,
-            # still holds it. A repeated watcher event re-records nothing, but the latch is
-            # still evaluated: the first attempt may have recorded without ever queueing the card.
+            # Even a repeated watcher event retries a missed card, without hurrying a
+            # question of the seat's own. Only an outside caller asks for it at once.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's
             # record back.  Any other seat, or a publish that failed, waits for the next look.

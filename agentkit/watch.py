@@ -1686,8 +1686,7 @@ def owner_question(notice):
 
 
 def holds_typing(name):
-    """Does an open question of its own keep ak's lines out of that seat?  Only at rest, where one
-    would open a turn past it: a turn that works on takes them."""
+    """Only at rest would ak's line open a turn past an unanswered question."""
     if not owner_question(notify.last(name)):
         return False
     harness = seat_model(config.load(), name)[0]
@@ -4517,9 +4516,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # Paused, no tick sends that key until play, so at any age the menu is no question of his.
         began, key = _stamp(found.get("began")), found.get("rule_key")
         stood = key is not None and began is not None and record.get("stood") == [key, began]
-        closes = (found.get("answerable") and not session.get("legacy")
-                  and began is not None and not stood)
-        if closes and not paused and at - began < TICK_HUNG:
+        closes = (found.get("answerable") and not session.get("legacy") and not stood
+                  and began is not None and (paused or at - began < TICK_HUNG))
+        if closes and not paused and not owner_question(last):
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
@@ -4527,7 +4526,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
-        if source is not None and not (closes and paused):
+        if source is not None and not closes:
             return {"word": "needs you", "since": found.get("began"), "question": True,
                     **source, "reason": source.get("reason", asked) or "waiting for you"}
         # Every form the look saw has closed since: the turn that asked them runs on, as
@@ -7210,10 +7209,6 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     # a question left out of the chat goes back, past one standing and with no turn watched to
     # its end
     unseen = questions.unseen(name, harness, live)
-    # A reply between answer_written and unseen can displace the question as the last message.
-    # Under the seat lock only read it, leaving acknowledgement to the next look.
-    if unseen and not live.get("unasked") and notify.reply_at(name, notify.asked_at(name)) is not None:
-        return
     if began is None and not unseen and not owing:
         return          # nothing has watched this seat finish a turn; there is none to judge
     if not unseen and owner_question(notice):

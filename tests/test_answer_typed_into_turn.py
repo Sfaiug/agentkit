@@ -1,16 +1,5 @@
 """What the owner types into a seat's turn after it asked answers its question.
 
-A seat asks while its turn runs; one on a card is kept back, and asked when the turn ends.
-Its owner reads it in the pane and often answers at once; a message typed while a turn runs
-goes into that turn, and no prompt hook hears it.  The question used to stand as `needs you`,
-its card out, until the owner's next prompt, hours later.  Now the tick, before its card pass,
-answers a standing question whose seat's conversation holds a message of the owner's written
-after the question was said, by the path their prompt takes (`notify.answered`): its waits, the
-stall latch it lets go are their prompt's.  A message from
-before the question answers nothing, though it answered an older one standing beside it, and
-neither do ak's own lines (`user_messages` leaves them out).  One still kept back waits
-for the look that asks it.  The turn's stop judges by the same dates, before any look does.
-
 Offline: a sandbox HOME, a fake seat harness, Discord off.
 """
 
@@ -57,7 +46,6 @@ class AnswerTypedIntoTurn(Sandbox):
             {"name": SEAT, "attached": False}]))
 
     def asks_at(self, at, *command):
-        """A question asked during its turn: on a card, kept back for its end, or by command."""
         with patch.object(watch.time, "time", return_value=at):
             self.assertTrue(notify.main(["needs", *command]) == 0 if command
                             else notify.keep_back(SEAT, QUESTION))
@@ -164,7 +152,6 @@ class AnswerTypedIntoTurn(Sandbox):
         self.assertEqual([kind for _, kind, _ in history.owner(0, 2000)], ["asked", "answered", "asked"])
 
     def stops(self, said="Done."):
-        """What the stop hook says as the turn ends on `said`: it waits for no lock."""
         config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 950.0})
         with patch.object(notify, "session_lock", side_effect=AssertionError("it waits")):
             return turn_end.held(SEAT, {"last_assistant_message": said}, [])

@@ -126,4 +126,5 @@ def unseen(name, harness, found):
     with suppress(OSError, ValueError):
         said = seat[0].said(*seat[1:])
     last = said[-1] if said else {}
-    return reminder(name, last["text"] if last.get("who") == "model" else "")
+    return reminder(name, last["text"] if last.get("who") == "model" else "",
+                    owed=pending(name, notify.reply_at(name, 0, seat) or 0))

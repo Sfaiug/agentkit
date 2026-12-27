@@ -10,7 +10,6 @@ ladder and the card pass, its hooks' facts and its screens its own fixtures; a s
 fixed clock, tmux and Discord faked.
 """
 
-import json
 import os
 from types import SimpleNamespace
 import unittest
@@ -18,7 +17,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
 from fixtures.seats import chat
-from agentkit import config, notify, orch, record, statusbar, turn_end, update, watch
+from agentkit import config, notify, orch, record, statusbar, update, watch
 from agentkit.guard import commands
 
 SEAT = "fix-api"
@@ -55,9 +54,7 @@ class QuestionsDuringWork(Sandbox):
             {"name": SEAT, "attached": False}]))
         self.stack.enter_context(patch.object(
             watch, "seat_model", side_effect=lambda *_a, **_k: (self.harness, "acme")))
-        # each stop's closing message says its questions, as a seat's must for them to stand
-        self.stack.enter_context(patch.object(notify, "conversation_of",
-                                              chat(lambda: FIRST + "\n" + SECOND)))
+        self.stack.enter_context(patch.object(notify, "conversation_of", chat(lambda: "Built.")))
 
     def fact(self, state, mark=None):
         """What the harness's own hooks write down for `state`: the event its manifest marks
@@ -75,14 +72,12 @@ class QuestionsDuringWork(Sandbox):
         return patch.object(watch.time, "time", return_value=self.now)
 
     def asks(self, *question):
-        """The seat's own `ak notify needs` in a turn, or with none `settled`: its bar says so at once."""
         with self.clock(1), self.sees("working", self.fact("working")), \
                 patch.object(orch, "find", return_value={"name": SEAT}):
             self.assertEqual(notify.main(["needs", *question] if question else ["settled"]), 0)
         self.assertEqual("needs you" in self.options.pop(statusbar.TOP), bool(question))
 
     def sees(self, screen, fact):
-        """What a look at the seat finds: its pane, and its hooks' last fact."""
         pane = (REPO / "tests/fixtures" /
                 f"{FIXTURE.get(self.harness, self.harness)}-{screen}-pane.txt").read_text()
         return patch.multiple(watch, hook_facts=lambda *_a, **_k: fact, pane_text=lambda *_a, **_k: pane)
@@ -138,7 +133,6 @@ class QuestionsDuringWork(Sandbox):
                 self.asks()
 
     def test_an_alert_stands_for_each_question_it_names(self):
-        """One that joins them sends one of its own only once they are answered."""
         self.harness = "codex"
         self.asks(FIRST)
         with self.clock(1):         # a watcher's event hurries nobody's minute
@@ -160,6 +154,14 @@ class QuestionsDuringWork(Sandbox):
         self.asks(SECOND)           # answered, it leaves the other its alert
         self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[[SECOND]]))
         self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])
+        with self.clock(1):
+            notify.answered(SEAT, self.now)
+        with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
+            self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
+        self.assertEqual(len(self.posts), 4)
+        self.asks(SECOND)
+        self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
+        self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
@@ -168,9 +170,9 @@ class QuestionsDuringWork(Sandbox):
                 self.harness = "claude"
                 if beside:
                     self.asks(SECOND)
+                    self.assertEqual(self.looked("limit-menu", self.fact("working")), ("needs you", SECOND))
                 with self.clock(1):
-                    turn_end.judge(SEAT, json.dumps({"hook_event_name": "PreToolUse", "tool_input": {
-                        "questions": [{"question": FIRST}]}}))
+                    self.assertTrue(watch.keep(SEAT, FIRST))
                 self.assertNotEqual(self.looked("dialog", self.fact("asking"))[1], SECOND)
                 sent = [len(self.carded())]
                 if beside:          # answered, and the turn runs on
@@ -226,9 +228,6 @@ class QuestionsDuringWork(Sandbox):
                         self.assertEqual(self.looked("working", bg), ("needs you", FIRST))
                         self.assertIn(FIRST, self.options[statusbar.WHY])
                         self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
-                with patch.object(notify, "conversation_of", chat(lambda: "Built.")):   # left out
-                    for screen, state in (("working", "working"), ("prompt", "at_prompt")):
-                        self.assertEqual(self.looked(screen, self.fact(state)), ("needs you", FIRST))
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 
