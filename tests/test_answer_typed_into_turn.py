@@ -56,9 +56,9 @@ class AnswerTypedIntoTurn(Sandbox):
             {"name": SEAT, "attached": False}]))
 
     def asks_at(self, at):
-        """The seat's own `ak notify needs`, during its turn: kept back for its end."""
+        """A question asked during its turn, kept back for its end."""
         with patch.object(watch.time, "time", return_value=at):
-            self.assertEqual(notify.main(["needs", QUESTION]), 0)
+            self.assertTrue(notify.keep_back(SEAT, QUESTION))
 
     def turn_ends_at(self, at):
         """The turn ends, and a look finds it over and asks what it kept back."""
@@ -123,7 +123,7 @@ class AnswerTypedIntoTurn(Sandbox):
 
         def read_messages(*args, **kw):
             with patch.object(notify.time, "time", return_value=1250.0):
-                self.assertEqual(notify.main(["needs", second]), 0)
+                self.assertTrue(notify.keep_back(SEAT, second))
             return [{"at": 1200.0, "text": "Use v2."}]
         self.harness.user_messages = read_messages
         self.tick_at(1300.0)

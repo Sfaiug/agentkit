@@ -41,8 +41,8 @@ class OpenQuestions(Sandbox):
             {"name": SEAT, "attached": False}]))
 
     def asks(self, question):
-        """The seat's own `ak notify needs`, during its turn."""
-        self.assertEqual(notify.main(["needs", question]), 0)
+        """A question the seat's record keeps back during its turn."""
+        self.assertTrue(notify.keep_back(SEAT, question))
 
     def turn_ends(self):
         """The turn the seat asked in ends, and what it kept back is asked."""
