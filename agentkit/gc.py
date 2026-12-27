@@ -6,6 +6,7 @@ supply their temporary-folder rules.
 
 from contextlib import ExitStack, nullcontext
 from datetime import datetime
+import errno
 import fcntl
 import functools
 import json
@@ -39,6 +40,8 @@ TMP_AGE = 2 * 86400             # a /tmp entry nothing changed for two days goes
 DISK_LIMIT = 85                 # pressure shortens retention, never below one day
 TEST_UNIT_AGE = 86400           # no suite runs a day: a test-slice unit this old was left
 ENDED_LOGIN_AGE = 86400         # what a login still runs a day after it ended was forgotten
+SPACE_ERRNOS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None))
+                         if code is not None)
 
 
 def disk_pressure():
@@ -1341,6 +1344,31 @@ def stop_ended_logins(log):
             continue
 
 
+def _gc_stamp_safe(stamp):
+    return retention.safe(config.STATE) and not any(
+        retention.present(p) and not retention.safe(p)
+        for p in (stamp, stamp.with_suffix(".tmp")))
+
+
+def _write_gc_stamp(stamp, data):
+    """Write gc.json when safe; return False when out of space so it can retry after cleanup."""
+    if not _gc_stamp_safe(stamp):
+        return False
+    try:
+        config._write_json(stamp, data)
+        return True
+    except OSError as exc:
+        if exc.errno not in SPACE_ERRNOS:
+            raise
+        tmp = stamp.with_suffix(".tmp")
+        if retention.present(tmp) and retention.safe(tmp):
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return False
+
+
 def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
@@ -1354,21 +1382,27 @@ def gc(report, automatic=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if automatic:
                 stamp = config.STATE / "gc.json"
-                if (not gc_due() or not retention.safe(config.STATE)
-                        or any(retention.present(p) and not retention.safe(p)
-                               for p in (stamp, stamp.with_suffix(".tmp")))):
+                if not gc_due() or not _gc_stamp_safe(stamp):
                     return []
                 def report(message):
-                    record_gc(message)
+                    try:
+                        record_gc(message)
+                    except OSError as exc:
+                        if exc.errno not in SPACE_ERRNOS:
+                            raise
                     caller(message)
+                # Out-of-space errors writing gc.log or gc.json must not stop a pass from freeing
+                # space; unsafe paths and any other error still abort before touching candidates.
                 report("gc: automatic collection started")
                 last = retention.read_json(stamp) or {}
                 now = time.time()
                 packed = last.get("packed_at")
                 due = _stale(packed, now, GC_INTERVAL)
-                config._write_json(stamp, {"started_at": now,
-                                           "packed_at": now if due else packed})
-                pack_due = due
+                stamp_data = {"started_at": now,
+                              "packed_at": now if due else packed}
+                stamped = _write_gc_stamp(stamp, stamp_data)
+                if stamped:
+                    pack_due = due
                 forget_failed_units(report)
                 stop_test_units(report)
             jobs.forget_owner_words(report)
@@ -1575,6 +1609,8 @@ def gc(report, automatic=False):
                 except (config.Error, OSError, ValueError, TypeError, AttributeError, KeyError,
                         subprocess.SubprocessError) as exc:
                     report(f"gc: kept {path}: {exc}")
+            if automatic and not stamped and _write_gc_stamp(stamp, stamp_data):
+                pack_due = due
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
     if pack_due:
