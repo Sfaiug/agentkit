@@ -116,6 +116,12 @@ class SideChat(MainResult):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
+    def test_told_once_in_a_reopened_main_not_prompted_yet(self):
+        self.reopened("main", self.root)
+        self.pane = "Side chat\n\n› Ask Codex\n  Astra high · /acme"     # no draft holds a key back
+        self.told_once(*self.wait_end())
+        self.test_told_once_main_is_idle()
+
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)
         card = lambda: looker.record("acme", "PermissionRequest", "Bash", "")
