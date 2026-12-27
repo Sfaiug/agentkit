@@ -67,20 +67,20 @@ def render(name, role, offered, chosen, focus=None, kept=()):
 
 
 def widest(levels):
-    """Width of the widest single effort, including any escapes the terminal needs."""
+    """Room for any single word or the count of all efforts, before any are marked."""
     plain = not terminal.utf8()
-    return max((terminal.cells(_label(word, plain)) for offered in levels for word in offered),
-               default=0)
+    count = len(f"{max(map(len, levels), default=0)} efforts")
+    words = (terminal.cells(_label(word, plain)) for offered in levels for word in offered)
+    return max(count, max(words, default=0))
 
 
 def cell(words, room):
     """The marked words in order, or their count when they do not fit."""
     plain = not terminal.utf8()
     text = " + ".join(_label(word, plain) for word in words)
-    if terminal.cells(text) <= room:
-        return text
-    count = f"{len(words)} effort{'s' * (len(words) > 1)}"
-    return count if len(count) <= room else str(len(words))
+    if terminal.cells(text) > room:
+        return f"{len(words)} effort{'s' * (len(words) > 1)}"
+    return text
 
 
 def _label(word, plain):

@@ -569,7 +569,7 @@ class Matrix(unittest.TestCase):
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
         screen = Screen(self, rows=9, cols=20, metered=False)
         lines = screen.frame()
-        self.assertTrue(lines[2].startswith("    orch"), lines)       # Fable's, the page's first
+        self.assertTrue(lines[2].startswith("    o…"), lines)       # Fable's, the page's first
         col = lines[2].index("○") + 1
         # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
         # before SIGWINCH arrives.

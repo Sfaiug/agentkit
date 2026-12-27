@@ -108,7 +108,7 @@ class ColumnsStayInPlace(unittest.TestCase):
 
         term_mid, mid = self.open_c("acme-mid", {
             "orchestrator": "haiku", "workers": [], "reviewers": [],
-            "efforts": {"opus": LOW_OPUS, "haiku": HAIKU}}, size=(50, 30))
+            "efforts": {"opus": LOW_OPUS, "haiku": HAIKU}}, size=(53, 30))
         mid_heads = heads_line(mid)
         mid_marks = mark_columns(model_line(mid, "Opus 5.5"))
         self.assertEqual(mark_columns(model_line(mid, "Haiku 4.5")), mid_marks)

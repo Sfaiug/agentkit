@@ -22,7 +22,7 @@ class EffortCell(unittest.TestCase):
                 self.assertEqual(effort_row.cell(chosen, terminal.cells(text)), text)
         words = ["low", "high", "xhigh"]
         self.assertEqual(effort_row.cell(words, 17), "3 efforts")
-        self.assertEqual(effort_row.cell(words, 8), "3")
+        self.assertEqual(effort_row.cell(words, 8), "3 efforts")
         self.assertEqual(effort_row.cell(["experimental"], 11), "1 effort")
 
 

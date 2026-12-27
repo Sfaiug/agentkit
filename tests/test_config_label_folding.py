@@ -160,8 +160,8 @@ class ConfigLabelFolding(Sandbox):
                     self.assertEqual([part.split()[0] for part in shown[1:]],
                                      ["orch", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, set(menu.EFFORT_RANK))
-            with self.subTest(utf8=utf8, width=44):
-                lines, places = self._draw(cfg, selected, 44, utf8)
+            with self.subTest(utf8=utf8, width=53):
+                lines, places = self._draw(cfg, selected, 53, utf8)
                 self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
                 self.assertEqual(len(model_lines(lines, places, "fable51")), 1)
                 self.assertEqual(len(model_lines(lines, places, "fable52")), 1)
@@ -200,25 +200,25 @@ class ConfigLabelFolding(Sandbox):
         cfg = copy.deepcopy(self.cfg)
         cfg["models"] = {
             "han": {**cfg["models"]["opus"], "model": "claude-han-1",
-                    "label": "漢Alpha", "effort": "xhigh"}
+                    "label": "漢AlpineWay", "effort": "xhigh"}
         }
         selected = {"orchestrator": "han", "workers": ["han"], "reviewers": ["han"]}
         efforts = set(menu.EFFORT_RANK)
         for utf8 in (True, False):
-            with self.subTest(utf8=utf8, width=41):
-                lines, places = self._draw(cfg, selected, 41, utf8)
+            with self.subTest(utf8=utf8, width=54):
+                lines, places = self._draw(cfg, selected, 54, utf8)
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 4, shown)
-                self.assertEqual(shown[0].strip(), "漢Alpha")
+                self.assertEqual(shown[0].strip(), "漢AlpineWay")
                 self.assertEqual([part.split()[0] for part in shown[1:]],
                                  ["orch", "builds", "reviews"])
                 check_click_cells(self, lines, places, utf8, efforts)
-            with self.subTest(utf8=utf8, width=42):
-                lines, places = self._draw(cfg, selected, 42, utf8)
+            with self.subTest(utf8=utf8, width=55):
+                lines, places = self._draw(cfg, selected, 55, utf8)
                 self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 1, shown)
-                self.assertTrue(shown[0].lstrip().startswith("漢Alpha"), shown)
+                self.assertTrue(shown[0].lstrip().startswith("漢AlpineWay"), shown)
                 self.assertEqual(model_cols(places, "han"), [3, 1, 4, 2, 5])
                 check_click_cells(self, lines, places, utf8, efforts)
 

@@ -171,7 +171,7 @@ class EffortCells(unittest.TestCase):
                     c, _ = menu.config_body(cfg, selected=shown, rows=())
                 self.assertEqual(a, b)      # unseen retired word & non-text effort leave layout put
                 drawn_c = "\n".join(terminal.ANSI.sub("", line) for line in c)
-                self.assertIn("1 effort" if room == 50 else "very_retired_word", drawn_c)
+                self.assertIn("very_retired_word", drawn_c)  # shown retired word is drawn whole
 
 
 class ModelTable(ConfigBodyHelpers):
@@ -188,6 +188,8 @@ class ModelTable(ConfigBodyHelpers):
                              "○                         □                         ■ xhigh")
             text = "5 efforts" if words == EVERY else " + ".join(words)
             self.assertEqual(rows["opus"][0][49:75].rstrip(), "■ " + text)
+        for width, expected in ((51, " + ".join(EVERY)), (52, "5 efforts")):
+            self.assertEqual(self.draw(record, width, True)[2]["opus", 4], expected)
 
 
 if __name__ == "__main__":
