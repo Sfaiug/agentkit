@@ -78,6 +78,37 @@ class Health(seats.SeatErrorRecord):
                 self.assertEqual(bool(watch.notify.last(self.name)), asked)
                 then()
 
+    def test_what_its_record_says_meanwhile_decides_whether_its_owner_is_asked(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.enterContext(patch.object(watch, "sync_title"))
+        asked = lambda: bool(watch.notify.last(self.name))
+        self.seat_refused()
+        self.pane = "■ Declined.\nGoal stalled\n› Ask Codex\n  Astra high · /acme"
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now - 1})   # and no Stop
+        self.look()
+        kept = self.rollout.with_suffix(".kept")
+        self.rollout.rename(kept)
+        self.rollout.mkdir()        # it cannot be read: the refusal it was seen to end on stands
+        self.look(watch.GIVE_UP)
+        self.assertEqual((asked(), self.typed), (False, []))
+        self.rollout.rmdir()
+        kept.rename(self.rollout)
+        same = watch._same_pane     # refused anew as the look that would ask reads its screen again
+        with patch.object(watch, "_same_pane", lambda seat: (self.refuse_again(), same(seat))[1]):
+            self.look(watch.GIVE_UP)
+        self.assertFalse(asked())
+        self.look(2 * watch.GIVE_UP)
+        self.assertTrue(asked())
+        self.assertEqual(watch.session_state(self.name, stalls=self.state["stalls"])["word"], "needs you")
+        self.now += 60
+        self.refuse_again(self.refused("server_overloaded"))
+        self.look()                 # that error is a stall of its own, with an hour of its own
+        self.assertFalse(asked())
+        self.look(watch.GIVE_UP - 1)
+        self.assertFalse(asked())
+        self.look(1)
+        self.assertTrue(asked())
+
     def test_an_alert_for_another_error_goes_once_the_session_goes_on(self, shaped=watch.notify.shaped):
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
         self.seat_refused(kind="server_overloaded")
