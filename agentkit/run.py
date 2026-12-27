@@ -1304,6 +1304,19 @@ def inherited_place(previous, transfer):
     return transitions.first_queued(previous) if transfer or previous.get("state") == "queued" else 0
 
 
+def take_seats_turn(state):
+    """`state` as it stands in the queue, which puts a seat's own PR ahead of whatever is new by
+    `own_pr` (`gate.slot_order`).  Until a reviewer is picked for its first review it takes its
+    seat's turn, its record naming its writer alone: 53 such PRs got a first slot in six hours of
+    26 Dec 2026, and three tasks did.  The record says it, not the order: of two versions' waiters
+    that sort differently, each would wait for the other.  Every way into the queue comes through
+    here, before the slot lock, as it may read every run's record."""
+    if (state.get("own_pr") and state.get("own_orchestrator") and not state.get("reviewer")
+            and not run_record.review_off(state) and not change_reviewed(pr=state.get("review_pr"))):
+        state.pop("own_pr")
+    return state
+
+
 def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
     """Start `ak run <argv>` detached, from the record it reads under the recovery lock.
 
@@ -1322,6 +1335,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         config.RUN_DIR_ENV: str(run_dir), _RESUME_CHECKED_ENV: str(run_dir) if checked else ""})
     child = ([sys.executable, str(versions.live() / "bin" / "ak"), "run"]
              + [a for a in argv if a != "--bg"])
+    own = "own_pr" in take_seats_turn(run_record.read_state(run_dir) or {})
     with gate.slot_lock(run_dir):
         previous = run_record.read_state(run_dir) or {}
         if seat_launch(previous):
@@ -1355,6 +1369,8 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
                  "queued_at": inherited_place(previous, claimed or handoff) or now,
                  "slot_waiting": not claimed, "launch_pending": True, "launch_started_at": now,
                  "launch_owner": owner, **owner}
+        if not own:
+            state.pop("own_pr", None)
         # a new loop, held by no backoff of the last one's: a child that dies before adopting
         # this record dies a death of its own (`watch.dead_loop`)
         state.pop("resume_after", None)
@@ -1467,7 +1483,7 @@ def end_starved(exc, log, run_dir=None):
             if state.stopped:
                 pass
             elif not state.get("worktree"):
-                state.update(state="queued", slot_waiting=True)
+                take_seats_turn(state).update(state="queued", slot_waiting=True)
             elif state.get("state") not in run_record.ACTIVE:
                 state["state"] = "running"
     log(f"{exc!r}: no room to start a thread or process; the tick carries the run on")
@@ -1826,6 +1842,10 @@ def judge_queued(run_dir, opts, log, cfg):
     if state.get("state") != "queued" or not now or state.get("judged_on") == now:
         return False
     try:
+        if "own_pr" in state and "own_pr" not in take_seats_turn(state):
+            # queued by a version that marked it at launch: unmarked whether or not GitHub answers
+            with run_record.record(run_dir) as current:
+                current.pop("own_pr", None)
         preflight(run_dir, opts, log, inherit_cwd=False)
     except Refused as exc:
         refused(run_dir, exc, log, cfg)
@@ -1857,13 +1877,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
-        # The queue puts a seat's own PR ahead of whatever is new by `own_pr` (`gate.slot_order`).  Until
-        # its first review starts it takes its seat's turn, its record naming its writer alone: 53 such
-        # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  The record says it, not
-        # the order: of two versions' waiters that sort differently, each would wait for the other.
-        first = orch and not run_record.review_off(state) and not change_reviewed(pr=url)
-        run_record.save_state(run_dir, {key: value for key, value in state.items()
-                                        if not (first and key == "own_pr")})
+        run_record.save_state(run_dir, take_seats_turn(dict(state)))
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)
         if is_own and not orch:
@@ -2548,6 +2562,8 @@ def resume_run(argv, seen=None):
                            and not isinstance(state.get(key), bool)
                            for key in ("stall_resume_at", "resume_after")))
     expected = dict(state)
+    if state.get("own_orchestrator"):
+        state.setdefault("own_pr", True)    # left out only while it is queued (`take_seats_turn`)
     queued_resume = state.get("state") == "queued" and state.get("slot_waiting")
     if child:
         state["state"] = state.pop("resume_from")
@@ -2729,6 +2745,7 @@ def resume_run(argv, seen=None):
         offset = (run_dir / "log.txt").stat().st_size
         spawn_bg(run_dir, ["resume", *requested], expected=expected)
         return follow_run(run_dir, cfg, offset)
+    take_seats_turn(state)
     with ExitStack() as held:
         if not lock_unchanged(held):
             return 1

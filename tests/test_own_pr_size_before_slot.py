@@ -51,6 +51,32 @@ class OwnPrSizeBeforeSlot(OwnPr):
         with patch.object(run, "viewer_login", side_effect=AssertionError("asked again")):
             self.assertEqual((marked, self.review(["PASS"])["own_pr"]), (False, True))
 
+    def test_a_pr_no_reviewer_was_picked_for_waits_its_turn_again(self):
+        def queued(*_a, **_kw):
+            return record.read_state(self.run_dir)
+
+        run.preflight(self.run_dir, {"--review-pr": URL}, lambda _: None)
+        for stage, answer in (("fetch", (1, "offline")), ("ready_order", [])):
+            with self.subTest(stage), patch.object(run, "drive", queued), \
+                    patch.object(run, "place_here", return_value=None), \
+                    patch.object(run, "foreground_cli", return_value=False):
+                with patch.object(run, stage, return_value=answer), \
+                        self.assertRaises((config.Error, run.QuotaDry)) as stopped:
+                    self.review([])
+                run.mark_state(self.run_dir, "error", str(stopped.exception))
+                self.assertIs(record.read_state(self.run_dir)["own_pr"], True)
+                again = run.resume_run([self.run_dir.name])
+                self.assertEqual((again["state"], "own_pr" in again, again["own_orchestrator"]),
+                                 ("queued", False, "opus"))
+
+    def test_a_launch_an_older_version_marked_is_unmarked_though_github_is_down(self):
+        with record.record(self.run_dir) as state:
+            state.update(state="queued", own_pr=True, own_orchestrator="opus", judged_on="old")
+        with patch.object(run, "started_on", return_value="new"), \
+                patch.object(run, "pr_view", side_effect=config.Error("HTTP 502")):
+            self.assertFalse(run.judge_queued(self.run_dir, {"--review-pr": URL}, lambda _: None, self.cfg))
+        self.assertNotIn("own_pr", record.read_state(self.run_dir))
+
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)
         earlier = config.RUNS / "own-pr-earlier"        # an earlier run spent round 1 on this PR
