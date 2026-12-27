@@ -9,6 +9,7 @@ git's and gh's only for the call a fixture never answers; old task keys are igno
 from contextlib import ExitStack, contextmanager, redirect_stdout
 import inspect
 import io
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,7 @@ sid = "sid-%s-%s" % (role, call)
 (out / "events.jsonl").write_text(json.dumps({"type": "thread.started", "thread_id": sid}) + "\\n")
 (out / "stderr.log").write_text("offline fixture\\n")
 if call <= plan.get("hang_" + role, 0):
+    (out / "hung").touch()
     time.sleep(600)                       # the limit is what ends this turn, nothing else
 (out / "session_id").write_text(sid + "\\n")
 if role == "reviewer" and plan.get("move_origin") == call:
@@ -342,10 +344,27 @@ class Limits(unittest.TestCase):
         run.time.sleep(60)
         self.sleep.assert_called_once_with(60)
 
+    def hang_executors(self, attempts):
+        self.plan({"hang_executor": attempts})
+        self.stack.enter_context(patch.object(run_record, "SILENCE_MINUTES", 0.06))
+        self.stack.enter_context(patch.object(worker, "ACTIVITY_POLL", 0.05))
+        real = worker.limited
+
+        def limited(*args, activity, **kwargs):
+            # Only a planned hang spends the silence budget, after its session event is whole.
+            # The first poll to see that event resets the window, so keep advancing on each poll.
+            hung = Path(activity).with_name("hung")
+            ticks = count()
+            clock = Clock(time.sleep)
+            clock.monotonic = lambda: next(ticks) if hung.exists() else 0
+            with patch.object(gitcall._RUN_CONTEXT, "check", clock, create=True):
+                return real(*args, activity=activity, **kwargs)
+
+        self.stack.enter_context(patch.object(worker, "limited", limited))
+
     def test_v5f_model_turn_past_its_limit_is_a_dead_attempt_that_keeps_the_session(self):
         self.repo()
-        self.plan({"hang_executor": 1})
-        self.stack.enter_context(patch.object(run_record, "SILENCE_MINUTES", 0.06))
+        self.hang_executors(1)
         task = self.task(["true"])
         code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra",
                                              "--no-merge")
@@ -370,8 +389,7 @@ class Limits(unittest.TestCase):
 
     def test_v5f_turns_past_the_limit_are_resumed_until_one_answers(self):
         self.repo()
-        self.plan({"hang_executor": 3})
-        self.stack.enter_context(patch.object(run_record, "SILENCE_MINUTES", 0.06))
+        self.hang_executors(3)
         task = self.task(["true"])
         code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra",
                                              "--no-merge")
@@ -380,7 +398,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(state["state"], "pass")
         self.assertEqual(state["verdict"], "PASS")
         self.assertEqual(len(self.calls("executor")), 4)
-        self.assertTrue(self.calls("reviewer"))
+        self.assertEqual(len(self.calls("reviewer")), 1)
         # a flake waits out the ladder instead of trading the review away: opus hangs
         # three times on its own session, and astra still reviews another model
         self.assertEqual(state["executor"], "opus")
@@ -662,24 +680,23 @@ class Limits(unittest.TestCase):
                       "(the limit was spent before it could start)", text)
 
     def test_v5f_an_interrupted_turn_takes_its_process_group_with_it(self):
-        child = self.root / "interrupted.pid"
-        command = ["bash", "-c", f"sleep 600 & echo $! > {shlex.quote(str(child))}; wait"]
-        real, interrupted = subprocess.Popen.communicate, []
+        command = ["bash", "-c", "sleep 600 & echo $!; wait"]
+        real = subprocess.Popen.communicate
+        leader = child = None
 
         def interrupt(proc, *args, **kwargs):
-            if interrupted:
+            nonlocal leader, child
+            if leader is not None:
                 return real(proc, *args, **kwargs)
-            interrupted.append(proc.pid)
-            while not child.exists():           # let the command get its own child started
-                time.sleep(0.02)
+            leader, child = proc.pid, int(proc.stdout.readline())
             raise KeyboardInterrupt
 
         with patch.object(subprocess.Popen, "communicate", interrupt), \
                 self.assertRaises(KeyboardInterrupt):
             worker.limited(command, 600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            stdin=subprocess.DEVNULL, encoding="utf-8")
-        self.assertTrue(self.gone(int(child.read_text().strip())))   # the spawned child
-        self.assertTrue(self.gone(interrupted[0]))                   # and the group leader
+        self.assertTrue(self.gone(child))
+        self.assertTrue(self.gone(leader))
 
     def test_v5f_invalid_retired_limits_are_ignored(self):
         self.repo()
