@@ -902,7 +902,7 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual(notify.notice_question_ids(notify.last(SEAT)), [new, later])
         self.assertEqual(kept(), [])
 
-    def test_superseded_stop(self):
+    def test_superseded_look(self):
         live_state, seat, pane = watch.live_state, {"name": SEAT, "attached": False}, "\n".join(BARE)
         kept = lambda: [(q["id"], "ended" in q)
                         for q in watch.questions_kept(watch.seat_read(SEAT).get("unasked"))]
@@ -923,9 +923,10 @@ class CodexLiveQuestions(Sandbox):
                 watch.look_at(seat, cfg=self.cfg, pane=pane)
 
         ids = [codex.question_id(n, 0) for n in ("call_next_turn", "ended", "next", "stop", "int", "same")]
-        look("Stop", self.now, ids[0], self.now + 1)
-        self.assertEqual(state(), (None, [(ids[0], False)]))
-        watch.seat_write(SEAT, unasked=None)
+        for event in ("Stop", "Interrupt"):
+            look(event, self.now, ids[0], self.now + 1)
+            self.assertEqual(state(), (None, [(ids[0], False)]), event)
+            watch.seat_write(SEAT, unasked=None)
         self.assertTrue(watch.keep(SEAT, "Which shape?", question_id=ids[1]))
         watch.turn_ended(SEAT)
         look("Stop", self.now + 2, ids[2], self.now + 3)
