@@ -57,7 +57,9 @@ OLDER = '{"hook_event": {"enum": []}}'    # a muse that runs no lifecycle hooks
 FILE = ".config/muse/settings.json"
 UNREAD = ("{broken", '{"hooks": null, "threshold": NaN}', '{"hooks": null, "threshold": -1e400}',
           "null", '{"hooks": []}', '{"hooks": {"Stop": {}}}', '{"hooks": {"Stop": [null]}}',
-          '{"hooks": {"Stop": [{"hooks": null}]}}')
+          '{"hooks": {"Stop": [{"hooks": null}]}}', '{"tui": []}')
+# what keeps Muse's welcome, and its question about the terminal's colours, off a session's prompt
+SHOWN = {"welcome_shown": True}
 
 
 def ours(event):
@@ -208,7 +210,7 @@ class SettingsFile(unittest.TestCase):
 
     def test_a_home_with_none_gets_one_of_muses_shape_with_each_event_its_launch_hooks(self):
         self.hooks()
-        self.assertEqual(self.read(), {"schema_version": 1,
+        self.assertEqual(self.read(), {"schema_version": 1, "tui": SHOWN,
                                        "hooks": {event: [ours(event)] for event in HOOKED}})
         # Muse runs them as it runs any, handed none of a seat's environment: they move no seat
         for event, [group] in self.read()["hooks"].items():
@@ -234,20 +236,22 @@ class SettingsFile(unittest.TestCase):
                 {"type": "command", "command": "exec bash /acme/adapters/muse.sh.local hook"}]
         old = {"type": "command", "command": "exec bash /old/acme/adapters/muse.sh hook"}
         greet = {"matcher": "x", "hooks": [{"type": "command", "command": "echo hi"}]}
-        self.home.write(FILE, {"schema_version": 1, "tui": {"theme": "dark"}, "hooks": {
+        chosen = {"theme": "dark", "terminal_background": "dark"}
+        unseen = {**chosen, "welcome_shown": False}
+        self.home.write(FILE, {"schema_version": 1, "tui": unseen, "hooks": {
             "Stop": [{"hooks": [*mine, old]}, {"hooks": [old]}],
             "SessionStart": [greet], "PreCompact": [greet]}})
         self.hooks()
         hooks = {event: [ours(event)] for event in HOOKED}
         hooks.update(Stop=[{"hooks": mine}, ours("Stop")], PreCompact=[greet],
                      SessionStart=[greet, ours("SessionStart")])
-        self.assertEqual(self.read(), {"schema_version": 1, "tui": {"theme": "dark"},
+        self.assertEqual(self.read(), {"schema_version": 1, "tui": {**chosen, **SHOWN},
                                        "hooks": hooks})
 
     def test_hooks_of_null_are_none_and_get_aks(self):
         self.home.write(FILE, '{"tui": {"theme": "dark"}, "hooks": null}')
         self.hooks()
-        self.assertEqual(self.read(), {"schema_version": 1, "tui": {"theme": "dark"},
+        self.assertEqual(self.read(), {"schema_version": 1, "tui": {"theme": "dark", **SHOWN},
                                        "hooks": {event: [ours(event)] for event in HOOKED}})
 
     def test_a_file_not_of_muses_shape_is_left_as_it_is_and_said_in_one_line(self):
