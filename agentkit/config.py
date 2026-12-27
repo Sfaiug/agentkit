@@ -3818,8 +3818,9 @@ def worker_token(harness, env, cwd=None):
     if not file:
         return None
     named = env.get(ACCOUNT_ENV)
-    return next(manifest_paths([f"~/.agentkit/{PLACES['SECRETS']}/{file}" + (f".{named}" if named else "")],
-                               env, cwd))
+    # The name is taken as written: it may hold a `$`.
+    secrets = next(manifest_paths([f"~/.agentkit/{PLACES['SECRETS']}"], env, cwd))
+    return secrets / (f"{file}.{named}" if named else file)
 
 
 def remote_control(cfg):

@@ -615,8 +615,9 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders:
-            own = (["--ro-bind", str(token), str(path / token.name)]
-                   if token and token.is_file() and token.parent.resolve() == path else [])
+            # One home's secrets may be a link into another's, whose mask then covers both.
+            own = (["--ro-bind", str(token), str(token.parent.resolve() / token.name)]
+                   if token and token.is_file() and token.parent.resolve().is_relative_to(path) else [])
             cmd.extend(["--perms", "0700", "--tmpfs", str(path), *own,
                         *(() if path in writable else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one

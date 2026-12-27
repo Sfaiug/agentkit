@@ -191,19 +191,28 @@ class AWorkerTurnReachesNoCredential(unittest.TestCase):
 
     def test_a_turn_whose_repository_names_another_home_reads_its_login_s_token_there(self):
         with self.fake.manifest.open("a") as manifest:
-            manifest.write('\n[worker_token]\nfile = "acme_token"\nremedy = "sign in"\n')
+            manifest.write('\n[worker_token]\nfile = "acme$.token"\nremedy = "sign in"\n')
         project = self.home.path / "project"
         self.home.write(".agentkit/env/api.env", f"HOME={project}\n")
-        token = self.plant("project/.agentkit/secrets/acme_token.work")
-        others = [self.plant(f"{home}.agentkit/secrets/{name}") for home, name in (
-            ("project/", "acme_token"), ("", "acme_token"), ("", "acme_token.work"))]
-        self.fake.behave({"sh": shlex.join([sys.executable, "-I", "-c", PROBE,
-                                            *map(str, (token, *others))])})
-        done = self.home.run(sys.executable, "-c", TURN, env={"PYTHONPATH": str(REPO)})
-        self.assertEqual(done.code, 0, done.err)
-        seen = json.loads((self.home.path / "seen.json").read_text())
-        self.assertEqual(seen["paths"].pop(str(token)), SECRET)
-        self.assertNothing(seen, *others)
+        secrets = project / ".agentkit/secrets"
+        token = secrets / "acme$.token.work"
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                if linked:      # into the account's own, whose mask covers it
+                    inner = self.home.path / ".agentkit/secrets/api"
+                    secrets.rename(inner)
+                    secrets.symlink_to(inner)
+                else:
+                    self.plant("project/.agentkit/secrets/acme$.token.work")
+                    others = [self.plant(f"{home}.agentkit/secrets/{name}") for home, name in (
+                        ("project/", "acme$.token"), ("", "acme$.token"), ("", "acme$.token.work"))]
+                self.fake.behave({"sh": shlex.join([sys.executable, "-I", "-c", PROBE,
+                                                    *map(str, (token, *others))])})
+                done = self.home.run(sys.executable, "-c", TURN, env={"PYTHONPATH": str(REPO)})
+                self.assertEqual(done.code, 0, done.err)
+                seen = json.loads((self.home.path / "seen.json").read_text())
+                self.assertEqual(seen["paths"].pop(str(token)), SECRET)
+                self.assertNothing(seen, *others)
 
     def test_git_s_credential_query_sees_no_token(self):
         # The git first on ak's PATH says what each call was given, then is the real one.
