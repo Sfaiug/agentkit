@@ -119,7 +119,9 @@ class KeptCountAndOpen(Sandbox):
                 ("and still open", 7, ((-2, 60, -.03), (-.1, 85, .01), (-.02, 85, None)), None),
                 ("undated weeks after a small one", 7, ((-16, 4, -15), (-14, 0, None), (-12, 60, None), (-7, 62, None), (0, 3, 6)), [None, 4, 60, 62]),
                 ("reset early at a small use", 7, ((-13, 4, -8), (-12, 3, -5), (-6, 80, -5)), [None, None, 4, 80]),
-                ("reset early, its date moving later", 7, ((-14, 95, -9), (-12, 6, -9), (-11.9, 6, -5), (-6, 80, -5)), [None, None, 95, 80]),
+                ("reset early, its date moving later", 7, ((-14, 95, -9), (-12, 6, -9), (-11.95, 6, -9), (-11.9, 6, -5), (-6, 80, -5)), [None, None, 95, 80]),
+                ("reset early, its date never moving", 7, ((-14, 95, -9), (-12, 6, -9), (-10, 50, -9), (-8, 52, -2)), [None, None, 145, 52]),
+                ("reset early, the week before read again", 7, ((-14, 95, -9), (-12, 2, -5), (-11.9, 95, -9), (-6, 80, -5)), [None, None, 95, 80]),
                 ("an undated reading in an open month", 30, ((-9, 10, 6), (-7, 12, None), (0, 15, 6)), [None, None, 10, 2])):
             with self.subTest(account), patch.object(history.time, "time", return_value=now):
                 history.keep_readings([(prov, account, "weekly_all", used, resets and now + resets * day, spans * day, now + at * day, "probe", None, None)
