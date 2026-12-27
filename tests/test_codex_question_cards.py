@@ -81,6 +81,22 @@ class CodexQuestionCards(Sandbox):
                 typed.write(json.dumps({'source': 'ak', 'at': 10000.5, 'text': 'continue'}) + '\n')
             self.assertEqual(notify.answer_context(SEAT, 'continue'), '')
 
+    def test_a_cards_answer_leaves_its_question_out_of_the_next_words_and_asks_for_no_other(self):
+        self.ask()
+        self.reply(0)
+        # that answer is itself a prompt, and the other card stays up: nothing to ask again
+        answer = notify.owner_messages(SEAT)[0]['text']
+        self.assertEqual(notify.answer_context(SEAT, answer), '')
+        # typed before a look has read that answer
+        told = notify.answer_context(SEAT, 'Square')
+        self.assertEqual([text in told for text in TEXTS], [False, True])
+        with patch.object(notify.time, 'time', return_value=10002):
+            watch.keep(SEAT, TEXTS[0])      # asked again since, in plain words
+        self.assertIn(f'02:46:42 UTC:\n{TEXTS[0]}', notify.answer_context(SEAT, 'Square'))
+        self.reply(0, at=10003)
+        self.reply(1, at=10003)
+        self.assertEqual(notify.answer_context(SEAT, 'Thanks'), '')
+
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
         self.ask()

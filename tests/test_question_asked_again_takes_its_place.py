@@ -98,6 +98,18 @@ class AskedAgain(Sandbox):
     def test_standing_cut_off_again_its_notice_asks_the_newest_wording_from_the_first(self):
         self.cut_off_again(self.standing)
 
+    def test_the_owners_words_bring_only_the_newest_wording_before_and_after_the_turn_ends(self):
+        self.standing(90.0, FIRST)
+        self.reopened(95.0)
+        self.asks(100.0, AGAIN)
+        self.reopened(200.0, "boot")
+        self.asks(210.0, THIRD)
+        self.asks(212.0, NAMING)
+        told = notify.answer_context("acme", "Use snake_case.")
+        self.assertEqual([q in told for q in (FIRST, AGAIN, THIRD, NAMING)], [False, False, True, True])
+        self.turn_ends(240.0)
+        self.assertEqual(notify.answer_context("acme", "Use snake_case."), told)
+
     def asks_nothing(self, first):      # 3: it stands as it was, then its next question
         first(100.0, FIRST)
         self.reopened(200.0)

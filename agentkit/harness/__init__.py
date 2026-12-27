@@ -1050,6 +1050,12 @@ class Harness:
         """Whether its messages name the questions they answer (`replies`)."""
         return self._hook("card_answers") is not None
 
+    def card_reply(self, said):
+        """Whether that prompt is the owner's answer on the harness's own question cards, which
+        leaves its other cards up."""
+        hook = self._hook("card_reply")
+        return bool(hook and hook(said))
+
     def user_messages(self, record, cwd, conversation, *, seat=None):
         """Owner messages, oldest first, as {at: Unix seconds, text: original words}.
 

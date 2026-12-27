@@ -736,32 +736,43 @@ def ak_prompt(session, said, notice):
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
     The owner's words answer them all (`answered`): only their seat can tell which they leave open,
-    and it asks those again.
+    and it asks those again.  An answer on a native card answers its own alone, and every other
+    stands.  Only a prompt whose hook carries context brings this (`orch.takes_prompt_context`).
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
-    this hook. Each question keeps its own last-asked date, or an older notice's timestamp;
-    one the running turn has kept is told too, in the first words it was asked in.
+    this hook. They are those its notice would ask were the running turn over, each dated when the
+    seat last said it, or by an older notice's timestamp, less those a card's answer already in
+    the conversation names.
     """
     from . import watch
     from .questions import unskipped
+    # Before the notice: a question goes from the seat's record to it, so one is seen in either.
+    kept = unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked")))
     notice = last(session)
-    notice = notice if watch.owner_question(notice) else {}
-    dated = notice.get("asked_at") or {}
-    asked = {question_key(q): (q, dated.get(question_key(q), notice["time"])) for q in questions(notice)}
-    for kept in unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked"))):
-        if "at" in kept:
-            words = question_key(kept["text"])
-            asked[words] = asked.get(words, (kept["text"],))[0], kept["at"]
-    every = {"time": max([notice.get("time", 0), *(at for _, at in asked.values())]),
-             "questions": [question for question, _ in asked.values()]}
-    if not asked or ak_prompt(session, said, every):
+    notice = notice if watch.owner_question(notice) else None
+    text, asking, _ = _beside(notice, "needs", **_as_asked(kept))
+    if not text:
         return ""
+    stood, dated = notice["time"] if notice else 0, asking["question_times"]
+    # a card said again in plain words keeps the card's date there, not this later one
+    latest = {question_key(q["text"]): q["at"] for q in kept if "at" in q}
+    asked = {q: max(dated.get(key := question_key(q), stood), latest.get(key, 0))
+             for q in questions({"text": text, **asking})}
+    if ak_prompt(session, said, {"questions": list(asked), "time": max(stood, *asked.values())}):
+        return ""
+    seat = conversation_of(session)
+    if seat and seat[0].card_reply(said):
+        return ""
+    if any(asking["question_ids"].values()):
+        for reply in (m for m in owner_messages(session, seat) if "replies" in m):
+            asked = {q: at for q, at in asked.items() if at >= reply["at"] or not replied(
+                reply["replies"], q, asking["question_ids"].get(question_key(q)))}
     context = []
-    for question, at in asked.values():
+    for question, at in asked.items():
         stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
     return ("Asked the owner; if this is their reply, ask again now any left open:\n\n"
-            + "\n\n".join(context))
+            + "\n\n".join(context)) if context else ""
 
 
 def progress(session, capture, seat_harness):
@@ -2059,11 +2070,30 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
         return 1
 
 
-def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times=None,
-          question_ids=None, replaces=-math.inf, since=None):
-    """Record what that session said, under its notice lock, which the caller holds; the
-    notice it replaced, or None.  A watcher's repeated event re-records nothing, nor does its
-    alert while the seat's own question stands unanswered.  A question -- `text` one, or the
+def _said(name, kind, text, event_id=None, **asked):
+    """Record what that session said (`_beside`), under its notice lock, which the caller holds;
+    the notice it replaced, or None.  A watcher's repeated event re-records nothing, nor does its
+    alert while the seat's own question stands unanswered."""
+    from . import watch
+    previous = last(name, include_seen=True)
+    if event_id and previous and previous.get("source") == event_id:
+        return previous
+    if _watcher_source(event_id) and watch.owner_question(previous) and not resolved(previous):
+        # The seat's own question outranks a watcher's alert: its owner is asked already, and
+        # the seat's screen says what the alert would.  Taken in its place, the question was
+        # lost once the alert was retracted, though nobody had answered it.
+        return previous
+    text, extra, fresh = _beside(previous, kind, text, event_id, **asked)
+    record(name, kind, text, **extra)
+    for moment in fresh:
+        history.owner_time("asked", moment, session=name)
+    return previous
+
+
+def _beside(previous, kind, text, event_id=None, at=None, said_at=None, question_times=None,
+            question_ids=None, replaces=-math.inf, since=None):
+    """The notice saying that after `previous`, nothing recorded: its text, its other fields, and
+    when each question it asks for the first time was asked.  A question -- `text` one, or the
     several a turn kept back -- is asked beside every one still standing unanswered, each once
     (asked again, it is dated anew), and the owner's one prompt after it answers them all
     (`answered`).  `at` dates it where it was said before now, never before those it is asked
@@ -2071,15 +2101,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
     keeps the latest moment any question it asks was said (`answer_typed`).  Those standing
     said before `replaces` leave it to the first of `text`, dated theirs or `since` (`again`)."""
     from . import watch
-    previous = last(name, include_seen=True)
-    if event_id and previous and previous.get("source") == event_id:
-        return previous
     extra = {"source": event_id, "watcher": _watcher_source(event_id)}
-    if extra["watcher"] and watch.owner_question(previous) and not resolved(previous):
-        # The seat's own question outranks a watcher's alert: its owner is asked already, and
-        # the seat's screen says what the alert would.  Taken in its place, the question was
-        # lost once the alert was retracted, though nobody had answered it.
-        return previous
     fresh = []     # when this notice asks the owner each question it asks for the first time
     if kind == "needs":
         standing = (questions(previous) if watch.owner_question(previous)
@@ -2147,10 +2169,7 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
         extra["earlier_answer_at"] = earlier
     if at is not None:
         extra["time"] = at
-    record(name, kind, text, **extra)
-    for moment in fresh:
-        history.owner_time("asked", moment, session=name)
-    return previous
+    return text, extra, fresh
 
 
 def conversation_of(name, proof=None):
@@ -2295,9 +2314,14 @@ def ask_kept(name, ended=False, *, observed=None):
     if not kept:
         return False
     asking = questions.unskipped(name, kept)
-    if not asking:
-        watch.kept_asked(name, kept)
-        return False
+    if asking:
+        _said(name, "needs", **_as_asked(asking))
+    watch.kept_asked(name, kept)
+    return bool(asking)
+
+
+def _as_asked(asking):
+    """Those questions, kept back for their turn's end, as their notice asks them (`_beside`)."""
     stamps = [question.get("ended") for question in asking]
     spoken = [question.get("at") for question in asking]
     before = again(asking)
@@ -2311,13 +2335,11 @@ def ask_kept(name, ended=False, *, observed=None):
             ids[key] = qid
             if "at" in q:
                 times[key] = q["at"]
-    _said(name, "needs", [q["text"] for q in active],
-          at=None if None in stamps else max(stamps),
-          said_at=None if None in spoken else max(spoken),
-          question_times=times, question_ids=ids, replaces=before,
-          since=min((q["at"] for q in took if "at" in q), default=None))
-    watch.kept_asked(name, kept)
-    return True
+    return {"text": [q["text"] for q in active],
+            "at": None if None in stamps else max(stamps, default=None),
+            "said_at": None if None in spoken else max(spoken, default=None),
+            "question_times": times, "question_ids": ids, "replaces": before,
+            "since": min((q["at"] for q in took if "at" in q), default=None)}
 
 
 def main(argv):

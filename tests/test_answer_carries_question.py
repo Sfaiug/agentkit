@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, notify
+from agentkit import config, notify, watch
 
 SEAT = "fix-api"
 CONVERSATION = "acme-conversation"
@@ -118,6 +118,32 @@ exec "$TEST_PYTHON" "$@"
         context = self.hook()
         self.assertIn("2026-10-16 13:34:56 UTC:\n" + QUESTION, context)
         self.assertNotIn("2026-10-16 12:34:56 UTC", context)
+
+    def test_one_kept_for_the_turns_end_is_told_once_in_its_first_words_with_its_latest_date(self):
+        self.ask("Which branch?")
+        with patch.object(watch.time, "time", return_value=ASKED + 60):
+            watch.keep(SEAT, "Which schema?")
+        self.ask("Which schema?", ASKED + 3600)
+        with patch.object(watch.time, "time", return_value=ASKED + 7200):
+            watch.keep(SEAT, "Which  BRANCH?")
+        self.assertEqual(self.hook().split("\n\n")[1:], [
+            "Asked 2026-10-16 14:34:56 UTC:\nWhich branch?",
+            "Asked 2026-10-16 13:34:56 UTC:\nWhich schema?"])
+
+    def test_one_becoming_the_notice_as_the_prompt_reads_is_not_missed(self):
+        self.ask()
+        for home, name in ((watch, "seat_read"), (notify, "last")):
+            question, read = f"Which region, past {name}?", getattr(home, name)
+            watch.keep(SEAT, question)
+            watch.turn_ended(SEAT)
+
+            def then_asked(*args, **kw):
+                found = read(*args, **kw)
+                with patch.object(home, name, read), notify.session_lock(SEAT):
+                    notify.ask_kept(SEAT, ended=True)
+                return found
+            with self.subTest(name), patch.object(home, name, then_asked):
+                self.assertIn(question, notify.answer_context(SEAT, "Use v2."))
 
     def test_a_notice_from_before_question_dates_were_recorded_uses_its_time(self):
         notify.record(SEAT, "needs", QUESTION, time=ASKED)
