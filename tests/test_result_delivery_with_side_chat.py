@@ -1,4 +1,4 @@
-"""A line ak sends a Codex seat is queued once on its main conversation, and no key goes to that seat."""
+"""A line ak sends a Codex seat starts one turn on its main conversation, and no key goes to that seat."""
 import fcntl
 import json
 import os
@@ -22,7 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
-        self.overloaded = False
+        self.overloaded = self.escaped = False
         self.goal = "usageLimited"
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
@@ -68,14 +68,15 @@ class SideChat(MainResult):
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
-        if method == "thread/queue/add" and self.overloaded:
+        if method == "turn/start" and self.overloaded:
             error = {"code": -32001, "message": "Server overloaded; retry later."}
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
-        if method == "thread/queue/add":
+        if method in ("turn/start", "thread/queue/add"):
             self.queued.append(params["threadId"])
-            self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
-                "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
-            return None if self.lost else {"queuedSubmission": {"id": "queued", **params}}
+            if method == "turn/start" or not self.escaped:      # its queue stands still from an Escape on
+                self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
+                    "type": "userMessage", "clientId": params["clientUserMessageId"], "content": params["input"]}]})
+            return None if self.lost else {"turn": {"id": "turn"}, "queuedSubmission": {"id": "queued", **params}}
 
     # Each caller: its pass, the mark it keeps and whether its seat was told.
     def run_ending(self):
@@ -138,6 +139,11 @@ class SideChat(MainResult):
             send()
             self.assertEqual((self.queued, mark(), told()), ([], None, False))
             undo()
+
+    def test_told_once_after_its_owners_escape(self):
+        self.escaped = True
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed):
+            self.told_once(*caller())
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True
@@ -431,7 +437,7 @@ class SideChat(MainResult):
             out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
         cfg, original = self.cfg | {"continue_safety_pause": True}, codex.Client.call
         wire = lambda: [unframe(p).get("method") for p in getattr(self, "sent", ()) if not p.startswith(b"GET ")]
-        for self.goal, expected_method in ((None, "thread/queue/add"), ("blocked", "thread/goal/set")):
+        for self.goal, expected_method in ((None, "turn/start"), ("blocked", "thread/goal/set")):
             self.queued.clear()
             watch.seat_write("acme", safety_pause=None)
             paused, state = [], {"stalls": {}}

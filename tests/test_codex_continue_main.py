@@ -11,7 +11,7 @@ from agentkit import config, harness
 from agentkit.harness import codex
 
 GET = {"id": 3, "method": "thread/goal/get", "params": {"threadId": "main"}}
-RECHECK, ADD = {**GET, "id": 5}, {**wire.ADD, "id": 4}
+RECHECK, START = {**GET, "id": 5}, {**wire.START, "id": 4}
 SET = {"id": 4, "method": "thread/goal/set",
        "params": {"threadId": "main", "status": "active", "origin": "automatic"}}
 
@@ -57,10 +57,10 @@ class OverTheServer(wire.MainResult):
             self.allow.assert_not_called()
         self.offer("unsent", None, status="active", refused=True)     # refused in no turn before that one
 
-    def test_without_an_unfinished_goal_the_line_is_queued(self):
-        reply = {"queuedSubmission": wire.SUBMISSION}
+    def test_without_an_unfinished_goal_the_line_starts_a_turn(self):
+        reply = {"turn": wire.TURN}
         for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
-            self.assertEqual(self.offer("accepted", goal, RECHECK, ADD, again=goal, reply=reply), [wire.MESSAGE])
+            self.assertEqual(self.offer("accepted", goal, RECHECK, START, again=goal, reply=reply), [wire.MESSAGE])
             self.allow.assert_called_once_with()
 
     def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
@@ -94,13 +94,13 @@ class OverTheServer(wire.MainResult):
     def test_nested_call_after_write_leaves_outer_reply(self):
         self.serve(self.listener)
         client = self.enterContext(contextlib.closing(codex.Client(self.sock, deadline=112)))
-        outer, inner = {"queuedSubmission": wire.SUBMISSION}, {"goal": None}
+        outer, inner = {"turn": wire.TURN}, {"goal": None}
         self.chunks += [frame({"id": 2, "result": outer}), frame({"id": 3, "result": inner})]
         @contextlib.contextmanager
         def window():
             yield
             self.assertEqual(client.call("thread/goal/get", {"threadId": "main"}), inner)
-        self.assertEqual(client.call("thread/queue/add", wire.ADD["params"], write_window=window), outer)
+        self.assertEqual(client.call("turn/start", wire.START["params"], write_window=window), outer)
 
     def test_safety_paused_reads_the_recorded_error_kind(self):
         plugin, record = harness.load("codex"), config.session_record("acme")

@@ -1883,12 +1883,13 @@ def _result_content(line):
 
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None, beside=False):
-    """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
-    `allow`, gives instead (method and params, False for nothing, or None for `line`).  With `beside`,
-    only that, and in a running turn too."""
+    """Start a turn with `line` on the idle main thread, or write what `goal`, asked first and again
+    before `allow`, gives instead (method and params, False for nothing, or None for `line`).  With
+    `beside`, only that, and in a running turn too."""
     outcome = "unsent"
-    accepted = _result_content(line)
-    params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
+    # Codex's queue stands still from its owner's Escape until they write; this starts at once, and
+    # a turn they begin meanwhile takes the line in (measured on 0.180.0, 27 Dec 2026).
+    params = {"threadId": expected, "clientUserMessageId": message_id, "input": _result_content(line)[0]}
 
     def offer(client, target):
         nonlocal outcome
@@ -1924,13 +1925,13 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 if verified is None or peer.poll(0):
                     raise config.Error("Codex queue offer withdrawn")
                 with client._exchange():
-                    # Even the same clientUserMessageId can enqueue twice after a lost reply.
+                    # Even the same clientUserMessageId can start twice after a lost reply.
                     outcome = "uncertain"
                     yield
 
-            method, sent = instead or ("thread/queue/add", params)
+            method, sent = instead or ("turn/start", params)
             try:
-                reply = client.call(method, sent, write_window=write_window)
+                turn = client.call(method, sent, write_window=write_window).get("turn")
             except BaseException as exc:
                 if isinstance(exc, Refused):
                     outcome = "unsent"
@@ -1940,11 +1941,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
                 with contextlib.suppress(OSError):
                     cleanup.close()
                 raise
-        submission = reply.get("queuedSubmission")
-        if instead or (
-                isinstance(submission, dict) and isinstance(submission.get("id"), str)
-                and submission["id"].strip() and submission.get("clientUserMessageId") == message_id
-                and submission.get("input") in accepted):
+        if instead or (isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"].strip()):
             _remaining(deadline)
             outcome = "accepted"
 
@@ -2033,7 +2030,7 @@ def upgrades_seen(path, log):
 # How long an offer, its launch and its conversation have been still before a line neither the queue
 # nor any turn there has never arrived.  Measured on 23 Dec 2026: one left the queue up to 0.3 s
 # before its turn was listed, the conversation's `updatedAt` then 1.6 s old at most; and a seat
-# reopened there sent what the queue still held within 2 s, unprompted.
+# reopened there sent what that queue, ak's way until 27 Dec 2026, still held within 2 s, unprompted.
 LOST_AFTER = 300
 
 

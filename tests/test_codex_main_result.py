@@ -12,14 +12,14 @@ from agentkit.harness import codex
 LINE = 'AK result for "fix-api" — done'
 MESSAGE = "01a15a00-0000-7000-8000-000000000001"
 ITEM = {"type": "text", "text": LINE}
-SUBMISSION = {"id": "queued", "clientUserMessageId": MESSAGE, "input": [ITEM]}
+TURN = {"id": "turn", "status": "inProgress", "items": []}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
-ADD = {"id": 3, "method": "thread/queue/add",
-       "params": {"threadId": "main", "clientUserMessageId": MESSAGE, "input": [ITEM]}}
+START = {"id": 3, "method": "turn/start",
+         "params": {"threadId": "main", "clientUserMessageId": MESSAGE, "input": [ITEM]}}
 
 
-def ack(submission):
-    return frame({"id": 3, "result": {"queuedSubmission": submission}})
+def ack(turn):
+    return frame({"id": 3, "result": {"turn": turn}})
 
 
 class MainResult(LocalPeer, FreshStart):
@@ -39,7 +39,7 @@ class MainResult(LocalPeer, FreshStart):
         self.assertEqual(sock.fileno(), -1)
         packets = [unframe(packet) for packet in self.sent[3:]]
         sent = outcome != "unsent" if sent is None else sent
-        self.assertEqual(packets, [READ, ADD] if sent else [READ])
+        self.assertEqual(packets, [READ, START] if sent else [READ])
         if sent:
             self.allow.assert_called_once_with()
 
@@ -68,7 +68,7 @@ class MainResult(LocalPeer, FreshStart):
             return self.allow.return_value
 
         self.allow.side_effect = allow
-        for outcome, replies in (("accepted", [ack(SUBMISSION)]), ("uncertain", []), ("unsent", [])):
+        for outcome, replies in (("accepted", [ack(TURN)]), ("uncertain", []), ("unsent", [])):
             self.inputs.write_bytes(prior)
             self.allow.return_value = outcome != "unsent"
             self.check(outcome, *replies)
@@ -166,7 +166,7 @@ class MainResult(LocalPeer, FreshStart):
             return True
 
         self.allow.side_effect = switch
-        self.check("unsent", ack(SUBMISSION))
+        self.check("unsent", ack(TURN))
         self.allow.assert_called_once_with()
         self.assertEqual(self.inputs.read_bytes(), b"")
 
@@ -216,19 +216,19 @@ class MainResult(LocalPeer, FreshStart):
             return True
 
         self.allow.side_effect = owner
-        self.check("accepted", ack(SUBMISSION | {"input": [ITEM | {"text_elements": []}]}))
+        self.check("accepted", ack(TURN))
 
     def test_permission_after_preparing_offer(self):
         def encode(packet):
             data = json.dumps(packet)
-            if packet == ADD:
+            if packet == START:
                 self.now = ready
             return data
 
         self.allow.side_effect = lambda: self.now < 105
         with patch.object(codex, "json", loads=json.loads, dumps=encode):
             ready = 108
-            self.check("unsent", ack(SUBMISSION))
+            self.check("unsent", ack(TURN))
             self.allow.assert_called_once_with()
             for deadline, ready in ((112, 112), (200, 115)):
                 self.now = 100
@@ -248,7 +248,7 @@ class MainResult(LocalPeer, FreshStart):
             return observe(*args, **kwargs)
 
         with patch.object(codex.Client, "main_target", side_effect=slow_check):
-            self.check("accepted", ack(SUBMISSION))
+            self.check("accepted", ack(TURN))
         self.assertEqual(self.exchanges[-2], ("send", 112 - self.now))
 
     def test_expired_during_write(self):
@@ -267,9 +267,9 @@ class MainResult(LocalPeer, FreshStart):
             self.tick = 1
             return True
 
-        self.check("accepted", ack(SUBMISSION))
+        self.check("accepted", ack(TURN))
         self.allow.side_effect = last_two_seconds
-        self.check("uncertain", ack(SUBMISSION))
+        self.check("uncertain", ack(TURN))
         self.assertEqual(self.exchanges[-2:], [("send", 2), ("recv", 1)])
 
     def test_lost_or_invalid_reply(self):
@@ -287,13 +287,10 @@ class MainResult(LocalPeer, FreshStart):
                 self.check(outcome, frame({"id": 3, "error": {"code": code, "message": "no"}}), sent=True)
                 self.assertIs(self.inputs.read_bytes() == prior, outcome == "unsent")
 
-    def test_conflicting_submission(self):
-        for change in ({"id": "  "}, {"id": 1}, {"clientUserMessageId": "other"},
-                       {"input": []}, {"input": [ITEM, ITEM]}, {"input": [ITEM | {"text": LINE + " "}]},
-                       {"input": [ITEM | {"type": "other"}]}, {"input": [ITEM | {"extra": True}]},
-                       {"input": [ITEM | {"text_elements": [{}]}]}):
-            with self.subTest(change=change):
-                self.check("uncertain", ack(SUBMISSION | change))
+    def test_a_reply_naming_no_turn(self):
+        for turn in ({}, "turn", {"id": "  "}, {"id": 1}):
+            with self.subTest(turn=turn):
+                self.check("uncertain", ack(turn))
 
 
 if __name__ == "__main__":
