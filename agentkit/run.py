@@ -2156,6 +2156,7 @@ def cmd_merge(argv):
     sampler = history.Sampler(run_dir.name, log=log)
     sampler.start()
     lp.step("merge")
+    history_start(state, log)       # its row as well: an ending cut short is found by it (`history_agree`)
     try:
         # A run whose push was rejected has no PR to check; there is a whole delivery to retry.
         info = pr_view(state["pr"], observe=observe_delivery(lp)) if state.get("pr") else None

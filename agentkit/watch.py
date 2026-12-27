@@ -5163,18 +5163,18 @@ def wait_over(cfg, log):
             back = [at for at in wait.get("reopened") or [] if now - at < DEAD_WINDOW]
             if len(back) > 1 or back and now - back[-1] < DEAD_BACKOFF:
                 continue        # back twice within the hour and dead again: its number is the way in
-            if not wait_mark(name, wait, reopened=[*back, now]):
+            if not same_wait(seat_read(name).get("wait"), wait):
                 continue
             try:
                 fresh = orch.ensure(cfg, name, log, saved=True) == "fresh"
             except (config.Error, OSError) as exc:
-                wait_mark(name, wait, reopened=back)        # it never came back: tried again next tick
                 log(f"WARN {name}: could not be reopened to hear that {wait['over']}: {exc}")
                 continue
             log(f"{name}: reopened to hear that {wait['over']}")
             if fresh:
                 wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
-                wait_mark(name, wait, over=wait["over"])
+            # counted once it is back: tried again next tick where it never came, or ak was cut off
+            wait_mark(name, wait, over=wait["over"], reopened=[*back, now])
             if owed:
                 continue        # the next tick finds it at its prompt and hands it back
             time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into

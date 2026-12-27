@@ -20,7 +20,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
-from agentkit import config, deliver as delivery, gate, gc, gitcall, handback, host, land, notify, roundloop, run, usage, watch
+from agentkit import (config, deliver as delivery, gate, gc, gitcall, handback, history, host, land, notify,
+                      roundloop, run, transitions, usage, watch)
 from agentkit import turns as model_turns     # `turns` is a list in the tests below
 from agentkit import record
 
@@ -792,6 +793,22 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         state = record.read_state(run_dir)
         self.assertTrue(state["merged"])
         self.assertEqual(state["health"], {"command": "curl -fsS https://acme.test/ok"})
+
+    def test_a_late_delivery_killed_before_its_ending_was_recorded_has_it_recorded_by_the_tick(self):
+        _, _, wt = make_repos(self.root)
+        lp, run_dir, _ = make_loop(config.RUNS, wt, rounds=1, spent=1)
+        lp.state.update(run_id=run_dir.name, state="pass", pr=URL)
+        lp.save()
+        (run_dir / "task.md").write_text("# Merge fixture\n\n## Done when\n```bash\ntrue\n```\n")
+        history.start_run(run_dir.name, started_at=1)
+        history.finish_run(run_dir.name, final_state="pass", finished_at=2)     # its PASS, not merged
+        info = {"headRefOid": lp.state["delivery_sha"], "baseRefName": "main", "state": "MERGED"}
+        with patch.object(run, "pr_view", return_value=info), \
+                patch.object(run, "finish", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            run.cmd_merge([run_dir.name])
+        transitions.history_agree()
+        self.assertEqual(history.get(run_dir.name)["finished_at"], record.read_state(run_dir)["finished_at"])
 
     def test_a_base_race_verifies_and_pushes_the_new_head_before_retrying(self):
         _, owner, wt = make_repos(self.root)

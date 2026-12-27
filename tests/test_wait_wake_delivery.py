@@ -27,7 +27,7 @@ class WakeDelivery(Wait):
 
         def ensure(_cfg, name, _log, **_kw):
             tried.append(name)
-            if isinstance(back, Exception):
+            if isinstance(back, BaseException):
                 raise back
             before()
             self.seats[SEAT]["exited"] = dies
@@ -59,6 +59,22 @@ class WakeDelivery(Wait):
         self.assertEqual(self.reopens(), (1, [ENDED]))
         self.assertEqual(self.reopens(), (0, []))
         self.dies(watch.DEAD_WINDOW)
+        self.assertEqual(self.reopens(), (0, []))
+
+    def test_a_tick_killed_as_it_reopens_the_seat_leaves_it_to_the_next(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.reopens(KeyboardInterrupt())
+        self.assertEqual(self.reopens(), (1, [ENDED]))
+
+    def test_where_its_card_fails_too_it_still_hears_once_when_it_is_back(self):
+        with patch.object(notify, "post", side_effect=OSError("no route")) as post:
+            self.assertEqual(self.reopens(config.Error("tmux exited")), (1, []))
+            for minutes in (0, 5):
+                with patch.object(notify.time, "time",
+                                  return_value=notify.time.time() + minutes * 60):
+                    notify.tick_cards(log=lambda _: None)
+            post.assert_called()
+        self.assertEqual(self.reopens(), (1, [ENDED]))
         self.assertEqual(self.reopens(), (0, []))
 
     def test_a_seat_back_and_dead_unheard_is_reopened_twice_an_hour(self):
