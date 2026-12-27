@@ -321,7 +321,7 @@ class NudgeTurnRule(Sandbox):
                 self.setUp()
                 self.harness = harness
                 self.pane = self.screen("working")
-                self.assertEqual(notify.main(["needs", question]), 0)
+                self.assertTrue(notify.keep_back(SEAT, question))
                 self.assertIsNone(notify.last(SEAT))        # kept back: its turn is running
                 answer = watch.announce_state(dict(self.seat), cfg=self.cfg, look=True,
                                               auth_out={}, gh_out={}, token_out={})
@@ -341,7 +341,7 @@ class NudgeTurnRule(Sandbox):
                 self.setUp()
                 self.harness = harness
                 self.pane = self.screen("working")
-                self.assertEqual(notify.main(["needs", question]), 0)
+                self.assertTrue(notify.keep_back(SEAT, question))
                 self.pane = self.screen("prompt")       # its turn ends, on the question
                 self.said = question
                 self.assertTrue(watch.type_at_prompt(
