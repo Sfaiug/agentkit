@@ -1535,6 +1535,15 @@ def _reviews_read():
         return {}, {}, {}
 
 
+def review_ends():
+    """{(run_id, review_id): (left, at)}: how many findings each review left that block, its
+    replays' too, and when it ended."""
+    with _LOCK, contextlib.closing(_connect(readonly=True)) as connection:
+        return {tuple(review): (left, at) for *review, left, at in connection.execute(
+            "SELECT run_id, review_id, SUM(kind = 'finding'), MAX(at) FROM findings "
+            "GROUP BY run_id, review_id")}
+
+
 def reviews():
     """{run_id: [dict(row), ...]}: every `reviews` row, in the order written; {} where the
     database cannot answer."""

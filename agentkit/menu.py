@@ -7768,7 +7768,7 @@ def config_limits(cfg):
     # owner: "Build it".
     now, marked = team_over(fresh, fresh["defaults"])
     # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, teams, _ = waited(lambda: matrix.counted(fresh, with_own=True),
+    runs, _, paid, teams, *_ = waited(lambda: matrix.counted(fresh, with_own=True),
                                      "config · limits", doing=RUNS_DID, back=False)
     tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
     whose = own.task_note(fresh, marked)

@@ -1,4 +1,5 @@
-"""The hourly count behind `config · your runs`: its file, JSON form, age and lock.
+"""The hourly count behind `config · your runs`: its file, JSON form, age and lock, and beside
+it a file of what launches took at each value of a setting (`same_work.counted`).
 The tick keeps it detached at low priority (`schedule`, `refresh`); pages only read it (`read`),
 counting once themselves (`build`) when none can be read."""
 
@@ -8,7 +9,7 @@ import fcntl, json, math, os, subprocess, sys, tempfile, time
 
 from . import config, ledger, owner, rates
 
-FILE, LOCK = "your-runs.json", "your-runs.lock"
+FILE, SAME_WORK, LOCK = "your-runs.json", "same-work.json", "your-runs.lock"
 AGE, VERSION, NICE, _UNSET = 3600, 1, 19, object()
 path, lock_path = lambda: config.STATE / FILE, lambda: config.STATE / LOCK
 _stat = lambda info: (info.st_ino, info.st_mtime_ns, info.st_size)
@@ -60,8 +61,6 @@ def read(since=_UNSET, *, with_at=False):
 
 def write(plans, own_teams, worked, at=None):
     """Write the kept count atomically as plain JSON; returns its stat stamp."""
-    dest = path()
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     u = lambda d: [[[p, pl, m, _num(v)] for (p, pl, m), v in d.points.items()], [[m, _num(v)] for m, v in d.unrated.items()]]
     body = {"version": VERSION, "at": time.time() if at is None else at, "plans": {p: list(f) for p, f in (plans or {}).items()},
             "teams": [{**{r: t[r] for r in ledger.ROLES}, **{k: t[k] for k in ledger.OWN_COUNTS},
@@ -70,7 +69,17 @@ def write(plans, own_teams, worked, at=None):
                        "outcomes": [[s, ln, w, bool(lv)] for (s, ln), (w, lv) in t["outcomes"].items()]} for t in own_teams],
             "worked": [[*k, [_num(s) if _finite(s) else -1 for s in secs],
                         [g if ledger._whole(g) else None for g in gaps]] for k, (secs, gaps) in worked.items()]}
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{FILE}.", suffix=".tmp")
+    return _put(path(), body)
+
+
+def write_same_work(teams):
+    teams = [{**t, "at": [[*key, [[k, _num(v)] for k, v in sums.items()]] for key, sums in t["at"].items()]} for t in teams]
+    _put(config.STATE / SAME_WORK, {"version": VERSION, "teams": teams})
+
+
+def _put(dest, body):
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as file:
             file.write(json.dumps(body, separators=(",", ":"), allow_nan=False).encode())
@@ -103,12 +112,15 @@ def due(now=None, *, locked=False):
 
 
 def build(cfg, *, until=None, quiet=True):
-    """Count the last 30 days and write it (`quiet`: ignore write errors): `(got, stamp)`."""
-    from . import matrix
+    """Count the last 30 days and write it (`quiet`: no write errors, no same work): `(got, stamp)`."""
+    from . import matrix, same_work
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
     with suppress(OSError) if quiet else suppress():
-        return res, write(*res, at=time.time() if until is None else until)
+        stamp = write(*res, at=time.time() if until is None else until)
+        if not quiet:
+            write_same_work(same_work.counted(got[5]))
+        return res, stamp
     return res, None
 
 

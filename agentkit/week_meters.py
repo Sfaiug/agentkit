@@ -100,7 +100,7 @@ def days(cfg, since, until, *, meters=None):
 
 
 def run_usage(cfg, since, until, fitted, *, meters=None):
-    """{(run_id, role): rates.Usage} of the `turn_usage` rows in
+    """{(run_id, role, at): rates.Usage} of the `turn_usage` rows in
     (since, until] naming a run and a role, valued at `fitted`, `rates.fitted`'s exact rates.
 
     A row with tokens to count (`_turn`) is valued under its login's plan at its time
@@ -121,7 +121,7 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
     for run_id, role, account, turn, model, at, *counts in turns:
         run_id, role = usage._text(run_id), usage._text(role)
         if run_id is not None and role is not None and (found := _turn(ours, turn, counts)) is not None:
-            rows.append(((run_id, role), found[0], account, model, at, found[1]))
+            rows.append(((run_id, role, at), found[0], account, model, at, found[1]))
     return _valued(logins, fitted, rows)
 
 

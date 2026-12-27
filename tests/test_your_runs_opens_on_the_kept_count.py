@@ -65,8 +65,9 @@ class KeptCountAndOpen(Sandbox):
         kept_count.path().write_text('{"version": 999}')
         calls = []
         for _ in range(2):
-            self.open_page(patch.object(matrix, "counted", lambda _c, with_own=False: calls.append(1) or (None, plans, {}, teams, worked)))
+            self.open_page(patch.object(matrix, "counted", lambda _c, with_own=False: calls.append(1) or (None, plans, {}, teams, worked, [])))
         self.assertEqual((len(calls), json.loads(kept_count.path().read_text())["version"]), (1, kept_count.VERSION))
+        self.assertFalse((config.STATE / kept_count.SAME_WORK).exists())      # no page waits for it
         kept_count.write({"acme": ["pro"]}, [], {}, at=10_000)
         self.assertEqual([kept_count.due(t) for t in (10_000 + kept_count.AGE - 1, 10_000 + kept_count.AGE, 9_999)], [False, True, True])
         with patch.object(matrix, "counted", side_effect=OSError("db")), self.assertRaises(OSError):

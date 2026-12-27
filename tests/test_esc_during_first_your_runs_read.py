@@ -40,7 +40,7 @@ class FirstYourRunsRead(Sandbox):
             self.seen.append(cfg["defaults"]["workers"].copy())
             if fail:
                 raise OSError("history unavailable")
-            return None, None, {}, [], {}
+            return None, None, {}, [], {}, []
         return patch.object(matrix, "counted", counted)
 
     def finish_count(self):
