@@ -98,15 +98,16 @@ class KeptCountAndOpen(Sandbox):
             "reset early, one unread": (7, ((-27, 61, -21), (-9, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
             "not read since": (7, ((-10, 27, -8),), [None, None, 27, None]),
             "an hour off, undated, late": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (-7.9, 72, -8), (0, 3, 6)), [None, None, 72, None]),
+            "hours off in one week": (7, ((-9, 33, -7.12), (-1, 60, -0.16), (-0.2, 95, -0.12), (0, 3, 6.96)), [None, None, 33, 95]),
             "new": (7, ((0, 8, 4),), None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
         with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked)), \
                 patch.object(week_meters, "shared_weeks", return_value={(prov, login): ("weekly_all", None) for login in cases}):
             history.keep_readings([(prov, login, "weekly_all", used, reset and now + reset * day, spans * day, now + at * day, "probe", None, None)
                                    for login, (spans, probes, _) in cases.items() for at, used, reset in probes])
-            for quiet in (False, True):         # a page's own count reads none: it waits for that
+            for quiet in (False, True):         # a page's own count reads none, as it waits for that: the tick's is due
                 kept_count.build(self.cfg, quiet=quiet)
-                kept.append(json.loads(kept_count.path().read_text())["before"])
-        self.assertEqual(kept, [{prov: {login: took for login, (*_, took) in cases.items() if took}}, {}])
+                kept.append((json.loads(kept_count.path().read_text())["before"], kept_count.due()))
+        self.assertEqual(kept, [({prov: {login: took for login, (*_, took) in cases.items() if took}}, False), ({}, True)])
 
 
 if __name__ == "__main__":

@@ -85,7 +85,7 @@ def write(plans, own_teams, worked, at=None, before=None):
 
 
 def due(now=None, *, locked=False):
-    """Whether the tick should refresh: missing, unreadable or an hour old, not running or failed < 1h ago."""
+    """Whether the tick should refresh: missing, unreadable, a page's own or an hour old, not running or failed < 1h ago."""
     now = time.time() if now is None else now
     got, _ = read(with_at=True)
     if got and _fresh(got[0], now):
@@ -103,13 +103,16 @@ def due(now=None, *, locked=False):
 
 
 def build(cfg, *, until=None, quiet=True):
-    """Count the last 30 days, write it (`quiet`: no write errors, no weeks before): `(got, stamp)`."""
+    """Count the last 30 days and write it: `(got, stamp)`.  A page's own (`quiet`: no write
+    errors) waits for no weeks before, so it is written as of 0, due for the tick to count."""
     from . import matrix, week_meters
     got = matrix.counted(cfg, with_own=True) if until is None else matrix.counted(cfg, until=until, with_own=True)
     res = {p: list(f) for p, f in (got[1] or {}).items()}, got[3], got[4]
-    with suppress(OSError) if quiet else suppress():
+    if not quiet:
         until = time.time() if until is None else until
-        return res, write(*res, at=until, before=None if quiet else week_meters.before(cfg, until))
+        return res, write(*res, at=until, before=week_meters.before(cfg, until))
+    with suppress(OSError):
+        return res, write(*res, at=0)
     return res, None
 
 

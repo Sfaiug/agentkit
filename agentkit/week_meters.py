@@ -103,7 +103,8 @@ def before(cfg, until, weeks=4):
     """{provider: {account: [used or None, ...]}}: how full each login's shared week got in each of
     the `weeks` before the one it is in at `until`, oldest first: the most a probe read that named
     a reset in it, None without one, and no login without any.  Its weeks end every seven days
-    from the last reset named, a drift of `RESET_SHIFT` later still in time."""
+    from the last reset named, a drift of `RESET_SHIFT` later still in time, and resets that
+    close under a week's last are that week's."""
     found, ends, since = {}, {}, until - (weeks + 2) * WEEK
     try:
         with closing(history._connect(readonly=True)) as db:
@@ -117,9 +118,12 @@ def before(cfg, until, weeks=4):
         return {}
     for provider, account, meter, spans, reset, used in rows:
         if spans in (None, WEEK) and of_week(meters.get((provider, account)), meter, spans):
-            end = ends.setdefault((provider, account),
-                                  reset + max(0, (until - reset) // WEEK + 1) * WEEK)
-            back = -int((reset + RESET_SHIFT - end) // WEEK)
+            end, last = ends.get((provider, account)) or (
+                reset + max(0, (until - reset) // WEEK + 1) * WEEK, reset)
+            if last - reset > RESET_SHIFT:      # newest first: the last reset of an earlier week
+                last = reset
+            ends[provider, account] = end, last
+            back = -int((last + RESET_SHIFT - end) // WEEK)
             if 0 < back <= weeks:
                 week = found.setdefault(provider, {}).setdefault(account, [None] * weeks)
                 week[-back] = max(week[-back] or 0, used)
