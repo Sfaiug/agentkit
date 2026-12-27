@@ -26,7 +26,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, gc, host, menu, owner, update, warm, watch  # noqa: E402
+from agentkit import config, gc, host, kept_count, menu, owner, update, warm, watch  # noqa: E402
 
 INHERITED = "4026531836 4242 777 4200 ak watch"   # another's mark: none of them runs under it
 # REPO and SAID come first, set where it is written
@@ -119,6 +119,9 @@ class HelperLeftoversEnd(Sandbox):
 
     def test_the_background_cleanup(self):
         self.swept(self.started(lambda: gc.schedule_gc(print), "background cleanup"))
+
+    def test_the_kept_count(self):
+        self.swept(self.started(lambda: kept_count.schedule(print), "kept count"))
 
     def test_the_seat_look_the_stop_hook_starts(self):
         self.swept(self.started(lambda: watch.start_look("acme"), "seat look"))

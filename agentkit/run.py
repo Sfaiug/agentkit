@@ -193,7 +193,10 @@ def require_project_contract(repo):
         text = ""
     missing = [f"{key}: {meaning}" for key, meaning in (
         ("tests", "the command that runs the whole suite at landing, or none where the project has no suite"),
-        ("health", "the command that checks the live product works, or none where nothing is live"))
+        ("health", "the command that checks the live product works, or none where nothing is live; "
+         f"to go live on a Linux host, copy {config.REPO}/tools/release.py: it releases "
+         "only commits whose tests: suite passed at landing, so none under tests: none, "
+         "and puts a broken release back"))
         if gitcall.front_value(text, key) is None]
     if missing:
         raise Refused(f"{repo}/AGENTS.md on {config.RULES_REF} is missing "
@@ -218,25 +221,19 @@ def fetch_branches(repo):
                  env=gitcall.base_env(repo))
 
 
-def require_checkout(state, *, blocking=True):
+def require_checkout(state):
     """Ensure git knows a resumed run's checkout before waiting or working in it.
 
     A checkout git does not know (such as a worktree left behind without its clone) refuses
     every retry the same way: end exhausted as a stop does, so the tick stops retrying it and
-    hands the ending to its seat.  With `blocking=False`, a repository held exclusively by
-    housekeeping (`gitcall.RepositoryBusy`) passes: git already resolved its common directory,
-    and blocking on housekeeping while queued would hold unrelated runs behind this one in line.
-    A fork failure (`BlockingIOError`) from starting git is never caught here.
+    hands the ending to its seat.  A fork failure (`BlockingIOError`) from starting git is
+    never caught here.
     """
     if not state.get("repo"):
         return
     wt = Path(state["worktree"])
     try:
-        with (gitcall.repository_lock(wt) if blocking
-              else gitcall.repository_lock(wt, blocking=False)):
-            pass
-    except gitcall.RepositoryBusy:
-        return
+        gitcall.common_dir(wt, gitcall.project_env(wt))
     except Stopped:
         raise
     except config.Error as exc:
@@ -2814,7 +2811,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
     try:
         if prior and not job and not already_checked:
             try:
-                require_checkout(prior, blocking=False)
+                require_checkout(prior)
             except Exception:
                 # Before admission the receipt may be a successor's, its checkout another: held
                 # until the ending is written, the lock lets this one end only its own launch.

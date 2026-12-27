@@ -561,9 +561,7 @@ def tick_ended():
 
 def tick_health():
     """The line `--dry-run` and `ak doctor` print: who holds the lock, when the last tick ended
-    and what it took, how big the log is, when git housekeeping last ran; and whether the tick
-    reads as hung."""
-    from . import gc
+    and what it took, how big the log is; and whether the tick reads as hung."""
     running = tick_running()
     lock = (f"lock held by pid {running[0]} for {int(running[1] // 60)} min" if running
             else "lock free")
@@ -573,11 +571,7 @@ def tick_health():
     except OSError:
         size = 0
     kept = f"{LOG_NAME} {size / 1048576:.1f} MB of {LOG_MAX / 1048576:.0f} MB"
-    at = gc.stamped(gc.housekeeping_mark())
-    # named once a tick has run it: until then there is nothing to name
-    housekept = ("" if at is None
-                 else f" · git housekeeping ran {terminal_mod.format_age(time.time() - at)} ago")
-    return f"{lock} · {ended} · {kept}{housekept}", hung
+    return f"{lock} · {ended} · {kept}", hung
 
 
 def generation(value):
@@ -2252,7 +2246,7 @@ def seat_fact(name, harness, record=None):
 
 def follow_model(cfg, name, asked=None):
     """Make the model that seat's harness last recorded its orchestrator:
-    `/model` typed inside a seat moves its row, its bar and its `models` page as a move there would,
+    `/model` typed inside a seat moves its row and its `models` page as a move there would,
     nothing restarted (the owner's word of 20 Oct 2026).  Only a record made since the harness
     in the seat was launched counts (`launched` in its record, written once it is up), or since
     the last line of a move in place went in (`switched`), and none while one is still owed, so
@@ -3935,8 +3929,7 @@ def announce_state(session, cfg=None, look=False, **facts):
                 and not session.get("legacy") and not any(session.get(key) for key in orch.CLOSED)
                 and (ids := _lone_queue(facts["live"]))):
             notify.observe_displayed(name, ids)
-        statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
-                          mine=facts.get("mine"))
+        statusbar.redress(session, answer, records=facts.get("records"), mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
             statusbar.retell(session, news=answer["word"] == "needs you")
     return answer
@@ -8509,10 +8502,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
         return True
     with notify.session_lock(name) as held, look.aside():
         sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
-                                    # the switch and seat as they stand now: this pass read them earlier
-                                    lambda: config.continue_safety_pause(config.load())
-                                    and refusal(held) == found,
-                                    deadline=time.monotonic() + SENT_WAIT)
+                                    # the seat and switch as they stand now: this pass read them earlier,
+                                    # and the switch last, as the refusal can wait on the seat's server
+                                    lambda: refusal(held) == found
+                                    and config.continue_safety_pause(config.load()),
+                                    deadline=time.monotonic() + SENT_WAIT, refused=True)
         if sent == "unsent":
             return True
         seat_write(held, safety_pause={"since": since, "tried": now})
@@ -11983,8 +11977,8 @@ def local_passes(state, dry_run, log):
     Each pass re-derives placement or state from what it finds: a finding remembered from one
     tick to the next loses its race.
     """
-    from . import (alive, cores, gc, history, job as jobs, logins, machine_setup, machines,
-                   night_review, nightly, retire, run, verification_service, waiter)
+    from . import (alive, cores, gc, history, job as jobs, kept_count, logins, machine_setup,
+                   machines, night_review, nightly, retire, run, verification_service, waiter)
     providers, fetched = {}, set()
 
     def fetch_rules():
@@ -12096,9 +12090,9 @@ def local_passes(state, dry_run, log):
         # A client's hook that was lost, or a weight systemd reset, heals here.
         ("seat weights", front.once, False),
         ("seat order", seat_switch.keep, False),
-        ("git housekeeping", lambda: gc.git_housekeeping(log), False),
         # Expensive collection runs detached; malformed retention metadata cannot stop a tick.
         ("collection", lambda: gc.schedule_gc(log), False),
+        ("kept count", lambda: kept_count.schedule(log), False),
         ("exit clocks", orch.stamp, False),
         ("seat sweep", lambda: orch.sweep(log), False),
         ("ended logins", lambda: gc.stop_ended_logins(log), False),
@@ -12175,7 +12169,8 @@ def main(argv):
     # printed, not `tick_log`'s: a roll of the log takes a lock in the state folder.
     alias = config.server_alias()
     if alias:
-        print(f"this machine is a client of {alias} and runs no tick")
+        from . import machines
+        print(f"this machine is a client of {machines.label(alias)} and runs no tick")
         return 0
     config.migrate_policy()
     if dry_run:

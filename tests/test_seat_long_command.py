@@ -45,7 +45,7 @@ class LongCommand(Sandbox):
         harness = [sys.executable, "-c", "import pathlib, sys; "
                    "pathlib.Path(sys.argv[1]).write_text(str(len(sys.argv[2])))",
                    str(said), rules]
-        orch.start("acme", self.root, harness, "grok")
+        orch.start("acme", self.root, harness)
         deadline = time.monotonic() + 15
         while not said.exists() and time.monotonic() < deadline:
             time.sleep(.05)
@@ -59,7 +59,7 @@ class LongCommand(Sandbox):
             return 0, ""
         with patch.object(orch, "tmux_out", side_effect=interrupted), \
                 self.assertRaises(KeyboardInterrupt):
-            orch.start("acme", self.root, ["grok", "--rules", "the rulebook"], "grok")
+            orch.start("acme", self.root, ["grok", "--rules", "the rulebook"])
         left = [path for path in config.STATE.iterdir() if "acme" in path.name]
         self.assertTrue(left)
         self.assertEqual(set(left) - set(orch.session_owned_files("acme")), set())

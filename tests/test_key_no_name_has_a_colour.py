@@ -41,7 +41,6 @@ SUBSCRIPTIONS = {"google": ("Gemini", "antigravity", 30), "anthropic": ("Claude"
                  "openai": ("ChatGPT", "codex", 50), "meta": ("Muse", "muse", 60)}
 MODELS = ["gemini", "opus", "astra", "spark"]       # shipped, one on each
 HARNESSES = ("Claude Code", "Codex", "Muse Code", "Antigravity")
-COMPANIES = ("Anthropic", "OpenAI", "Meta", "Google")
 SEATS = ("acme", "beta")
 LIT = "48;2;8;48;93"                    # the black theme's selection
 POINT = "\x1b[<35;{column};{row}M"      # the pointer moved, no button down, to a cell from 1
@@ -65,7 +64,7 @@ def row(lines, test):
 def cells(lines, label):
     """The line, from 0, of `label`'s subscription on the grid, and the columns, from 0, of its
     label and meter."""
-    at = row(lines, lambda line: f"{label} " in line and "% left" in line)
+    at = row(lines, lambda line: f"{label} " in line and "%" in line)
     text = plain(lines[at])
     first = text.index(f"{label} ")
     meter = next(column for column in range(first, len(text)) if text[column] in METER)
@@ -129,7 +128,7 @@ class Screens(unittest.TestCase):
         term.keys("c", *["Down"] * (len(MODELS) + 1))       # past the models and `Models`
         cls.rest(lambda text: "› Subscriptions" in text)
         term.keys("Enter")
-        ready = cls.rest(lambda text: "config · subscriptions" in text and "% left" in text)
+        ready = cls.rest(lambda text: "config · subscriptions" in text and "40%" in text)
         screens["page away"] = cls.away("esc back", ready)
         screens["page on"] = cls.point(screens["page away"], "Gemini", "› Gemini ")
         # the keys onto Gemini's act; then for each of PAGE the pointer from away past its share,
@@ -205,8 +204,8 @@ class NoNameHasAColour(Screens):
             self.assertEqual(lines[at][column][1], self.named() | ({"1"} if bold else set()),
                              (screen, name, column))
 
-    def test_c_and_subscriptions_name_each_harness_and_company_bold_in_no_colour(self):
-        for screen, names in (("c away", HARNESSES), ("page away", COMPANIES)):
+    def test_c_names_each_harness_bold_in_no_colour(self):
+        for screen, names in (("c away", HARNESSES),):
             for name in names:
                 with self.subTest(screen=screen, name=name):
                     self.assert_named(screen, name, bold=True)
@@ -234,7 +233,7 @@ class NoNameHasAColour(Screens):
     def test_on_subscriptions_the_pointer_changes_no_colour(self):
         before, on = self.screens["page away"], self.screens["page on"]
         at, columns = cells(before, "Gemini")
-        lit = row(on, lambda line: "Gemini " in line and "% left" in line)
+        lit = row(on, lambda line: "Gemini " in line and "%" in line)
         for column in columns:
             # bright, as the row the keys are on
             self.assertEqual(ink(on[lit][column][1]) - {"1"}, ink(before[at][column][1]), column)

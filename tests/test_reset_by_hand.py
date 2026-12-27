@@ -9,8 +9,8 @@ in a temporary HOME.
 """
 
 from contextlib import ExitStack
-import itertools
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -26,7 +26,7 @@ from agentkit import config, menu, terminal, usage  # noqa: E402
 from test_reset_never_automatic import calls  # noqa: E402
 
 WEEK = 604800
-AGAIN, REMOVE = "[→ log in again]", "− remove"     # a line opens lit on the first, where offered
+AGAIN, REMOVE = "[sign in]", "remove"     # a line opens lit on the first, where offered
 
 
 # The owner spends one by hand, from its meter. [2 Oct, 20 Oct 2026]
@@ -95,11 +95,8 @@ class ResetByHand(unittest.TestCase):
         drawn, keys = [], iter([*keys, "back"])
 
         def matrix_key(_title, body, _places, _rows, here, top, said, *_a, **_kw):
-            row = next(at for at, line in enumerate(body) if line.startswith("›"))
-            # its acts' line: the last it opens, under any of its limits
-            opened = (terminal.plain(line, spaced=True) for line in body[row + 1:])
-            *_, acts = itertools.takewhile(lambda line: line.startswith("    "), opened)
-            drawn.append((acts.strip().split("   ")[1:], said))
+            row = next(terminal.plain(line) for line in body if line.startswith("›"))
+            drawn.append((re.findall(r"\[?(?:sign in|reset(?: [wF]\w+)?|remove)\]?", row), said))
             return next(keys), here, None, top
         config.save(self.cfg)       # the page reads config.toml as it opens
         with patch.object(menu, "matrix_key", side_effect=matrix_key):
@@ -113,7 +110,7 @@ class ResetByHand(unittest.TestCase):
         first, second = self.rows()
         self.assertRegex(first, r"^ChatGPT I login ends .* · resets .* · 2 resets in hand$")
         self.assertRegex(second, r"^ChatGPT II login ends .* · resets .* · 1 reset in hand$")
-        self.assertEqual(self.offered(1), [AGAIN, "→ spend a reset", REMOVE])
+        self.assertEqual(self.offered(1), [AGAIN, "reset", REMOVE])
         self.held.update({"": 0, "second": 0})
         (config.STATE / "usage.json").unlink()
         usage.collect(self.cfg, refresh=True)
@@ -123,7 +120,7 @@ class ResetByHand(unittest.TestCase):
 
     def test_a_meter_spends_one_of_its_own_and_shows_the_week_back(self):
         usage.collect(self.cfg, refresh=True)
-        self.assertEqual(self.offered(2, "right", "enter"), [AGAIN, "→ spend a reset", REMOVE])
+        self.assertEqual(self.offered(2, "right", "enter"), [AGAIN, "reset", REMOVE])
         self.assertEqual(self.spent, ["second"])          # exactly one, of the meter picked
         self.assertEqual(self.note, "ChatGPT II · 100% left")
         self.assertEqual(self.offered(2), [AGAIN, REMOVE])     # none left to spend
@@ -138,7 +135,7 @@ class ResetByHand(unittest.TestCase):
         usage.collect(self.cfg, refresh=True)
         self.refusing = True
         self.assertEqual(self.offered(1, "right", "right", "enter"),
-                         [AGAIN, "→ spend a weekly reset", "→ spend a Fable reset", REMOVE])
+                         [AGAIN, "reset weekly", "reset Fable", REMOVE])
         self.assertEqual(self.named, [["Fable"]])
         self.assertEqual(self.note, "ChatGPT I · 100% left · 1 weekly reset in hand")
         self.assertRegex(self.rows()[0], r" · 1 weekly reset in hand$")

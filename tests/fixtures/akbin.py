@@ -511,19 +511,24 @@ def _sees(entry, at, seen):
         return False
 
 
-def _environ(entry):
-    """The environment of the process at `entry`, or None while an exec sets it.  Linux's exec
-    places the new image's code (`start_code`) only once its environment is set, so a process
-    caught in one, like a child its program just detached, reads as having none: an empty read
-    is believed only from a process with no memory (a zombie, a kernel thread), or between two
-    equal looks at one image whose code is placed."""
-    env = (entry / "environ").read_bytes()
-    if env:
-        return env
+def _proc(entry, field):
+    """`field` (`environ` or `cmdline`) of the process at `entry`, or None while an exec sets
+    it.  Linux's exec places the new image's code (`start_code`) only once its arguments and
+    environment are set, so a process caught in one, like a child its program just detached,
+    reads as having none: an empty read is believed only from a process with no memory (a zombie,
+    a kernel thread), or between two equal looks at one image whose code is placed."""
+    data = (entry / field).read_bytes()
+    if data:
+        return data
     before = _image(entry)
-    env = (entry / "environ").read_bytes()
+    data = (entry / field).read_bytes()
     size, image = _image(entry)
-    return env if env or not size or image == before[1] and image[0] != b"0" else None
+    return data if data or not size or image == before[1] and image[0] != b"0" else None
+
+
+def _environ(entry):
+    """The environment of the process at `entry`, or None while an exec sets it."""
+    return _proc(entry, "environ")
 
 
 def _image(entry):

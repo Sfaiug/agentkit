@@ -1,5 +1,4 @@
-"""A seat moved to another model of its harness goes on with its conversation, and its bar names
-the new model at once, its running harness typed the move (orch.switch_lines), else resumed.
+"""A seat moved to another model of its harness keeps its conversation, typed the move, else resumed.
 
 Offline: a temporary HOME and an invented seat, with tmux, the adapters and orch's clock faked;
 no real seat, process or transcript is touched.
@@ -14,7 +13,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import (config, done_check, hand_in, menu, notify, orch, questions, statusbar,
+from agentkit import (config, done_check, hand_in, menu, notify, orch, questions,
                       turn_end, watch, worker)
 from agentkit.harness import claude
 
@@ -66,7 +65,7 @@ class SeatMove(Sandbox):
                             {"cwd": str(self.root), "conversation": OWN,
                              "id_source": "launcher", "resumable": True})
         self.seat = {"name": SEAT, "path": str(self.root), "exited": False, "legacy": False}
-        self.respawned, self.bar, self.refused, self.ended = [], [], None, False
+        self.respawned, self.refused, self.ended = [], None, False
         self.pane = capture("claude-prompt-pane.txt")
 
         def adapter(cfg, model, conversation=None, fresh=False, **_kw):
@@ -87,8 +86,6 @@ class SeatMove(Sandbox):
             if args[0] == "capture-pane":
                 return 0, self.pane
             if args[0] == "respawn-pane":
-                # a tick redraws the bar as the new harness comes up
-                statusbar.redress(self.seat, {"word": "working"}, cfg=self.cfg)
                 return (1, self.refused) if self.refused else (0, "")
             return 1, ""                         # no server to list or write
 
@@ -102,10 +99,6 @@ class SeatMove(Sandbox):
                            ("tmux_lists", lambda *_a, **_kw: (0, ""))):
             self.stack.enter_context(patch.object(orch, name, side_effect=fake))
         self.stack.enter_context(patch.object(orch, "time", Stopped(time.sleep)))
-        self.stack.enter_context(patch.object(
-            statusbar, "_write",
-            side_effect=lambda _name, model, *_a, every=False, **_kw: self.bar.append(
-                (model, "dress" if every else "redress"))))
 
     def move(self, model, effort=None):
         return orch.switch_orchestrator(self.cfg, SEAT, model, providers={}, effort=effort)
@@ -442,19 +435,12 @@ class SeatMove(Sandbox):
         self.assertEqual(self.move("astra"), f"{SEAT} stays on opus: answer its question first")
         self.assertEqual(self.respawned, [])
 
-    def test_a_redress_while_the_new_harness_comes_up_draws_the_new_model(self):
-        self.ended = True
-        self.move("fable")
-        self.assertIn(("fable", "redress"), self.bar)
-        self.assertEqual({model for model, _ in self.bar}, {"fable"})
-
-    def test_a_launch_that_fails_leaves_the_record_and_the_bar_as_they_were(self):
+    def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"
         self.ended = True
         self.assertIn("tmux refused", self.move("fable"))
         self.assertEqual((self.record()["orchestrator"], self.record()["conversation"]),
                          ("opus", OWN))
-        self.assertEqual(self.bar[-1][0], "opus")
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
     def test_a_question_kept_back_for_its_turns_end_is_asked_on_the_moves_look(self):

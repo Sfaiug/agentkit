@@ -58,7 +58,6 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
                     usage_cells=lambda *args: [(row[0], row[1], state["left"],
                                                 f"{state['left']}% left")],
                     login_notes=lambda *args: [(None, None, None)],
-                    company_name=lambda *args: "Acme",
                     subscription_acts=acts,
                     matrix_key=matrix,
                     harness_plugin=lambda _: SimpleNamespace(plan_name=lambda _: None),
@@ -71,7 +70,7 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
                 for name, value in values.items():
                     stack.enter_context(patch.object(module, name, value))
             stack.enter_context(patch.object(menu.logins, "harness", return_value="claude"))
-            menu._subscriptions({}, None, None)
+            menu._subscriptions({"providers": {}}, None, None)
         return clock
 
     def test_fresh_reading_mid_sweep_keeps_sweep_and_finishes_glide_without_replay(self):
@@ -175,7 +174,6 @@ class MeterSweepKeepsCrossing(unittest.TestCase):
             anim, until = clock.cells[(4, 1)]
             frame = anim(state["now"])
             self.assertTrue(sweep_on_bar(frame))
-            self.assertIn("1 reset in hand", terminal.ANSI.sub("", frame))
             self.assertEqual(plain_pct(anim(until)), 80)
             return "back", here, None, top
 

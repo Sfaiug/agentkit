@@ -71,8 +71,7 @@ class OneCall(Sandbox):
 
     def test_a_seat_s_environment_and_options_are_one_call_after_its_session(self):
         said = self.root / "said"
-        orch.start("acme", self.root, [sys.executable, "-c", SAYS, str(said), notify.SINK_LOG_ENV],
-                   "opus")
+        orch.start("acme", self.root, [sys.executable, "-c", SAYS, str(said), notify.SINK_LOG_ENV])
         made = next(n for n, args in enumerate(self.calls) if "new-session" in args)
         self.assertEqual(len(self.calls[made + 1:]), 1, self.calls[made + 1:])
         # the session is ours, knows its pane and outlives its harness
@@ -90,13 +89,12 @@ class OneCall(Sandbox):
 
     def test_a_reopened_seat_s_environment_is_one_call_after_its_respawn(self):
         first = self.root / "first"
-        orch.start("acme", self.root, [sys.executable, "-c", SAYS, str(first), notify.SINK_LOG_ENV],
-                   "opus")
+        orch.start("acme", self.root, [sys.executable, "-c", SAYS, str(first), notify.SINK_LOG_ENV])
         # running, so its launch file is gone: removed later, it would take the respawn's
         self.heard(first)
         self.calls.clear()
         said = self.root / "said"
-        orch._start_harness("acme", "opus", self.root,
+        orch._start_harness("acme", self.root,
                             [sys.executable, "-c", SAYS, str(said), notify.SINK_LOG_ENV],
                             {"name": "acme", "legacy": False})
         made = next(n for n, args in enumerate(self.calls) if "respawn-pane" in args)
@@ -110,7 +108,7 @@ class OneCall(Sandbox):
     def test_a_seat_gone_as_it_starts_is_an_error(self):
         self.after["new-session"] = lambda: self.asked("kill-session", "-t", "=acme")
         with self.assertRaises(config.Error) as refused:
-            orch.start("acme", self.root, ["sleep", "600"], "opus")
+            orch.start("acme", self.root, ["sleep", "600"])
         self.assertIn("acme", str(refused.exception))
 
 

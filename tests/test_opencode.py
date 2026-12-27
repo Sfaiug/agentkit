@@ -1288,7 +1288,7 @@ console.log(JSON.stringify(refused));
         launched = []
         # tmux has lost every seat -- a reboot -- and nothing here starts one for real
         stack.enter_context(patch.object(orch, "sessions", return_value=[]))
-        stack.enter_context(patch.object(orch, "start", side_effect=lambda name, cwd, cmd, model, *_a:
+        stack.enter_context(patch.object(orch, "start", side_effect=lambda name, cwd, cmd, *_a:
                                          launched.append((name, cmd))))
         cfg = config.load()
         cwd = self.root / "one directory"

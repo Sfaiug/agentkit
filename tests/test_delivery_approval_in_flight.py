@@ -10,6 +10,7 @@ keeps its earlier approvals, and a run history does not keep gains no row.  In-p
 from contextlib import closing
 import math
 import sqlite3
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -45,10 +46,19 @@ class InFlight(approval.Approving):
     def setUp(self):
         super().setUp()
         history.update_run("fix-api", started_at=0)     # as ak's clock began
+        self.approved = threading.Event()
+        approve = history.approved
+
+        def publish(*args, **kw):
+            approve(*args, **kw)
+            self.approved.set()
+
+        self.enterContext(patch.object(history, "approved", publish))
         self.seen = []      # (now, first approval, review rows) another reader saw in the tests
 
     def behind(self, passed):
         def ran(*_args):
+            self.assertTrue(self.approved.wait(15))
             now = self.clock.time()
             with closing(sqlite3.connect(f"{history.path().as_uri()}?mode=ro", uri=True)) as db:
                 self.seen.append((now, db.execute("SELECT first_approved_at, first_approved_head "

@@ -1,4 +1,4 @@
-"""Settings changed inside Codex reach the seat's record, bar and open models without an answer,
+"""Settings changed inside Codex reach the seat's record and open models without an answer,
 in the thread the seat moved to with /new as in its first.
 
 Black-box against AK_BIN: the fake server speaks Codex 0.166's settings notification and
@@ -83,11 +83,6 @@ class CodexSettingsFollowed(CodexSeat):
                 return (data["orchestrator"] == model
                         and data.get("efforts", {}).get(model, {}).get("effort") == effort)
             until(followed, f"followed {model} at {effort} without another answer")
-
-            def bar_followed():
-                bar = home.tmux("show-options", "-v", "-t", "=acme:", "@ak_top").out
-                return label in bar and effort in bar
-            until(bar_followed, f"put {label} at {effort} on the bar")
             terminal.wait(lambda screen: any(label in line and "●" in line and effort in line
                                              for line in screen.splitlines()))
 

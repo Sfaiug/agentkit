@@ -82,7 +82,7 @@ def open_session(cfg, session, dry_run, keyboard=None, **_kw):
         typed = re.sub(rb"\x1b\[<\d+;\d+;\d+[Mm]", b"", os.read(0, 1024))
         print(f"<session read {typed!r}>", flush=True)
 
-def teardown(name, dry_run):        # the stop, a process of its own as `menu.teardown`'s is
+def teardown(name, dry_run, **_kw):     # the stop, a process of its own as `menu.teardown`'s is
     return [sys.executable, "-c", "import os, sys; os.write(os.open(sys.argv[2], os.O_WRONLY | "
             "os.O_NOCTTY), f'<closed {sys.argv[1]}>'.encode())", name, os.ttyname(1)]
 

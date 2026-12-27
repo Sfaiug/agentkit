@@ -208,7 +208,7 @@ class DeliveryCleanSample(unittest.TestCase):
             self.landing([SUITE], clean_timings=samples)
         self.assertEqual(samples, {})
 
-    def test_clock_advancing_in_optional_read_keeps_ceiling_took_and_suite_cost(self):
+    def test_clock_advancing_in_optional_read_keeps_ceiling_and_took(self):
         now, seen = [100.0], []
         real_time, real_inv = gate.time, suite_times.inventory
         real_stop, real_short = record.stop_check, gate._SuiteMeasure.short
@@ -236,9 +236,7 @@ class DeliveryCleanSample(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertEqual((seen, took[SUITE][0]), (["short", "before", "inventory", "after"], 1.0))
         self.assertIn("$ echo after\n[exit 0]", text)
-        self.assertEqual((gate.read_suite_cost(gate.suite_cost(SUITE, self.root, self.run_dir)[0])
-                          ["wall_seconds"], samples),
-                         (1.0, {SUITE: ({"t_1": 2.5, "t_2": 2.5}, {}, 5.0, 2)}))
+        self.assertEqual(samples, {SUITE: ({"t_1": 2.5, "t_2": 2.5}, {}, 5.0, 2)})
 
 
 if __name__ == "__main__":

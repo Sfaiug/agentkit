@@ -50,11 +50,11 @@ class LongerThanAMessage(Sandbox):
         return done.stdout.removesuffix("\n")
 
     def test_a_question_longer_than_a_message_replaces_the_earlier_one(self):
-        statusbar._write("acme", "opus", word="needs you",
+        statusbar._write("acme", word="needs you",
                          versions=["May I merge acme?"] * len(statusbar.WHYS))
         question = "May I merge acme's fix; " + "The context of the question. " * 700
         self.assertGreater(len(question.encode()), 16 * 1024)
-        statusbar._write("acme", "opus", word="needs you",
+        statusbar._write("acme", word="needs you",
                          versions=[question] * len(statusbar.WHYS))
         for version in statusbar.WHYS:
             self.assertEqual(self.option(version), "  " + question, version)
@@ -62,7 +62,7 @@ class LongerThanAMessage(Sandbox):
         self.assertEqual([args[3] for args in self.calls if args[0] == "set-option"][-2:],
                          ["set-titles-string", statusbar.TOLD])
         self.calls.clear()
-        statusbar._write("acme", "opus", word="needs you",
+        statusbar._write("acme", word="needs you",
                          versions=[question] * len(statusbar.WHYS))
         self.assertEqual([args for args in self.calls if args[0] == "set-option"], [])
 
@@ -70,7 +70,7 @@ class LongerThanAMessage(Sandbox):
         # longer than what several lists are packed into, shorter than tmux's own limit
         question = "May I merge acme's fix? " + "The context of the question. " * 540
         self.assertGreater(len(question.encode()), orch.TMUX_MESSAGE)
-        statusbar._write("acme", "opus", word="needs you",
+        statusbar._write("acme", word="needs you",
                          versions=[question] * len(statusbar.WHYS))
         for version in statusbar.WHYS:
             self.assertEqual(self.option(version), "  " + question, version)

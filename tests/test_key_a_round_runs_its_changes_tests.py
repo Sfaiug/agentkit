@@ -1,4 +1,4 @@
-"""Once its reviewer passed it a round runs the `tests:` line handed the tests its change edits:
+"""During review a round runs the `tests:` line handed the tests its change edits:
 each that the project's time record holds a time for, named as the record spells it, in the file
 AK_ONLY names.  Its failing exit fails the round, as a failing check does.  A change
 that edits no timed test runs none of the project's tests, nor does a project with no record, and
@@ -107,10 +107,9 @@ class ThreeRuns(unittest.TestCase):
     def test_a_change_that_edits_no_timed_test_runs_none_of_its_tests(self):
         self.assertEqual(self.notes["two"], ["review", "suite whole"])
 
-    def test_an_edited_timed_test_runs_after_review_and_its_failing_exit_fails_the_round(self):
-        # after the review, failing, its re-run failing, then passing after the next turn's review
+    def test_an_edited_timed_test_runs_during_review_and_its_failing_exit_fails_the_round(self):
         ran = "suite ./tests/gadget.sh"
-        self.assertEqual(self.notes["three"], ["review", ran, ran, "review", ran, "suite whole"])
+        self.assertCountEqual(self.notes["three"], ["review", ran, ran, "review", ran, "suite whole"])
         self.assertEqual([run["role"] for run in self.fakes["claude"].runs()],
                          ["executor", "executor", "executor", "fixer"])
         run_dir, state = self.states["three"]

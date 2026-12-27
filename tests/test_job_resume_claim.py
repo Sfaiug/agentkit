@@ -13,6 +13,7 @@ until the test lets it go, and ended there by its cleanup otherwise; a task's st
 from contextlib import redirect_stdout
 import io
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -119,6 +120,19 @@ class ResumeClaim(unittest.TestCase):
         self.assertEqual([(task["name"], task["state"], task["run_id"]) for task in job["tasks"]],
                          [("a.md", "queued", None)])
 
+    def test_a_resume_by_hand_says_the_end_a_job_came_to_since_its_read(self):
+        job_dir = self.job("20261215-1500-ended")
+
+        def end():
+            job = jobs.read_job(job_dir)
+            job["tasks"][0]["state"], job["finished_at"] = "merged", time.time()
+            jobs.save_job(job_dir, job)
+
+        said = io.StringIO()
+        with patch.object(box, "check", side_effect=end), redirect_stdout(said):
+            self.assertEqual(jobs.cmd_job_resume([job_dir.name]), 0)
+        self.assertEqual(said.getvalue(), f"job {job_dir.name}: 1 merged (already finished)\n")
+
     def test_a_resume_by_hand_claims_the_receipt_as_it_stands(self):
         job_dir = self.job("20261215-1500-last-save")
         jobs.save_job(job_dir, {**jobs.read_job(job_dir), "owner_words": ["acme"]})
@@ -165,16 +179,15 @@ class ResumeClaim(unittest.TestCase):
 
     def test_a_stop_between_the_ticks_read_and_its_claim_stands(self):
         job_dir = self.job("20261215-1500-stopped")
-        admission = jobs.job_admission
+        spawn = jobs.spawn_job_bg
 
-        def stopped_meanwhile(*args, **kwargs):
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(run.main(["stop", job_dir.name]), 0)
-            return admission(*args, **kwargs)
+        def stop_before_claim(*args, **kwargs):
+            self.assertEqual(run.main(["stop", job_dir.name]), 0)
+            return spawn(*args, **kwargs)
 
         started, placement = self.placements()
         said = []
-        with placement, patch.object(jobs, "job_admission", side_effect=stopped_meanwhile):
+        with placement, patch.object(jobs, "spawn_job_bg", side_effect=stop_before_claim):
             watch.resume_dead_jobs(log=said.append)
         self.assertEqual(started, [])
         self.assertEqual(said, [f"WARN cannot relaunch job {job_dir.name}: "

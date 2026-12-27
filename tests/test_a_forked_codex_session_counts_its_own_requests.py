@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
@@ -51,6 +52,30 @@ def append(path, *entries):
 
 
 class ForkedCodexSessionUsage(Sandbox):
+    def test_usage_reuses_a_thread_header_until_the_file_changes(self):
+        def entry(parent):
+            origin = {"thread_spawn": {"parent_thread_id": parent}}
+            payload = {"id": "child", "source": {"subagent": origin}}
+            return json.dumps({"type": "session_meta", "payload": payload}) + "\n"
+
+        path = self.root / ".codex/sessions/rollout-child.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(entry("one"))
+        with patch("agentkit.parsed.FRESH", 0):
+            self.assertEqual(codex.seat_token_sources({}, "one"), [path])
+            with patch.object(Path, "open", side_effect=AssertionError("reopened header")):
+                self.assertEqual(codex.seat_token_sources({}, "two"), [])
+        replacement = self.root / "new"
+        replacement.write_text(entry("two"))
+        replacement.replace(path)
+        self.assertEqual(codex.seat_token_sources({}, "one"), [])
+        self.assertEqual(codex.seat_token_sources({}, "two"), [path])
+        path.write_text(entry("one").rstrip())
+        self.assertEqual(codex.seat_token_sources({}, "one"), [])
+        with path.open("a") as out:
+            out.write("\n")
+        self.assertEqual(codex.seat_token_sources({}, "one"), [path])
+
     def test_forked_child_counts_its_own_requests_and_grows_from_total(self):
         store = self.root / ".codex/agentkit-seats" / REMOTE / "sessions/2026/12/25"
         parent = store / f"rollout-2026-12-25T09-00-00-{PARENT}.jsonl"

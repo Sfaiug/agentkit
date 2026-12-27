@@ -3,7 +3,7 @@
 The owner (24 Oct 2026) wants the defaults `c` sets for new seats applied to every live session
 on request, and (20 Oct 2026) "when the user updates the effort or the model in an active
 session, the session should update with that from now on".
-A seat gone from tmux takes them too, and each seat's bar names them at once (the owner, 29 Oct 2026:
+A seat gone from tmux takes them too (the owner, 29 Oct 2026:
 "it should reflect what runs from now on, and not what is still running").
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 four seats as ak leaves them (tests/fixtures/akseat.py), its harnesses the fakes of
@@ -22,7 +22,6 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal, models_page
-from test_key_orch_list_rows import bar
 
 KEYS = "  ↑↓←→ move   ⏎ efforts   a apply to current sessions   esc back"
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
@@ -94,23 +93,16 @@ class DefaultsApplyToAll(unittest.TestCase):
                           or [record["efforts"]["astra"]["review_effort"]])
         return records
 
-    def test_apply_gives_every_seat_gone_too_the_defaults_on_its_bar_at_once(self):
-        self.assertIn("build and review: Opus 5.5 xhigh",            # drawn before `a`
-                      bar(self.home, self.seats["acme-calm"]))
+    def test_apply_gives_every_seat_gone_too_the_defaults_and_a_restarted_one_its_word(self):
         for name, record in self.applied().items():
             with self.subTest(seat=name):
                 self.assertEqual((record["orchestrator"], "fable" in record["workers"],
                                   "astra" in record["reviewers"]), ("fable", True, True))
         self.assertEqual(self.config.read_text(), self.given)
         deadline = time.monotonic() + 30    # no look runs on `c`: only `a` redraws the bar
-        while "6 Astra medium" not in bar(self.home, self.seats["acme-calm"]):
-            self.assertLess(time.monotonic(), deadline, "the bar kept the models it had")
-        for name, want in (("acme-other", "Fable 5.1 xhigh"), ("acme-same", "6 Astra medium")):
-            with self.subTest(seat=name):
-                while want not in self.home.tmux(
-                        "show-options", "-qv", "-t", f"={name}:", "@ak_why").out:
-                    self.assertLess(time.monotonic(), deadline, "the restart left a bare bar")
-                    time.sleep(0.2)
+        while "bg=#" not in self.home.tmux("show-options", "-qv", "-t", "=acme-other:", "@ak_top").out:
+            self.assertLess(time.monotonic(), deadline, "the restart left a bar with no word")
+            time.sleep(0.2)
 
     def test_apply_restarts_a_seat_at_new_seats_effort(self):
         launched = self.fakes["claude"].calls("interactive")

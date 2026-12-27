@@ -68,7 +68,7 @@ class DuplicateAccountRefused(unittest.TestCase):
         self.term.keys(*["Down"] * (models + 1))        # past the models and `Models`
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
-        self.term.wait(on(PAGE, "[→ log in again]"))
+        self.term.wait(on(PAGE, "[sign in]"))
 
     def add(self, label):
         """`label` picked under `+ add a subscription`, Claude and ChatGPT each held once."""
@@ -129,7 +129,7 @@ class DuplicateAccountRefused(unittest.TestCase):
 
     def test_an_email_another_provider_has_is_added(self):
         self.add("ChatGPT II")
-        added = self.term.wait(on(PAGE, "› ChatGPT II", f"    {OWNER}"))
+        added = self.term.wait(on(PAGE, "› ChatGPT II", f"  {OWNER}"))
         self.assertNotIn("already added", added)
         [login] = self.fakes["codex"].calls("login")
         self.assertEqual(akconfig.read(self.home)["providers"]["openai"]["accounts"],
@@ -139,7 +139,7 @@ class DuplicateAccountRefused(unittest.TestCase):
     def test_logging_in_again_as_another_subscription_keeps_the_login_it_had(self):
         self.real()
         self.term.keys("Down")
-        self.term.wait(on(PAGE, "› Claude II", "[→ log in again]"))
+        self.term.wait(on(PAGE, "› Claude II", "[sign in]"))
         self.term.keys("Enter")
         self.term.wait(lambda screen: f"{OWNER} is already added as Claude I\n" in screen
                        and "esc back" in screen)

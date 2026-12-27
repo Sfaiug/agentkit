@@ -13,11 +13,11 @@ import unittest
 from unittest.mock import patch
 
 from test_news_motion import CELL, Keyboard, Menu
-from agentkit import menu, motion, terminal
+from agentkit import menu, motion, seat_options, terminal
 
-ESC, DOWN = b"\x1b", b"\x1b[B"
+ESC, DOWN, RIGHT = b"\x1b", b"\x1b[B", b"\x1b[C"
 # the black theme's background, its selection, and where the highlight comes
-BLACK, SELECTION, COMES = "000000", "08305d", "2764a6"
+BLACK, SELECTION, COMES, ACCENT = "000000", "08305d", "2764a6", "4da3ff"
 POINT = "\x1b[<35;{};{}M"             # the pointer moved, as modes 1003 and 1006 report it
 DRAW = re.compile(r"(\x1b\[H.*?\x1b\[J)", re.S)
 
@@ -32,6 +32,13 @@ def backs(text):
     none adds none."""
     return {bytes(map(int, ground.split(";")[2:])).hex()
             for ground in terminal._grounds(text) if ground}
+
+
+def xterm(text):
+    """`text` painted as it leaves for the terminal, as xterm.js reads it: the first 32
+    parameters of each code alone."""
+    return terminal._SGR.sub(lambda code: f"\x1b[{';'.join(code[1].split(';')[:32])}m",
+                             terminal._painted(text))
 
 
 def writes(waits, since):
@@ -54,7 +61,7 @@ class Fades(Menu):
         # the keyboard's own clock is the menu's, so a move is answered as the frames go
         self.stack.enter_context(patch.object(terminal, "time", menu.time))
 
-    def typed(self, script, after=1.0):
+    def typed(self, script, after=1.0, dry_run=True):
         """`menu.loop`'s waits, and after which each step but None was taken: the bytes of a key
         typed, or a function run as a frame's time passes, as None is that time alone; then the
         frames on until nothing moves or `after`, and Esc."""
@@ -90,7 +97,7 @@ class Fades(Menu):
                                _KEYED=b"", _PRESSED=False, _POINTER=None, _SPOTS={},
                                _POINTED=terminal.Spot(), _MOVED=0.0, _NEXT=None, _HELD=None,
                                _AWAY=False, _ASKED=False, _UP=None):
-            self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
+            self.assertEqual(menu.loop(self.cfg, dry_run=dry_run), 0)
         os.close(write)
         return waits, read_at
 
@@ -215,6 +222,20 @@ class Fades(Menu):
         self.assertEqual(backs(terminal.columns(lines(waits[on][2])[row - 1], 60, 60)), {"4da3ff"})
         frames = [terminal._grounds(text) for _, at, text in writes(waits, off) if at == (row, 1)]
         self.assertEqual({(len(cells), len({*cells})) for cells in frames if any(cells)}, {(60, 1)})
+
+    def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
+        at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")
+        click = "".join(f"\x1b[<0;{at[1]};{at[0]}{end}" for end in "Mm").encode()
+        for on, press in (([RIGHT] * 3, b" "), ([POINT.format(*at[::-1]).encode()], click)):
+            with self.subTest(press=press), patch.object(
+                    seat_options, "press", lambda *_: {"first": True}):
+                waits, (*_, pressed, _) = self.typed([None, *on, None, press], dry_run=False)
+                flash = next(text for _, cell, text in writes(waits, pressed)
+                             if cell == (at[0], 1))
+                after = lines(waits[pressed][2])[at[0] - 1]
+                self.assertEqual([(terminal.plain(text).count("□ first"), backs(xterm(text)))
+                                  for text in (flash, after)],
+                                 [(1, {SELECTION}), (0, {SELECTION, ACCENT})])
 
     def test_the_ak_screen_is_first_drawn_with_its_highlight_alone_at_rest(self):
         waits, _ = self.typed([None] * 6)

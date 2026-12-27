@@ -1,7 +1,7 @@
 """Grok Build's /model and effort changes reach the seat on its next look, before any answer.
 
 Black-box against AK_BIN: a seat's summary.json as Grok Build 1.0.46 writes it names another
-configured model and effort; its record, bar and c follow, using the file's write time.
+configured model and effort; its record and c follow, using the file's write time.
 """
 
 import json
@@ -52,11 +52,6 @@ class ModelFollowedInsideGrokBuild(unittest.TestCase):
         return json.loads((self.home.path /
                            f".agentkit/state/session-{self.seat.name}.json").read_text())
 
-    def assert_bar(self, label):
-        done = self.home.tmux("show-options", "-qv", "-t", f"={self.seat.name}:", "@ak_top")
-        self.assertEqual(done.code, 0, done.err)
-        self.assertIn(label, done.out)
-
     def test_model_and_effort_then_effort_alone_follow_without_an_answer(self):
         self.summary("grok-4.7", "xhigh")
         self.assertEqual(self.look()["orchestrator"], "grok")
@@ -64,12 +59,10 @@ class ModelFollowedInsideGrokBuild(unittest.TestCase):
         record = self.look()
         self.assertEqual(record["orchestrator"], "fast")
         self.assertEqual(record["efforts"]["fast"]["effort"], "low")
-        self.assert_bar("Grok 4.7 Fast low")
         self.summary(effort="medium", at=self.launched + 120)
         record = self.look()
         self.assertEqual(record["orchestrator"], "fast")
         self.assertEqual(record["efforts"]["fast"]["effort"], "medium")
-        self.assert_bar("Grok 4.7 Fast medium")
         term = models_page(self, self.home, self.seat.name, env={"NO_COLOR": "1"})
         term.wait(lambda screen: "esc back" in screen and re.search(
             r"^[› ] Grok 4\.7 Fast +\[?●\]? +\S+ +medium\b", screen, re.M))
@@ -87,7 +80,6 @@ class ModelFollowedInsideGrokBuild(unittest.TestCase):
                 self.assertEqual(self.look()["orchestrator"], "grok")
         self.summary(model="grok-unknown")
         self.assertEqual(self.look()["orchestrator"], "grok")
-        self.assert_bar("Grok 4.7 xhigh")
 
     def test_custom_grok_home_is_followed(self):
         self.home.env["GROK_HOME"] = str(self.home.path / "custom-grok")
@@ -95,7 +87,6 @@ class ModelFollowedInsideGrokBuild(unittest.TestCase):
         record = self.look()
         self.assertEqual(record["orchestrator"], "fast")
         self.assertEqual(record["efforts"]["fast"]["effort"], "low")
-        self.assert_bar("Grok 4.7 Fast low")
 
 
 if __name__ == "__main__":

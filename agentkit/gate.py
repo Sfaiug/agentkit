@@ -205,7 +205,8 @@ def host_status_line():
     # From a shell outside it, ak's slice is not the unit above, yet its swap is what a wait names.
     if ours and ours[4] and ours != unit and not (unit and unit[3] == name):
         segment += f" · {name} {host._g(ours[0])} of {host._g(ours[1])} G in use{_in_swap(ours)}"
-    first = (f"host: {int(cpus)} cpus{signal} · "
+    named = "" if (who := machines.label(machines.HERE)) == machines.HERE else f"{who} · "
+    first = (f"host: {named}{int(cpus)} cpus{signal} · "
              f"{host._g(_free_mb(readings))} G free{segment} · "
              f"{admitted}")
     held = " · ".join(f"{seat} {terminal.format_age(seconds)}"
@@ -1372,12 +1373,12 @@ class _Pieces:
     turn here or a VM on a machine; one a machine had no room to start (`helper.FULL`) waits for
     the next place, one it lost (`helper.GONE`) for the next but the VMs of the suite there that
     lost it.  With `defer` (this host's work marks lack `tests`), a place here takes no waiting
-    piece while a place on another machine is live."""
+    piece but an early repeat while a place on another machine is live."""
 
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.early, self.stopped = None, False
+        self.red, self.early, self.stopped = None, None, False
 
     def sendable(self):
         """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
@@ -1385,7 +1386,9 @@ class _Pieces:
 
     def mine(self, there):
         if not there:
-            return [] if self.defer and self.there else list(self.waiting)
+            return sorted((index for index in self.waiting
+                           if index == self.early or not (self.defer and self.there)),
+                          key=lambda index: index != self.early)
         return [index for index in self.sendable() if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
@@ -1455,25 +1458,28 @@ class _Pieces:
         self.spare()
 
     def spare(self):
-        """Once every piece has started none is left to take a turn: the host has those no
+        """Once no piece waits for a turn here none is left to take one: the host has those no
         piece runs on, but the one the suite keeps until it ends (`_GateHold.shed`)."""
-        if self.hold and not self.waiting:
+        if self.hold and not self.mine(None):
             self.hold.shed()
 
     def done(self, index, back, turn, there, repeat=False):
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         with self.cond:
             del self.out[index]
-            # Reserve at most one repeat, before giving the turn back wakes its taker.
-            if repeat and self.early is None and self.waiting:
-                self.early = index
-                self.waiting.insert(0, index)
+            if repeat and self.red is None:
+                self.red = index
             if back:
                 if not self.stopped:
                     self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
                     self.lost.setdefault(index, []).append(there)
                 self.there -= 1
+            # Reserve at most one repeat, the first red's, once another piece waits, before giving
+            # the turn back wakes its taker.
+            if self.early is None and self.red is not None and self.waiting:
+                self.early = self.red
+                self.waiting.insert(0, self.red)
             self.cond.notify_all()
         self.give(turn)
 
@@ -2666,8 +2672,10 @@ def _green(command, cwd, name):
 
 def checked_green(cwd, took):
     """Keep each command's green price and the Git store that measured it in one write.
+    Return the cost paths written, by command, for the split run's receipt.
     `took` gives elapsed and local CPU seconds per command from `run_done_when`. A piece
     the suite helper ran used no CPU here. A stopped git raises after all prices are kept."""
+    paths = {}
     stopped = None
     for command, (seconds, cpu) in took.items():
         cpus = cpu / seconds if seconds else 0
@@ -2682,12 +2690,15 @@ def checked_green(cwd, took):
             source = None    # an unidentifiable price still replaces the previous one
         try:
             with watch.state_lock():
-                write_suite_cost(suite_cost(command, cwd, None)[0], {
+                path = suite_cost(command, cwd, None)[0]
+                write_suite_cost(path, {
                     "green_seconds": seconds, "green_cpus": cpus, "green_source": source})
+                paths[command] = path
         except OSError:
             pass    # a length not kept leaves the last one
     if stopped:
         raise stopped
+    return paths
 
 
 def read_suite_cost(path):
@@ -2854,15 +2865,10 @@ def unlike(pieces, whole):
     return ", ".join(off[:5] + [f"{len(off) - 5} more"] * (len(off) > 5))
 
 
-def split_suite_run(lp, command):
-    """Only a whole suite measured by this run can start its repository's split run."""
-    if not command or names_shard(command):
-        return
-    path, _, _ = suite_cost(command, lp.wt, lp.run_dir)
-    cost = read_suite_cost(path)
-    seconds = cost.get("wall_seconds", 0)
-    if (cost.get("run_id") != lp.state.get("run_id")
-            or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 120):
+def split_suite_run(directory, state, command, seconds, path, log):
+    """Ask the session behind this green landing check to split its slow whole suite.
+    The receipt lives with the green length, shared by every checkout of the repository."""
+    if names_shard(command) or seconds <= 120:
         return
     check = shlex.quote(str(config.REPO / "bin" / "ak")) + " pieces"
     text = (f"The repository's `tests:` suite ran whole for {seconds:g} seconds:\n"
@@ -2873,33 +2879,32 @@ def split_suite_run(lp, command):
             "conftest option. Otherwise split the test file list by position. Pieces share "
             "no temp dir, port, database or other file; together they run every test exactly "
             "once.\n\n"
-            "Make it name its tests too, one a line, in the names the suite itself writes: "
-            "each test it ran in the file `AK_RAN` names, each that failed in the file "
-            "`AK_FAILED` names, and a test file that cannot be loaded in both. With `AK_ONLY` "
+            f"For ak to know its tests, {suite_times.RUNNER}. It names them one a line, in the "
+            "names the suite itself writes: each test it ran in the file `AK_RAN` names, "
+            "each that failed in the file `AK_FAILED` names, and a test file that cannot be "
+            "loaded in both. With `AK_ONLY` "
             "set it runs just the tests that file lists, by those same names, and names each "
-            "of them it does not have in the file `AK_NOT_THERE` names. Each of these happens "
-            "only where its variable is set.\n\n"
+            "of them it does not have in the file `AK_NOT_THERE` names. Each file is read or "
+            "written only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
             "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
             "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
             "listing named tests (which must pass), one none of them named, and both together.\n")
     try:
-        handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
-                            split={"command": command, "text": text, "check": check,
-                                   "cost": str(path)})
-    except (config.Error, OSError, run_record.StopRequested) as exc:
-        lp.log(f"WARN could not start the suite split: {exc}")
+        handback.start_followups(state, directory, log, split={
+            "command": command, "text": text, "check": check, "cost": str(path)})
+    except Exception as exc:    # the check it follows stands, whatever stopped the start
+        log(f"WARN could not start the suite split: {exc}")
 
 
 class _SuiteMeasure:
-    """Wall time and the CPU each box needed everywhere, a line's checker included, over the
-    seconds it ran; memory, swap included and less the file cache reclaim frees, where a cgroup
-    is this run's or holds only this process."""
+    """The CPU each box needed everywhere, a line's checker included, over the seconds it ran;
+    memory, swap included and less the file cache reclaim frees, where a cgroup is this run's or
+    holds only this process."""
 
     def __init__(self, run_dir):
         state = run_record.read_state(run_dir) or {} if run_dir else {}
-        self.run_id = state.get("run_id")
         relative = host.process_cgroup() if state.get("scope") else None
         self.group = (host.cgroup_path(relative) if relative and
                       Path(relative).name in turns._scope_units(state["scope"])
@@ -2913,7 +2918,6 @@ class _SuiteMeasure:
         self.ooms, self.kills = self.oom(), self.oom("oom_kill")
         self.mem_mb = 0   # what `save` recorded
         self.lock = threading.Lock()
-        self.started = time.monotonic()
 
     def oom(self, event="oom"):
         """How often this process's cgroup ran out of memory, or with `oom_kill` how many of
@@ -2941,25 +2945,20 @@ class _SuiteMeasure:
         """`pieces` the ones that ran here, each to its end, on `places` at once, or None where
         a place joined or stood empty mid-pass: a peak of fewer at once is no piece's memory.  A piece's CPU is
         what each needed while its box ran, so a place waited for or left empty counts none.
-        A pass not `green` says how long it took and nothing of what a piece needs: one red in
-        its first seconds ran no whole length, and those seconds set the next pass's pieces."""
-        elapsed = time.monotonic() - self.started
-        if elapsed <= 0:
+        A pass not `green` says nothing of what a piece needs: one red in its first seconds ran
+        no whole length, and those seconds set the next pass's pieces."""
+        if not green:
             return
-        cost = {"wall_seconds": elapsed, "run_id": self.run_id}
+        cost = {}
         ran = sum(seconds for _, seconds in self.cpu)
-        if green and len(self.cpu) == pieces and ran > 0:
+        if len(self.cpu) == pieces and ran > 0:
             cost["cpus"] = max(HEAVY_CPUS, sum(spent for spent, _ in self.cpu) / ran)
-        if green and self.baseline is not None and places:
+        if self.baseline is not None and places:
             cost["mem_mb"] = self.mem_mb = max(HEAVY_MEM_MB, (self.peak - self.baseline) / places)
+        if not cost:
+            return
         try:
             with watch.state_lock():
-                previous = read_suite_cost(path)
-                # A fast retry must not erase the slow whole attempt that earned a split.
-                seconds = previous.get("wall_seconds", 0)
-                if (previous.get("run_id") == self.run_id and type(seconds) in (int, float)
-                        and math.isfinite(seconds)):
-                    cost["wall_seconds"] = max(elapsed, seconds)
                 write_suite_cost(path, cost)
         except OSError:
             pass    # a missing measurement keeps the initial estimate
@@ -3171,12 +3170,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     go asked for at `asked`, a later one as the go before it ended: a turn it waits for is wait.
     `used`, a dict, gets what a command run as one piece used (`worker.boxed`), and a split
     one's `cpu_seconds`, its pieces' rows' together.
-    A helper red that repeats naming only tests in `known`, failures known before it (the
+    A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
-    With `blamed`, a landing's check, a local piece's named tests failing again alone on the turn
-    a waiting piece would take, its runner ending them, settle the suite red: no waiting piece
-    starts after, those started end as they would, and the output names those never started,
-    which leave no exit, row or pace.
+    With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
+    again alone on the turn here a waiting piece would take, its runner ending them, settle the
+    suite red: no waiting piece starts after, those started end as they would, and the output
+    names those never started, which leave no exit, row or pace.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3405,7 +3404,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     reason = home_reasons.get(shard) or why or (home_reason if first else
                         "command is not sent to the suite helper (piece retry)")
                     with writing:
-                        log(f"AK_SHARD={label} on {there.alias}" if there else
+                        log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
                 reported = [] if speculative and flaky is not None else flaky
@@ -3450,6 +3449,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             cancel.set()
                     if not there or code not in (*helper.GONE, helper.FULL):
                         observed(shard, code, killed)
+                    if there and code and ran_to_end(code) and not killed:
+                        tests[:] = helper.failed(there, shard) or []
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
@@ -3511,7 +3512,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 take the waiting pieces.  With none here, while a piece has waited a poll for one,
                 the suite waits for a turn here too, as any suite does, a place here for each
                 piece."""
-                nonlocal hold, env
+                nonlocal hold, env, early
                 pieces_left.hold, futures = hold, []
 
                 def stops_all(go):    # one raising stops its siblings, else awaited before it
@@ -3535,6 +3536,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         # ran short of memory, as a runner may name a test the kernel killed,
                         # nor once cancelled, asked last.
                         if (blamed and result and result[0] and ran_to_end(result[0])
+                                and set(result[3]) - set(known)
                                 and not measure.short() and not cancel.is_set()):
                             confirmed[shard] = result[3]
                             pieces_left.stop()
@@ -3560,20 +3562,20 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 back = code
                             else:
                                 results[index], where[index] = result, there
-                                reserve = (hold and not known and not there
-                                           and code == 1 and not killed and bool(tests))
+                                reserve = ((hold or there) and code and ran_to_end(code)
+                                           and not killed and bool(set(tests) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, there, reserve)
                         if there and not back and flaky is not None:
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
-                            home_reasons[shard] = f"helper {there.alias} {helper.failure(code)}"
+                            home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
                         if back == helper.SHORT and (least := helper.short(there)) and log:
                             log(f"the suite helper's VMs of {there.memory_mb} MiB ran out of "
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
-                            log(f"the suite helper {there.alias} lost AK_SHARD={shard}; " + (
+                            log(f"the suite helper {machines.label(there.alias)} lost AK_SHARD={shard}; " + (
                                 "it starts no more, the check being red" if pieces_left.stopped else
                                 "it runs again on the first machine with room, this one included"))
 
@@ -3584,7 +3586,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 def until(seconds):    # a turn here is wanted while a piece waits
                     with pieces_left.cond:
                         return pieces_left.cond.wait_for(
-                            lambda: ended() or not pieces_left.waiting, seconds)
+                            lambda: ended() or not pieces_left.mine(None), seconds)
 
                 def waited():    # True once a piece waited a poll, False once none may come
                     with pieces_left.cond:
@@ -3592,7 +3594,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not until(GATE_POLL):
                                 return True
                             pieces_left.cond.wait_for(
-                                lambda: ended() or pieces_left.waiting, GATE_POLL)
+                                lambda: ended() or pieces_left.mine(None), GATE_POLL)
                     return False
 
                 def let_go():    # a turn taken mid-pass ends with the suite, not with its list
@@ -3653,7 +3655,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 # waiting, the other machine idle two thirds of that time.
                 futures.append(pool.submit(ask))
                 try:
-                    while not (here or hold or pieces_left.defer) and waited():
+                    while not (here or hold) and waited():
                         # Pieces there write the gate log meanwhile: the wait leaves it be.
                         hold = _GATE_HELD.hold = _GATE_HELD.home(
                             command, path=Path(os.devnull), until=until)
@@ -3668,6 +3670,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 except BaseException:
                     cancel.set()
                     raise
+                if early is None and pieces_left.early in pieces_left.waiting:
+                    # No turn came free for its repeat: due now, on none, while pieces wait on it,
+                    # else in its order among the red ones, below.
+                    pieces_left.waiting.remove(pieces_left.early)
+                    if pieces_left.waiting:
+                        early = pool.submit(repeat, f"{pieces_left.early + 1}/{count}",
+                                            results[pieces_left.early][3], True)
+                        early.result()    # no piece starts before it decided
+                    else:
+                        pieces_left.early = None
 
             home = _home_tests()
             count += joining if home else 0
@@ -3685,10 +3697,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             named = {}    # by index, a piece red on a machine: what it printed there, its tests
             if any(where) and log is not None and not pieces_left.lost and all(
                     result and not result[0] and not result[2] for result in results):
-                log(f"every piece passed on the suite helper {next(filter(None, where)).alias}"
+                log(f"every piece passed on the suite helper {machines.label(next(filter(None, where)).alias)}"
                     f"{' and this host' if not all(where) else ''}")
             again, joined, retried = [], [None], set()
             settled = False
+            turned = False    # a wait for a turn here is over, none taken where turns are off
 
             def elsewhere():    # asked while waiting for a turn here
                 said = []
@@ -3728,12 +3741,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             # What a machine failed or stopped runs again here, a stopped piece alone, below; what
             # it lost or had no room for, on the first machine with room, this one included. The
-            # tests a red piece named go first, at once, one piece at a time, taking no turn: they
-            # cost what a model's own test does, which takes none, where a turn was over an hour
-            # away (30 Oct 2026). One repeat failure settles the suite; later named reds keep
-            # their helper output. Whatever then runs whole here waits for this host's turns.
+            # tests a red piece named go first, but for one early repeat (`pull`) once no piece
+            # waits, one piece at a time, taking no turn: they cost what a model's own test does,
+            # which takes none, where a turn was over an hour away (30 Oct 2026). One repeat failure
+            # settles the suite; later named reds keep their helper output. Whatever then runs
+            # whole here waits for this host's turns.
             while not cancel.is_set():
-                fresh = []
+                if pieces_left.waiting and (hold or turned):
+                    pull(len(pieces_left.waiting))
                 for index, there in enumerate(where):
                     if index in again or not there or not results[index][0] or results[index][2]:
                         continue
@@ -3747,36 +3762,35 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         shutil.copyfile(results[index][1].name, kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
-                    if ran_to_end(results[index][0]) and (
-                            tests := helper.failed(there, f"{index + 1}/{count}")):
-                        named[index] = results[index][1], tests
-                        fresh.append(index)
-                for index in fresh:
-                    if settled:
+                    if ran_to_end(results[index][0]) and results[index][3]:
+                        named[index] = results[index][1], results[index][3]
+                for index in sorted(set(named) - retried,
+                                    key=lambda index: (index != pieces_left.early, index)):
+                    if settled or pieces_left.waiting:
                         break
                     retried.add(index)
-                    shard = f"{index + 1}/{count}"
+                    shard, result = f"{index + 1}/{count}", None
+                    if early and index == pieces_left.early:
+                        result, early = early.result(), None
                     while True:
-                        results[index] = attempt(shard, named[index][1])
+                        results[index] = result or attempt(shard, named[index][1])
                         code, _, killed, tests, _ = results[index]
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
+                        result = None
                         wait_busy()
                     if code and ran_to_end(code) and not killed and set(tests) - set(known):
                         settled = True
-                if hold is not None or not (
+                if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
                     break
                 turn_here()
-                if not joined[0]:
-                    break
-                away = joined[0]
-                pull(len(pieces_left.waiting) if hold else 0)
-            if not cancel.is_set():
-                if pieces_left.waiting:
-                    pull(len(pieces_left.waiting))
-                if whole := [index for index in again if index not in named]:
-                    attempts(whole)
+                turned = not joined[0]
+                if joined[0]:
+                    away = joined[0]
+                    pull(len(pieces_left.waiting) if hold else 0)
+            if not cancel.is_set() and (whole := [index for index in again if index not in named]):
+                attempts(whole)
             for index in pieces_left.waiting:    # stopped before it ran
                 if results[index] is None:
                     results[index] = attempt(f"{index + 1}/{count}")
@@ -3807,7 +3821,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     there, only = named[index]
                     there.seek(0)
                     failed = there.read()
-                    how = f"failed on the suite helper {where[index].alias}"
+                    how = f"failed on the suite helper {machines.label(where[index].alias)}"
                 # a go killed here with no cancel was stopped for silence (`attempt`)
                 while not cancel.is_set():
                     if code == SUITE_BUSY:
@@ -4214,7 +4228,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     go's seconds, charged to the ceiling as they are: its waits for a turn aside, and the
     `cpu_seconds` all its rows in the list count (`history.check`), 0 where none is.  `absent` is
     `run_suite`'s, for one command, and `known` its for every one.
-    With `chosen`, a passed review's (`roundloop.chosen_tests`), `only` lists the tests it chose
+    With `chosen`, a round's (`roundloop.chosen_tests`), `only` lists the tests it chose
     from the time record (`round_tests.chosen`), which holds while the round goes: the check keeps
     no times, as a resumed round chooses from it again, and the re-run of a `shard` is handed them
     less those its first go named as not there and not as run, as the record keeps a part while
@@ -4273,7 +4287,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             # one is asked for as the one before it ends
     with (gate_turn(run_dir, log_path, log, suite, cwd)
           if heavy or suite else nullcontext()):
-        deadline = time.monotonic() + limit
+        clock = getattr(gitcall._RUN_CONTEXT, "check", time).monotonic
+        deadline = clock() + limit
         def waited(seconds):
             nonlocal deadline
             deadline += seconds
@@ -4317,7 +4332,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
 
             while True:
                 run_record.stop_check(run_dir)
-                left = deadline - time.monotonic()
+                left = deadline - clock()
                 if left <= 0:
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
@@ -4350,7 +4365,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         inventory_seconds=inventory_seconds)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
-                go = left - (deadline - time.monotonic())
+                go = left - (deadline - clock())
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
@@ -4524,7 +4539,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
         there_command, files = pinned(script, suite_times.handed(cwd))
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
-            say(f"done-when on the suite helper {away.alias}, as one piece")
+            who = machines.label(away.alias)
+            say(f"done-when on the suite helper {who}, as one piece")
             try:
                 run_record.stop_check(run_dir)    # a stop marked while it prepared starts none
                 with log_path.open("wb") as progress, history.check(
@@ -4545,7 +4561,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             suite_times.keep(cwd, log_path)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
-            there = (f"On the suite helper {away.alias}, as one piece: "
+            there = (f"On the suite helper {who}, as one piece: "
                      f"[{'killed at the limit' if killed else f'exit {code}'}]\n{out}").rstrip()
             # A command that needs this host (its network, a file only it holds) is only
             # slower: red in the helper's offline VM, it runs here, which decides.
@@ -4553,8 +4569,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
                 text = "\n\n".join([there, *(f"$ {cmd}\n[exit 0]" for cmd in cmds)])
                 log_path.write_text(text)
                 return True, text
-            why = f"helper {away.alias} " + ("stopped it at its limit" if killed else
-                                              helper.failure(code))
+            why = f"helper {who} " + ("stopped it at its limit" if killed else
+                                      helper.failure(code))
         say(f"done-when runs here: {why}")
     ok, text = run_done_when(cmds, cwd, log_path, artifacts, limit, log, silence=silence,
                              run_dir=run_dir, checked=checked)

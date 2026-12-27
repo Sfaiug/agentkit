@@ -139,8 +139,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import apply_panel, carried, current_roles, effort_row, live_sync, logins, look, machines, money, open_runs, parsed
+from . import apply_panel, carried, current_roles, effort_row, kept_count, live_sync, logins, look, machines, money, open_runs, parsed
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
+from . import table as tables, week_meters
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -181,9 +182,6 @@ SLOW_HALF = 300
 SLOWEST = "AK_MENU_SLOWEST"
 CLOCK = time.monotonic   # a read is owed in the time its thread takes: not `time`'s, which a
                          # test stills to draw frame by frame
-# An open `your runs` counts again as runs move, on a busy host always.  Each count rests this many
-# times its processor time: 5% at the most, however long the history (26 Dec 2026: 0.7 processors).
-COUNT_RESTS = 19
 # What the `—` says, from the error the last probe left; the first match wins.  No pattern here
 # guesses at a login: `token`, `401` and `login` turn up in lines a logged-in seat produces too,
 # and the one party that can say is the harness's `auth` verb, which the probe asks and records.
@@ -999,16 +997,16 @@ def blink(cells):
     screen right after, which writes whole every row `terminal.over` wrote over.
 
     Each row of `cells`, (screen row, first, last) from 1 as page_body's places count them, is
-    written once in one update: its line as last drawn, those cells on the accent whatever they
-    look like (terminal.backed).  Then nothing until `motion.FADE` has passed on the motion
+    written once in one update: its line as last drawn, those cells on the accent, or off it where
+    they stood on it (terminal.flashed).  Then nothing until `motion.FADE` has passed on the motion
     clock, a resize or anything the keyboard sent ending it at once; nothing where none moves."""
     if not cells or not motion.movable():
         return
     terminal.asked_again()          # a resize the last draw answered is none meanwhile
     size = (terminal.width(), terminal.height())
-    lines, accent = terminal.on_screen(), terminal.colour("accent")
+    lines = terminal.on_screen()
     for row, first, last in cells:
-        lines[row - 1] = terminal.backed(lines[row - 1], accent, first, last)
+        lines[row - 1] = terminal.flashed(lines[row - 1], first, last)
     frame = "".join(f"\033[{row};1H{terminal.cleared(lines[row - 1])}"
                     for row in dict.fromkeys(row for row, _, _ in cells))
     if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
@@ -1552,8 +1550,7 @@ def seat_crew(cfg, selection):
     a run draws, weakest first, else at the one it runs that role at (`config.model_at`).
     A seat whose orchestrator builds alone names no builder, and nothing
     says so: no `build` is the seat itself building (the owner's word of 21 Oct 2026).  No
-    selection: nobody.  The menu row and the seat's own bar both read this, as they read
-    `seat_tasks`."""
+    selection: nobody."""
     if not selection:
         return [], []
     workers = list(selection.get("workers") or [])
@@ -1565,7 +1562,7 @@ def seat_crew(cfg, selection):
     return named("executor", workers), named("reviewer", selection.get("reviewers", workers))
 
 
-def crew(info, tmux=False, room=None):
+def crew(info, room=None):
     """`build: Opus 5.5 xhigh, 4 Carbon high   review: 6.1 Sol max`: each role, then who is in it
     at the effort they run it at (`seat_crew`), all muted, as the row's orchestrator is; one
     `build and review:` where both hold the same, and a model in both of two lists that differ
@@ -1573,8 +1570,7 @@ def crew(info, tmux=False, room=None):
     as built").  Never the orchestrator: its row names it.  The
     owner, 17 Nov 2026: "we name the orch double, and name it explicitely which is not needed",
     "it should be the other way around, role and what models are in this role".  Nothing where
-    nobody is beside the orchestrator.  Cut to `room` cells where given; `tmux` draws it as tmux
-    text."""
+    nobody is beside the orchestrator.  Cut to `room` cells where given."""
     builds, reviews = info.get("crew") or ((), ())
     roles = ((("build and review", builds),) if set(builds) == set(reviews)
              else (("build", builds), ("review", reviews)))
@@ -1582,7 +1578,7 @@ def crew(info, tmux=False, room=None):
                        for role, models in roles if models)
     if not text:
         return ""
-    return _paint(text if room is None else terminal.cut(text, room, spaced=True), "muted", tmux)
+    return terminal.styled(text if room is None else terminal.cut(text, room, spaced=True), "muted")
 
 
 def top_names(widths, layout):
@@ -2480,6 +2476,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # a seat under its heading: its row and, where it has one, a line under it
     longest = max((len(block) for own in seat_blocks for block in own), default=0)
     need = 1 + min(2, longest)
+    up = page       # the page that was up, whatever a layout given up on made of it
     while True:
         if compact:
             # the readings a turning page leaves a seat under its heading, with a line under it, by
@@ -2500,8 +2497,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                                opens={name: min(len(lines), opens) for name, lines in said.items()})
                  if paged else [flat])
         if owned and cursor is not None:
-            page = next((number for number, lines in enumerate(pages)
-                         if any(name == cursor for _, name in lines)), page)
+            on = [number for number, lines in enumerate(pages)
+                  if any(name == cursor for _, name in lines)]
+            # a heading is over every page its project's seats go on to: the one up stays up
+            page = up if up in on and isinstance(cursor, Path) else next(iter(on), up)
         page = min(max(page, 0), len(pages) - 1)
         key_lines = terminal.key_line(key_text, width)
         if len(pages) > 1 and not newrow:   # the new row's turn no page
@@ -2810,9 +2809,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # each page's first seat or heading drawn on no page before it, so the highlight resting
     # there has that page up: a heading over its project's next page, or a tall seat's rest, is not
     turns, before = [], set()
-    for lines in pages:
+    for number, lines in enumerate(pages):
         turns.append(next((name for _, name in lines
                            if isinstance(name, (str, Path)) and name not in before), None))
+        if number == page and isinstance(cursor, Path) and cursor in before:
+            # from that heading, pointed at, ↑ and ↓ go on where it is: over the next seat, which
+            # a short screen has on the page after; None is its row on its first page, which a
+            # swipe counts and can land on
+            below = next(name for rest in pages[page:] for _, name in rest
+                         if name in order and name not in before)
+            order[order.index(cursor)] = None
+            order.insert(order.index(below), cursor)
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
@@ -2835,21 +2842,21 @@ def stop_means(runs):
     return f"{stop} with it; the session moves to past sessions, p, where it reopens where it stopped."
 
 
-def close_seat(name, dry_run, refused=None):
+def close_seat(name, dry_run, refused=None, forget=False):
     """End that seat and everything it runs, asking nothing: `close` on a done seat, or
     `Stop`, in a process of their own (`teardown`); on a stopped seat, `x` on the past screen,
-    take it off the list.
+    take it off the list (`forget`).
 
     `orch.cmd_stop` ends the tmux session and then its runs, takes their checkouts and keeps
-    the seat -- or, stopped already, takes it.  A refusal goes to `refused`, a notice waiting
-    for its Enter unless it says otherwise.
+    the seat -- or, stopped already, takes it only to `forget`.  A refusal goes to `refused`, a
+    notice waiting for its Enter unless it says otherwise.
     """
     if dry_run:
         would_stop(name)
         print(f"would stop {name}")
         return
     try:
-        orch.cmd_stop([name])
+        orch.cmd_stop([name], forget=forget)
     except config.Error as exc:
         (refused or pause)(f"stop: {exc}")
 
@@ -2871,14 +2878,15 @@ def stop_behind(name, dry_run):
         pause(f"stop: {exc}")
 
 
-def teardown(name, dry_run):
+def teardown(name, dry_run, forget=False):
     """The process `stop` stops a seat in (`stop_behind`, and the past screen's `x`
     removes a stopped one in), marked as its own: `close_seat`, leaving a refusal as a job's
     notice (`orch.job_notices`), since the menu it came from has gone on by then."""
     return [sys.executable, "-c", "import sys; from agentkit import menu, orch, owner; "
             "owner.mark('seat stop'); "
-            "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice)",
-            name, "1" if dry_run else "0"]
+            "menu.close_seat(sys.argv[1], sys.argv[2] == '1', refused=orch.leave_notice, "
+            "forget=sys.argv[3] == '1')",
+            name, "1" if dry_run else "0", "1" if forget else "0"]
 
 
 def open_session(cfg, session, dry_run, keyboard=None, starting=None):
@@ -3223,7 +3231,7 @@ class _RunRecords:
         it: those `went` names, or with None every one the census holds that is not among them."""
         names, changed = set(), []
         for run_dir in run_dirs:
-            stamp, state = parsed.kept(run_dir / "run.json", self.parse) or (None, None)
+            stamp, state = parsed.kept(os.path.join(run_dir, "run.json"), self.parse) or (None, None)
             if state is None:
                 continue
             names.add(run_dir.name)
@@ -3577,9 +3585,9 @@ def subscription(row):
     return row[0], row[3] or config.DEFAULT_ACCOUNT
 
 
-def key_harness(whose):
+def key_harness(whose, runs=None):
     """The harness waiting for this subscription's security key, until recovery releases it."""
-    for _, state in run_records(rest_may_lag=True):
+    for _, state in run_records(rest_may_lag=True) if runs is None else runs:
         if state.get("state") != "waiting_login" or "login_back_at" in state:
             continue
         wait = state.get("login_wait")
@@ -3752,10 +3760,9 @@ def meter_moves(rows, cells, lines, drawing):
             enumerate(zip(rows, cells))]
 
 
-def meter_lit(shown, moved, suffix="", fresh=False):
+def meter_lit(shown, moved, fresh=False):
     """A move's start (matrix_key): one light crosses the bar of `shown`, a meter's line of
-    `usage_lines` drawn one to a line with a bar (`barred`), optional `suffix` after its share
-    (` · <resets>`), from `since` (`motion.sweeping`, as a seat's line just done), `moved(began)`
+    `Subscriptions` with a bar (`barred`), from `since` (`motion.sweeping`), `moved(began)`
     told when the light begins on each draw it moves.  Where a glide is already running on the
     line (`Clock.cells`) and the light has not begun yet (`fresh` or `since` still ahead), the
     glide plays until its end and the light begins there; once the light is already crossing, it
@@ -3779,9 +3786,7 @@ def meter_lit(shown, moved, suffix="", fresh=False):
             clear = text.endswith("\033[K")
             body = text.removesuffix("\033[K")
             plain = terminal.ANSI.sub("", body)
-            plain = plain.removesuffix(suffix) if suffix else plain
-            # the bar is the run before its share, which ends the meter: no label reaches there
-            found = re.search(r"(\S+)  \d+% left$", plain)
+            found = re.search(r"([━╸─]{4,}|[=-]{4,}) +\d+%", plain)     # the bar, before its share
             if not found:
                 return text
             written = terminal.cell_texts(body)
@@ -3803,8 +3808,7 @@ def meter_lit(shown, moved, suffix="", fresh=False):
     return start
 
 
-METER = 10        # cells of a subscription's meter on `Subscriptions`
-COLUMN = 33       # ... and of its label, meter and share: the least a cell sharing a line has
+COLUMN = 33       # cells of a subscription's label, meter and share: the least a cell sharing a line has
 
 
 def usage_columns(width):
@@ -3828,7 +3832,7 @@ def barred(left, said):
     return bool(left) or left == 0 and said.endswith("% left")
 
 
-def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cells=None):
+def usage_lines(cfg, width, lit=None, rows=None, ending=None, cells=None):
     """The cached weekly allowances as a grid, without probing adapters or spending a reset:
     each subscription (`usage_cells`), as many to a line as `usage_columns` fits, by its label,
     a meter -- the bar (terminal.share_parts), full for what is left -- and what its cell says.
@@ -3838,33 +3842,29 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
     (`usage_notes`).  What each cell says is whole: the labels give way to it, and a width
     with no room for a label beside it has no grid (`[]`), the screen saying the readings
     (`usage_summary`).  `ending`, `login_notes` of `rows` where the caller has read them already;
-    `columns`, as many to a line as `Subscriptions` draws, one, its bar METER long and its share
-    right after it, where the grid's bars fill their cells (`usage_cell`) and its shares end
-    with them; `cells`, `usage_cells`' answer already in hand, or with gliding meters at their
-    frame's reading (`gliding`)."""
+    `cells`, `usage_cells`' answer already in hand, or with gliding meters at their frame's
+    reading (`gliding`)."""
     rows = usage_rows(cfg) if rows is None else rows
     found = [(*cell[:3], terminal.plain(cell[3]))
              for cell in (usage_cells(cfg, rows=rows) if cells is None else cells)]
     if not found:
         return []
-    grid = columns is None
-    columns = columns or usage_columns(width)
-    room = usage_cell(width, 0)[1] - 2 if grid else min(COLUMN, width - 2)
+    columns, room = usage_columns(width), usage_cell(width, 0)[1] - 2
 
     # what a cell says beside its label: its meter at the least, four cells, then its share.  On
     # the grid no reading moves a column: where meters share a line `empty until Sat 22:59` always
     # has its room, and what says more in place of a bar, as a balance does, cuts its own label
     needs = [terminal.cells(said) + (6 if barred(left, said) else 0) for _, _, left, said in found]
     said_room = max([21 if columns > 1 else 1] + [
-        need for need, (_, _, left, said) in zip(needs, found) if barred(left, said) or not grid])
+        need for need, (_, _, left, said) in zip(needs, found) if barred(left, said)])
     label_room = min(12, room - 2 - said_room,
                      max(terminal.cells(terminal.plain(label)) for _, label, _, _ in found))
     labels = [min(label_room, room - 2 - need) for need in needs]
     if min(labels) < 1:
         return []
     # what the label, two blanks on each side and `100% left` leave, but four cells at the least
-    meter = max(4, min(room if grid else METER, room - label_room - 13))
-    share = room - label_room - meter - 4 if grid else 0        # it ends with its cell
+    meter = max(4, room - label_room - 13)
+    share = room - label_room - meter - 4        # it ends with its cell
     ending = login_notes(rows) if ending is None else ending
     lines = []
     for start in range(0, len(found), columns):
@@ -3884,7 +3884,7 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, columns=None, cell
                          + terminal.styled(rest, "border") + "  " + said.rjust(share))
             first, _ = usage_cell(width, number - 1 - start)
             line += " " * (first - 1 - terminal.cells(line)) + text
-        if grid and start + columns <= len(found):  # a full line ends at the edge, whatever it says
+        if start + columns <= len(found):  # a full line ends at the edge, whatever it says
             line += " " * (width - terminal.cells(line))
         if lit and start < lit <= start + columns:
             line = terminal.selected(line, *usage_cell(width, lit - 1 - start))
@@ -3953,7 +3953,7 @@ def limit_notes(cfg, name, prov, now):
     a probe beside its week failed (`fault`) and how old the reading is (`usage.as_of`); for one
     with no week or credits, why (`unread`), what each cap its provider names has left and its
     5-hour window, read apart from any week.  A lit meter's lines say them (`usage_notes`), and
-    so does the one under Subscriptions' lit row."""
+    so do the lines under Subscriptions' table."""
     week, why, readable, age, credits, _ = reading(cfg, name, prov, now)
     named, claimed = scoped_notes(cfg, name, readable, week)
     # a cap its provider names is one note with the reset time, or with why there is no week to
@@ -4140,33 +4140,19 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                                 None),
                "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
-# (subscription_acts), and without UTF-8.
-# One act for each kind of reset it can spend now, named after it (`spend a
-# Fable reset`), as the owner reads what a press spends before pressing.
-# Its line opens lit on `log in again`, where offered, and on nothing else: `spend a reset`
+# (subscription_acts): one for each kind of reset, so a press says what it spends before it does.
+# Its line opens lit on `sign in`, where offered, and on nothing else: `reset`
 # spends at once (config_spend_reset), so Enter lands on it only after a move or a click there.
-SUBSCRIPTION_ACTS = {"login": ("→ log in again", "log in again"),
-                     "price": ("→ enter its price", "enter its price"),
-                     "spend": ("→ spend a {}reset", "spend a {}reset"),
-                     "remove": ("− remove", "- remove")}
-
-
-def act_text(choice):
-    """A subscription act as this terminal draws it, naming the kind of reset it spends."""
-    act, kind = choice
-    text = SUBSCRIPTION_ACTS[act][0 if terminal.utf8() else 1]
-    return text.format(f"{kind} " if kind else "")
+SUBSCRIPTION_ACTS = {"login": "sign in", "price": "price", "spend": "reset {}", "remove": "remove"}
 
 
 def act_word(choice):
-    """What Enter does on an act, as the key line names it: its text without its glyph, `log in
-    again` for `→ log in again`."""
-    return act_text(choice).lstrip("→−- ")
+    """A subscription act's word, naming the kind of reset it spends."""
+    return terminal.plain(SUBSCRIPTION_ACTS[choice[0]].format(choice[1] or ""))
 
 
 def company_name(cfg, provider):
-    """What `provider`'s subscriptions sit under, bold, on `Subscriptions` and on `+ add a
-    subscription` alike: its company (config.COMPANIES), else its own name."""
+    """What `+ add a subscription` heads `provider`'s with: its company, else its own name."""
     return config.COMPANIES.get(provider) or config.provider_name(cfg, provider)
 
 
@@ -4229,7 +4215,6 @@ def efforts_saved(cfg, name, selected, steps):
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
-    handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
     if selected is not None:
         seat_read(cfg, seat, selected)
     return ""
@@ -4256,8 +4241,8 @@ def roles_saved(cfg, name, selected, change):
     """Seat `name`'s record as `change` makes it, (record, why not), of the record and the
     config as they stand, saved at once (config.change_session), waited on as `saving <seat>'s
     roles` (_saving): nothing else the screen holds is written, so another window's save since
-    stays.  `selected` then holds the record as the screen reads it (seat_read), its bar
-    redrawn (handback.redress_seat); a refusal or a save that fails leaves all alone.  What to
+    stays.  `selected` then holds the record as the screen reads it
+    (seat_read); a refusal or a save that fails leaves all alone.  What to
     say under the rows, "", Unchanged where the record stood so already, as another window may
     have made it meanwhile, or None where `change` refused unsaid."""
     seat = config.resolve_session(name)     # a screen open across a rename has the old name
@@ -4279,7 +4264,6 @@ def roles_saved(cfg, name, selected, change):
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
-    handback.redress_seat(seat)
     seat_read(cfg, seat, selected)
     return Unchanged() if same else ""
 
@@ -4352,36 +4336,16 @@ def your_runs_screen(cfg):
     marks.  Enter, and a click off a row's mark, do nothing;
     Esc goes back.
     The warm server's word (_HubWake) draws it again over config.toml and its marks as they
-    then read, the marks pressed kept and the highlight on its model; a run moved, history written
-    or config.toml read again counts the history again off the drawing thread, drawn as it lands,
-    what the runs did once the last count has rested (COUNT_RESTS).
+    then read, the marks pressed kept and the highlight on its model, reading any new kept count.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
-    recount_r = recount_w = None
     try:
-        try:    # the pipe a recount wakes the page by, selectable as _HubWake.connect makes its own
-            recount_r, recount_w = os.pipe()
-            os.set_blocking(recount_r, False)
-            os.set_blocking(recount_w, False)
-            select.select([recount_r], [], [], 0)
-        except (OSError, ValueError):     # none, or past FD_SETSIZE: no recount then
-            _closed(recount_r, recount_w)
-            recount_r = recount_w = None
         with _HubWake() as hub:
-            _your_runs(holding(cfg), hub, recount_r, recount_w)
+            _your_runs(holding(cfg), hub)
     finally:
-        _closed(recount_r, recount_w)
         _held = outer
-
-
-def _closed(*ends):
-    """Each descriptor of `ends` but None given back, one failing to close keeping none open."""
-    for end in ends:
-        if end is not None:
-            with suppress(OSError):
-                os.close(end)
 
 
 def team_over(cfg, selected):
@@ -4394,24 +4358,8 @@ def team_over(cfg, selected):
                  for role, team in now.items()}
 
 
-def runs_mark():
-    """The stats saying the history `your runs` counts changed: a run moving, history.db and its
-    write-ahead log, which takes a finished run (history.finish_run) before any checkpoint."""
-    def mark(path):
-        try:
-            info = os.stat(path)
-        except OSError:
-            return None
-        return info.st_ino, info.st_mtime_ns, info.st_size
-    db = history.path()
-    with suppress(RuntimeError):      # a deep link cycle on 3.11 (history._connect): none to stat
-        db = os.path.realpath(db)     # SQLite keeps the log beside the file a link leads to
-    return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
-
-
-def _your_runs(cfg, hub, recount_r, recount_w):
-    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub` and by a recount
-    writing to `recount_w` what `recount_r` reads (None: no recount)."""
+def _your_runs(cfg, hub):
+    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub`."""
     from . import own     # here, not at the top: own imports menu
     title = "config · your runs"
     clock = motion.Clock(page=True)
@@ -4422,17 +4370,14 @@ def _your_runs(cfg, hub, recount_r, recount_w):
     now, opened = team_over(cfg, cfg["defaults"])
     marked = opened
     pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
-    # What a recount's thread hands the page, and the files and config the last count began on:
-    # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
-    lock, recount = threading.Lock(), {"running": False, "rests": 0, "result": None,
-                                       "started_stamp": runs_mark(), "started_cfg": cfg}
-    # Esc can hand cfg back to c before the reader even starts.
-    snapshot = copy.deepcopy(cfg)
-    try:
-        _, _, paid, own_teams, worked = waited(
-            lambda: matrix.counted(snapshot, with_own=True), title, doing=RUNS_DID, handoff=True)
-    except Back:
-        return
+    got, stamp = kept_count.read()
+    if got is None:
+        snapshot = copy.deepcopy(cfg)   # Esc can hand cfg back to c before the reader even starts
+        try:
+            got, stamp = waited(lambda: kept_count.build(snapshot), title, doing=RUNS_DID, handoff=True)
+        except Back:
+            return
+    (plans, own_teams, worked), paid = got, money.month(cfg, got[0])
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -4457,48 +4402,6 @@ def _your_runs(cfg, hub, recount_r, recount_w):
         rows = list(dict.fromkeys(row for row, _ in page(tables, None)[1].values())) or [None]
         return tables, rows, next((row for row in rows
                                    if row and model(tables, row) == focused), rows[0])
-
-    def count(counting, end):
-        """The history counted over a copy of `counting`, which c may change once Esc leaves,
-        handed to the page before `end` wakes it."""
-        got, began = None, time.thread_time()
-        try:
-            got = matrix.counted(copy.deepcopy(counting), with_own=True)[2:]
-        except Exception:     # one that breaks leaves the last count drawn until a change
-            pass
-        finally:
-            with lock:
-                recount.update(running=False,
-                               rests=CLOCK() + COUNT_RESTS * (time.thread_time() - began))
-                if got is not None:
-                    recount["result"] = got
-            with suppress(OSError):
-                os.write(end, b".")
-            _closed(end)
-
-    def owed():
-        """Seconds until the history is counted again: 0 over a config.toml read since the last
-        count began, what is left of its rest where runs moved since, else None, as during one."""
-        with lock:
-            if recount_w is None or recount["running"]:
-                return None
-            if cfg is not recount["started_cfg"]:
-                return 0
-            return (None if runs_mark() == recount["started_stamp"]
-                    else max(0, recount["rests"] - CLOCK()))
-
-    def count_again():
-        """The history counted again over `cfg` off the drawing thread."""
-        with lock:
-            recount.update(running=True, started_stamp=runs_mark(), started_cfg=cfg)
-        end = None
-        try:
-            end = os.dup(recount_w)
-            threading.Thread(target=count, args=(cfg, end), daemon=True).start()
-        except (OSError, RuntimeError):     # begun again at the next wake
-            _closed(end)
-            with lock:
-                recount.update(running=False, started_stamp=None)
 
     mine, rows, here = laid(None)
     # One page: no row opens a page of its own, as marking a model in another role shows every
@@ -4545,11 +4448,8 @@ def _your_runs(cfg, hub, recount_r, recount_w):
         placed = page_places(places, top, fits)
         spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
                                places=placed, drawn=lambda: clock.drawn((), None))
-        wake = (hub.fd, recount_r)
-        if (left := owed()) == 0:
-            left = count_again()
-        key = (terminal.read_key(left, wake) if clock.wait() is None
-               else moving(clock, wake, timeout=TICK))
+        key = (terminal.read_key(None, hub.fd) if clock.wait() is None
+               else moving(clock, hub.fd, timeout=TICK))
         if key is None:
             fresh = hub.drain()
             if fresh:     # config.toml as it now reads
@@ -4560,14 +4460,11 @@ def _your_runs(cfg, hub, recount_r, recount_w):
                     # Selecting an orchestrator also clears its other opening marks.
                     if role == "orchestrator" or bool(marked[role].get(tuple(one))) != on:
                         marked = own.flip(marked, role, own.model_row(one))
-            if recount_r is not None:
-                with suppress(OSError):
-                    os.read(recount_r, 4096)
-            with lock:
-                got, recount["result"] = recount["result"], None
-            if got is not None:
-                paid, own_teams, worked = got
-            if fresh or got is not None:
+            updated, stamp = kept_count.read(since=stamp)
+            if updated is not None:
+                plans, own_teams, worked = updated
+            if fresh or updated is not None:
+                paid = money.month(cfg, plans)
                 mine, rows, here = laid(here)
             continue
         act, step = key.char if key.name == "char" else key.name, 0
@@ -6524,27 +6421,16 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent, key=None, price=None):
     return acts
 
 
-# The owner chose this layout on 26 Oct 2026, so the details stay calm until pointed at.
 @terminal.clicks_its_own
 def config_subscriptions(cfg, keyboard, whose=None):
-    """`Subscriptions` on `c`: each subscription under its company (company_name), named bold as
-    `c` names a harness and cut to the page when wider, as the main screen draws it (usage_lines),
-    then `+ add a subscription`
+    """`Subscriptions` on `c`: a table (`tables.laid`) of each subscription, then in as many lines
+    whichever is lit what else its login says, then `+ add a subscription`
     (config_add_provider), opened on the row of subscription `whose`, wherever that is in
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
-    new seat's models alike, else on the first.  The row the keys or the pointer are on
-    says its resets in hand beside its meter where there is room, and opens a dim line of its
-    limit_notes but the resets in hand, where it has any, given way to its width as the line
-    under its meter on the ak screen gives them (`fitting`), then a line: whose login it is and
-    its plan (login_notes; one ending as ending_note says it, amber), resets with no room beside
+    new seat's models alike, else on the first.  The row the keys or the pointer are on shows
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
     running one, the key line naming it.  One an act adds is asked whose it is (_renewed),
-    then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
-    under it as the line under the menu's highlighted row does; back from an act after which a
-    login listed before it is listed no more, it comes up anew on a fresh clock; back from any
-    other act or add, it is drawn as it is, each login just added coming up with the lines it
-    opens, a new company's heading with it, and one a reset was just spent on gliding to its new
-    reading before a light crosses its bar (meter_lit).
+    then pointed at.  The page comes up as `c` does, and anew once a login is removed on it.
     The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place.  A meter glides to a new reading on its line as drawn here
     (`meter_moves`).
@@ -6568,7 +6454,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", metered(whose, usage_rows(cfg)) or 1)
-    opened, on, top, said, seen = None, None, 0, "", None
+    opened, on, top, said, seen, places = None, None, 0, "", None, None
     clock = motion.Clock(page=True)
     while True:
         was, cfg = cfg, _reread(cfg)
@@ -6580,7 +6466,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
-        key = key_harness(whose) if whose else None
+        runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
+        key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
         elif (key and on is None) or (on and on[0] == "login"):
@@ -6590,63 +6477,39 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
         now = time.time()
         ending, cells = login_notes(subs, now), usage_cells(cfg, now, subs)
-
-        def meters_at(cells):
-            return usage_lines(cfg, width, rows=subs, ending=ending, columns=1, cells=cells)
-        meters = meters_at(cells)
-        drawn = meters or ["  " + label for _, label, _, _ in subs]
-        # the lit row says its resets in hand beside its meter where its line at rest has room,
-        # and in every other frame of a glide, one too wide for them the line at rest
-        # (meter_moves)
-        held = lit and in_hand(subs[lit - 1][2])
-        beside = held and terminal.cells(f"{drawn[lit - 1]} · {held}") <= width
-
-        def lined(number, line, said=beside):
-            # login `number`'s line: lit, it has no band, Enter acting on its act, never the row
-            tail = terminal.styled(" · ", "dim") + terminal.styled(held, "info") if said else ""
-            return terminal.highlight(line + tail, band=False) if number == lit else line
-        body, places, acts, moves, spots, lights, coming = [], {}, {}, [], [], {}, set()
-        heads = {}      # a company's heading's line: its first login, which it comes up with
-        for number, (sub, line) in enumerate(zip(subs, drawn), 1):
-            name, _, prov, _ = sub
-            if number == 1 or subs[number - 2][0] != name:
-                heads[len(body)] = number
-                heading = company_name(cfg, name)
-                if terminal.cells(heading) > width:
-                    heading = terminal.cut(heading, width, spaced=True)
-                body.append(terminal.styled(heading, "bold"))
-            # the row, all its line, meter too, comes under the pointer to open its acts; it has
-            # no band, its acts being what Enter and a click act on (terminal.under)
-            row = [(1, width, None)]
-            places[len(body)] = (("sub", number), row)
-            spots.append(len(body))
-            body.append(lined(number, line))
-            if number != lit:
-                continue
-            # its limits but the resets in hand, its row's to say, or with no room its login's line
-            limits = fitting([(worth, note) for worth, note in
-                              limit_notes(cfg, name, prov, now) if note != held],
-                             width - 4)
-            if limits:
-                shown = "    " + terminal.styled(" · ".join(limits), "dim")
-                places[len(body)] = (("sub", number), row)
-                moves.append((len(body), ("opened",), lit, motion.fading(shown)))
-                body.append(shown)
+        told, beside, acts, none = [], [], {}, "–" if terminal.utf8() else "-"
+        for number, sub in enumerate(subs, 1):
+            name, label, prov, _ = sub
+            login, (week, why, *_) = subscription(sub), reading(cfg, name, prov, now)
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, raw_plan = ending[number - 1]
             was_plan = money.plan_before(cfg, name, sub[3], raw_plan, prov)
+            plan = terminal.plain(plan_name(cfg, name, raw_plan) if raw_plan else none)
+            month = bool(week and (usage._number(week.get("window_secs")) or 0) > week_meters.WEEK)
+            beside.append((terminal.cut(label, 12), plan, ends or was_plan, month,
+                           usage.reset_when(week, now) or none))
+            notes = [note.removeprefix(terminal.plain(why or resets_note(week, now)))
+                     .removeprefix(" · ") for _, note in limit_notes(cfg, name, prov, now)]
+            says = [(key_harness(login, runs) and "physical security key required", "amber"),
+                    (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
+                    (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
+                     f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else "", "amber"),
+                    (in_hand(prov).replace("in hand", "saved"), "info")]
+            told.append(told_lines([*says, *((note, "dim") for note in notes if note not in (
+                in_hand(prov), cells[number - 1][3]))], width - 2))
+            if number != lit:
+                continue
 
             def on_spent(login=subscription(sub)):
                 clock.touch(("spent", login))
                 if (was := (seen or {}).get(("usage", login))) is not None:
                     clock.seen = {("usage", login): (was[0], None, None)}
 
-            def enter_price(provider=name, plan=raw_plan, row_here=here):
+            def enter_price(provider=name, plan=raw_plan, end=len(subs) + 2 + len(told[-1])):
                 _, _, write = setting(cfg, "money", "money", money.currency)
                 keys = terminal.keys("esc back", enter="save", move=False)
 
                 def draw(lines):
-                    end = 1 + max((ln for ln, (r, _) in places.items() if r == row_here), default=-1)
                     shown = [*body[:end], *lines, *body[end:]]
                     first, room = matrix_page(shown, {end: ("lines", [])}, "lines", top, (), keys)
                     terminal.frame("config · subscriptions", shown[first:first + room], keys)
@@ -6655,46 +6518,32 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
 
             acts = subscription_acts(cfg, keyboard, sub, ends, on_spent, key=key,
                                      price=(raw_plan, enter_price) if was_plan else None)
-            choices = list(acts)
             if whose != opened:
                 opened = whose
                 on = next((c for c in (("login", key), ("price", raw_plan)) if c in acts), None)
             on = on if on in acts else None
-            plan = plan_name(cfg, name, raw_plan)
-            told = [(key and "physical security key required", "amber"),
-                    (ending_note(email, ends) if ends else email, "amber" if ends else "dim"),
-                    (f"needs you: {price_note(cfg, name, was_plan, raw_plan)}, no price in "
-                     f"{CURRENCY_NAMES[money.currency(cfg)]}" if was_plan else plan,
-                     "amber" if ends or was_plan else "dim"),
-                    (not beside and held, "info")]
-            for shown, spans in opened_line(told, choices, on, width - 4):
-                targets = [(first, last, index, here, (whose, choices[index]))
-                           for first, last, index in spans]
-                places[len(body)] = (here, [*targets, *row])
-                moves.append((len(body), ("opened",), lit, motion.fading(shown)))
-                body.append(shown)
-        # seen with no line too, so the pointer coming back onto a row is news
-        moves.append((0, ("opened",), lit, lambda *_: None))
-        if meters:      # each gliding to a new reading on its line as drawn here
-            moves += meter_moves(subs, cells, spots, lambda shown: {
-                spot: lined(number, line, held if shown != cells else beside)
-                for number, (spot, line) in enumerate(zip(spots, meters_at(shown)), 1)})
-            # lit by a reset spent on it, after its meter's moves so a running glide goes first
-            for number, (sub, cell, spot) in enumerate(zip(subs, cells, spots), 1):
-                if barred(*cell[2:]):
-                    spent = ("spent", subscription(sub))
-                    moves.append((spot, spent, None, meter_lit(
-                        body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
-                        f" · {held}" if number == lit and held else "",
-                        clock.touched.get(spent) == math.inf)))
-        # logins just added come up on their first draw back, their row and what it opens, and a
-        # company's heading with its first login: one added under a company listed goes after
-        # its logins (_add_subscription), so that heading stands; after meter_moves/meter_lit so
-        # a glide on the row composes under the fade instead of cutting it short, and skipping
-        # any line a newer fade (`opened`) already owns
+        choices, tall, lights, coming = list(acts), max([1, *map(len, told)]), {}, set()
+        def drawn(cells, was=None):
+            return tables.laid(
+                ("", "plan", "left this week", "new week"), (3, 1),
+                [(row, (label, plan, week_cell(*cell[2:], warn, month), when)) for row, cell, (
+                    label, plan, warn, month, when) in zip(ids, cells, beside)], width, at,
+                [(act_word(act), (whose, act)) for act in choices],
+                choices.index(on) if on in acts else None, was)
+        body, places = drawn(cells, places)
+        moves = meter_moves(subs, cells, range(1, len(subs) + 1),
+                            lambda shown, kept=places: dict(enumerate(drawn(shown, kept)[0])))
+        # lit by a reset spent on it, after its meter's moves so a running glide goes first
+        for spot, (sub, cell) in enumerate(zip(subs, cells), 1):
+            if barred(*cell[2:]):
+                spent = ("spent", subscription(sub))
+                moves.append((spot, spent, None, meter_lit(
+                    body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
+                    clock.touched.get(spent) == math.inf)))
+        # logins just added come up on their first draw back, over any glide of their own
         def came(key, line):
             def start(clock, row, since, _):
-                if since + motion.FADE <= motion.moment() or clock.effects.get((row, 1)):
+                if since + motion.FADE <= motion.moment():
                     return
                 prev = clock.cells.get((row, 1))
                 if not prev:
@@ -6716,9 +6565,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 if clock.cells.get((row, 1)) == (at, until):
                     coming.add(key)
             return start
-        logins_at = heads | {line: row[1] for line, (row, _) in places.items() if row[0] == "sub"}
-        moves += [(line, key, True, came(key, body[line])) for line, number in logins_at.items()
-                  for key in (("added", subscription(subs[number - 1])),)]
+        moves += [(spot, key := ("added", subscription(sub)), True, came(key, body[spot]))
+                  for spot, sub in enumerate(subs, 1)]
+        body += ["", *(told[lit - 1] if lit else []), *[""] * tall][:tall + 1] if subs else []
         body.append("")
         places[len(body)] = (("row", "add"), [(1, width, None, ("row", "add"), ("row", "add"))])
         add = "  + add a subscription"
@@ -6772,15 +6621,22 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                 clock = motion.Clock(page=True)
 
 
-def opened_line(told, choices, on, room):
-    """The line a pointed row of `Subscriptions` opens: `told`'s parts, (text, kind) each, ` · `
-    apart in dim whatever their kind, as the eye skips it, then `choices` three spaces apart, the one
-    that is `on` lit with a cell before and after it (terminal.selected, bracketed with no colour),
-    wrapped in `room` cells, never cut; each line with its texts' places, (first, last, index),
-    from 1, as wide as one is lit."""
-    room = max(1, room)
+def week_cell(left, said, warn, month):
+    """`usage_cells`' (left, said) as `left this week`, amber where it `warn`s, ever as wide."""
+    if barred(left, said) and not month:
+        full, rest = terminal.share_parts(left / 100, 14)
+        return ((terminal.styled(full, "amber") if warn else full)
+                + terminal.styled(rest, "border") + f"{left}%".rjust(5))
+    said = (f"{left}% this month" if barred(left, said) else terminal.plain(said)
+            if left is not None or said[:1] == "—" else "used up")
+    shown = terminal.styled(said, "amber" if warn else "dim") if warn or left is None else said
+    return shown + " " * max(0, 19 - terminal.cells(said))
+
+
+def told_lines(told, room):
+    """`told`'s parts, (text, kind) each, ` · ` apart in dim, wrapped in `room` cells, never cut."""
     said = []
-    for text, ink in told:
+    for text, ink in ((text and terminal.plain(text), ink) for text, ink in told):
         said += [(" · ", "dim")] * bool(said and text) + [(text, ink)] * bool(text)
     # wrapping keeps every other character in order: each in its part's colour, a space in the
     # colour before it
@@ -6791,25 +6647,8 @@ def opened_line(told, choices, on, room):
             ink = runs[-1][0] if char.isspace() else next(inks, "dim")
             runs += [[ink, ""]] * (runs[-1][0] != ink)
             runs[-1][1] += char
-        pieces.append(("".join(terminal.styled(text, ink) for ink, text in runs), None))
-    for index, choice in enumerate(choices):
-        text = act_text(choice)
-        pieces.append((f"[{text}]" if choice == on and not terminal.colour_depth() else text,
-                       index))
-    lines, used = [("    ", [])], 0
-    for shown, index in pieces:
-        whole = terminal.cells(terminal.plain(shown))
-        for part in (terminal.wrap(shown, room) if whole > room else [shown]):
-            if used and used + 3 + whole + (index is not None) > room:  # an act's cell after it
-                lines, used = [*lines, ("    ", [])], 0
-            gap, wide = 3 if used else 0, terminal.cells(terminal.plain(part))
-            if index is not None:   # its cell after it never past the line's end: lit there,
-                # it would wrap and push every row under it off the place recorded for it
-                lines[-1][1].append((4 + used + gap, min(5 + used + gap + wide, 4 + room), index))
-            lines[-1] = (lines[-1][0] + " " * gap + part, lines[-1][1])
-            used += gap + wide
-    return [(next((terminal.selected(line, first, last) for first, last, index in cells
-                   if choices[index] == on), line), cells) for line, cells in lines]
+        pieces.append("  " + "".join(terminal.styled(text, ink) for ink, text in runs))
+    return pieces
 
 
 # Each mark a page's value may lead with, as UTF-8 draws it and as ASCII does.
@@ -7740,21 +7579,6 @@ def machine_work(name, now):
     ))
 
 
-def machine_label(name, names, taken=()):
-    """How `config · machines` names `name` among the listed `names`: the part after the last `@`,
-    cut at its first `.` where that part begins with a letter, or `name` itself where another row
-    (another of `names`, or a separate row already showing `taken`) would show the same name."""
-    def short(listed):
-        host = listed.rpartition("@")[2]
-        if not host:
-            return listed
-        return host.partition(".")[0] if host[0].isalpha() else host
-    shown = short(name)
-    if shown in taken or sum(short(other) == shown for other in dict.fromkeys(names)) > 1:
-        return name
-    return shown
-
-
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's page with its work marks (mark_row), its 7-day
     shortage (machine_short_first), the home's sessions at once (carried.value), its last 24
@@ -7824,7 +7648,7 @@ def config_machines(cfg):
         def row(found):
             def pick(draw):
                 if found not in takers():     # said, or config_page would blink the row
-                    return f"{found} no longer takes over"
+                    return f"{machines.label(found, cfg=cfg, host=found)} no longer takes over"
                 before = copy.deepcopy(cfg)
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
@@ -7884,7 +7708,7 @@ def config_machines(cfg):
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
-    def stand_in_opens(host):
+    def stand_in_opens(host, shown):
         def page():
             nonlocal cfg
             cfg = _reread(cfg)
@@ -7892,7 +7716,7 @@ def config_machines(cfg):
             return home_rows(None, host), ""
 
         def open_page(draw):
-            return config_page(f"machines · {host}", page) or ""
+            return config_page(f"machines · {shown}", page) or ""
         return open_page
 
     def opens(name, label):
@@ -7917,11 +7741,14 @@ def config_machines(cfg):
         nonlocal cfg
         cfg = _reread(cfg)
         known = machines.known()
+        record = {machine.name: {"said": machine.said} for machine in known if machine.said}
         found, why = stand_ins(known)
         joined = {same: stand_in_value(age, takes, own=False)
                   for same, _, age, takes in found if same}
-        apart = [((host, ("stand-in", host)), stand_in_value(age, takes),
-                  stand_in_opens(host) if takes in standby.OVER else None)
+        apart_hosts = [host for same, host, _, _ in found if not same]
+        apart = [((shown := machines.label(host, apart_hosts, cfg=cfg, record=record, host=host),
+                   ("stand-in", host)), stand_in_value(age, takes),
+                  stand_in_opens(host, shown) if takes in standby.OVER else None)
                  for same, host, age, takes in found if not same]
         def row_value(machine):
             work = machines.work(machine.name, cfg)
@@ -7932,8 +7759,9 @@ def config_machines(cfg):
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
         names = [machine.name for machine in known]
-        taken = {host for (host, _), _, _ in apart}
-        rows = [((label := machine_label(machine.name, names, taken), machine.name),
+        taken = {shown for (shown, _), _, _ in apart}
+        rows = [((label := machines.label(machine.name, names, taken, cfg=cfg, record=record),
+                  machine.name),
                  row_value(machine), opens(machine.name, label))
                 for machine in known] + apart
         # a file that will not load closes the page, saying why on `c`; read last, so one
@@ -8432,7 +8260,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                         lead = moving.switch_orchestrator and orch.choose({**cfg, "defaults": draft}, providers)[0]
                         note = lead and orch.switch_orchestrator(
                             cfg, name, lead, providers, effort=role_choices.draw(cfg, draft, "orchestrator", lead))
-                        # after the move, a restart's launch dressing a bar with no roles yet
+                        # after the move, a restart's launch dressing a bar with no word yet
                         handback.redress_seat(name)
                 if note:
                     held.setdefault(terminal.plain(note), []).append(name)
@@ -9178,7 +9006,7 @@ def remove_seat(name, dry_run):
     it did is printed where the screen is read a line at a time, never over one the keyboard
     holds."""
     said = subprocess.DEVNULL if terminal.taken() else None
-    subprocess.run(teardown(name, dry_run), cwd=config.REPO, env=config.owner_env(),
+    subprocess.run(teardown(name, dry_run, forget=True), cwd=config.REPO, env=config.owner_env(),
                    stdin=subprocess.DEVNULL, stdout=said, stderr=said)
 
 
@@ -9307,7 +9135,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
     """
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
     cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""))
-    page, look, updating, updated = 0, False, None, False
+    page = int(os.environ.pop("AK_MENU_PAGE", 0))      # a heading is on more than one
+    look, updating, updated = False, None, False
     pointing = False                      # the highlight is where the owner points (`draw`)
     option = None                         # the lit row's option it is on, None the row itself
     updates = []                         # this loop's inbox, independent of the usage/read worker
@@ -9374,7 +9203,8 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                 sys.stdout.flush()
                 here = cursor[1] if isinstance(cursor, tuple) else cursor     # `restored` reads it
                 os.execve(sys.executable, [sys.executable, *sys.argv], {
-                    **os.environ, **handing, "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
+                    **os.environ, **handing, "AK_MENU_PAGE": str(page),
+                    "AK_MENU_CURSOR": json.dumps(here or "", default=str)})
             found, groups = last          # after any notice: what changed under it is drawn as is
             if left in (info["name"] for info in (groups or [(), ()])[1]):
                 cursor, pointing, left = left, True, None    # its row, as if pointed at
@@ -9497,7 +9327,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                                  if isinstance(name, tuple) == isinstance(cursor, tuple)]
                     if order:     # with no seat highlighted, from under the meters
                         cursor = terminal.moved(cursor, order, shown["spots"].values(),
-                                                terminal.step(key))
+                                                terminal.step(key)) or cursor
+                        if isinstance(cursor, Path):
+                            page = 0      # a heading stepped to is the one on its first page
                     look, pointing, option = False, True, None   # it moves over what is in hand
                     continue
                 # ← and → go along the row's options, else turn the page, as a click on an arrow does
@@ -9510,8 +9342,9 @@ def loop(cfg, client=False, dry_run=False, tidy=None, said=()):
                     elif (key.name != "click" and shown["offers"] and (pointing or pages == 1)
                             and 0 <= at < len(seat_options.ALONG)):
                         option, pointing = seat_options.ALONG[at], True
-                    elif (there := turned(shown.get("turns") or [], page, cursor, turn)) != cursor:
-                        cursor, option, pointing = there, None, False
+                    elif there := turned(shown.get("turns") or [], page, None, turn):
+                        page, cursor = shown["turns"].index(there), there
+                        option, pointing = None, False
                     continue
                 typed, key = key, pressed(key, shown, found)
                 if key in seat_options.OPTIONS:
@@ -9756,7 +9589,7 @@ def main(argv):
         flags[arg] += 1
     home = config.server_alias()
     if home and flags["--client"] > 1:
-        print(f"this machine is a client of {home} and opens no menu for another client")
+        print(f"this machine is a client of {machines.label(home)} and opens no menu for another client")
         return 1
     if home and flags["--client"]:
         return client(home, flags["--dry-run"], 2)

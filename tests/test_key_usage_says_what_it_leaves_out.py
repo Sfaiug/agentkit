@@ -63,6 +63,7 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         with closing(sqlite3.connect(path)) as db, db:
             db.executemany("INSERT INTO meter_readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            self.rows["meter_readings"][-2:])
+        (self.home.path / ".agentkit/state/your-runs.json").unlink(missing_ok=True)  # reopen recounts
         term.keys("Enter")
         complete = page()
         self.assertRegex(builder(complete), r"\s1\.5%$")

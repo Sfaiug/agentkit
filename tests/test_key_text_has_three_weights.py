@@ -166,20 +166,13 @@ class TextHasThreeWeights(unittest.TestCase):
             menu.keys("Down")
             menu.wait(lambda text: pointed(text) not in (None, row), 30)
 
-        def beside(rows):
-            self.assert_in(theme, "info", look(rows, "1 reset in hand", on="› Claude"),
-                           "`1 reset in hand`")
-            self.assert_in(theme, "dim", look(rows, " · ", on="1 reset in hand"),
-                           "the ` · ` before it")
         menu.keys("Enter")
-        self.rest(menu, "1 reset in hand", OPENED + 30, beside)
-
-        # with no room beside its meter it goes on the line under the row, itself still
         def under(rows):
             self.assert_in(theme, "info", look(rows, "1 reset", on="owner@acme.test"),
-                           "`1 reset in hand` under the row")
+                           "`1 reset saved` under the table")
             self.assert_in(theme, "dim", look(rows, " · ", on="owner@acme.test"),
                            "the ` · ` there")
+        self.rest(menu, "1 reset saved", OPENED + 30, under)
         menu.resize(40, 50)
         self.rest(menu, lambda text: any("owner@acme.test" in line and "1 reset" in line
                                          for line in text.split("\n")), OPENED + 40, under)

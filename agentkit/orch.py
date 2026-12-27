@@ -20,7 +20,7 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-who is in it, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
+which it is, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
 that menu (`menu_key`).
 """
 
@@ -53,7 +53,7 @@ import time
 import uuid
 from collections import Counter, deque
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -2518,7 +2518,7 @@ def seat_environment(name, server, values, then=()):
         raise config.Error(f"cannot set up the session {name}: {out}")
 
 
-def start(name, cwd, cmd, orchestrator, started=lambda: None):
+def start(name, cwd, cmd, started=lambda: None):
     """Create the seat detached with AGENTKIT_SESSION in its environment, and mark it as ours.
 
     `remain-on-exit` is what makes the seat outlive the orchestrator process: a harness that
@@ -2554,7 +2554,7 @@ def start(name, cwd, cmd, orchestrator, started=lambda: None):
             ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
             ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
         from . import statusbar   # here, not at the top: the bar's module imports this one
-        statusbar.dress(name, orchestrator)
+        statusbar.dress(name)
     finally:
         live_sync.touch_seats_moved()   # once dressed, or its dressing failed: the session is there
 
@@ -3038,8 +3038,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     # the seat's lock, so a rename going on keeps its record; a launch whose harness never
     # starts puts the record back, since the harness that read the old one is still there.
     kept = ("rulebook_sha", "rulebook_told", "rulebook_read")
-    with notify.session_lock(name) as current, \
-            (gitcall.repository_lock(cwd) if repository else nullcontext()):
+    with notify.session_lock(name) as current:
         if repository:
             gitcall.no_auto_gc(cwd)
         name_receipts(current)
@@ -3092,7 +3091,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     retract = receipt.enter_context(input_receipt(current, sent))
                 try:
                     # a live harness replaced unasked is last looked at with its own facts in place
-                    _start_harness(name, model, cwd, cmd, session,
+                    _start_harness(name, cwd, cmd, session,
                                    lambda: up.append(True) or started(),
                                    still and (lambda pane: still(pane) and aside()),
                                    lambda: retract and receipt.callback(retract))
@@ -3269,7 +3268,7 @@ def _respawn_started(target, command, launch, had_launch, server):
     return had_launch and not launch.exists()
 
 
-def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None,
+def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
                    unsent=lambda: None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
@@ -3339,9 +3338,9 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             ["set-option", "-F", "-t", target, PANE_OPTION, "#{pane_id}"]])
         if on_own_server(session):
             from . import statusbar   # here, not at the top: the bar's module imports this one
-            statusbar.dress(name, model)
+            statusbar.dress(name)
     else:
-        start(name, cwd, cmd, model, started)
+        start(name, cwd, cmd, started)
 
 
 def on_disk(path):
@@ -4595,8 +4594,8 @@ def session_owned_files(name):
     return found
 
 
-def cmd_stop(argv):
-    """Stop a seat and everything it runs; stop it again and it is gone.
+def cmd_stop(argv, forget=True):
+    """Stop a seat and everything it runs; stop it again and it is gone, but not without `forget`.
 
     The first stop ends the seat and keeps it: the tmux session goes -- under the seat's own
     typing lock, so a line being typed into it finishes first -- and then every run it launched
@@ -4611,7 +4610,7 @@ def cmd_stop(argv):
     for stays, for the tick to close; browser tabs with no recorded opener are left to the
     idle rule.
 
-    A stop on a seat already stopped -- `Stop` on its row again, `ak orch stop` again -- is the
+    A stop on a seat already stopped -- `x` on the past screen, `ak orch stop` again -- is the
     other half, `forget_seat`, and so is the sweep a week after the stop.  A
     record is enough on its own to stop, whether or not tmux still has the session; a session
     with no record -- made by hand, or from before agentkit kept records -- has nothing to
@@ -4638,10 +4637,12 @@ def cmd_stop(argv):
             if not session and not record:
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
-            if not session and watch.seat_closed_by_owner(name):
+            again = not session and watch.seat_closed_by_owner(name)
+            if again:
                 # stopped already: off the list now rather than when the sweep comes
-                forget_seat(name, record, warn)
-                removed = True
+                if forget:
+                    forget_seat(name, record, warn)
+                    removed = True
             else:
                 # Under the seat's typing lock, the one a rename takes: a line under way
                 # finishes into this seat before it closes, and one waiting finds it closed.
@@ -4669,7 +4670,8 @@ def cmd_stop(argv):
                 quiet.enter_context(redirect_stderr(io.StringIO()))
             # outside the lock: nothing a run's stop touches is the seat's state, and a slow
             # Discord holds up no tick
-            if removed:
+            if again:
+                # what its first stop left running, no more: a checkout kept since is kept on purpose
                 stop.stop_owned_runs(name)
             else:
                 watch.forget(name)   # its stall record and open question go with the owner's stop
@@ -5745,7 +5747,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     watch.move_behind(name)
     session = find(name)
     if session:
-        watch.announce_state(session, cfg=cfg)     # its bar names the new model now
+        watch.announce_state(session, cfg=cfg)     # its word now, its usage wait over
     return ""
 
 
@@ -6033,11 +6035,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             if goes_on:
                 questions.unstuck(name)
     if failed:
-        try:
-            if session:
-                watch.announce_state(session, cfg=cfg)   # a redress meanwhile drew the new model
-        except (config.Error, OSError, ValueError):
-            pass    # the note below already says the restart failed
         return note
     if not kept:
         if plugin:
@@ -6321,8 +6318,9 @@ def main(argv):
     # home's: on 22 Nov 2026 a standby opened its home's 21 seats a second time.  Refused here,
     # a dry run too, before this command reads or writes anything of a seat.
     if alias := config.server_alias():
-        raise config.Error(f"this machine is a client of {alias} and opens no seat: "
-                           f"its seats are on {alias}")
+        from . import machines
+        who = machines.label(alias)
+        raise config.Error(f"this machine is a client of {who} and opens no seat: its seats are on {who}")
     if not dry_run:
         maintenance()
     cfg = config.load()

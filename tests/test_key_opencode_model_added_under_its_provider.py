@@ -24,7 +24,7 @@ from test_key_model_followed_opencode_muse import MESSAGES
 
 # The shipped table names each; the config runs only DeepSeek
 DEEPSEEK = "opencode/deepseek-v4.1-flash-free"
-GLM, GLM_NAMED = "opencode/glm-5.3-flash-free", "GLM-5.3-Flash Free"
+GLM = "opencode/glm-5.3-flash-free"
 FLASH = "mimo/mimo-v2.6-flash"
 
 
@@ -60,10 +60,6 @@ def record(home, name):
     return json.loads((home.path / f".agentkit/state/session-{name}.json").read_text())
 
 
-def bar(home, name):
-    return home.tmux("show-options", "-v", "-t", f"={name}:", "@ak_top").out
-
-
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class OpencodeModelAddedUnderItsProvider(unittest.TestCase):
     def test_a_look_adds_one_of_the_left_entry_s_provider_with_its_mode_and_no_other(self):
@@ -88,11 +84,9 @@ class OpencodeModelAddedUnderItsProvider(unittest.TestCase):
                                                  "effort": "high", "provider": "opencode",
                                                  "mode": "payg"}])
         self.assertEqual(record(home, "acme-deep")["orchestrator"], next(iter(added)))
-        self.assertIn(GLM_NAMED, bar(home, "acme-deep"))
 
         # MiMo's table is the config's, and a look still adds none of its models for acme
         self.assertEqual(record(home, "acme-code")["orchestrator"], "coder")
-        self.assertIn("Acme Coder low", bar(home, "acme-code"))
 
 
 if __name__ == "__main__":

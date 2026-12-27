@@ -167,9 +167,10 @@ def read_state(run_dir, shared=False, strict=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
     With `strict`, one that a retry may read raises."""
-    path = run_dir / "run.json"
     try:
-        return parsed.read(path, _state, from_text=_parsed) if shared else _state(path)
+        if shared:
+            return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
+        return _state(run_dir / "run.json")
     except (OSError, ValueError, RecursionError) as error:
         if strict and isinstance(error, OSError) and error.errno not in GONE:
             raise
@@ -286,7 +287,7 @@ def run_dirs(strict=False):
 def sweep_records():
     """A read-only pass, reusing whole records the tick already has without retaining any more."""
     for directory in run_dirs():
-        state = parsed.current(directory / "run.json", _state) or read_state(directory)
+        state = parsed.current(os.path.join(directory, "run.json"), _state) or read_state(directory)
         if state:
             yield directory, state
 
@@ -712,101 +713,6 @@ def branches(repo):
         if held is not None and held.get("repo") == repo and isinstance(held.get("branch"), str):
             taken.add(held["branch"])
     return taken
-
-
-def _git_record(text):
-    """Keep JSON containers on a list when the writer check has too little stack to read them."""
-    try:
-        return json.loads(text)
-    except RecursionError:
-        pass
-
-    decoder = json.JSONDecoder()
-    space = json.decoder.WHITESPACE.match
-    pos = space(text).end()
-
-    def take(token):
-        nonlocal pos
-        if text.startswith(token, pos):
-            pos = space(text, pos + 1).end()
-            return True
-        return False
-
-    def member():
-        nonlocal pos
-        if not text.startswith('"', pos):
-            raise ValueError
-        key, end = decoder.raw_decode(text, pos)
-        pos = space(text, end).end()
-        if not take(":"):
-            raise ValueError
-        return key
-
-    parents = []
-    while True:
-        if take("{"):
-            value = {}
-            if not take("}"):
-                parents.append((value, member()))
-                continue
-        elif take("["):
-            value = []
-            if not take("]"):
-                parents.append((value, None))
-                continue
-        else:
-            value, end = decoder.raw_decode(text, pos)
-            pos = space(text, end).end()
-        while parents:
-            parent, key = parents.pop()
-            if key is None:
-                parent.append(value)
-            else:
-                parent[key] = value
-            if take(","):
-                parents.append((parent, None if key is None else member()))
-                break
-            if not take("]" if key is None else "}"):
-                raise ValueError
-            value = parent
-        else:
-            if pos != len(text):
-                raise ValueError
-            return value
-
-
-def _git_user(text):
-    """A record's checkouts, their writer, and the line whose lander writes them too."""
-    try:
-        state = _git_record(text)
-    except ValueError:
-        return None
-    if not isinstance(state, dict):
-        return None
-    user = {key: state[key] for key in ("pid", "process_identity", "started_at") if key in state}
-    for key in ("repo", "worktree"):
-        if isinstance(path := state.get(key), str) and path:
-            user[key] = path
-    wait = state.get("waiting_on")
-    line = wait.get("line") if isinstance(wait, dict) else bool(wait)
-    if line:
-        # A damaged wait can still mean a lander is writing these checkouts.
-        user["line"] = line if isinstance(line, str) else True
-    return user
-
-
-def git_users():
-    """Every readable record's `_git_user`, in `run_dirs` order: the runs listed and each
-    record's stat asked now, its file parsed again only once it changed, and none kept whole."""
-    users = []
-    for directory in _run_paths():
-        try:
-            user = parsed.read(os.path.join(directory, "run.json"), _git_user, from_text=_git_user)
-        except (OSError, UnicodeDecodeError, RecursionError):
-            continue
-        if user is not None:
-            users.append(user)
-    return users
 
 
 def process_owner(pid=None):

@@ -78,9 +78,8 @@ class LoginClick(Sandbox):
 
         def matrix_key(title, body, places, rows, here, top, said, keys, **kwargs):
             # the row it is on, the acts on its line and what Enter does
-            acts = [act.strip(" []") for line in body
-                    for act in terminal.plain(line, spaced=True).split("   ")
-                    if act.strip(" [")[:1] in ("→", "−")]
+            acts = [act[1][0] for row, spots in places.values() if row == here
+                    for *_, act in spots if act]
             opened.append((title, here, acts, keys))
             return page(title, body, places, rows, here, top, said, keys, **kwargs)
         script = iter([lambda: self.click(draws[-1], "ChatGPT"),   # grey: no login ends soon
@@ -99,11 +98,11 @@ class LoginClick(Sandbox):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
         page = "config · subscriptions"
         self.assertEqual(opened[:2], [
-            (page, ("sub", number(self.cfg, "ChatGPT")), ["− remove"],
+            (page, ("sub", number(self.cfg, "ChatGPT")), ["remove"],
              terminal.keys("esc back", enter=None)),
             (page, ("sub", number(self.cfg, "Claude")),
-             ["→ log in again", "→ spend a reset", "− remove"],
-             terminal.keys("esc back", enter="log in again"))])
+             ["login", "spend", "remove"],
+             terminal.keys("esc back", enter="sign in"))])
         calls = self.fake / "calls"
         self.assertEqual(calls.read_text() if calls.exists() else "", "again default\n")
         self.assertEqual(len(draws), 3)   # the ak screen, and back from each row it opened

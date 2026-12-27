@@ -349,7 +349,7 @@ class Recovery(Sandbox):
 
 class Bar(Sandbox):
     def test_the_bar_is_the_row_s_values_and_the_one_key(self):
-        top, why, key, title = statusbar.lines("herdr", "fable", "working", "tasks x 2/5")
+        top, why, key, title = statusbar.lines("herdr", "working", "tasks x 2/5")
         self.assertIn(terminal.state_text("working"), top)
         self.assertTrue(top.endswith("   tasks x 2/5"), top)
         self.assertEqual(why, "")
@@ -363,13 +363,12 @@ class Bar(Sandbox):
         env = {**os.environ, "TERM": "xterm-256color", "LC_ALL": "C.UTF-8"}
         env.pop("NO_COLOR", None)
         key = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]"
-        fable = "#[bold]herdr#[nobold]   #[fg=#acb4bd]fable#[default]"
         with patch.dict(os.environ, env, clear=True):
-            self.assertEqual(statusbar.lines("herdr", "fable", "working", "tasks x 2/5"),
-                             (f" #[fg=#000000,bg=#4da3ff] ● working #[default]   {fable}   tasks x 2/5",
+            self.assertEqual(statusbar.lines("herdr", "working", "tasks x 2/5"),
+                             (" #[fg=#000000,bg=#4da3ff] ● working #[default]   #[bold]herdr#[nobold]   tasks x 2/5",
                               "", key, "herdr · working"))
-            self.assertEqual(statusbar.lines("herdr", "fable"),
-                             (f" {fable}", "", key, "herdr"))
+            self.assertEqual(statusbar.lines("herdr"),
+                             (" #[bold]herdr#[nobold]", "", key, "herdr"))
 
 
 # --- the phone: real tmux at 40x24 and 100x30 -------------------------------
@@ -525,8 +524,7 @@ class Phone(Sandbox):
         the owner something; first launched at `made`, or now."""
         config.save_session(self.cfg, name, orchestrator, ["opus"],
                             {"cwd": str(self.home), "created": made or time.time()})
-        orch.start(name, self.home, ["sh", "-c", f"echo {shlex.quote(STAND_IN)}; exec sleep 600"],
-                   orchestrator)
+        orch.start(name, self.home, ["sh", "-c", f"echo {shlex.quote(STAND_IN)}; exec sleep 600"])
         notify.record(name, "needs", ASKED)
 
     def has_seat(self, name):
@@ -679,7 +677,7 @@ class Phone(Sandbox):
         phone.until("tab models", prompt="esc back")
         phone.keys("Enter")
         # the unnamed seat opens in this terminal by a character's name, and its bar keeps the key
-        screen = phone.until(STAND_IN, "6 Astra", "Ctrl-b m  menu")
+        screen = phone.until(STAND_IN, "Ctrl-b m  menu")
         self.fits(screen, width, height)
         bar = screen[-1]
         self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
@@ -701,14 +699,14 @@ class Phone(Sandbox):
         phone.press("n")
         phone.until("tab models", prompt="esc back")
         phone.keys("acme", "Enter")          # the row's crew, as the last creation's: astra
-        phone.until("acme  ", "Ctrl-b m  menu", absent=["esc leave"])
+        phone.until("acme", "Ctrl-b m  menu", absent=["esc leave"])
         self.assertTrue(self.has_seat("acme"))
         phone.menu("1   phone-au", "2   acme")     # in the order they were made
         phone.press("1")
         phone.until("   phone-a", absent=["esc leave"])   # its bar: line one cut on a phone
         phone.menu("2   acme")
         phone.press("2")
-        phone.until("acme  ", absent=["esc leave"])
+        phone.until("acme", absent=["esc leave"])
         phone.menu("stop")
         phone.keys(*["Right"] * 4, "Enter")
         phone.until("Stop acme and everything it runs?", "Keep", prompt="esc back")
@@ -776,15 +774,14 @@ class Phone(Sandbox):
             screen = phone.until(STAND_IN, "Ctrl-b m  menu",
                                  f"! needs you    {LONG_NAME[:7]}… ! 11 need you")
         else:
-            screen = phone.until(STAND_IN, "Ctrl-b m  menu",
-                                 f"! needs you    {LONG_NAME}   6 Astra")
+            screen = phone.until(STAND_IN, "Ctrl-b m  menu", f"! needs you    {LONG_NAME}")
         top, bar = screen[-2:]
         self.fits(screen, width, height)
         if narrow:
             self.assertTrue(top.endswith(f"    {LONG_NAME[:7]}… ! 11 need you"), top)
         else:
-            # the word the row shows opens the bar, then the name and the model that orchestrates it
-            self.assertIn(f"! needs you    {LONG_NAME}   6 Astra", top)
+            # the word the row shows opens the bar, then the name
+            self.assertIn(f"! needs you    {LONG_NAME}", top)
         self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
         phone.keys("C-b", "d")
         screen = phone.until("esc leave", prompt="esc leave")
