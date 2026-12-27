@@ -4,6 +4,7 @@ question, as their prompt does.
 Offline: the real hook, Claude Code's PostToolUse payloads, fake tmux and a temporary HOME.
 """
 
+import copy
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from unittest.mock import patch
 from fixtures.left import pipe
 from fixtures.sandbox import REPO, Sandbox
 from test_answer_closes_question import PYTHON   # records how the hook's look ended, unbounded
-from agentkit import config, notify, watch
+from agentkit import config, notify, questions, watch
 
 SEAT = "acme"
 QUESTION = "Which schema should acme use?"
@@ -28,6 +29,11 @@ ASKED = {"tool_name": "AskUserQuestion", "tool_input": {
 CODEX = {"tool_name": "request_user_input", "tool_use_id": "call_1",
          "tool_input": {"questions": [{"id": "schema", "question": QUESTION}]},
          "tool_response": {"answers": {"schema": {"answers": ["Red"]}}}}
+# ... and Grok Build 1.0.116 as the owner picks one there.
+GROK = {"tool_name": "ask_user_question", "tool_input": {"questions": ASKED["tool_input"]["questions"]},
+        "tool_response": {"type": "AskUserQuestion", "UserAnswered": {
+            "message": f'User has answered your questions: "{QUESTION}"="Red".', "answers": [
+                {"question": QUESTION, "options": ["Red", "Blue"], "descriptions": ["", ""], "picked": ["Red"]}]}}}
 PLAN = {"tool_name": "ExitPlanMode", "tool_input": {"plan": "# Plan: write hello.txt\n"}}
 
 # No command falls through to the host's tmux.
@@ -83,7 +89,7 @@ class QuestionToolAnswers(Sandbox):
         self.assertEqual(self.finished.read_text().strip(), "0")
 
     def test_the_question_tools_answer_answers_the_standing_question(self):
-        for payload in (ASKED, CODEX):
+        for payload in (ASKED, CODEX, GROK):
             with self.subTest(payload["tool_name"]):
                 notify.record(SEAT, "needs", QUESTION)
                 self.hook(**payload)
@@ -93,6 +99,23 @@ class QuestionToolAnswers(Sandbox):
         notify.record(SEAT, "needs", QUESTION)
         self.hook(**PLAN)
         self.assertEqual(notify.last(SEAT)["text"], QUESTION)
+
+    def test_a_card_answered_in_grok_build_is_asked_no_more(self):
+        """Its gate keeps the question for the end of the turn, which would ask it once more."""
+        for given, left in (({"picked": ["Red"]}, []), ({"picked": [], "typed": "Green"}, []),
+                            ({"picked": [], "typed": " "}, [QUESTION])):
+            with self.subTest(given):
+                watch.keep(SEAT, QUESTION)
+                payload = copy.deepcopy(GROK)
+                payload["tool_response"]["UserAnswered"]["answers"][0].update(given)
+                self.hook(**payload)
+                self.assertEqual(questions.pending(SEAT), left)
+
+    def test_an_answer_counts_for_its_own_question_alone(self):
+        for asked, told in (("Should report.csv go?", True), ("**Should `report.csv` go?**", True),
+                            ("*Should report.csv go?*", True), ("Should report*.csv go?", False)):
+            with self.subTest(asked):
+                self.assertEqual(notify.replied([["Should report.csv go?", "Yes", "No"]], asked, None), told)
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)

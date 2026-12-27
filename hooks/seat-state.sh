@@ -205,10 +205,13 @@ main() {
                      | first // ""' <<<"$payload" 2>/dev/null) || said=''
   # The owner's answer to the harness's own question tool is their word as a prompt is, and
   # answers only the questions it names: by their words, or by an id its call gives the words
-  # of, each beside the choices the card showed with it (`notify.replied`).  A card cancelled
-  # or left empty, any other event, and a sub-agent's tool say nothing of theirs.
+  # of, each beside the choices the card showed with it (`notify.replied`).  A harness may list
+  # its answers instead, each with what was picked and typed.  A card cancelled or left empty,
+  # any other event, and a sub-agent's tool say nothing of theirs.
   elif [[ $event != PostToolUse || $sub = true ]] ||
-    ! said=$("$jq" -ec '. as $call | (.tool_input.answers // .tool_response.answers)
+    ! said=$("$jq" -ec '. as $call | (.tool_input.answers // .tool_response.answers
+                          // (.tool_response.UserAnswered.answers
+                              | map({key: .question, value: [.picked, .typed]}) | from_entries))
                         | objects | [to_entries[] | select([.value | .. | strings
                                                            | select(test("\\S"))] != [])
                           | .key as $id

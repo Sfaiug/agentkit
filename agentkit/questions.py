@@ -78,7 +78,9 @@ def words(text):
     # list. Neither its numbering nor the generated "Options:" label is question content.
     text = re.sub(r"\bOptions:\s*", "\n", (text or "").replace("·", "\n"))
     text = re.sub(r"(?m)^\s*(?:[-*+]\s+|\d+[.)]\s+)", "", text)
-    return " ".join(text.translate(str.maketrans("", "", "*`")).split())
+    # A star that marks up no words is the question's own, as in `report*.csv`.
+    text = re.sub(r"(?<!\w)\*(\S|\S[^*]*\S)\*(?!\w)", r"\1", re.sub(r"\*\*|`", "", text))
+    return " ".join(text.split())
 
 
 def listed(text):
