@@ -161,6 +161,27 @@ class ReplacementRounds(Sandbox):
                                    if key not in ("review_pr", "own_pr")})
         self.assertIsNone(self.refusal(again))
 
+    def test_stored_commits_are_checked_together_before_comparing(self):
+        lines = [f"def f{n}(): return {n}" for n in range(40)]
+        again = self.head("again", lines[:30])
+        self.failed_review("20260101-0800-unrelated", self.head("other", ["another change"]),
+                           pr=FAILED + "1")
+        self.failed_review("20260101-0900-failed", self.head("failed", lines))
+        with patch.object(gitcall, "git", wraps=gitcall.git) as ask:
+            expected = self.refusal(again)
+        self.assertIn(FAILED + ",", expected)
+        probes = [c.args[1] for c in ask.call_args_list if c.args[1] in ("rev-parse", "cat-file")]
+        self.assertEqual(probes, ["cat-file"])
+        git = gitcall.git
+
+        def partial(repo, *args, **kw):
+            if args[0] == "cat-file":
+                return self.base + " commit"
+            return git(repo, *args, **kw)
+
+        with patch.object(gitcall, "git", side_effect=partial):
+            self.assertEqual(self.refusal(again), expected)
+
     def test_a_failed_head_git_no_longer_holds_is_skipped_and_a_stopped_git_stops(self):
         theirs = [f"def f{n}(): return {n}" for n in range(40)]
         again = self.head("again", theirs[:30])
