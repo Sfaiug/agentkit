@@ -279,11 +279,17 @@ class StopBehind(Sandbox):
 
         @contextmanager
         def reopening(name):       # one under way holds the lock: once it is free, the seat is up
-            watch.seat_write(name, closed_by_owner=None)
+            watch.seat_write(name, stopped_at=None, closed_by_owner=None)
             yield name
-        for what, how, now in ("up", (orch, "find"), Mock(return_value={"name": SEAT})), (
-                "under way", (notify, "session_lock"), reopening):
-            watch.seat_write(SEAT, closed_by_owner=True)
+
+        @contextmanager
+        def marked(name):          # its harness is up, its stop mark not cleared yet
+            config.update_session(name, launched=time.time())
+            yield name
+        for what, how, now in (("up", (orch, "find"), Mock(return_value={"name": SEAT})),
+                               ("under way", (notify, "session_lock"), reopening),
+                               ("still marked", (notify, "session_lock"), marked)):
+            orch.mark_owner_closed(SEAT)
             with self.subTest(what), patch.object(*how, now), patch.object(menu, "pause") as refused, \
                     patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")):
                 menu.close_seat(SEAT, False, forget=True)
