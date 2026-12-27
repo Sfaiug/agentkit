@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import harness, notify, watch
+from agentkit import config, harness, notify, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -46,6 +46,23 @@ class SafetyPauseSetting(unittest.TestCase):
             watch.save_state(self.state)
             self.assertIn("safety check", self.look(60)["text"])
             self.assertEqual(watch.load_state()["stalls"][self.name].get("kind"), "safety")
+
+    def test_a_line_that_was_refused_runs_no_more_once_its_owner_is_told(self):
+        def row(*looks, on=False):
+            """Its row a line and those looks on, no hook but that line's having run."""
+            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+            watch.live_state(self.seat, "codex", self.pane)
+            for after in looks:
+                self.look(after, on)
+                watch.save_state(self.state)
+            state = watch.session_state(self.name, stalls=watch.load_state()["stalls"])
+            return state["word"], bool(state["reason"])
+
+        self.taken.return_value = "unsent"
+        self.refused()
+        running, told = ("working", False), ("needs you", True)
+        self.assertEqual([row(60), row(), row(-1), row(60, on=True), row(60, watch.GIVE_UP, on=True)],
+                         [told, running, told, running, told])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

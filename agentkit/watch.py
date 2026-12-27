@@ -4563,6 +4563,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        # Codex runs no hook where a turn fails: the error its owner was told of ended this one.
+        stall = stalls.get(name) or {}
+        if flight and stall.get("told") and stall.get("heard") == (began or 0):
+            return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -8435,6 +8439,7 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
+    heard = seat_read(name).get("hooked_at")    # before its record, which has a line before its hook runs
     try:
         found = None if on else safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
@@ -8448,7 +8453,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         return False
     text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
             "off; press this session's number and get it going again, or turn that on (c).")
-    if told and notify.last(name):      # none where a question now settled kept it out
+    # told of this turn, no earlier one's; no notice where a question now settled kept it out
+    if told and entry.get("heard") == heard and notify.last(name):
         return True
     if dry_run:
         log(f"would notify needs: {text}")
@@ -8458,7 +8464,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             return True     # opened or renamed meanwhile: the next look tells
         now = time.time()       # not the refusal's: a notice taken back is never said again
         if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
+            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text,
+                                     "heard": heard}
             _write_state(state)     # replace an older told latch before the next sync
             log(f"{name}: a safety check stopped it; asked the user")
         else:
@@ -8808,7 +8815,7 @@ def health(cfg, state, dry_run, log, names=None):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now)
-            entry["signature"] = mark
+            entry["signature"], entry["heard"] = mark, live.get("hooked_at")
             stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
