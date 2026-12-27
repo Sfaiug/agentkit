@@ -58,8 +58,9 @@ LANDS = 0.25        # ... the highlight takes to settle onto the selection where
 LEAVES = 0.2        # ... and to fade into the background where it left, or a removed row
 # The highlight's colours as shares of the theme's selection, accent and background, drawn in the
 # theme in force whenever it changes (`painted`): where it comes it starts 45% of the way to the
-# accent.
+# accent, and an option left in a row still lit from the accent itself (`Clock.light`).
 SELECTED, COMES, BACKGROUND = (1, 0, 0), (0.55, 0.45, 0), (0, 0, 1)
+ACCENTED = 0, 1, 0
 
 
 def breath(now):
@@ -572,10 +573,10 @@ class Clock:
                 glow = (now, LEAVES, lighting(glow, now) if glow else SELECTED, BACKGROUND,
                         [*spans.values()])
             elif what in inside:
-                glow = now, LEAVES, (0, 1, 0), SELECTED, inside[what]
-            # an option's cells -- it alone fades onto a row's light -- may be partly another's by
-            # now, so both its ends are read; a row is what its first cell is, its last an option's
-            ends = slice(1, 3 if glow[3] == SELECTED else 2)
+                glow = now, LEAVES, ACCENTED, SELECTED, inside[what]
+            # an option's cells may be partly another's by now, so both its ends are read; a row
+            # is what its first cell is, its last an option's
+            ends = slice(1, 3 if glow[2] == ACCENTED else 2)
             still = [span for span in glow[4]
                      if all(terminal.held(span[0], at) == (what, span[3]) for at in span[ends])]
             if still:
@@ -635,15 +636,18 @@ class Clock:
             self.shown, self.rising = {}, self.rising if amount > 0 else None
         screen, moving = terminal.on_screen(), {}     # row -> where the highlight moves on it
         for what, glow in list(self.glows.items()):
-            since, took, *_, spans = glow
-            x, rgb = (now - since) / took, painted(lighting(glow, now))
+            since, took, start, _, spans = glow
+            x, shares = (now - since) / took, lighting(glow, now)
+            # an option's words read all the way: a mark's own colour is the accent it fades from
+            words = ("on-accent" if shares[1] > 0.5 else "text") if start == ACCENTED else None
+            rgb = painted(shares)
             for row, left, right, _ in spans:
                 if row > len(screen):
                     continue
                 text = terminal.columns(screen[row - 1], left, right)
                 if x < 1:
-                    moving.setdefault(row, []).append((left, right, rgb))
-                    text = terminal.backed(text, rgb, 1, right - left + 1)
+                    moving.setdefault(row, []).append((left, right, rgb, words))
+                    text = terminal.backed(text, rgb, 1, right - left + 1, words)
                 elif terminal.cells(text) <= right - left:
                     text += "\033[K"        # past the line's end, cleared as its draw left it
                 if self.shown.get((row, left, right)) != text:
@@ -676,11 +680,11 @@ class Clock:
                 # end, as at rest
                 line = column == 1 and lit.endswith("\033[K")
                 lit = lit.removesuffix("\033[K") if line else lit
-                for left, right, rgb in moving.get(row, ()):
+                for left, right, rgb, words in moving.get(row, ()):
                     end = right if line else min(right, column + width - 1)
                     if left <= end and right >= column:
                         lit = terminal.backed(lit, rgb, max(left, column) - column + 1,
-                                              end - column + 1)
+                                              end - column + 1, words)
                 lit = terminal.cleared(lit) if line else lit
                 out += f"\033[{row};{column}H{terminal.fade(lit, amount if row >= first else 0)}"
                 for inside in [cell for cell in self.shown if cell[0] == row

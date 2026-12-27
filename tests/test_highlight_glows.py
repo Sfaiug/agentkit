@@ -5,6 +5,7 @@ things"), on tests/test_news_motion.py's clock, in a terminal of 24-bit colour t
 background: the cells ak writes, read as written."""
 
 import io
+import itertools
 import os
 import re
 import sys
@@ -252,26 +253,31 @@ class Fades(Menu):
         self.assertEqual(backs(terminal.columns(lines(waits[at][2])[row - 1], first, first + 5)),
                          {ACCENT})
 
-    def test_an_option_s_mark_is_seen_from_its_fade_s_first_frame(self):
+    def test_an_option_s_mark_is_seen_all_the_way_through_its_fade(self):
         self.words = {"fix-api": "paused"}
         rise = motion.Clock.rise
-
-        def late(clock, screen):        # the draw takes a while from the fade's start to its frame
-            rising = rise(clock, screen)
-            self.sleep(0.008)
-            return rising
         with patch.object(terminal, "width", return_value=40), \
-                patch.object(motion.Clock, "rise", late), \
                 patch.object(config, "seat_paused", return_value=True), \
                 patch.object(config, "seat_first", return_value=True):
-            for mark, count in ("▸", 1), ("■", 3):
-                with self.subTest(mark=mark):
+            # its first frame on the accent itself, then a draw later
+            for (mark, count), took in itertools.product((("▸", 1), ("■", 3)), (0, 0.008)):
+                def draw(clock, screen):
+                    rising = rise(clock, screen)
+                    self.sleep(took)
+                    return rising
+                with self.subTest(mark=mark, took=took), \
+                        patch.object(motion.Clock, "rise", draw):
                     waits, steps = self.typed([None, *[RIGHT] * count, None, RIGHT])
-                    frame = next(xterm(text) for _, (_, column), text
-                                 in writes(waits, steps[count]) if column > 1 and mark in text)
-                    self.assertNotIn(backs(frame), ({ACCENT}, {SELECTION}))
-                    self.assertEqual([bytes(ink).hex() for char, ink in painted(frame)
-                                      if char == mark], [terminal.colour("on-accent")])
+                    frames = [xterm(text) for _, (_, column), text in writes(waits, steps[count])
+                              if column > 1 and mark in text]
+                    self.assertEqual(backs(frames[0]) == {ACCENT}, not took)
+                    inks = [bytes(ink).hex() for text in frames
+                            for char, ink in painted(text) if char == mark]
+                    on, words = terminal.colour("on-accent"), terminal.colour("text")
+                    # in the ink that reads on the accent, then in the text's, its own at rest
+                    self.assertEqual([ink for ink, _ in itertools.groupby(inks)],
+                                     [on, words, ACCENT])
+                    self.assertEqual((inks.count(ACCENT), backs(frames[-1])), (1, {SELECTION}))
 
     def test_a_press_on_an_option_shows_it_off_the_accent_for_a_moment(self):
         at = self.cell(self.typed([None, RIGHT])[0][2][2], "□ first", "□")
