@@ -3026,8 +3026,11 @@ def pr_writer(cfg, state, session_name, author):
     names is unknown, as the seat's would be.  The effort is the writer's as it was captured
     (the seat's for its orchestrator role at launch, on the receipt; a record from before it
     was kept has none),
-    never the config's since: `ak models` counts the pull request under it."""
-    if "own_pr" not in state:
+    never the config's since: `ak models` counts the pull request under it.
+    A record that names its writer is the seat's own, marked `own_pr` or not: each ak that may take a
+    launch over has to read it so before a launch leaves the mark out, which puts it ahead in the
+    queue (`gate.slot_order`)."""
+    if "own_pr" not in state and not state.get("own_orchestrator"):
         if "launched_orchestrator" in state:
             is_own = bool(session_name and by_viewer(author))
             orchestrator = state.get("launched_orchestrator") if is_own else None
@@ -3040,14 +3043,15 @@ def pr_writer(cfg, state, session_name, author):
             is_own, orchestrator = own_pr_orchestrator(cfg, session_name, author)
         return is_own, orchestrator, config.worker_effort(config.at_efforts(cfg, state),
                                                           orchestrator, "orchestrator")
-    orchestrator = state.get("own_orchestrator") if state["own_pr"] else None
+    is_own = bool(state.get("own_pr", True))
+    orchestrator = state.get("own_orchestrator") if is_own else None
     if orchestrator:
         try:
             config.model(cfg, orchestrator)
         except (config.Error, OSError, ValueError, KeyError, TypeError):
             orchestrator = None
     effort = state.get("own_orchestrator_effort") if orchestrator else None
-    return bool(state["own_pr"]), orchestrator, effort
+    return is_own, orchestrator, effort
 
 
 def local_checkout(name_with_owner):
