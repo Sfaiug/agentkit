@@ -348,16 +348,15 @@ interactive)
   # Muse 1.5.5 holds a fresh login at a color picker: skip the welcome, for this launch only.  A
   # Muse that does not know the setting, as 1.5.1, refuses the whole launch, so ask it first: its
   # `exec` exits 2 on such a setting, and 1 past it, on a prompt file that is not a regular one.
-  welcome="--config tui.welcome_shown=true"
-  # shellcheck disable=SC2086  # a flag and its value
-  muse exec --provider echo $welcome --prompt-file /dev/null </dev/null >/dev/null 2>&1
+  welcome="tui.welcome_shown=true"
+  muse exec --provider echo --config "$welcome" --prompt-file /dev/null </dev/null >/dev/null 2>&1
   [ $? -eq 1 ] || welcome=""
   # --model/--reasoning-effort are only legal with --provider meta, so it is named here too;
   # the pane's own step goes first, so the program the line ends on is still muse itself
   # Muse 1.4.11's --yolo also removes its question tool. Keep the same workspace access
   # while letting a seat ask through its native card.
   printf '%s%spython3 %q --harness muse -- env MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0 %smuse %s--trust-workspace --disable-approval --disable-sandbox --provider meta --model %q --reasoning-effort %q%s%s\n' \
-      "$login" "$pane" "$REPO/tools/idle-compact.py" "$rules" "$resume" "$1" "$2" "${welcome:+ $welcome}" "${hooks:+ ${hooks% }}" ;;
+      "$login" "$pane" "$REPO/tools/idle-compact.py" "$rules" "$resume" "$1" "$2" "${welcome:+ --config $welcome}" "${hooks:+ ${hooks% }}" ;;
 usage)
   # Recorded run quotas take precedence, even in a copied adapter without the probe helper.
   # One limit: each meter is trusted for at most its own window, so a weekly file is never

@@ -142,10 +142,12 @@ class HarnessUpdatePins(PinnedHome):
         try:
             orch.start("pin-fixture", Path.cwd(), cmd)
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not (root / "launches.jsonl").exists():
+            # the adapter asks muse what it knows before the pane starts one: wait for the pane's
+            while not (seat := [r for r in records(root) if "--model" in r["argv"]]):
+                assert time.monotonic() < deadline, "the pane started no muse"
                 time.sleep(.02)
-            assert records(root)[0]["pin"] == "1"
-            assert records(root)[0]["install"] == "0"
+            assert seat[0]["pin"] == "1"
+            assert seat[0]["install"] == "0"
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
