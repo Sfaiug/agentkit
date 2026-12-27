@@ -98,17 +98,16 @@ def _policy(run):
 
 
 def _launches(task, team, share, reviewed, turns):
-    """What `same_work.counted` asks of each run of `team`'s `task` that got a verdict and kept
-    the limits it ran under and a size.  They split evenly what its seat spent on it, one of
-    `share`'s rows, as spent before any of them ran."""
+    """Split the task's seat usage evenly over its launches, as spent before any of them ran."""
     share.append(planned := Usage())
-    launches = [run for run in task if run["final_state"] in record.JUDGED and _policy(run)
-                and _whole(run.get("first_review_lines"))]
-    for run in launches:
+    launches = [(run, policy) for run in task if run["kind"] == task[0]["kind"]
+                and run["final_state"] in record.JUDGED and _whole(run.get("first_review_lines"))
+                and (policy := _policy(run))]
+    for run, policy in launches:
         run_id, last = run["run_id"], {}    # the last review of each round, a landing's too
         for row in filter(history.numbered_review, reviewed.get(run_id, ())):
             last[row["round"]] = row["verdict"], (run_id, row["review_id"]), row["round"] in last
-        yield {**run, "team": team, "policy": record.policy_of({"policy": _policy(run)}),
+        yield {**run, "team": team, "policy": record.policy_of({"policy": policy}),
                "rounds": [last[number] for number in sorted(last)],
                "took": [(-math.inf, planned, Fraction(1, len(launches))), *turns[run_id]]}
 
@@ -358,8 +357,11 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             if writer:
                 _add_runs(took[writer], spent, usage, share)
             if with_own:
-                who = {"name": own[0].get("orchestrator"), "effort": own[0].get("orchestrator_effort"),
-                       **{part: own[0].get(f"orchestrator_{part}") for part in ("harness", "model")}}
+                first = own[0]
+                name, effort = writer or (first.get("orchestrator"), first.get("orchestrator_effort"))
+                release = first if name == first.get("orchestrator") else {}
+                who = {"name": name, "effort": effort, "harness": release.get("orchestrator_harness"),
+                       "model": release.get("orchestrator_model")}
                 launches += _launches(own, {"orchestrator": who, "executor": None, "reviewer": None},
                                       share, reviewed, turns_of)
             if (size := _size(own)) is not None:

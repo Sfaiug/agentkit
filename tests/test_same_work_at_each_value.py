@@ -1,7 +1,6 @@
 """What launches took at each value of a setting, as kept with the hourly count."""
 
 from contextlib import closing
-from fractions import Fraction
 import json
 import sqlite3
 import sys
@@ -22,14 +21,12 @@ SETTINGS = ("executor_lines", "review_rounds", "extra_rounds", "rescope_findings
 
 def points(number):
     used = Usage()
-    used.points["acme", "pro", "acme-1"], used.unrated["acme-2"] = Fraction(number), 10 * number
+    used.points["acme", "pro", "acme-1"], used.unrated["acme-2"] = number, 10 * number
     return used
 
 
 def launch(name, *rounds, limits=(300, 3, 2, 6), lines=260, days=1, checks=0, **fields):
-    """A launch an hour in line.  Each of `rounds` built for 2 h and was reviewed for one per number
-    of findings a review left: two where its landing was reviewed, None where no row says when.
-    Then its checks ran for `checks` hours, or it merged in three.  An hour worked took a point."""
+    """Two hours per build, one per review, one point per hour worked. None means no findings row."""
     passed = rounds[-1][-1] == 0
     row = run(name, days, first_review_lines=lines, policy=json.dumps(dict(zip(SETTINGS, limits))),
               **{"executor_model": "bolt-1", **({} if passed else FAILED), **fields})
@@ -125,11 +122,12 @@ class SameWork(Sandbox):
             launch("fix-docs", (0,), kind="follow-up"), launch("fix-mail", (0,), lines=None),
             launch("fix-log", (0,), final_state="stopped"), launch("fix-web", (0,), limits=()),
             launch("fix-app", (3,), days=2),
+            launch("fix-again", (0,), change="fix-app", kind="repair"),
             launch("app-again", (0,), change="fix-app", executor="crux", executor_model="crux-1"),
             launch("fix-kit", (0,), executor="crux", executor_model="crux-1"),
-            launch("own", (3,), (0,), kind="seat PR", own_orchestrator="nova"))
+            launch("own", (3,), (0,), kind="seat PR", own_orchestrator="dart"))
         self.assertEqual([team[:2] for team in teams], [("bolt", {2}), ("crux", {1})])
-        self.assertEqual(own, ("nova", {1}, {"orchestrator_lines": {260: (1, 6, 6)}}))
+        self.assertEqual(own, ("dart", {1}, {"orchestrator_lines": {260: (1, 6, 6)}}))
 
     def test_launches_split_what_their_seat_spent_on_the_task_and_keep_it_when_cut(self):
         (_, _, at), own = self.counted(
