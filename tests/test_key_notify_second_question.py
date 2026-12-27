@@ -88,7 +88,7 @@ class SecondQuestion(unittest.TestCase):
     def test_one_taken_back_and_asked_again_keeps_the_card_that_is_out(self):
         card = self.opened("fix-cli")
         self.ask("fix-cli", SECOND)
-        for again, same in ((FIRST, True), ("Which tag?", False)):
+        for again, same in ((FIRST, True), (FIRST.upper(), True), ("Which tag?", False)):
             with self.subTest(again=again):
                 done = self.home.ak("notify", "settled", env={"AGENTKIT_SESSION": "fix-cli"})
                 self.assertEqual(done.code, 0, done.err)

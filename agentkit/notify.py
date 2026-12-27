@@ -844,7 +844,7 @@ def clear(session, *, notice=None, prefix=None, wait=True, taken=()):
         if not _queue_card_open(session, card):
             went = _retire(card)
             if card.get("word") == "needs you":
-                _card_write(session, {**card, **({"taken": [question_key(q) for q in taken]} if taken and went
+                _card_write(session, {**card, **({"taken": [question_key(q).casefold() for q in taken]} if taken and went
                                                  else {"answered_at": time.time()})})
         record(session, previous["kind"], previous["text"],
                **{k: v for k, v in previous.items() if k not in ("session", "kind", "text", "seen")},
@@ -1744,7 +1744,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
     standing = declared.get("kind") == "needs" and not resolved(declared)
     answered_after = answered_at > card["since"] or "taken" in card and not any(
-        question_key(q) in card["taken"] for q in pending(session))
+        question_key(q).casefold() in card["taken"] for q in pending(session))
     answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
     asked = standing and declared.get("watcher") is not True
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
