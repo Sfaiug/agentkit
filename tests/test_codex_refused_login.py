@@ -206,6 +206,16 @@ class CodexRefusedLogin(CodexAdapterCase):
                 proc, _, codex = self.run_adapter("login", tty=True)
                 self.assertEqual((self.run_adapter("auth")[0].returncode, proc.returncode, codex), (0, 0, []))
 
+    def test_a_spend_nobody_answered_is_neither_spent_nor_refused(self):
+        credit = {"code": 200, "body": {"credits": [{"id": "c1", "status": "available"}]}}
+        for answer, said in (({"code": 0, "exit": 28}, "unanswered"), ({"code": 503, "body": {"code": "busy"}}, "unanswered"),
+                             ({"code": 200, "body": {}}, "unanswered"), ({"code": 403}, None),
+                             ({"code": 200, "body": {"code": "no_credit"}}, None)):
+            with self.subTest(answer=answer):
+                (self.fake / "queue").write_text(json.dumps([credit, answer]))
+                proc, curls, _codex = self.run_adapter("reset")
+                self.assertEqual((json.loads(proc.stdout).get("code"), len(curls)), (said, 2))
+
     def test_curl_failure_and_500_record_nothing(self):
         refused = self.state / "codex-refused"
         for label, spec in (("curl empty", {"code": None, "exit": 7}), ("curl 000", {"code": "000", "exit": 7}),

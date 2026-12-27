@@ -57,13 +57,14 @@ class ResetByHand(unittest.TestCase):
         # the kinds a usage answer counts its resets by, where it does; the kinds each spend
         # named; and whether every read is refused
         self.kinds, self.named, self.refusing = {}, [], False
+        self.lost = None    # where a spend nobody answers is lost: "asking", or its "answer"
         until = time.time() + WEEK / 2
 
         def adapter(argv, env=None, **_kw):
             # `usage` is told its account on its command line, the reset verbs in their env
             account = (env[config.ACCOUNT_ENV] if env else argv[1].split("=", 1)[1])
             verb = argv[1] if env else argv[-1]
-            if verb == "reset":
+            if verb == "reset" and self.lost != "asking":
                 self.spent.append(account)
                 self.named.append(argv[2:])
                 self.held[account] -= 1
@@ -77,6 +78,7 @@ class ResetByHand(unittest.TestCase):
                     if verb == "usage"
                     else {"available": None if self.refusing else self.held[account]}
                     if verb == "reset-status"
+                    else {"code": "unanswered"} if self.lost
                     else {"code": "reset", "available": self.held[account], "weekly_used": 0,
                           "resets_at": until})
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
@@ -126,6 +128,17 @@ class ResetByHand(unittest.TestCase):
         self.assertEqual(self.offered(2), [AGAIN, REMOVE])     # none left to spend
         self.offered(1)                                   # Esc on its line spends nothing
         self.assertEqual(self.spent, ["second"])
+
+    def test_a_spend_nobody_answered_is_read_from_what_is_in_hand(self):
+        usage.collect(self.cfg, refresh=True)
+        self.lost = "answer"
+        self.offered(1, "right", "enter")
+        self.assertEqual((self.note, self.spent), ("ChatGPT I · 100% left · 1 reset in hand", [""]))
+        self.lost = "asking"
+        self.offered(1, "right", "enter")
+        self.assertEqual((self.note, self.spent), (
+            "ChatGPT I: no answer came back; its meter will show whether a reset was spent", [""]))
+        self.assertRegex(self.rows()[0], r" · 1 reset in hand$")
 
     def test_a_spend_of_a_kind_stands_as_its_own_answer_read_it(self):
         # resets counted by kind, a spend whose answer names none, and every probe after it

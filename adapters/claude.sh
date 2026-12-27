@@ -446,7 +446,8 @@ reset)
          "https://api.anthropic.com/api/organizations/$org/reset_rate_limits")
   code=${said##*$'\n'}; said=${said%$'\n'*}
   result=$(jq -r '.result | strings' <<<"$said" 2>/dev/null)
-  [ -n "$result" ] || err "HTTP ${code:-000} from api.anthropic.com/api/organizations/$org/reset_rate_limits"
+  [ -n "$result" ] || case $code in     # any other without one: the reset may be gone
+    4??) err "HTTP $code from api.anthropic.com/api/organizations/$org/reset_rate_limits" ;; *) echo '{"code":"unanswered"}'; exit 0 ;; esac
   [ "$result" = reset ] || { jq -c '{code: .result, reason}' <<<"$said"; exit 0; }
   # from here on a reset has gone, so every answer says so, whatever the read after it does
   status

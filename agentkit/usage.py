@@ -49,7 +49,8 @@ CACHE_TTL = 300
 # A usage endpoint has a rate limit of its own, and everything here wants the same answer: the
 # tick, every open menu, `ak usage`, every pick.  So the cadence belongs to the provider rather
 # than to the caller -- nobody asks a provider's adapter again inside its cadence, whoever they
-# are and whatever for, a refused worker and a spent reset included, and a second caller past
+# are and whatever for, a refused worker and a spent reset included (one nobody answered is read
+# at once, as a spend that was reads its own meters), and a second caller past
 # that age waits on the first one's lock instead of making a second request.  How often that
 # is is the harness's own `[usage] probe_every`, a minute where it names none; Claude's names
 # fifteen, and its Retry-After outlives even that.  A minute is short enough that a row's
@@ -1277,11 +1278,12 @@ def replenish(cfg, provider, account=None, kind=None):
     exactly as when no reset is held.  The meters are read first, at most once in the harness's
     cadence like any read, and the count that read brought back is the one spent from.  The
     adapter says `reset` only for a credit that really went, and says it even when the re-read
-    afterwards fails.  A provider whose models were all removed spends nothing: a cached
+    afterwards fails.  Where nobody answered whether one went, the count read then says it: one
+    fewer is one spent.  A provider whose models were all removed spends nothing: a cached
     reading still names its harness, but no worker is left to use a credit.  `account` is the
     one whose week goes back to 0%; for none it is the one a turn runs on next.
 
-    Returns (was a credit really spent, the resets left in hand).
+    Returns (was a credit really spent, None where nobody can say, and the resets left in hand).
     """
     cfg = _on_disk(cfg)
     now = time.time()
@@ -1295,7 +1297,12 @@ def replenish(cfg, provider, account=None, kind=None):
     if not harness_plugin(harness).usage["reset"] or not available or available <= 0:
         return False, available or 0.0
     result = _adapter_json(harness, "reset", 60, prov.get("account"),
-                           words=[kind] if kind else []) or {}
+                           words=[kind] if kind else [])
+    if result is None or result.get("code") == "unanswered":
+        now_held = _probe(cfg, provider, time.time(), prov.get("account"))
+        if (left := _number(now_held.get("resets"))) is None or left >= available:
+            return None, available
+        result = {**now_held, "code": "reset", "available": left}
     if result.get("code") != "reset":
         return False, available
     spent_at = time.time()

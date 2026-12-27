@@ -494,9 +494,11 @@ reset)
   out=$(curl -s -m 20 -w $'\n%{http_code}' -X POST "$API/rate-limit-reset-credits/consume" \
         -H @"$HF" -H 'Content-Type: application/json' -d "$req" 2>/dev/null)
   code=${out##*$'\n'}; out=${out%$'\n'*}
-  [ "$code" = 200 ] || jerr "HTTP ${code:-000} from chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+  case $code in 4??) jerr "HTTP $code from chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume" ;; 200) ;; *) out="" ;; esac
   outcome=$(jq -r '.code // empty' <<<"$out" 2>/dev/null)
-  [ "$outcome" = reset ] || jerr "no reset was applied: ${outcome:-the response carried no outcome}"
+  # no answer to it, or none that says: the credit may be gone
+  [ -n "$outcome" ] || { echo '{"code":"unanswered"}'; exit 1; }
+  [ "$outcome" = reset ] || jerr "no reset was applied: $outcome"
   # from here on a credit has been spent, so every answer says so -- whatever the re-read does,
   # the owner who asked for it learns that it went
   spent() { printf '{"code":"reset","available":null,"weekly_used":null,"resets_at":null,"error":"%s"}\n' "$1"; exit 0; }

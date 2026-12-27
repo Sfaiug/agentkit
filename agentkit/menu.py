@@ -6444,6 +6444,8 @@ def config_spend_reset(cfg, picked, kind, on_spent):
                           doing=f"spending a {kind + ' ' if kind else ''}reset of {label}")
     except Back:
         return ""
+    if spent is None:
+        return f"{label}: no answer came back; its meter will show whether a reset was spent"
     if not spent:
         return f"{label}: no reset was spent"
     on_spent()

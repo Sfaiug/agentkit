@@ -184,6 +184,13 @@ class Resets(unittest.TestCase):
         self.assertEqual([post["data"]["grant_id"] for post in self.posted(asked)], ["month-reset"])
         self.assertEqual(said, {"code": "cooldown", "reason": "too soon"})
 
+    def test_a_spend_nobody_answered_is_neither_spent_nor_refused(self):
+        for spend, code in (((0, None), "unanswered"), ((529, {}), "unanswered"),
+                            ((200, {}), "unanswered"), ((403, {}), None)):
+            with self.subTest(spend=spend):
+                said, asked = self.adapter("reset", "weekly", spend=[spend])
+                self.assertEqual((said.get("code"), len(self.posted(asked))), (code, 1))
+
     def test_no_usable_grant_of_the_kind_or_no_kind_posts_nothing(self):
         # no kind is unavailable before the status is read, so even a status that fails says so
         for argv, usage in ((("reset", "5-hour"), (answer(),)),
