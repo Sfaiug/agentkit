@@ -48,6 +48,7 @@ let lists = {}, held, tick;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
 const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+  lists[sessionID]?.[0] === null ? lists[sessionID].shift() :     // a leading null refuses one read
   lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
   event: { async *subscribe() {
     for await (const line of createInterface({ input: process.stdin })) {
@@ -617,6 +618,20 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
+    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
+        """A form back after its list was published empty is the same question: its alert goes once,
+        a minute after its needs you is back, though no tick saw it gone."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("Stop", at=9_999)
+        self.status = "delivered"
+        for at, listed, tick, sent in ((0, 1, 1, 0), (30, 0, 0, 0), (40, 1, 0, 0), (61, 1, 1, 0), (99, 1, 1, 0),
+                                       (100, 1, 1, 1), (110, 0, 1, 1), (120, 1, 1, 1), (200, 1, 1, 1)):
+            self.now = 10_000 + at
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_a", "text": "Size?", "at": 10_000}] * listed}))
+            self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you" if listed else "idle", at)
+            self.assertEqual(self.card_pass(advance=0) if tick else self.posts, [CARD] * sent, at)
+
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
         while the card decision names that same question: not for another drawn in its place, nor while
@@ -928,15 +943,21 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             other = form("frm_other", "Which tab?", OTHER)
             self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
             # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that read lands
-            # late, a refused read of OTHER publishes nothing, and OTHER's form keeps its first sight.
+            # late.  One refused read of OTHER is read again, two empty its list, and its form keeps its
+            # first sight past them and past a file none can read back.  Never read, it publishes nothing.
             follow(OTHER)
+            step(lists={OTHER: {}}, tick=True)
+            published = receipt.parent / "forms.json"
+            self.assertNotIn(OTHER, json.loads(published.read_text()))
             theirs = ("needs you", "Which tab?", ["frm_other"], self.now + 0.5)
-            self.assertEqual(step(tick=True), theirs)
+            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
             follow(SESSION)
             self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
             follow(OTHER)
-            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
+            self.assertEqual(step(lists={OTHER: [None, other]}, tick=True), theirs)
             self.assertEqual(step(release=[]), theirs)
+            self.assertEqual(step(lists={OTHER: {}}, tick=True)[:3], ("working", "", None))
+            published.write_text("")
             self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
             # Reads of one session land in order: a slow one that saw the form never follows the reply.
             step(lists={OTHER: "held"}, tick=True)
@@ -947,6 +968,12 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
                                     "release": [], "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
             self.assertEqual(nested.stdout, "ok\n", nested.stderr)
             self.assertEqual(self.look(CLIPPED)["word"], "working")
+            # The claim's own server, new to its file, goes on from the first sight that holds.
+            published.write_text(json.dumps({OTHER: [{"id": "frm_other", "at": self.now - 0.25, "text": ""}]}))
+            (receipt.parent / "forms-writer").unlink()
+            subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "lists": {OTHER: [other]},
+                           "release": [other]}) + "\n", capture_output=True, text=True, timeout=30)
+            self.assertEqual([watch.seat_fact(SEAT, "opencode")[key] for key in ("text", "at")], ["Which tab?", self.now - 0.25])
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
         self.write_hook("UserPromptSubmit", at=10_000.0)

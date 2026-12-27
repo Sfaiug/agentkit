@@ -1881,6 +1881,9 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
+            elif _form_ids(answer) and not card.get("sent"):
+                # its list could not be read between two ticks: its minute starts again
+                card["since"] = max(card["since"], answer["since"] or 0)
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)

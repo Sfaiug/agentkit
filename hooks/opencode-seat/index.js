@@ -140,7 +140,9 @@ function titleSync(ctx) {
 // Each session keeps its own list, so a slow read of one the seat left never erases another's,
 // and the server reads one at a time, whichever copy of this module asks (a config reload loads
 // it again, a read perhaps still out), so a slow read never lands after a later one of its session.
-// A failed read writes nothing, as an unread list is no evidence that none is open.
+// Once read, a list that fails twice running is published empty until it can be read again: what
+// cannot be read asks nobody (the owner, 21 Dec 2026).  `reads.known` keeps its forms meanwhile,
+// so a question found again is still the one first seen before.
 const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
 async function publishForms(ctx) {
   if (reads.out) {
@@ -151,25 +153,29 @@ async function publishForms(ctx) {
   try {
     const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
     if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-    const listed = await ctx.session.form.list({ sessionID });
     const file = join(RECEIPT, "forms.json");
-    let known;
+    let was;
     try {
-      known = JSON.parse(readFileSync(file, "utf8"));
+      was = readFileSync(file, "utf8");
+      reads.known ??= JSON.parse(was);   // published before this module kept them
     } catch {
-      known = {};   // none published yet
+      // none published yet, or none to read back
     }
-    const was = JSON.stringify(known);
+    const known = reads.known ??= {};
     const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
-    known[sessionID] = listed.map((form) => ({
+    const list = async () => (await ctx.session.form.list({ sessionID })).map((form) => ({
       id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
       text: form.fields?.find((field) => typeof field?.description === "string"
         && field.description.trim())?.description ?? "" }));
-    if (JSON.stringify(known) === was) return;
-    writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
+    const listed = await list().catch(list).catch(() => null);
+    known[sessionID] = listed ?? known[sessionID];
+    if (!known[sessionID]) return;                     // never read yet: opencode.db speaks for it
+    const shown = JSON.stringify({ ...known, [sessionID]: listed ?? [] });
+    if (shown === was) return;
+    writeFileSync(join(RECEIPT, "forms.next"), shown);
     renameSync(join(RECEIPT, "forms.next"), file);
   } catch {
-    // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
+    // No session yet, or a failed write: the list stays as it was.
   } finally {
     reads.out = false;
     const next = reads.waiting;
