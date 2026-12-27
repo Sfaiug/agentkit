@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentkit import config, notify, orch, watch
+from fixtures.seats import chat
 
 # a line of a seat's plan it owes: a seat that went on its own is the owner's only while it
 # owes work
@@ -67,6 +68,31 @@ class Cards(unittest.TestCase):
         self.transition("seat", self.answer("needs you", 100), now=200)
         self.transition("seat", self.answer("needs you", 300), now=300)
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
+        """No tick saw the seat work between, and no hook told of the answer: its harness's own
+        record does, unread until written to.  One given before the alert was an earlier dialog's."""
+        log, asks = self.root / "log", {**self.answer("needs you", 100, "Which size?"), "question": True}
+        for given, written, asked, alerts in ((170, 170, False, [0, 1, 1, 1, 2, 2]),
+                                              (130, 130, False, [0, 0, 1, 1, 1, 1]),
+                                              (130, 200, False, [0, 1, 1, 1, 1, 1]),  # after an update
+                                              (170, 170, True, [0, 1, 1, 1, 1, 1])):  # by command
+            with self.subTest(given=given, written=written, asked=asked):
+                config.card_path("seat").unlink(missing_ok=True)
+                if asked:
+                    notify.record("seat", "needs", "Which size?", time=100)
+                seat, sent, before = chat(str)("seat"), [], len(self.posts)
+                seat[0].read_by = lambda *_a: [log, self.root / "gone"]
+                for now in (100, 160, 280, 339, 340, 520):
+                    log.touch()
+                    os.utime(log, (0, written if now >= written else 0))
+                    seat[0].answers = (lambda *_a: [{"at": given}]) if now >= written else None
+                    with (patch.object(notify, "conversation_of", return_value=seat),
+                          patch.object(time, "time", return_value=now),
+                          patch.object(watch, "session_state", return_value=dict(asks))):
+                        notify.transition("seat", now=now)
+                    sent.append(len(self.posts) - before)
+                self.assertEqual(sent, alerts)
 
     def test_new_needs_episode_sends_again(self):
         notify.record("seat", "needs", "First", time=100)

@@ -1726,6 +1726,25 @@ def observe_displayed(session, ids):
         return
 
 
+def _dialog_answered(session, card):
+    """Did the owner answer a question dialog in that seat's conversation after `card`'s alert
+    went out, or after its needs you began while none has?  The dialog on the screen now is then
+    a later one: every harness records it, and not each has a hook that says it.  False where the
+    record cannot be read (`harness.unread`)."""
+    seat = conversation_of(session)
+    alert = card.get("sent") and _read_event(_card_key(card["episode"])) or {}
+    after = alert.get("created_at", card["since"])
+    try:
+        names = seat[0].read_by(*seat[1:]) if seat and seat[3] else ()
+        # A long conversation takes seconds to go through: never one not written to since.
+        return ((names is None or any(os.path.exists(name) and os.path.getmtime(name) > after
+                                      for name in names))
+                and any(answer["at"] > after for answer in seat[0].answers(*seat[1:])))
+    except (OSError, ValueError) as exc:
+        harness.unread(exc)
+        return False
+
+
 def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
     for as long and, for a question, been out of it a minute or `READING` without a key, which
@@ -1739,7 +1758,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     answered_at = max(card.get("answered_at") or 0, declared.get("earlier_answer_at") or 0,
                       (declared.get("answered_at") or 0) if resolved(declared) else 0)
     standing = declared.get("kind") == "needs" and not resolved(declared)
-    answered_after = answered_at > card["since"]
+    # A queue and a form name their questions; no id tells one dialog from the next.
+    dialog = (answer.get("question") and not standing and not answer.get("question_ids")
+              and answer.get("question_rule") != QUEUED_RULE)
+    answered_after = answered_at > card["since"] or poll and dialog and _dialog_answered(session, card)
     answered_here = ((_queue_settled(card) and not standing) or answered_after) and not _queue_card_open(session, card, notice=declared)
     asked = standing and declared.get("watcher") is not True
     # A card that is out stays as it went: input there is him looking, at a dialog as at a
