@@ -127,6 +127,7 @@ class QuestionToolAnswers(Sandbox):
 
     def test_the_dialog_after_an_answered_one_gets_an_alert_of_its_own(self):
         """A harness draws its next question at once: no tick sees the turn work between."""
+        self.stack.enter_context(patch.dict(os.environ, {"AK_RUN_ROLE": ""}))   # a worker alerts nobody
         asks, at = {"word": "needs you", "question": True, "reason": QUESTION}, time.time()
         self.stack.enter_context(patch.object(watch, "session_state", side_effect=lambda *_a, **_k: dict(asks)))
         posts = []
