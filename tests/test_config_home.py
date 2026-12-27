@@ -22,8 +22,6 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, menu, orch, watch
 
-SANDBOXED = ("RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE")
-
 DEFAULT = REPO / "config.default.toml"
 
 OWN = """max_runs = 7
