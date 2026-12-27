@@ -151,11 +151,21 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, keep=lambda asked: None
     # the seat by the name it goes by now: renamed once, `inbox` is a pointer at it, and the
     # question, the keys and the ping all have to land on the seat and not on the old name
     name = config.resolve_session(config.inbox())
+    # its address tells it from another project's pull request of that number
+    asks = question.removesuffix(". Merge? yes/no") + notify.MERGE_ASKED + url
+
+    def owners(held):
+        # held back by an owner question, asked or kept for its turn's end, as recovery nudges are:
+        # one yes would answer both -- except for an earlier PR's merge question, which is ours
+        notice = notify.last(held)
+        return (seat_read(held).get("unasked") or owner_question(notice)
+                and not str(notice.get("source") or "").startswith("inbox:"))
+
     if asked is True:
-        return notify.shaped("needs", question, session=name, event_id=f"inbox:{url}:{sha}")
+        return 1 if owners(name) else notify.shaped("needs", asks, session=name, event_id=f"inbox:{url}:{sha}")
     if orch.ensure(cfg, name, log):
         time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
-    line = (f"{notify.untitled(question)} -- {url} at {sha[:12]}, reviewed by agentkit. "
+    line = (f"{notify.untitled(asks)} at {sha[:12]}, reviewed by agentkit. "
             "The user was pinged with `ak notify needs`; wait for their yes or no here. On yes run `gh pr merge " + url
             + f" --squash --delete-branch --match-head-commit {sha}` -- it refuses if the author "
             "has pushed since the review, and then the PR needs a new review, not a merge; on no "
@@ -174,11 +184,12 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, keep=lambda asked: None
     ours = re.sub(r"\s+", "", line)
     stuck = composer_draft(harness, pane_text(session)) == ours
 
-    def owners(held):
-        # held back by an owner question as recovery nudges are -- except for an earlier PR's
-        # merge question, which is ours
-        notice = notify.last(held)
-        return owner_question(notice) and not str(notice.get("source") or "").startswith("inbox:")
+    def beside(held):
+        # keys go to whichever chat its pane has open, and a harness with chats beside the main one
+        # opens them from its first prompt on
+        plugin, thread = _main_route(held, cfg)
+        return thread is not False or plugin._hook("result_thread") and orch.seat_conversation(
+            config.resolved_record(held) or {})
 
     def veto(held):
         # Under the seat lock the other senders type under.  The screen is read once, before
@@ -189,13 +200,15 @@ def ask_inbox(cfg, question, url, sha, log, asked=False, keep=lambda asked: None
         if composed:
             return False
         composed.append(True)
+        if beside(held):
+            return True
         pane = pane_text(session)
         state, draft = _decided_state(held, harness, pane), composer_draft(harness, pane)
         if stuck:
             return state == "asking" or draft != ours
         return state in ("draft", "asking") or bool(draft) or relaunch_first(held, line)
 
-    if asked or _main_route(name, cfg)[1] is not False:     # keys go to whichever chat its pane has open
+    if asked or _main_route(name, cfg)[1] is not False:
         put = type_at_prompt(session, line, log, cfg, typed=asked or None, stale=owners,
                              receipt=lambda mark: keep(mark or False))
     else:

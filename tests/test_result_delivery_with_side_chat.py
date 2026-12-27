@@ -105,6 +105,31 @@ class SideChat(MainResult):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
+    def test_told_once_in_a_reopened_main_not_prompted_yet(self):
+        empty = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+        for self.pane, callers in ((self.pane, (self.run_ending, self.interruption, self.job_result)),
+                                   (empty, (self.wait_end, self.owed))):     # a side chat's draft, or none
+            for caller in callers:
+                os.utime(self.reopened("main", self.root), (9000, 9000))
+                self.told_once(*caller())
+
+    def test_a_merge_question_is_typed_only_where_no_side_chat_can_be_open(self):
+        for owner, name, value in ((config, "inbox", "acme"), (orch, "ensure", False), (notify, "transition", 0)):
+            self.enterContext(patch.object(owner, name, return_value=value))
+        self.pane = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+        launch = json.loads(self.receipt.read_text())
+        new = {key: value for key, value in launch.items() if not key.startswith("event")}
+        prompted = lambda: codex.capture(self.receipt, self.event)      # while the line waits its turn
+        for receipt, queues, meanwhile, untaken in ((launch, None, QUIET, 1),       # an older launch
+                                                    (new, True, prompted, 1), (new, True, QUIET, 0)):
+            self.receipt.write_text(json.dumps(receipt))
+            config.update_session("acme", codex_queues=queues)
+            typing = lambda *_args, veto, **_kw: (meanwhile(), not veto("acme"))[1]
+            with patch.object(watch, "type_checked", typing):
+                self.assertEqual(watch.ask_inbox(self.cfg, "PR #9 by bob: Fix the api. Merge? yes/no",
+                                                 "https://github.com/acme/api/pull/9", "abc123", QUIET), untaken)
+            self.assertEqual((notify.last("acme") is None, self.queued), (bool(untaken), []))
+
     def test_a_merge_question_reaches_main_once_in_ak_s_words_alone(self):
         for owner, name, value in ((config, "inbox", "acme"), (orch, "ensure", False), (notify, "transition", 0)):
             self.enterContext(patch.object(owner, name, return_value=value))
@@ -117,8 +142,8 @@ class SideChat(MainResult):
             watch.offer_endings(QUIET)
             return record.read_state(directory).get("pending_inbox", {}).get("asked")
 
-        def waits(kept=False):
-            self.assertEqual((bool(asked()), self.queued, notify.last("acme")), (kept, [], None))
+        def waits(kept=False, queued=()):
+            self.assertEqual((bool(asked()), self.queued, notify.last("acme")), (kept, list(queued), None))
 
         self.status = "active"
         waits()
@@ -138,12 +163,18 @@ class SideChat(MainResult):
         with patch.object(self, "answer", refuses):
             waits(kept=True)
         waits(kept=True)
-        watch.time.time.return_value = 10301
-        self.assertEqual((asked(), self.queued, notify.last("acme")["text"]), (None, ["main"], question))
+        watch.time.time.return_value, self.starts = 10301, False
+        waits(kept=True, queued=["main"])
+        watch.keep("acme", "Which branch?")
+        self.starts = True
+        waits(kept=True, queued=["main"])       # taken since: its card waits as its line did
+        watch.seat_write("acme", unasked=None)
+        self.assertEqual((asked(), self.queued, notify.last("acme")["text"]),
+                         (None, ["main"], f"{question} -- {url}"))
         said = self.turns[-1]["items"][0]["content"][0]["text"]
         self.assertTrue(said.startswith(f"PR #9 by bob. Merge? yes/no -- {url} at abc123def456"))
         for told in said, notify.answer_context("acme", "no"), questions.reminder("acme", ""):
-            self.assertIn("PR #9 by bob. Merge? yes/no", told)
+            self.assertIn(f"PR #9 by bob. Merge? yes/no -- {url}", told)
             self.assertNotIn("owner says", told)
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):

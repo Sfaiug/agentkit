@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, notify, orch, watch
+from agentkit import config, notify, orch, questions, watch
 
 SEAT = "inbox"
 PR = "https://example.test/acme/fix-api/pull/9"
@@ -106,9 +106,19 @@ class InboxQuestionPages(unittest.TestCase):
         self.assertEqual(watch.ask_inbox({}, QUESTION, PR, SHA, lambda _: None), 0)
         again = QUESTION.replace("api", "API")
         self.assertEqual(watch.ask_inbox({}, again, PR, "def456abc1237890", lambda _: None), 0)
-        self.assertEqual(notify.last(SEAT)["text"], QUESTION)
+        self.assertEqual(notify.last(SEAT)["text"], f"{QUESTION} -- {PR}")
         self.prompt(self.typed[-1], notify.last(SEAT)["time"] + 1)
         self.assert_open_and_paged_until_the_owner_answers()
+
+    def test_two_projects_pull_requests_of_one_number_are_two_questions(self):
+        urls = PR, PR.replace("fix-api", "fix-cli")
+        for url in urls:
+            self.assertEqual(watch.ask_inbox({}, QUESTION, url, SHA, lambda _: None), 0)
+        first, second = told = [f"PR #9 by bob. Merge? yes/no -- {url}" for url in urls]
+        self.assertEqual(questions.pending(SEAT), told)
+        context, missing = notify.answer_context(SEAT, "yes"), questions.reminder(SEAT, first)
+        self.assertEqual([context.count(first), context.count(second)], [1, 1])
+        self.assertEqual([missing.count(first), missing.count(second)], [0, 1])
 
     def test_its_own_line_heard_before_the_record_answers_nothing(self):
         shaped = notify.shaped

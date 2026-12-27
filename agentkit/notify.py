@@ -710,14 +710,15 @@ def typed_since(session, since):
             and not isinstance(sent.get("at"), bool) and sent["at"] >= since]
 
 
-# in every line that puts a merge question to the inbox seat (`watch.ask_inbox`), and in no other
+# in every merge question and the line that puts it to the inbox seat (`watch.ask_inbox`), before
+# its pull request's address, and in no other
 MERGE_ASKED = ". Merge? yes/no -- "
 
 
 def untitled(question):
     """`question` as a session is told it: a merge question's title is its author's words, which
     there would read as the owner's, and stays on what the owner reads."""
-    return re.sub(r"(?s)\A(PR #\d+ by [^:]+): .*(?=\. Merge\? yes/no\Z)", r"\1", question)
+    return re.sub(rf"(?s)\A(PR #\d+ by [^:]+): .*(?={re.escape(MERGE_ASKED)})", r"\1", question)
 
 
 def ak_prompt(session, said, notice):

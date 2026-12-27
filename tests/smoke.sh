@@ -4319,7 +4319,8 @@ grep -q "asked the $INBOX seat: PR #7 by bob: Add contrib. Merge? yes/no" "$WORK
 # the line the seat took pins the merge to the head
 grep -qs -- "--match-head-commit $PHEAD" "$PAD/$INBOX.typed.lines" || PRR=1
 grep -q "message: Needs you . $INBOX: PR #7 by bob: Add contrib. Merge? yes/no" "$WORK/prreview.log" || PRR=1
-jq -e '.kind == "needs" and .text == "PR #7 by bob: Add contrib. Merge? yes/no"' \
+jq -e --arg url "https://github.com/smokeowner/$PREPO/pull/7" \
+  '.kind == "needs" and .text == "PR #7 by bob: Add contrib. Merge? yes/no -- " + $url' \
   "$PH/.agentkit/state/notify-$INBOX.json" >/dev/null 2>&1 || PRR=1
 tm kill-session -t "=$INBOX" 2>/dev/null
 [ "$PRR" = 0 ] && ok "25 ak run --review-pr: opus, marked first, reviews despite Fable lagging 80/53, PR head checked out, tests: run, PASS posted as a comment, smoke-inbox seat asked to merge --match-head-commit ${PHEAD:0:12}, user pinged" \
