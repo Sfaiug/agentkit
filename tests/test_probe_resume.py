@@ -86,6 +86,17 @@ class ProbeResume(unittest.TestCase):
                 self.resume()
                 self.assert_back(b"draft")
 
+    def test_a_listing_git_could_not_finish_is_not_read_as_nothing_left_to_clean(self):
+        self.interrupted(b"draft", before_hex=[b"draft".hex()])
+        ask, part = gitcall.tool_run, (0, "", "warning: could not open directory 'output/'\n")
+        with patch.object(gitcall, "tool_run", lambda cmd, *args, **kwargs:
+                          part if "--others" in cmd else ask(cmd, *args, **kwargs)), \
+                self.assertRaisesRegex(config.Error, "could not open directory"):
+            self.resume()
+        self.assertIn("probe_checkout", record.read_state(self.directory))
+        self.resume()
+        self.assert_back(b"draft")
+
     def test_names_kept_as_text_are_believed_only_where_they_name_one_file(self):
         self.interrupted("café".encode(), before=["café"])
         self.resume()
