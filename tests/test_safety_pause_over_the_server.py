@@ -14,13 +14,10 @@ def load_tests(loader, tests, pattern):
     return unittest.TestSuite(Health(n) for n in vars(Health) if n.startswith("test_"))
 
 
-REFUSED = "Not shown under the cybersecurity rate limit."      # no quota
-
-
 class Health(seats.SeatErrorRecord):
     def setUp(self):
         super().setUp()
-        self.answer, self.tries = "accepted", []
+        self.answer, self.tries, self.said = "accepted", [], "Declined."
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
@@ -34,7 +31,7 @@ class Health(seats.SeatErrorRecord):
     def refused(self, kind="cyber_policy"):
         """The entries of a turn refused now."""
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
-        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, REFUSED)]
+        return [{**entry, "timestamp": stamp} for entry in seats.failed("codex", kind, None, self.said)]
 
     def seat_refused(self, **kind):
         self.name = self.record("codex", self.refused(**kind), "› half a line")
@@ -69,23 +66,32 @@ class Health(seats.SeatErrorRecord):
             posted.append(payload["content"]), receipt.update(status="disabled"), 0)[2]))
         self.enterContext(patch.object(watch, "sync_title"))
         self.enterContext(patch.object(seats.usage, "collect", return_value={"openai": {"meters": [], "resets": 0}}))
-        posted, cfg = [], self.cfg | {"continue_safety_pause": True}
-        self.seat_refused()
-        config.plan_path(self.name).write_text("- [ ] Fix the parser\n")   # work its card would ask about
-        for self.answer, asked in (("accepted", False), ("uncertain", False), ("unsent", True)):
-            for _ in range(0, 2 * watch.GIVE_UP, watch.STALL_WAIT):
-                self.lines.clear()
-                self.look(watch.STALL_WAIT, cfg, dry=True)
-                self.now -= watch.STALL_WAIT
-                told, previewed = notify.last(self.name), "would notify" in str(self.lines)
-                if self.look(watch.STALL_WAIT, cfg) and not asked:
-                    self.refuse_again()
-                self.assertEqual(previewed, notify.last(self.name) != told)
-                watch.save_state(self.state)
-                notify.tick_cards()
-            self.assertEqual((bool(notify.last(self.name)), bool(posted)), (asked, asked), self.answer)
-        self.answer = "accepted"        # asked, and tried on all the same
-        self.assertEqual([self.look(60, cfg), self.look(60, cfg)], [1, 0])
+        posted, cfg, limit = [], self.cfg | {"continue_safety_pause": True}, "Under the cybersecurity rate limit."
+        for self.said, pane in (("Declined.", "› half a line"), (limit, "› half a line"), (limit, ""),
+                                ("403: " + limit, "› half a line")):
+            self.seat_refused()
+            self.pane = pane
+            config.plan_path(self.name).write_text("- [ ] Fix the parser\n")   # work its card asks about
+            for self.answer, looks, asked in (("unsent", 1, False), ("accepted", 40, False),
+                                              ("uncertain", 40, False), ("unsent", 40, True),
+                                              ("accepted", 21, False)):     # its server is back: no more
+                posted.clear()
+                for _ in range(looks):
+                    self.lines.clear()
+                    self.look(watch.STALL_WAIT, cfg, dry=True)
+                    self.now -= watch.STALL_WAIT
+                    told, previewed = notify.last(self.name), "would notify" in str(self.lines)
+                    if self.look(watch.STALL_WAIT, cfg) and self.answer != "unsent":
+                        self.refuse_again()
+                    if self.said == "Declined." and self.answer == "unsent":
+                        self.assertEqual(previewed, notify.last(self.name) != told)
+                    watch.save_state(self.state)
+                    notify.tick_cards()
+                self.assertEqual((bool(notify.last(self.name)), bool(posted)), (asked, asked),
+                                 (self.said, pane, self.answer))
+                self.assertEqual(watch.session_state(self.name)["word"] == "working",
+                                 self.answer != "unsent")
+            orch.mark_owner_closed(self.name)       # the next case's cards are not its own
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

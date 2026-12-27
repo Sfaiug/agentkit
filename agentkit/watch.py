@@ -2437,20 +2437,6 @@ def error_said(harness, lines):
     return lines[-1] if lines else ""
 
 
-def _safety_stopped(harness, name):
-    """Whether that seat's record ends on its provider's safety check, False where unread."""
-    with suppress(OSError):
-        return bool(name and safety_refusal(orch.harness_plugin(harness), name))
-    return False
-
-
-def _failure(harness, said, name):
-    """`Harness.failure` of the error that seat ended on: a safety check's is no usage refusal,
-    whatever limit its words name."""
-    found = orch.harness_plugin(harness).failure(said)
-    return (None, None) if found[0] in (SPENT, LIMITED) and _safety_stopped(harness, name) else found
-
-
 def failed_on(harness, lines, name=None):
     """What a seat's error says, read as a worker turn's failure is: (outcome, word).
 
@@ -2458,7 +2444,7 @@ def failed_on(harness, lines, name=None):
     """
     said = recorded_error(harness, name)
     said = (error_said(harness, lines) if lines else "") if said is None else said
-    return _failure(harness, said, name)
+    return orch.harness_plugin(harness).failure(said)
 
 
 def stalled_on(harness, pane, session, log, *, recorded=...):
@@ -2532,7 +2518,7 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
             line = error_said(harness, lines[:-1] + [line])
         return line, failed_on(harness, [line])[0] if mark else None, line
     # What starts it again is still the screen's to say: no record holds a goal's trailer.
-    return line, _failure(harness, line, name)[0], error_said(harness, lines)
+    return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
 
 
 def stuck_on(harness, tail, name=None):
@@ -3314,11 +3300,8 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     said = (recorded_error(harness, name)
             if saw is not None and (orch.harness_plugin(harness).keeps_errors
                                     or at_prompt and (not blank or found["authority"])) else ...)
-    # a draft holds back no try its server takes (`safety_continued`)
-    retried = at_prompt or (found["state"] == "draft" and previous.get("safety_pause")
-                            and _safety_stopped(harness, name))
     found["stall"] = (previous.get("stall") if blank else
-                      stall_mark(harness, pane, name, lambda _: None, recorded=said) if retried else None)
+                      stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else
                       auth_expired_on(harness, pane_tail(pane), name) if at_prompt else None)
     if saw is not None:
@@ -4626,6 +4609,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
 
     def retry():
         """3c. its turn stopped on an error the tick types it back past"""
+        if marks.get("retried") and not done():
+            return {"word": "working", "reason": "retrying: a safety check stopped it",
+                    "since": found.get("began")}
         stall = stalls.get(name) or {}
         error = found.get("stall") or (
             "its login works again" if found.get("login") and stall.get("kind") == "login"
@@ -7669,7 +7655,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     recorded = line
     if not moved_failed(seat_read(name).get("midturn"), recorded):
         return True
-    refusal = outcome in (SPENT, LIMITED)
+    # a safety check's words can name a limit: where its server takes ak's tries, none is refused
+    refusal = outcome in (SPENT, LIMITED) and not live.get("retried")
     if (not refusal and not waiting and live.get("state") in ("at_prompt", "draft")
             and not _turn_in_flight(harness, live)[0]):
         # A turn its harness wrapped up for the limit (`limit_ended`, its own note) refused
@@ -8646,9 +8633,12 @@ def health(cfg, state, dry_run, log, names=None):
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
-            if safety_held(cfg, session, harness, state, dry_run, log):
+            held = safety_held(cfg, session, harness, state, dry_run, log)
+            continued = None if held else safety_continued(cfg, session, harness, dry_run, log)
+            if not dry_run:     # what its card (`session_state`) and `seat_account` go by
+                seat_write(name, retried=continued is True or None)
+            if held:
                 continue
-            continued = safety_continued(cfg, session, harness, dry_run, log)
             if config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
@@ -8735,13 +8725,15 @@ def health(cfg, state, dry_run, log, names=None):
                     "cleared needs login")
                 entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
+            if continued is True:       # its server takes ak's tries: nothing to ask its owner
+                last = notify.last(name) or {}
+                asked_them = str(last.get("source")).startswith(("stall:", "stuck:"))
+                clear_stall(name, {"told": asked_them or entry.get("told"),
+                                   "notice": last["text"] if asked_them else None})
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
             if account == "paused":
                 clear_stall(name, entry)
-            if account:
-                continue
-            if continued is True and not entry.get("told"):
-                stalls.pop(name, None)      # its server takes ak's tries: nothing to ask its owner
+            if account or continued is True:
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
