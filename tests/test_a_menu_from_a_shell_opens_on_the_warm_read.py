@@ -152,6 +152,15 @@ class ShellWarmRead(Sandbox):
             live.watcher.join(30)
         self.assertEqual(reads[0], (READ, True, False))   # rows drawn first; read off main thread
 
+    def test_a_server_without_the_switches_every_ak_sets_answers_a_menu_that_has_them(self):
+        for name in config.PINS:                    # as one started by a server from before them
+            os.environ.pop(name, None)
+        self.start_server()
+        with patch.dict(os.environ, config.PINS), patch.object(warm, "WAIT", None):
+            shown, read_now = self.watch_cold()     # as `bin/ak` sets them before `menu.main`
+        self.assertEqual(shown, READ)
+        read_now.assert_not_called()
+
     def test_another_compared_environment_name_reads_first(self):
         self.start_server()
         with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}), \
