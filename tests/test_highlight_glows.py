@@ -7,6 +7,7 @@ background: the cells ak writes, read as written."""
 import io
 import os
 import re
+import select
 import sys
 import types
 import unittest
@@ -78,11 +79,13 @@ class Fades(Menu):
             if steps:
                 step = steps.pop(0)
                 if step is None or callable(step):
-                    # half of it where a function runs: as news does, that ends the wait early
-                    self.sleep(min(timeout or motion.FRAME, motion.FRAME) / (2 if step else 1))
                     if step:
                         step()
                         read_at.append(len(waits))
+                    # news wakes the wait before its frame is due, a resize as it falls due
+                    woken = wake is not None and select.select([wake], [], [], 0)[0]
+                    self.sleep((motion.FRAME if timeout is None else min(timeout, motion.FRAME))
+                               / (2 if woken else 1))
                     return None
             elif timeout is not None and timeout <= motion.FRAME and self.now - began < after:
                 self.sleep(timeout)
