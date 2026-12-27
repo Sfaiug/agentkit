@@ -1,5 +1,4 @@
-"""A model with one effort has no bar on `c`, so its effort word sits beside its mark where a
-barred model's first cell stands, in all three role columns, where a click on that word opens a
+"""All effort words line up beside their marks. A click on a word opens the
 worker's efforts and Space still steps it (the owner, 25 Nov 2026).  Black-box: `AK_BIN` as the menu over akseat.py seats
 in an akterm.py terminal, its harness fakeadapter.py's; it fails against `/bin/false`."""
 
@@ -49,7 +48,7 @@ class WordWithNoBar(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, path.read_text())
             time.sleep(0.05)
 
-    def test_a_one_effort_word_sits_where_a_bars_first_cell_starts_in_all_three_roles(self):
+    def test_words_line_up_in_all_three_roles(self):
         haiku_efforts = {"effort": "none", "exec_effort": "xhigh", "review_effort": "none"}
         term, opened = self.open_c("acme-fix", {
             "orchestrator": "opus", "workers": ["opus", "haiku"], "reviewers": ["opus", "haiku"],
@@ -61,6 +60,9 @@ class WordWithNoBar(unittest.TestCase):
             "[●]", "low", "■", "high", "■", "medium"])
         self.assertEqual(haiku_line.index("xhigh"), bars[1], f"\n{opus_line}\n{haiku_line}")
         self.assertEqual(haiku_line.index("none"), bars[2], f"\n{opus_line}\n{haiku_line}")
+        old_column = bars[1] + 6
+        term.type(f"\x1b[<35;{old_column};{haiku_row}M")
+        term.wait(lambda screen: not any(line.startswith("›") for line in screen.split("\n")))
         column = bars[1] + 1
         term.type(f"\x1b[<0;{column};{haiku_row}M\x1b[<0;{column};{haiku_row}m")
         term.wait("builds   □ none  [■]xhigh")
@@ -91,7 +93,6 @@ class WordWithNoBar(unittest.TestCase):
         term2.keys("Escape")
         self.record_waits("acme-orch", {"effort": "none", "exec_effort": "none"})
 
-        # at 60 columns, bars still give way when the orchestrator has none
         _, narrow = self.open_c("acme-narrow", {
             "orchestrator": "haiku", "workers": ["opus", "haiku"], "reviewers": ["opus", "haiku"],
             "efforts": {"opus": OPUS_EFFORTS, "haiku": orch_efforts}}, size=(60, 30))

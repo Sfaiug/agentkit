@@ -42,7 +42,9 @@ class ApplyDraftGrid(Sessions):
         self.up(SEATS, size=(40, 40) if mouse else (100, 30))
         raw, before = self.config.read_bytes(), self.roles()
         # only acme-docs builds with it, shown before `builds` is ticked
-        self.assertIn("−", "\n".join(self.asked()))
+        shown = self.asked()
+        astra = next(i for i, line in enumerate(shown) if "6 Astra" in line)
+        self.assertIn("−", shown[astra + (2 if mouse else 0)])
         self.click("Fable", "■", 1) if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
         screen = self.term.wait(lambda s: "□ orch" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)

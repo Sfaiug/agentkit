@@ -4637,14 +4637,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 else:
                     role = list(config.ROLE_EFFORTS)[number - 3]
                     words = cell_efforts(cfg, selected, name, role, chosen[number - 3])
-                    text = effort_row.cell(words, width[number])
+                    effort = text = effort_row.cell(words, width[number])
                 if text == marks[3] and (name, number) in kept:
                     text = effort_row.MARKS[not terminal.utf8()][2]
                 keyed = at == row and number == column
                 kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
                 if number >= 3:
-                    effort = text
                     text = terminal.styled(text, kind) if kind else text
                     text = terminal.selected(text, 1, terminal.cells(text)) if keyed else text
                 line += (terminal.toggle(text, width[number], kind, keyed) if number < 3 else
@@ -4739,10 +4738,11 @@ def effort_levels(entry, cfg):
 
 
 def _effort_moves(levels, effort, kind, bright, word):
-    """A step onto `levels[-1]` sends one light through `effort` from column `word`
-    (motion.shimmering), `kind` and `bright` as drawn."""
-    return lambda clock, row, since, _: effort == levels[-1] and clock.start(
-        [(row, word)], *motion.shimmering(effort, since, kind, bright))
+    """Only stepping onto the model's highest effort lights its word."""
+    def start(clock, row, since, before):
+        if effort == levels[-1]:
+            clock.start([(row, word)], *motion.shimmering(effort, since, kind, bright))
+    return start
 
 
 def _saved(cfg, table, before, defaults=None):
@@ -5645,10 +5645,10 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     if terminal.on_screen() == screen:
                         blink(held_cells(places, here, mark))
             elif can_act and act in ("space", "click"):
-                # a click on an effort opens/folds its list where it has one, else steps as Space does
                 role = list(config.ROLE_EFFORTS)[column - 3]
                 before = cell_efforts(cfg, as_drawn, here[1], role)
-                if (act != "space" or len(before) > 1) and listing():
+                hold = effort_hold(shows[here[1]], column)
+                if (act == "click" or len(before) > 1) and listing():
                     again = act != "space" and opened and (
                         opened[0], opened[1] % 3) == (here[1], column % 3)
                     if again:
@@ -5657,8 +5657,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                         here, opened, worked = ("effort", None), (here[1], column), column % 3
                     continue
                 page, screen = seat and (selected, held), terminal.on_screen()
-                note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page,
-                                     hold=effort_hold(shows[here[1]], column),
+                note = config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page, hold=hold,
                                      defaults=None if seat else selected, save=sheet and save)
                 if not note and cell_efforts(cfg, held_over(cfg, selected, held), here[1], role) != before:
                     worked = column % 3

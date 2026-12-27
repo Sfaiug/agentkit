@@ -2,8 +2,7 @@
 looks the same in every one: the owner's pick of 10 Nov 2026, over meters that iTerm2, Ghostty
 and Ghostty's tmux popup each drew in another shape.  A subscription's meter is that line over
 its cells, heavy for what is left with a half cell where the share ends inside one, the rest
-thin; an effort's level is that line over a cell for each level its model offers, heavy up to
-the one it runs at; without UTF-8 both are the line's own `==------`.  Black-box: `AK_BIN`'s
+thin. Without UTF-8 it is the line's own `==------`. Black-box: `AK_BIN`'s
 menu in a terminal (tests/fixtures/akterm.py) over two Claude subscriptions' usage in a
 temporary HOME, harnesses faked (tests/fixtures/fakeadapter.py), NO_COLOR.  This test fails
 against `/bin/false`.
@@ -43,15 +42,11 @@ class ABarIsTheLine(unittest.TestCase):
     def menu(self, env):
         return measured_menu(self, self.home, size=(100, 40), env={"NO_COLOR": "1", **env})
 
-    def test_a_meter_and_an_effort_are_the_line(self):
+    def test_a_meter_is_the_line(self):
         term = self.menu({})
         main = term.wait(lambda screen: re.search(TWENTY.format("━{5}─{21}"), screen)
                          and re.search(SEVENTY_FIVE, screen))
-        term.keys("c")
-        config = term.wait(lambda screen: re.search(r"Opus 5\.5 +.*xhigh", screen)
-                           and re.search(r"Fable 5\.1 +.*max", screen))
-        for screen in (main, config):
-            self.assertNotRegex(screen, "[▰▱]")
+        self.assertNotRegex(main, "[▰▱]")
 
     def test_without_utf8_the_meter_is_the_line_s_own(self):
         self.menu({"LANG": "C", "LC_ALL": ""}).wait(

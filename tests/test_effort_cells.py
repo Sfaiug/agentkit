@@ -1,4 +1,4 @@
-"""A step onto a model's highest effort on `c` sends one light through its word, once; under NO_COLOR nothing moves.
+"""A step onto a model's highest effort lights its word once. Under NO_COLOR nothing moves.
 
 Each screen is `menu.show_config` in a child on a pty of its own, through
 tests/test_config_matrix.py's Screen: a temporary HOME whose config is the shipped default plus
@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_config_matrix import CHILD, DOWN, RIGHT, SPACE, UP, Screen, on_effort, row
+from test_config_matrix import CHILD, DOWN, FULL, RIGHT, SPACE, UP, Screen, on_effort, row
 from agentkit import config, menu, motion, terminal
 
 PLACE = re.compile(r"\x1b\[(\d+);(\d+)H")      # where a frame writes a cell
@@ -60,6 +60,20 @@ def moved(screen, keys):
 
 
 class EffortCells(unittest.TestCase):
+    def test_a_model_with_one_effort_is_its_word_alone(self):
+        screen = Screen(self, workers=["opus", "haiku"])
+        lines = screen.frame()
+        self.assertEqual(row(lines, "haiku")[1].split(), [*FULL["haiku"].split(), "○",
+                                                          *("■", "xhigh") * 2])
+        screen.press(DOWN * 2 + RIGHT * 2, lambda lines: on_effort(lines, "haiku"))
+        cells = moved(screen, SPACE)                    # onto none, its only effort
+        lines = screen.frame()
+        self.assertEqual(row(lines, "haiku")[1].split(),
+                         ["›", *FULL["haiku"].split(), "○", "■", "none", "■", "xhigh"])
+        self.assertEqual([cell for cell in cells if cell[0] == row(lines, "haiku")[0]], [])
+        screen.leave()
+        self.assertEqual(screen.record()["efforts"]["haiku"]["exec_effort"], "none")
+
     def test_the_highest_shimmers_once(self):
         screen = Screen(self, child=CLOCKED)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))

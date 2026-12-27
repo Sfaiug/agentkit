@@ -305,7 +305,6 @@ def lit(lines, name):
 
 
 def on_effort(lines, name):
-    """Whether the keys' highlight is on `name`'s effort: its cells and word lit."""
     return lit(lines, name) in menu.EFFORT_RANK
 
 
@@ -536,15 +535,11 @@ class Matrix(unittest.TestCase):
         lines = screen.click(line.index("○") + 1, number,  # moves the seat, as the key does
                              lambda lines: "●" in row(lines, "spark")[1])
         self.assertEqual(screen.record()["orchestrator"], "spark")
-        number, line = row(lines, "spark")     # a click on the orch effort word steps it
-        lines = screen.click(line.index("xhigh") + 1, number,
-                             lambda lines: effort(lines, "spark") == "max")
         column = lines[-1].index("esc back") + 3      # and one on `esc back` leaves
         os.write(screen.master, f"\x1b[<0;{column};{len(lines)}M\x1b[<0;{column};{len(lines)}m"
                  .encode())
         screen.saw("<left>")
         self.assertEqual(screen.proc.wait(15), 0)
-        self.assertEqual(screen.record()["efforts"]["spark"]["effort"], "max")
 
     def test_a_click_on_a_folded_role_acts_on_that_role(self):
         screen = Screen(self, rows=100, cols=32)      # every row
@@ -574,7 +569,7 @@ class Matrix(unittest.TestCase):
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
         screen = Screen(self, rows=9, cols=20, metered=False)
         lines = screen.frame()
-        self.assertTrue(lines[2].startswith("    o"), lines)          # Fable's, the page's first
+        self.assertTrue(lines[2].startswith("    orch"), lines)       # Fable's, the page's first
         col = lines[2].index("○") + 1
         # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
         # before SIGWINCH arrives.
@@ -616,7 +611,8 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(len(lines), 23)
         for line in lines:
             self.assertLessEqual(terminal.cells(line), 40, line)
-        self.assertTrue(any(line.strip().startswith("orch ") for line in lines), lines)
+        at = row(lines, "fable")[0]
+        self.assertEqual([line.split()[0] for line in lines[at:at + 3]], ["orch", "builds", "reviews"])
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
         screen.press(DOWN * 3 + RIGHT * 3 + SPACE,      # Astra is under the first page
@@ -628,7 +624,7 @@ class Matrix(unittest.TestCase):
                              "6 Astra cannot build: not logged in" in "\n".join(lines))
         self.assertEqual(screen.path.read_bytes(), before)
         self.assertLessEqual(len(lines), 23)
-        self.assertTrue(any("Opus 5.5" in line for line in lines), lines)
+        self.assertTrue(highlighted(lines).startswith("› Opus 5.5"), lines)
         lines = screen.press(DOWN * 15,
                              lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)

@@ -1,15 +1,4 @@
-"""A model's effort bar on `c` and a step along it read one list, the model's own: its harness's
-listing where that says its efforts, else its adapter's `[catalog]` row, else the adapter's
-`[effort] levels`, else config.EFFORTS (config.efforts).
-
-OpenCode lists its free DeepSeek without saying its efforts; the bar counts, and a step walks,
-the low, high and max its `[catalog]` row gives, never the generic list's six.  A Muse Wonder
-model at `max` stands at the end of its own list: its bar is full and a step goes no further.
-
-Offline: a temporary HOME, the OpenCode and Muse listings kept in its state as if read before,
-and no harness asked; the screen is menu.config_body, drawn without UTF-8 so a full cell is `#`
-and an open one `-`, and nothing is saved past the temporary HOME.
-"""
+"""Steps walk each model's own catalog, as drawn on `c`. Offline."""
 
 from contextlib import ExitStack
 import os
@@ -72,31 +61,28 @@ class OneList(unittest.TestCase):
         (home / config.CONFIG_NAME).write_text(CONFIG)
         self.cfg = config.load()
 
-    def bar(self, name):
-        """`name`'s effort as `c` draws it, on the row its full name leads: its cells, then its
-        word."""
+    def shown(self, name):
         lines, _places = menu.config_body(self.cfg, selected={
             "orchestrator": name, "workers": [name], "reviewers": [name]})
         line = next(line for line in (terminal.ANSI.sub("", line) for line in lines)
                     if line.lstrip().startswith(config.model_name(self.cfg, name) + " "))
-        return menu.effort_levels(self.cfg["models"][name], self.cfg), line.split()[-1]
+        return line.split()[-1]
 
     def step(self, name, step=1):
         self.assertEqual(menu.config_effort(self.cfg, name, step), "")
         return self.cfg["models"][name]["effort"]
 
     def test_deepseek_counts_and_walks_its_catalog_row(self):
-        self.assertEqual(self.bar("deepseek"), (["low", "high", "max"], "low"))
+        self.assertEqual(self.shown("deepseek"), "low")
         self.assertEqual(self.step("deepseek"), "high")
-        self.assertEqual(self.bar("deepseek"), (["low", "high", "max"], "high"))
+        self.assertEqual(self.shown("deepseek"), "high")
         self.assertEqual(self.step("deepseek"), "max")
-        self.assertEqual(self.bar("deepseek"), (["low", "high", "max"], "max"))
+        self.assertEqual(self.shown("deepseek"), "max")
         self.assertEqual(self.step("deepseek"), "max")      # its last: no `ultra` past it
         self.assertEqual(config.load()["models"]["deepseek"]["effort"], "max")
 
-    def test_wonder_at_max_is_full_and_steps_no_further(self):
-        levels, word = self.bar("wonder")
-        self.assertEqual((len(levels), word), (6, "max"))
+    def test_wonder_steps_no_further_than_max(self):
+        self.assertEqual(self.shown("wonder"), "max")
         self.assertEqual(self.step("wonder"), "max")
         self.assertEqual(self.step("wonder", -1), "xhigh")
 
