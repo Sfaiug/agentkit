@@ -64,13 +64,16 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "tests").mkdir()
-        for name in ("live.sh", "landing.py", "suite_shares.py"):
+        for name in ("live.sh", "landing.py", "suite_shares.py", "acceptance.sh"):
             (root / "tests" / name).write_text((REPO / "tests" / name).read_text())
         # the landing's other parts, which pass saying nothing
         for name in (*suite.STATIC_CHECKS, "every_file", "gate_contract"):
             (root / "tests" / f"{name}.py").write_text("")
-        # the real entry and setup, then one fixture per real check that says it ran
+        # the real entry, setup and offline exit, then one fixture per real check that says it ran
         stub = SMOKE[:SMOKE.index('export PATH="$REPO/bin:$PATH"')]
+        for first, end in (('if [ "${AGENTKIT_SMOKE_OFFLINE', "# --- offline_slots:"),
+                           ("# --- shared offline result", "WORK=")):
+            stub += SMOKE[SMOKE.index(first):SMOKE.index(f"\n{end}") + 1]
         stub += "".join(f"# --- {name}: fixture\necho 'ran {name}'\n" for name in sorted(NAMED))
         (root / "tests/smoke.sh").write_text(stub)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("AK_", "AGENTKIT_"))}
@@ -78,10 +81,11 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
         for fake in ("docker", "timeout"):
             (root / fake).write_text("#!/bin/sh\n")
             (root / fake).chmod(0o755)
-        # each started in the live mode, which a landing leaves
+        # each started in the live mode, which a landing leaves, as a live check the offline one
         env.update(HOME=str(root), PATH=f"{root}:{env['PATH']}", AGENTKIT_SMOKE_LIVE="1")
         ran = {}
-        for command in (["bash", "tests/live.sh"], [sys.executable, "tests/landing.py"]):
+        for command in (["env", "AGENTKIT_SMOKE_OFFLINE=1", "bash", "tests/live.sh"],
+                        [sys.executable, "tests/landing.py"]):
             proc = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

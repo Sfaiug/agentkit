@@ -88,6 +88,18 @@ class UpgradeProbesSpentWindow(WaitsForSpentSeatCheck):
         self.assertEqual(self.tick(RESET + HOUR)[0], "the background upgrade of acme:")
         self.assertEqual(len(self.turns), 1)
 
+    def test_a_login_that_holds_it_past_the_reset_costs_an_hour_and_no_second_turn(self):
+        self.hold_acme()
+        self.write(spent="", until="", exit="0")
+        with patch.object(update.lend, "first_lapse", return_value=(RESET + 120, "acme")) as login:
+            [said] = self.tick(RESET)
+            self.assertTrue(said.startswith("acme's upgrade waits: acme's login lapses at "), said)
+            self.assertFalse((self.root / "acme.calls").exists())
+            login.return_value = (RESET + 10 * HOUR, "acme")
+            self.assertEqual(self.tick(RESET + HOUR), [UPGRADING.format("acme", "2.0.0")])
+        self.assertEqual((self.root / "acme.installed").read_text(), "2.0.0\n")
+        self.assertEqual(len(self.turns), 1)
+
     def test_past_reset_other_turn_failures_start_upgrade(self):
         cases = (
             ("outage", lambda *a, **kw: (1, "500 Internal server error", "", False, False)),

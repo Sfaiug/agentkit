@@ -18,5 +18,5 @@ if [ -n "${AK_LIVE_FAILED:-}" ]; then
   : >"$AK_LIVE_FAILED.spent-until"
   : >"$AK_LIVE_FAILED.skipped"
 fi
-unset AK_SHARD AK_ONLY   # host certification always exercises the whole live suite
+unset AK_SHARD AK_ONLY AGENTKIT_SMOKE_OFFLINE   # host certification always runs all of it
 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/smoke.sh"
