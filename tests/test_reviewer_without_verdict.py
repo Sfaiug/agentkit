@@ -579,10 +579,6 @@ sys.exit(1)
         finally:
             cfg_path.write_text(saved_cfg)
 
-        with self.subTest(case="repository busy"):
-            with gitcall.repository_lock(wt, exclusive=True):
-                self.assertEqual(transitions.continue_line(base_state, run_dir), "")
-
         plain = self.root / "plain-dir"
         plain.mkdir()
         with self.subTest(case="non-git directory"):

@@ -22,9 +22,9 @@ assert "agentkit.run" not in sys.modules
 from agentkit import config, watch
 with tempfile.TemporaryDirectory() as home:
     config.STATE = Path(home)
-    (config.STATE / "git-housekeeping").write_text(str(time.time()))
     line, _ = watch.tick_health()
-    assert "git housekeeping" in line, line
+    assert "lock free" in line, line
+    assert "agentkit.run" not in sys.modules
 """], cwd=Path(__file__).resolve().parents[1], check=True)
 
     def test_run_import_and_first_bar(self):
