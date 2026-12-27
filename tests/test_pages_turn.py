@@ -188,9 +188,9 @@ class KeyLine(Sandbox):
         groups[0].append({"name": "beta", "checkout": config.CODE / "beta", "seats": beta})
         rows.extend(beta)
         with patch.object(menu, "v5o_groups", return_value=groups):
-            for cursor in ("acme-02", acme["checkout"]):
-                lines, _ = self.screen(67, 7, cursor, 1)
-                self.assertRegex("\n".join(lines), r"←    2 / \d{3}  →")   # as wide as page 100's
+            for page, cursor in enumerate(("acme-02", acme["checkout"])):    # the seat from page 1
+                lines, _ = self.screen(67, 7, cursor, page)
+                self.assertIn("←    2 / 101  →", "\n".join(lines))      # as wide as page 101's
 
     def test_up_and_down_go_on_from_a_heading_alone_on_its_page(self):
         groups = menu.v5o_groups(self.cfg, self.seats[:4], look=False)
