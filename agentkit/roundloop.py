@@ -778,7 +778,7 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     log_path = log_path or lp.round_dir / "donewhen.log"
     checked = checked or (lp.run_dir, lp.rnd, "chosen", head)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True,
-                  **({"heavy": True} if heavy else {}))
+                  fill=getattr(tests, "fill", ()), **({"heavy": True} if heavy else {}))
     if len(groups) == 1 and not quick:
         extra = {key: value for key, value in (("confirmed", confirmed), ("flaky", flaky))
                  if value is not None}

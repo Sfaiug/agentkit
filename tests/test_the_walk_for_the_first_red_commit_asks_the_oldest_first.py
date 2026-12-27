@@ -78,13 +78,13 @@ class TheWalkAsksTheOldestFirst(unittest.TestCase):
         for run in ("acme-run", "acme-next"):
             history.start_run(run, repo="acme", task_files='["api.py"]')
         self.walk(3)
-        self.assertEqual(history.round_audit("acme", 0)[::2],
+        self.assertEqual(history.round_audit("acme", 0),
                          ({"t/bad.sh": {"acme-run"}}, [("acme-run", "t/bad.sh", {"api.py"}, 1)]))
 
     def test_a_test_a_later_merge_broke_does_not_count_against_the_first(self):
         history.start_run("acme-run", repo="acme", task_files='["api.py"]')
         self.walk(3, also={"t/web.sh": [5]})
-        self.assertEqual(history.round_audit("acme", 0)[::2],
+        self.assertEqual(history.round_audit("acme", 0),
                          ({"t/bad.sh": {"acme-run"}}, [("acme-run", "t/bad.sh", {"api.py"}, 1)]))
 
     def test_a_test_green_at_a_midpoint_is_still_asked_for_before_it(self):

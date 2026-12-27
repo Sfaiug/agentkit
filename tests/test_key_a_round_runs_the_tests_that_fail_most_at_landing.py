@@ -1,10 +1,7 @@
 """During review a round runs, beside the tests its change edits, the project's tests
-that landing checks of the last 14 days were red on, flakes aside: those that stopped the most runs
-first, as many as the time record's times fit in one piece of the suite, at the median its pieces
-took, or the whole record for a suite the target runs uncut, whatever it ran as before.  They are
-handed in the same run, named as
-the record spells them, and its failing exit fails the round.  Left out are a test red only
-before then, one the record times not, one whose file is gone and one the target is red on now by
+that landing checks of the last 14 days were red on, then other timed tests that fit in five
+recorded minutes, including tests with only old or flaky failures. A failing exit fails the
+round. Left out are an untimed test, one whose file is gone and one the target is red on now by
 its landing line's record; one the target was red on and repaired runs, as that one does once the
 target has moved past its red.  A part the record times and its file no longer holds is handed, as
 the record keeps its time while its file exists: the run names it as not there and exits 1, and its
@@ -25,22 +22,21 @@ writes the time record.
 
 import json
 from pathlib import Path
-import shlex
 import sqlite3
 import sys
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, clock, fakeadapter, taskfile
+from fixtures import akconfig, clock, taskfile
 from fixtures.akbin import Home
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
-from test_key_a_round_runs_its_changes_tests import SUITE
+from test_key_a_round_runs_its_changes_tests import SUITE, handed, install_turns
 
 DAY = 86400
-NOW = 1_900_000_000     # far from the real clock: a round reading that one would run old.sh
+NOW = 1_900_000_000
 SAID = "./TESTS/OFTEN.SH IS BROKEN"
 TASKS = ("one", "two", "three")
 WORK = [
@@ -58,7 +54,7 @@ WORK = [
 CUT = ': "$AK_SHARD"; python3 suite.py'
 TIMES = {"./tests/often.sh": 30, "./tests/sometimes.sh": 30, "./tests/held.sh": 1,
          "./tests/repaired.sh": 1, "./tests/flaky.sh": 1, "./tests/old.sh": 1, "./tests/gone.sh": 1,
-         "./tests/parts.sh::removed": 1, "./tests/slow.sh": 70}
+         "./tests/parts.sh::removed": 1}
 EVERY = ("fix-a", "fix-b", "fix-c", "fix-d", "fix-e")
 # test: (the runs whose landing it was red in, days back, flaky)
 REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),
@@ -70,16 +66,6 @@ REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),
         "./tests/untimed.sh": (EVERY, 1, 0),
         "./tests/gone.sh": (EVERY, 1, 0),
         "./tests/parts.sh::removed": (EVERY, 1, 0)}
-
-
-def handed(notes):
-    rounds = [[]]
-    for note in notes[:notes.index("suite whole")]:
-        if note == "fix":
-            rounds.append([])
-        elif note != "review":
-            rounds[-1].extend(note.removeprefix("suite ").split())
-    return rounds
 
 
 class ThreeRuns(unittest.TestCase):
@@ -100,13 +86,7 @@ class ThreeRuns(unittest.TestCase):
         cls.first = cls.rig.origin("rev-parse", "main^{tree}")
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
-        review = ("import socket; socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)"
-                  f".sendto(b'review', {said.address!r})")
-        fix = review.replace("b'review'", "b'fix'")
-        work = [*WORK[:2], {**WORK[2], "sh": f"python3 -c {shlex.quote(fix)}"}, WORK[3]]
-        cls.fakes = fakeadapter.install(cls.home, claude=work, codex={
-            "sh": f"python3 -c {shlex.quote(review)}", "final": "Handed in.",
-            "hand_in": [["done"]]})
+        cls.fakes = install_turns(cls.home, said, WORK, fixer=2)
         cls.done, cls.notes, cls.states = {}, {}, {}
         for name, before in zip(TASKS, (None, cls.landed_before, cls.cut_in_pieces)):
             if before:
@@ -163,14 +143,11 @@ class ThreeRuns(unittest.TestCase):
             self.assertEqual(done.code, 0, f"{name}: {done.out}{done.err}")
             self.assertEqual((state["state"], state["merged"]), ("pass", True), name)
 
-    def test_a_project_whose_landings_named_no_failed_test_adds_none(self):
+    def test_a_project_with_no_time_record_adds_none(self):
         self.assertEqual(self.notes["one"], ["review", "suite whole"])
 
     def test_a_red_test_runs_most_first_and_its_failing_exit_sends_the_round_back(self):
-        # A suite the target runs uncut fits all, though it once ran in pieces: after the review,
-        # failing, its re-run handed all but the removed part failing, then passing after the
-        # next turn's review, the test the target is red on now left out.
-        want = {"./tests/parts.sh::removed", "./tests/often.sh", "./tests/sometimes.sh", "./tests/repaired.sh"}
+        want = TIMES.keys() - {"./tests/gone.sh", "./tests/held.sh"}
         rounds = handed(self.notes["two"])
         self.assertEqual(([(set(g), g.count("./tests/parts.sh::removed")) for g in rounds],
                           self.notes["two"][-1]), ([(want, 1)] * 2, "suite whole"))
@@ -181,11 +158,11 @@ class ThreeRuns(unittest.TestCase):
         self.assertEqual([summary["verdict"] for summary in state["round_summaries"]],
                          ["FAIL", "PASS"])
 
-    def test_of_more_than_fit_one_piece_the_most_often_red_run(self):
-        # held.sh too, the target moved past its red; landing then runs the suite's pieces
+    def test_the_round_runs_more_than_fits_in_one_piece(self):
+        # held.sh too, the target moved past its red.
         (got,) = handed(self.notes["three"])
-        self.assertEqual((set(got), got.count("./tests/parts.sh::removed")), (
-            {"./tests/parts.sh::removed", "./tests/held.sh", "./tests/often.sh", "./tests/repaired.sh"}, 1))
+        want = TIMES.keys() - {"./tests/gone.sh"}
+        self.assertEqual((set(got), got.count("./tests/parts.sh::removed")), (want, 1))
 
     def test_a_part_its_file_no_longer_holds_is_no_flake_and_keeps_its_time(self):
         for name in ("two", "three"):

@@ -150,7 +150,7 @@ class QuickSetPicksTimedSmokeAndContract(Sandbox):
         lp = SimpleNamespace(wt=repo, state={"repo": str(self.root / "origin/acme"),
                                              "worktree": str(repo), "target_sha": base},
                              scratch=False, upstream="HEAD", base_sha=base)
-        self.assertEqual(round_tests.chosen(lp), (suite_line, [SMOKE]))
+        self.assertEqual(round_tests.chosen(lp), (suite_line, [SMOKE, CONTRACT]))
 
         (repo / CONTRACT).write_text("# edited\n")
         gitcall.git(repo, "add", CONTRACT)

@@ -38,7 +38,7 @@ from test_key_a_round_runs_its_changes_tests import SUITE
 from test_key_a_round_runs_the_tests_that_fail_most_at_landing import DAY, NOW, SAID
 
 RUNS = ("fix-a", "fix-b", "fix-c")
-TIMES = {"./tests/often.sh": 1, "./tests/other.sh": 1}
+TIMES = {"./tests/often.sh": 1}
 
 
 class SeatOwnPrQuickSet(unittest.TestCase):
@@ -52,7 +52,7 @@ class SeatOwnPrQuickSet(unittest.TestCase):
         cls.rig = Rig(cls.home, "widgets", files={
             "AGENTS.md": "---\nusers: real\nhealth: none\ntests: python3 suite.py\n---\n# widgets\n",
             "suite.py": SUITE.format(said=said.address), "widget.txt": "v1\n",
-            "tests/often.sh": OFTEN, "tests/other.sh": "true\n"})
+            "tests/often.sh": OFTEN})
         cls.rig.git("config", "ak.repository", "0123456789ab")
         cls.gh = GitHub(cls.home)
         cls.gh.grant(cls.rig.slug, "WRITE")
