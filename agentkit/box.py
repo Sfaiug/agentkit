@@ -71,12 +71,17 @@ def _contents(root):
     return found
 
 
+def own_path():
+    """The directories ak's own PATH names in full."""
+    return os.pathsep.join(filter(os.path.isabs, os.get_exec_path()))
+
+
 def _ours(program):
     """ak's own copy of a program: the first in a directory ak's own PATH names in full.
 
     Its answers decide what a box hides, opens for writing and names. The command's PATH, a
     relative entry and the current directory may each name the project's own."""
-    return shutil.which(program, path=os.pathsep.join(filter(os.path.isabs, os.get_exec_path())))
+    return shutil.which(program, path=own_path())
 
 
 def _git(args, env, cwd, *, text=True, **kwargs):

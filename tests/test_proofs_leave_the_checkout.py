@@ -112,10 +112,11 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
                 self.assert_untouched()
         # A linked worktree whose submodule was never initialised still runs proofs cleanly.
         uninit = self.root / "uninit"
+        run.git(self.main, "config", "protocol.file.allow", "always")   # nor is it fetched
         run.git(self.main, "worktree", "add", "-q", "--detach", str(uninit), self.head)
         lp = self.loop()
         lp.wt = uninit
-        self.assertEqual(prompts.proof_on(lp, "grep -qx branch keep.txt",
+        self.assertEqual(prompts.proof_on(lp, "grep -qx branch keep.txt && ! ls lib/.git",
                                           self.directory / "u.log", self.head)["returncode"], 0)
         # A test submodule moved on the branch is checked out at head's commit when laid over base.
         vec = self.root / "vec"
@@ -139,8 +140,10 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         run.git(self.main, "config", "submodule.recurse", "true")
         lp = self.loop()
         lp.state["base_sha"] = vbase
-        for lp.wt, check in ((self.main, "grep -qx new tests/vec/v.txt"), (uninit, "grep -qx base keep.txt")):
-            self.assertEqual(prompts.proof_on(lp, check, self.directory / "v.log", vbase, vhead)["returncode"], 0)
+        moved = "grep -qx new tests/vec/v.txt"      # as is one the branch adds
+        for lp.wt, at, check in ((self.main, vbase, moved), (self.main, self.base, moved),
+                                 (uninit, vbase, "grep -qx base keep.txt")):
+            self.assertEqual(prompts.proof_on(lp, check, self.directory / "v.log", at, vhead)["returncode"], 0)
         run.git(self.main, "config", "--unset", "submodule.recurse")
         run.git(self.main, "checkout", "-q", "main")
         run.git(self.main, "branch", "-qD", "vec-branch")
@@ -162,6 +165,13 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         self.assertEqual(prompts.proof_on(self.loop(), cmd, self.directory / "proof.log", self.head,
                                           env={"PATH": str(bindir)})["returncode"], 0)
         self.assert_untouched()
+
+    def test_a_proof_has_back_a_dropped_submodule_and_not_an_added_one(self):
+        said = lambda cmd, at: prompts.proof_on(self.loop(), cmd, self.directory / "s.log", at)["returncode"]
+        self.assertEqual(said("test ! -e lib", self.base), 0)
+        run.git(self.wt, "rm", "-qf", "lib")        # one the branch dropped is back, from its storage
+        self.commit("Drop")
+        self.assertEqual(said("grep -qx a lib/a.txt", self.head), 0)
 
     def test_a_commit_or_copy_that_cannot_be_made_answers_nothing(self):
         bindir, env = self.root / "no-overlay", dict(os.environ)

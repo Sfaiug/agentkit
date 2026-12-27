@@ -534,30 +534,41 @@ def at_commit(commit, source=None, paths=()):
     """Put a throwaway checkout (`worker.boxed`'s `first`) at `commit` with `paths` from `source`.
     A local edit is no part of a commit, nor is one an index flag hides."""
     from . import box
-    # sync_subs moves the submodules that are here; the user's setting would reach for missing ones.
-    git = shlex.quote(box._ours("git") or "git") + " -c submodule.recurse=false"
+    # `clean DIR COMMIT` drops the submodules COMMIT lacks, whose folders Git leaves, but for one laid
+    # over it; sync_subs moves those that are here and checks out one missing from this checkout's own
+    # storage, never the network, which the user's setting would reach for.
+    git, laid = shlex.quote(box._ours("git") or "git") + " -c submodule.recurse=false", "false"
+    if paths:
+        # C-quoted for Git and Bash: pure ASCII for any raw path bytes (newlines, non-UTF-8).
+        names = ["".join(chr(b) if 32 <= b <= 126 and b not in b"\"'\\" else f"\\{b:03o}"
+                         for b in os.fsencode(p)) for p in paths]
+        laid = f"""case $1 in {"|".join(f"$'{name}'" for name in names)}) ;; *) false ;; esac"""
     lines = ["set -eo pipefail", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR",
-             "clean() {", "  local d=$1",
+             f"PATH={shlex.quote(box.own_path())}", f"laid() {{ {laid}; }}",
+             "clean() {", "  local d=$1 line sub",
              f'  test -z "$({git} -C "$d" ls-files -u)" || {git} -C "$d" reset --quiet --mixed HEAD',
              *(f'  {git} -C "$d" ls-files -z | {git} -C "$d" update-index -z {flag} --stdin'
-               for flag in ("--no-assume-unchanged", "--no-skip-worktree")), "}",
+               for flag in ("--no-assume-unchanged", "--no-skip-worktree")),
+             '  while IFS= read -r -d "" line; do', "    sub=${line#*$'\\t'}",
+             f'    [[ $line != "160000 "* || $({git} -C "$d" ls-tree "$2" -- ":(literal)$sub") == "160000 "* ]] ||',
+             '      { test "$d" = . && laid "$sub"; } || rm -rf -- "$d/$sub"',
+             f'  done < <({git} -C "$d" ls-files -s -z)', "}",
              "sync_subs() {", "  local d=$1 line sha sub",
              '  while IFS= read -r -d "" line; do',
              '    [[ $line == "160000 "* ]] || continue',
              '    read -r _ sha _ <<< "${line%%$\'\\t\'*}"',
              '    sub="$d/${line#*$\'\\t\'}"',
+             f'    test -e "$sub/.git" || GIT_ALLOW_PROTOCOL= {git} -C "$d" submodule --quiet update --init'
+             ' --no-fetch -- ":(literal)${sub#"$d"/}" </dev/null >/dev/null 2>&1 || rm -f -- "$sub/.git"',
              '    if test -e "$sub/.git"; then',
-             '      clean "$sub"',
+             '      clean "$sub" "$sha"',
              f'      {git} -C "$sub" checkout --quiet --force --detach "$sha" --',
              '      sync_subs "$sub"', "    fi",
              f'  done < <({git} -C "$d" ls-files -s -z)', "}",
-             "clean .",
+             shlex.join(["clean", ".", commit]),
              f"{git} " + shlex.join(["checkout", "--quiet", "--force", "--detach", commit, "--"])]
     if paths:
-        # Git's C-quoted lines are pure ASCII for any raw path bytes (newlines, non-UTF-8).
-        esc = {34: '\\"', 92: '\\\\', 10: '\\n', 13: '\\r', 9: '\\t'}
-        quoted = "\n".join('"' + "".join(esc.get(b, chr(b) if 32 <= b <= 126 else f"\\{b:03o}")
-                                         for b in b":(literal)" + os.fsencode(p)) + '"' for p in paths)
+        quoted = "\n".join(f'":(literal){name}"' for name in names)
         lines.append(f"{git} " + shlex.join(["restore", f"--source={source}", "--staged", "--worktree",
                                              "--pathspec-from-file=-"]) + f" <<'__AK_PATHS__'\n{quoted}\n__AK_PATHS__")
     lines.append("sync_subs .")
