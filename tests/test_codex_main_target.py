@@ -91,7 +91,8 @@ class MainTarget(FreshStart):
         launch = json.loads(receipt.read_text())
         old = self.connection.read_text()
         self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
-        self.assertIsNone(target("acme", "main"))
+        current = before._replace(launch=launch["launch"])
+        self.assertEqual(target("acme", "main"), current)   # reopened, not prompted yet
 
         # Older launches copied the last event. A later hook cannot vouch for it.
         receipt.write_text(json.dumps(launch | {"event": event}))
@@ -102,7 +103,6 @@ class MainTarget(FreshStart):
         codex.capture(receipt, event)
         resumed = json.loads(receipt.read_text())
         self.assertEqual(resumed["event"], self.event | {"source": "resume"})
-        current = before._replace(launch=launch["launch"])
         self.assertEqual(target("acme", "main"), current)
 
         other = self.path.with_name("copy.jsonl")
@@ -189,13 +189,23 @@ class MainTarget(FreshStart):
         self.receipt.write_text(launch)
         config.update_session("acme", codex_queues=None)
         self.assertIs(route(), False)
-        resumed = codex.prepare("acme", self.root, "main")
-        self.assertIs(route(), False)       # not prompted yet: only its keyboard takes a line
-        codex.capture(resumed, self.event | {"source": "resume"})
+
+        def launched(thread):
+            launch = codex.prepare("acme", self.root, thread)
+            self.assertIs(route(), False)       # its server is not up yet
+            token = json.loads(launch.read_text())["launch"]
+            self.connection.write_text(json.dumps({"socket": self.sock, "launch": token}))
+            return launch
+
+        launch = launched("main")
+        self.assertEqual(route(), "main")       # a side chat can open before its first prompt
+        codex.capture(launch, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()
         os.mkfifo(self.path)
         self.assertEqual(route(), "main")
+        launched(None)
+        self.assertIs(route(), False)           # opened fresh, it has no thread yet
 
     def test_sessions_directory(self):
         other = codex.seat_conversations("other") / "sessions"
