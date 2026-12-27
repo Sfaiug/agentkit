@@ -25,6 +25,7 @@ case "$*" in
                  [ ! -e "$FAKE/fail" ] || exit 1
                  cp "$FAKE/renewed" "$FAKE/standing" ;;
   login-end) cat "$FAKE/standing" ;;
+  usage) cat "$FAKE/usage" ;;
   *) exit 2 ;;
 esac
 """
@@ -118,6 +119,18 @@ class LoginClick(Sandbox):
         amber, kept = self.signed_in()
         self.assertEqual(amber, [number(self.cfg, "Claude")])
         self.assertEqual(kept["ends"], 10000 + 2 * DAY)
+
+    def test_a_login_made_again_is_read_at_once(self):
+        """However lately the one it replaced was asked, and however long that was told to wait."""
+        (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": 10000, "providers": {
+            "anthropic": {"meters": [], "error": "unknown: HTTP 401", "logged_in": False}}}))
+        (config.STATE / "anthropic-probe.lock").write_text("9990")
+        (config.STATE / "anthropic-probe.retry").write_text("10600")
+        (self.fake / "usage").write_text(json.dumps({"meters": [WEEK]}))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(menu.sign_in(self.cfg, Mock(), ("anthropic", None, "Claude")), "")
+        (_, _, left, _), *_ = [cell for cell in menu.usage_cells(self.cfg) if cell[1] == "Claude"]
+        self.assertEqual(left, 50)
 
 
 if __name__ == "__main__":

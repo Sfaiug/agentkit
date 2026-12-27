@@ -715,6 +715,16 @@ def _without_past(prov, now, name):
     return {**prov, **extra, "meters": meters, "pace": max(paces, default=None), "error": error}
 
 
+def signed_in(cfg, provider, account):
+    """Read `provider`'s `account` login, just made again in ak, at once: when it was last asked,
+    and the not-before it answered, are the login's it replaced, whose `no login` stood for up to
+    a quarter of an hour after the sign-in that ended it."""
+    account = account if config.accounts(cfg, provider) else None
+    _retry_file(provider, account).unlink(missing_ok=True)
+    _lock(provider, account).write_text("0")    # kept, as another may be asking under it
+    return _probe_gently(cfg, provider, account)
+
+
 def _reread(cfg, provider, cached, now):
     """A cached provider carrying a meter past its reset, read again.
 
