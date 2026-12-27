@@ -5,6 +5,7 @@ Offline: temporary state, fake process owners and injected host readings.
 """
 
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import sys
@@ -21,6 +22,7 @@ HEALTHY = {"free_mb": 4096, "mem_total_mb": 16384, "cpus": 8, "load": 1,
 ROUND = {"started_at": 1, "round_summaries": [{"round": 1, "verdict": "FAIL"}]}
 OWN_FIX = {"started_at": 2, "own_pr": True, "own_pr_wait": "reviewed-head"}
 OWN_REVIEW = {"started_at": 3, "own_pr": True}
+OWN_AGAIN = {**OWN_REVIEW, "own_pr_reviewed": True}      # judged in an earlier run
 OWNER = {"pid": 999999, "process_identity": {"boot": "test", "ticks": 1}}
 
 
@@ -65,37 +67,43 @@ class LaterRoundGoesAhead(unittest.TestCase):
         fresh = self.queued("fresh", 10)
         resumed = self.queued("round-two", 20, **ROUND)
         own = self.queued("own-fix", 30, **OWN_FIX)
+        again = self.queued("own-again", 32, **OWN_AGAIN)
         review = self.queued("own-review", 35, **OWN_REVIEW)
         later = self.queued("another-fresh", 40)
-        for directory in (resumed, own, fresh, review, later):
-            for behind in (resumed, own, fresh, review, later):
+        for directory in (resumed, own, again, fresh, review, later):
+            for behind in (resumed, own, again, fresh, review, later):
                 if record.read_state(behind)["state"] == "queued" and behind != directory:
                     self.assertFalse(self.claim(behind))
                     self.assertEqual(record.read_state(behind).get("slot_wait_kind"), "count")
             self.assertTrue(self.claim(directory))
             self.finish(directory)
 
-    def test_a_waiter_on_the_older_gate_and_an_own_review_agree_who_is_first(self):
-        # The older gate puts every own PR first, so its waiter holds back until that one is in.
-        for name, stuck in (("retry", {"ak_checkout": "/versions/older"}),
-                            ("later-retry", {"ak_checkout": "/versions/older", **ROUND}),
-                            ("job-task", {"job_id": "acme-job"})):
-            with self.subTest(name):
-                review = self.queued(f"review-{name}", 10 if "later" in name else 20, **OWN_REVIEW)
-                older = self.queued(name, 15, slot_waited=True, **stuck)
-                self.assertTrue(self.claim(review))
-                self.finish(review)
-                self.finish(older)
-        # One that moves to this gate at its next poll, or waits on it already, takes its turn.
-        for name, moves in (("launch", {"slot_waited": True}),
-                            ("new-retry", {"slot_waited": gate.IN_TURN, "ak_checkout": "/versions/this"})):
-            with self.subTest(name):
-                task = self.queued(name, 15, **moves)
-                review = self.queued(f"review-{name}", 20, **OWN_REVIEW)
-                self.assertFalse(self.claim(review))
-                self.assertTrue(self.claim(task))
-                self.finish(task)
-                self.finish(review)
+    def test_a_run_another_versions_order_put_first_goes_rather_than_each_wait_for_the_other(self):
+        # A version before `SLOT_ORDER` names none.
+        def left(order, *names):
+            path = config.RUNS / ".slots.queue"
+            saved = json.loads(path.read_text())
+            saved.pop("order")
+            path.write_text(json.dumps({**saved, "queue": names, **order}))
+
+        fresh = self.queued("fresh", 10)
+        review = self.queued("review", 20, **OWN_REVIEW)
+        self.assertFalse(self.claim(review))
+        left({"order": gate.SLOT_ORDER}, "review", "fresh")
+        self.assertFalse(self.claim(review))
+        left({}, "review", "fresh")
+        for _ in range(2):      # held by the host, it keeps the place, and so its wait there
+            self.assertFalse(self.claim(review, {**HEALTHY, "free_mb": 1024}))
+            self.assertEqual(record.read_state(review)["slot_wait_kind"], "memory")
+            self.assertEqual(gate.slot_queue()[2], ["review", "fresh"])
+        first = self.queued("repair", 30, first=True)
+        self.assertFalse(self.claim(review))
+        self.assertTrue(self.claim(first))
+        self.finish(first)
+        left({}, "review", "fresh")
+        self.assertTrue(self.claim(review))
+        self.finish(review)
+        self.assertTrue(self.claim(fresh))
 
     def test_a_waiting_own_fix_queued_earlier_goes_before_a_finished_round(self):
         fresh = self.queued("fresh", 10)

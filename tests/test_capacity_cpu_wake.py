@@ -90,7 +90,7 @@ class CapacityCpuWake(Sandbox):
                                   history.get(run_dir.name)["slot_wait_seconds"], self.wait_kinds(run_dir.name)),
                                  ("running", [6.0, 6.0], [0.0, 12.0], [(12.0, None)], [0.0, 6.0, 12.0], 12.0, [(START, START + 12.0, "cpu")]))
                 self.assertTrue((run_dir / "log.txt").read_text().startswith("waited 0 min for a slot (cpu)\n"))
-                self.assertEqual(set(json.loads((config.RUNS / ".slots.queue").read_text())), {"at", "running", "queue", "since", "took", "last_in", "turns"})
+                self.assertEqual(set(json.loads((config.RUNS / ".slots.queue").read_text())), {"at", "running", "queue", "since", "took", "last_in", "turns", "order"})
                 self.assertEqual(set(record.read_state(run_dir)) - before_keys, {"slot_waited", "slot_started_at"})
                 self.finish(run_dir)
 

@@ -416,6 +416,8 @@ class OwnPrRounds(OwnPr):
                                     "launched_session": "fix-api", "own_pr": True,
                                     "round_summaries": [{"round": 1, "verdict": "FAIL", "summary": ""}]})
         self.hand_push(1)                               # the fix left 5000 added lines
+        run.preflight(self.run_dir, {"--review-pr": URL}, lambda _: None)
+        self.assertTrue(record.read_state(self.run_dir)["own_pr_reviewed"])     # `gate.slot_order`
         self.assertEqual(self.review(["PASS"])["verdict"], "PASS")
 
     def test_a_round_under_way_elsewhere_is_no_review_of_the_pr(self):

@@ -199,7 +199,7 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
         with patch.object(gate, "count_wait", lambda *a, **_kw: counted.append(a)), \
                 patch.object(gate, "_host_admits", return_value=True):
             state = gate.wait_for_slot(self.run_dir)
-        self.assertEqual((state["state"], bool(state["slot_waited"])), ("running", True))
+        self.assertEqual((state["state"], state["slot_waited"]), ("running", True))
         self.assertEqual(counted, [(self.run_dir.name, "slot", (1000.0, 5.0))])
         self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
 

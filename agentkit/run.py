@@ -1857,6 +1857,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
+        # a review sent it back in an earlier run: its place in the queue is a later round's
+        state["own_pr_reviewed"] = is_own and change_reviewed(pr=url)
         run_record.save_state(run_dir, state)
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)

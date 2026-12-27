@@ -21,7 +21,7 @@ from agentkit import config, gate, waiter
 from test_a_stale_queue_wakes_one_waiter import AT, LINE, POLL
 
 USABLE = json.dumps({"at": AT, "running": 1, "queue": LINE})
-EMPTY = (0.0, 0, [], 0.0, [], {}, 0.0)
+EMPTY = (0.0, 0, [], 0.0, [], {}, 0.0, None)
 DEEP = "[" * 100_000 + "]" * 100_000
 HUGE = "9" * 4301       # past a float's range and the digits Python turns into an int by default
 

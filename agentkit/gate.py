@@ -28,7 +28,6 @@ from . import behind, config, cores, gitcall, handback, helper, history, host, l
 from . import suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
-from . import versions
 from . import waiter
 from . import watch
 from . import worker
@@ -55,7 +54,7 @@ GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each re
 CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
-IN_TURN = "in turn"   # `slot_waited` as this gate writes it; the gate before 27 Dec 2026 wrote True
+SLOT_ORDER = 2        # names `slot_order` in the queue file: raise it when a change there reorders runs
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
@@ -103,25 +102,19 @@ def admission(run_dir=None):
         yield
 
 
-def _on_older_gate(state):
-    """Whether this waiter's process polls the gate that puts every own PR first, and never picks up
-    this one: a started run's version is pinned, and a job's threads share its process."""
-    return state.get("slot_waited") is True and bool(versions.pinned(state) or state.get("job_id"))
-
-
-def slot_order(state, own_first=False):
+def slot_order(state):
     # A green member only needs delivery before the target moves.
     # A later round precedes what is new without joining the first element's gate bypass; so does
     # an orchestrator's own PR a review sent back.  Before that it takes its seat's turn: ahead of
     # every launch for being built already, 53 such PRs got their first slot in six hours of
-    # 26 Dec 2026 and three tasks did, each after five to seven hours.  `own_first` keeps that older
-    # order while a waiter still polls by it: two orders leave each waiting behind the other.
+    # 26 Dec 2026 and three tasks did, each after five to seven hours.
     # A held install's fix (`update.first_place`) is admitted as `--first` is.
     wait = state.get("waiting_on") or {}
     return (not (state.get("first") or "land" in wait or "fix" in wait
                  or update.first_place(state)),
             not landing.green_delivery(wait),
-            not (state.get("round_summaries") or (state.get("own_pr") and (own_first or state.get("own_pr_wait")))),
+            not (state.get("round_summaries") or (state.get("own_pr") and
+                                                   (state.get("own_pr_wait") or state.get("own_pr_reviewed")))),
             transitions.first_queued(state),
             state.get("run_id") or "")
 
@@ -264,13 +257,12 @@ def _slot_census(state, *, remember, green=False):
     waiting = [other for other in waiting
                if sessions.get(transitions.launched_name(other)) not in paused
                or transitions.slot_started(other) or not slot_order(other)[0]]
-    own_first = any(map(_on_older_gate, waiting))
     # A pending run carries its batch's turns through a rename, within its priority only.
     previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
                 for run_id in pending if isinstance(run_id, str)}
     batches, counts, floor = {}, {}, {}
     for other in waiting:
-        order = slot_order(other, own_first)
+        order = slot_order(other)
         priority, run_id = order[:3], order[-1]
         name = sessions.get(transitions.launched_name(other), "")
         # A seatless run has its own turn even if a seat shares its run id.
@@ -298,8 +290,18 @@ def _slot_census(state, *, remember, green=False):
     queue = [order[-1] for order in orders]
     own = state.get("run_id") or ""
     ahead = queue.index(own) if own in queue else None
+    # A waiter can poll by another version's `slot_order` for as long as it waits.  Where that one
+    # left this run first and this one would not, each would wait for the other: it goes, and its
+    # place stands until it is in, but never past an owner's mark, a `--first` or a green delivery.
+    _, _, last, *_, order = slot_queue()
+    if ahead and order != SLOT_ORDER and last[:1] == [own] and orders[ahead][:3] == orders[0][:3]:
+        for line in (orders, queue):
+            line.insert(0, line.pop(ahead))
+        ahead = 0
+    else:
+        order = SLOT_ORDER
     if remember:
-        _save_queue(len(holders), queue, turns=turns)
+        _save_queue(len(holders), queue, turns=turns, order=order)
     others = [other for other in queue if other != own]
     # Green deliveries can pass every waiter in their own class.
     if green and orders[ahead][0] == orders[0][0]:
@@ -334,7 +336,7 @@ def seat_full(seat, launches):
             + (f"`ak wait {first[1]}`, then launch again" if first else "launch one at a time"))
 
 
-def _save_queue(running, queue, let_in=None, turns=None):
+def _save_queue(running, queue, let_in=None, turns=None, order=SLOT_ORDER):
     """Under slot_lock: the queue as this poll decided it, for the waiters behind its first,
     since when that first has waited there while polled (`first_in_line`), how long the last
     20 firsts waited there before they were let in (`let_in`, the state this poll lets in), kept
@@ -359,14 +361,15 @@ def _save_queue(running, queue, let_in=None, turns=None):
     temp = path.with_name(".slots.queue.tmp")
     temp.write_text(json.dumps({"at": now, "running": running, "queue": queue, "since": since,
                                 "took": took, "last_in": now if let_in else saved[6],
-                                "turns": batches}))
+                                "turns": batches, "order": order}))
     temp.replace(path)
 
 
 def slot_queue():
     """(when, live slot owners, waiting run ids first in line first, since when that first has
     waited there, the waits there of the last firsts let in, admitted turns and remaining
-    waiters by seat, when the last run went in) as the last poll left them."""
+    waiters by seat, when the last run went in, the `SLOT_ORDER` that sorted it) as the last poll
+    left them."""
     try:
         saved = json.loads(config.read_regular(config.RUNS / ".slots.queue").decode())
         return (float(saved["at"]), int(saved["running"]),
@@ -374,9 +377,9 @@ def slot_queue():
                 [float(wait) for wait in saved.get("took") or []],
                 {tuple(turn[:-2]): (int(turn[-2]), tuple(turn[-1]))
                  for turn in saved.get("turns", []) if len(turn) == 7},
-                float(saved.get("last_in") or 0))
+                float(saved.get("last_in") or 0), saved.get("order"))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
-        return 0.0, 0, [], 0.0, [], {}, 0.0
+        return 0.0, 0, [], 0.0, [], {}, 0.0, None
 
 
 def first_in_line(now):
@@ -627,7 +630,7 @@ def _host_admits(state, readings, is_first, holders):
 
 def _held(state, reason, kind):
     _REFUSAL.kind = kind
-    state["slot_waited"] = IN_TURN
+    state["slot_waited"] = True
     state["slot_wait_reason"], state["slot_wait_kind"] = reason, kind
     return False
 
@@ -945,7 +948,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 wait_kind = state.get("slot_wait_kind")
             if behind:
                 # The polls it skipped were count waits.
-                state.update(slot_waited=IN_TURN, slot_wait_kind="count")
+                state.update(slot_waited=True, slot_wait_kind="count")
                 wait_kind = "count"
                 behind = False
             first_poll = False
