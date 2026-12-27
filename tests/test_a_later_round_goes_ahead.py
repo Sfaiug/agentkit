@@ -75,6 +75,28 @@ class LaterRoundGoesAhead(unittest.TestCase):
             self.assertTrue(self.claim(directory))
             self.finish(directory)
 
+    def test_a_waiter_on_the_older_gate_and_an_own_review_agree_who_is_first(self):
+        # The older gate puts every own PR first, so its waiter holds back until that one is in.
+        for name, stuck in (("retry", {"ak_checkout": "/versions/older"}),
+                            ("later-retry", {"ak_checkout": "/versions/older", **ROUND}),
+                            ("job-task", {"job_id": "acme-job"})):
+            with self.subTest(name):
+                review = self.queued(f"review-{name}", 10 if "later" in name else 20, **OWN_REVIEW)
+                older = self.queued(name, 15, slot_waited=True, **stuck)
+                self.assertTrue(self.claim(review))
+                self.finish(review)
+                self.finish(older)
+        # One that moves to this gate at its next poll, or waits on it already, takes its turn.
+        for name, moves in (("launch", {"slot_waited": True}),
+                            ("new-retry", {"slot_waited": gate.IN_TURN, "ak_checkout": "/versions/this"})):
+            with self.subTest(name):
+                task = self.queued(name, 15, **moves)
+                review = self.queued(f"review-{name}", 20, **OWN_REVIEW)
+                self.assertFalse(self.claim(review))
+                self.assertTrue(self.claim(task))
+                self.finish(task)
+                self.finish(review)
+
     def test_a_waiting_own_fix_queued_earlier_goes_before_a_finished_round(self):
         fresh = self.queued("fresh", 10)
         own = self.queued("own-fix", 20, **OWN_FIX)
