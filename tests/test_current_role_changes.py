@@ -249,8 +249,7 @@ class CurrentRoleChanges(Sandbox):
         return role_choices.marked(config.load(), config.load_session(config.load(), "acme-api"), "executor")
 
     def test_a_save_while_a_model_is_gone_from_config_notes_it_and_its_stand_in(self):
-        page = lambda role, **ticks: config.change_session("acme-api", lambda record, _now: {
-            **record, FIELD: {role: ticks}})
+        page = lambda role, **ticks: config.change_session("acme-api", lambda record, _: {**record, FIELD: {role: ticks}})
         saves = (lambda: page("reviewer", opus=["low"]),
                  lambda: self.applied("opus", continue_with={"workers": ["fable"]}))
         for noted, bare, save in itertools.product((False, True), (False, True), saves):
@@ -264,6 +263,7 @@ class CurrentRoleChanges(Sandbox):
                 config.save(config.remove_model(config.load(), "astra"))
                 save()
                 config.add_model(config.load(), self.cfg["models"]["astra"], "Astra")
+                self.assertEqual(config.load_session(config.load(), "acme-api")["workers"], ["opus", "astra"])
                 self.assertEqual(self.applied("opus"), {"opus": ["xhigh"]})
         config.save_session(self.cfg, "acme-api", "opus", ["astra"], {"reviewers": ["opus"]})
         config.save(config.remove_model(config.load(), "astra"))    # Fable stands in for its one builder
@@ -276,8 +276,8 @@ class CurrentRoleChanges(Sandbox):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
         for given in ([[]], [None], [[[]]], "damaged"):
             seats = {"acme-api": self.seat("acme-api"), "acme-web": self.seat("acme-web", given=given)}
-            proposed, _ = current_roles.batch(self.cfg, seats, seats, self.original, draft, ("executor",))
-            self.assertEqual(list(proposed), list(seats))
+            proposed, refused = current_roles.batch(self.cfg, seats, seats, self.original, draft, ("executor",))
+            self.assertEqual((list(proposed), refused), (list(seats), []))
 
     def test_latest_session_marks_differing_at_commit_versus_draft_time(self):
         draft = {**self.original, "workers": ["opus", "astra", "neon"]}
