@@ -319,6 +319,28 @@ class MenuKeys(unittest.TestCase):
         self.assertEqual(menu.proc.wait(15), 0, menu.text()[-3000:])
         self.assertEqual(menu.text().count("<opened"), 2)        # seat-c, then fable
 
+    def test_a_click_opens_the_seat_its_button_went_down_on_whatever_comes_meanwhile(self):
+        # the child says once it has read the button going down, and waits for it on any host
+        child = CHILD.replace("orch.taken_names", """def key(fd, read=terminal._key):
+    got = read(fd)
+    if got.name == "press":
+        print("<down>", flush=True)
+    return got
+terminal._key, terminal.CLICK = key, 60
+orch.taken_names""", 1)
+        with patch.dict(globals(), CHILD=child):
+            menu = Menu(self, ["seat-b", "seat-c"], tick=0.2)
+        row = next(number for number, line in enumerate(menu.frame(), 1) if "seat-b" in line)
+        menu.send(f"\x1b[<0;12;{row}M".encode())
+        menu.saw("<down>")
+        menu.set_seats(["seat-a", "seat-b", "seat-c"])      # one comes in above it
+        time.sleep(1)                                       # and several ticks go by
+        menu.send(f"\x1b[<0;12;{row}m".encode())
+        menu.saw("<opened seat-b>")
+        menu.frame(lambda lines: "seat-a" in lines[row - 1])
+        menu.leave()
+        self.assertEqual(menu.text().count("<opened"), 1)
+
     def test_the_highlight_stays_on_its_seat_when_a_seat_above_it_goes(self):
         menu = Menu(self, ["seat-a", "seat-b", "seat-c"], tick=0.2)
         menu.frame()
@@ -443,17 +465,16 @@ class MenuKeys(unittest.TestCase):
         self.assertNotIn("would start", menu.text())
         self.assertEqual(menu.text().count("<opened"), 1)
 
-    def test_a_button_down_in_the_digit_wait_keeps_its_half_second(self):
+    def test_a_button_down_in_the_digit_wait_keeps_no_seat_from_opening(self):
         menu = Menu(self, [f"seat-{n:02d}" for n in range(1, 13)])
         lines = menu.frame()
         row = next(number for number, line in enumerate(lines, 1) if "seat-05" in line)
         menu.send(b"1")
         time.sleep(0.1)
         menu.send(f"\x1b[<0;10;{row}M".encode())       # the button goes down and stays down
-        time.sleep(0.6)
-        menu.send(b"2")                                  # past the half second: a key of its own
-        text = menu.saw("<opened seat-01>", "<opened seat-02>")
-        self.assertLess(text.index("<opened seat-01>"), text.index("<opened seat-02>"))
+        menu.saw("<opened seat-01>")
+        menu.send(b"2")                                  # past the wait: a key of its own
+        menu.saw("<opened seat-02>")
         menu.send(f"\x1b[<0;10;{row}m".encode())       # up long after the terminal changed hands
         time.sleep(0.3)
         menu.leave()

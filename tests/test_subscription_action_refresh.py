@@ -27,6 +27,7 @@ class SubscriptionActionRefresh(Sandbox):
             config_add_provider=lambda *_: self.effects.append(("add",))))
         self.stack.enter_context(patch.object(terminal, "width", return_value=120))
         self.stack.enter_context(patch.object(terminal, "utf8", return_value=True))
+        self.stack.enter_context(patch.object(terminal, "CLICK", 0))   # held as long as it waits
         self.stack.enter_context(redirect_stdout(io.StringIO()))
 
     def balance(self, count, kind=None):
@@ -36,11 +37,10 @@ class SubscriptionActionRefresh(Sandbox):
         (config.STATE / "usage.json").write_text(json.dumps({"providers": {
             "anthropic": {"accounts": dict.fromkeys(self.accounts, reading)}}}))
 
-    def click_across(self, before, change, after, expected, *, same=False, col=None, into=0,
-                     number=2):
+    def click_across(self, before, change, after, expected, *, col=None, into=0, number=2):
         """Press on `before`, or at `col` on its line, let the page redraw `after` under the press,
         its first cell or `into` cells past it, release and click `after` afresh: only the fresh
-        click acts, `expected`, or both where `same`; ("back",) is a click leaving the page."""
+        click acts, `expected`; ("back",) is a click leaving the page."""
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         stdin = self.stack.enter_context(os.fdopen(reader, "rb", buffering=0))
@@ -67,24 +67,23 @@ class SubscriptionActionRefresh(Sandbox):
             yield None
             self.assertEqual(position(after), (press_col - into, row))
             yield send(button + b"m")
-            self.assertEqual(self.effects, [expected] if same else [])
+            self.assertEqual(self.effects, [])
             next_col, next_row = position(after)
             fresh = f"\x1b[<0;{next_col};{next_row}".encode()
-            yield send(fresh + b"M")
             self.effects.append(("back",))     # ... unless the page reads on after the click
-            yield send(fresh + b"m")
+            yield send(fresh + b"M" + fresh + b"m")
             self.effects.remove(("back",))
             yield send(b"\x1b")
 
         with patch.object(terminal, "read_key", side_effect=keys()):
             menu.config_subscriptions(self.cfg, None,
                                       menu.subscription(menu.usage_rows(self.cfg)[number - 1]))
-        self.assertEqual(self.effects, [expected] * (2 if same else 1))
+        self.assertEqual(self.effects, [expected])
 
     def test_a_reset_arrives_under_remove(self):
         self.balance(0)
         self.click_across("remove", lambda: self.balance(1), "remove",
-                          ("remove", "anthropic", "second"), same=True)
+                          ("remove", "anthropic", "second"))
 
     def test_the_third_login_takes_the_second_place_and_name(self):
         self.balance(1)
@@ -122,11 +121,6 @@ class SubscriptionActionRefresh(Sandbox):
         self.click_across("reset weekly", lambda: self.balance(1, "yearly"),
                           "reset yearly", ("spend", "anthropic", "second", "yearly"))
 
-    def test_a_different_count_keeps_the_click(self):
-        self.balance(1)
-        self.click_across("reset", lambda: self.balance(2), "reset",
-                          ("spend", "anthropic", "second", None), same=True)
-
     def remove_last_on_short_screen(self, before, after, *, col=None, into=0, expected=("add",)):
         accounts = ["default", "one", "two", "three", "four", "five"]
         self.cfg["providers"]["anthropic"]["accounts"] = accounts
@@ -145,11 +139,6 @@ class SubscriptionActionRefresh(Sandbox):
 
     def test_removing_the_last_login_moves_open_under_esc_back(self):
         self.remove_last_on_short_screen("esc back", "⏎ open")
-
-    def test_a_refresh_keeps_a_click_on_add(self):
-        self.balance(0)
-        self.click_across("+ add a subscription", lambda: self.balance(1), "+ add a subscription",
-                          ("add",), same=True)
 
 
 if __name__ == "__main__":
