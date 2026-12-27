@@ -835,7 +835,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 12)
         phone.press("12")
         phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu("stop")
+        phone.menu("› 12" if narrow else "stop")   # a phone's row says it needs you there
         phone.keys(*["Right"] * 4, "Enter")
         screen = "\n".join(phone.until("everything it runs?", "Keep", prompt="esc back"))
         if narrow:   # the name is wider than the question's room, so it breaks where it must

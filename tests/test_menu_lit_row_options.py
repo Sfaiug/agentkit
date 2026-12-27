@@ -112,7 +112,7 @@ class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
              "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
 
-    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None):
+    def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None, option=None):
         """The screen drawn `width` columns wide among `names`, `name` lit, and which of its lines
         that seat's row starts on."""
         infos = [dict(seat(n, each, self.SEATS[each][0], ""), bar=self.SEATS[each][1], first=each == first,
@@ -123,7 +123,7 @@ class Drawn(Sandbox):
                 patch.object(terminal, "width", return_value=width), \
                 patch.object(terminal, "height", return_value=40):
             drawn = {}
-            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock,
+            menu.draw(self.cfg, [], drawn=drawn, look=False, cursor=name, pointing=pointing, clock=clock, option=option,
                       groups=([{"name": "acme", "checkout": None, "seats": infos}], infos, 0, 0))
             return ([terminal.plain(line, spaced=True) for line in terminal.on_screen()],
                     min(at for at, (what, *_) in drawn["spots"].items() if what == name) - 1)
@@ -139,6 +139,12 @@ class Drawn(Sandbox):
                     lit, lit_at = self.row(width, name, **how)
                     options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
                                f" ║  models  {mark}  stop  ")
+                    top, model = rest.index("acme"), rest[at].index("Opus")
+                    if -1 < rest[at].find("! needs you") < model - 1 + len(options):
+                        # it goes on saying so, till ← and → go along them
+                        self.assertEqual((lit_at, lit[top:-6]), (at, rest[top:-6]))
+                        lit, lit_at = self.row(width, name, option="pause", **how)
+                        options = re.sub("^ (║( pause)?) ", r"[\1]", options)
                     line = lit.pop(at).ljust(min(width, 120))
                     self.assertEqual((lit_at, len(line)), (at, min(width, 120)))
                     before, there, after = line.partition(options)
@@ -149,7 +155,6 @@ class Drawn(Sandbox):
                     kept = cells(before + " " * len(options) + after)
                     self.assertEqual(kept, {first: text for first, text in was.items()
                                             if first + len(text) <= len(before) or first >= last})
-                    top = rest.index("acme")
                     self.assertEqual((lit[top:at], lit[at:-6]), (rest[top:at], rest[at:-6]))
                     # right beside the name, and only the model gives way where the screen has the room
                     self.assertRegex(before, r"^› +\d+ [ ■] \S+ *$")
@@ -165,6 +170,20 @@ class Drawn(Sandbox):
         with patch.object(terminal, "colour_depth", return_value=24):
             self.assertRegex(terminal.selected(terminal.highlight("  hello world"), 3, 7),
                              r"hello\x1b\[39;48;2;[\d;]+m world")
+
+    def test_a_seat_that_needs_its_owner_says_so_until_the_pointer_is_where_they_stand(self):
+        for width in (40, 60, 80):
+            rest, at = self.row(width, "checkout-redesign", pointing=False)
+            model, spots = rest[at].index("Opus") + 1, {}
+            # the last as after a draw that moved the option it was on from under it
+            for col, was in (model - 3, None), (model, None), (model + 18, None), (model - 3, "pause"):
+                on = terminal.Key("point", "", col, at + 1)
+                with self.subTest(width=width, col=col, was=was), patch.object(terminal, "pointer", return_value=on):
+                    # a move between the two is told to the screen (`terminal.read_key`)
+                    spots[col] = terminal.under(on, terminal._SPOTS)[:2]
+                    line = self.row(width, "checkout-redesign", option=was)[0][at]
+                    self.assertEqual(("! needs you" in line, "models" in line), (col < model, col >= model))
+            self.assertNotEqual(spots[model - 3], spots[model])
 
     def test_a_press_is_none_once_a_draw_moved_its_option_or_made_stop_close(self):
         both = "acme-api", "acme-billing-export-2026"
