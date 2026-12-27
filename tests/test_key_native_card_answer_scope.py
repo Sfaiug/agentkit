@@ -1,10 +1,10 @@
 """An answer on a harness's native question card answers only the questions that card asked.
 
-A seat's questions recorded with `ak notify needs`, standing or kept back mid-turn, wait for
+A seat's questions recorded with `ak notify needs`, at rest or in a turn, wait for
 the owner.  Claude Code's AskUserQuestion card hands its PostToolUse hook the owner's answers
 keyed by the card's own question words, the choices it showed beside them: a recorded question
 it names is answered, whether recorded with those choices or without, every other stands --
-a standing one reading `needs you` at once, a kept one at the turn's end -- until the owner
+reading `needs you` at once -- until the owner
 answers it.  A card cancelled or
 left empty, or showing other choices, answers nothing.  Black-box: the program `AK_BIN` names runs from outside through
 tests/fixtures/akbin.py, before seats of tests/fixtures/akseat.py whose hooks fire as their
@@ -132,7 +132,6 @@ class NativeCardAnswerScope(unittest.TestCase):
         seat = Seat(self.home, "beta", screen="claude-working-pane.txt")
         self.hooks.prompt("go", seat)
         self.ask(seat, ASKED[LAYOUT], ASKED[NAMING])
-        self.assertEqual(why(self.home, "beta"), ("beta  working", "-"))
         self.answer(seat, card(LAYOUT, answers={LAYOUT: "Compact (Recommended)"}))
         self.naming_remains(seat)
 

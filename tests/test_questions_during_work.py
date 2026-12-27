@@ -1,9 +1,9 @@
 """A standing question stays `needs you` through a turn a run's result opens.
 
-A seat stops on a question: `needs you`, with its text, and one alert after `CARD_WAIT`.  A
+A seat asks and works on: `needs you`, with its text, and one alert after `CARD_WAIT`.  A
 run's result opens a turn: the seat keeps `needs you`, its alert still goes out during that
 turn, the bar's second line says the question, and a newer question it asks then waits beside
-the first for that turn's stop.  The stop reads `needs you` with both, though a run of its own
+the first for its answer.  The stop reads `needs you` with both, though a run of its own
 goes on, and neither a second such turn nor its stop pages again; a blocking card the harness
 draws meanwhile pauses the seat at once.  Every registered harness, through the look, the
 ladder and the card pass, its hooks' facts and its screens its own fixtures; a sandbox HOME, a
@@ -53,6 +53,8 @@ class QuestionsDuringWork(Sandbox):
         self.stack.enter_context(patch.object(orch, "listing", return_value=[
             {"name": SEAT, "attached": False}]))
         self.stack.enter_context(patch.object(
+            orch, "find", return_value={"name": SEAT, "attached": False}))
+        self.stack.enter_context(patch.object(
             watch, "seat_model", side_effect=lambda *_a, **_k: (self.harness, "acme")))
         # each stop's closing message says its questions, as a seat's must for them to stand
         self.stack.enter_context(patch.object(notify, "conversation_of",
@@ -95,7 +97,7 @@ class QuestionsDuringWork(Sandbox):
         return self.posts
 
     # Every harness keeps its native question cards; a standing question stays `needs you`
-    # through independent work while a newer question waits for its turn's stop, and an
+    # through independent work, "as long as there's a question that can be answered", and an
     # automatic update never resolves it. [15 Dec 2026]
     def test_every_harness_keeps_needs_you_through_independent_work(self):
         for harness, _manifest in config.manifests():
@@ -103,7 +105,7 @@ class QuestionsDuringWork(Sandbox):
                 self.setUp()
                 self.harness = harness
                 self.asks(FIRST)
-                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("working", self.fact("working"))[0], "needs you")
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
                 self.assertEqual(self.carded(), [CARD])
@@ -116,13 +118,12 @@ class QuestionsDuringWork(Sandbox):
                                  ("needs you", FIRST))
                 self.asks(SECOND)
                 self.assertEqual(self.looked("working", self.fact("working")),
-                                 ("needs you", FIRST))
+                                 ("needs you", FIRST + " Also: " + SECOND))
                 self.assertEqual(self.carded(), [CARD])
-                self.assertEqual(notify.last(SEAT)["text"], FIRST)    # nothing answered it
                 # a blocking card is a pause, at once; its turn then runs on with FIRST standing
                 self.assertEqual(self.looked("dialog", self.fact("asking"))[0], "needs you")
                 self.assertEqual(self.looked("working", self.fact("working")),
-                                 ("needs you", FIRST))
+                                 ("needs you", FIRST + " Also: " + SECOND))
                 # its stop asks both, on background work as on none, and pages nobody again
                 stop = self.fact("working", "background") or self.fact("at_prompt")
                 self.assertEqual(self.looked("prompt", stop),
@@ -136,7 +137,7 @@ class QuestionsDuringWork(Sandbox):
                 self.setUp()
                 self.harness = harness
                 self.asks(FIRST)
-                self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
+                self.assertEqual(self.looked("working", self.fact("working"))[0], "needs you")
                 self.assertEqual(self.looked("prompt", self.fact("at_prompt")),
                                  ("needs you", FIRST))
                 self.assertNotIn(FIRST, self.options[statusbar.WHY])
@@ -175,9 +176,6 @@ class QuestionsDuringWork(Sandbox):
                         self.assertEqual(self.looked("working", bg), ("needs you", FIRST))
                         self.assertIn(FIRST, self.options[statusbar.WHY])
                         self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
-                if watch.stop_enforced(harness):
-                    with patch.object(notify, "conversation_of", chat(lambda: "Built.")):
-                        self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 

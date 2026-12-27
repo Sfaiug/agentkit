@@ -137,12 +137,3 @@ def unseen(name, harness, found):
         return ""
     last = said[-1] if said else {}
     return reminder(name, last["text"] if last.get("who") == "model" else "")
-
-
-def shown(name, harness, found, owed):
-    """Whether every standing question in `owed` has appeared in a model message of `name`'s
-    conversation (always True where `stop_enforced` does not apply)."""
-    if not owed or (said := _said(name, harness, found)) is None:
-        return True
-    messages = [entry["text"] for entry in said if entry.get("who") == "model"]
-    return all(any(not reminder(name, text, owed=[q]) for text in messages) for q in owed)

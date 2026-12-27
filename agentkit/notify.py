@@ -7,9 +7,7 @@ last notification, which is what the menu shows as that session's state. `ak not
 the question; the session-state transition sends the card.
 
 Workers are silent by construction. A needs episode is sent once after it has stood for a minute
-and the owner has typed nothing into the seat for a minute. A question a seat asks during its own turn is
-kept back in its record, apart from every notice, until a look finds that turn ended
-(`watch.ask_kept_back`): only then is the seat waiting for the answer. A done episode is sent
+and the owner has typed nothing into the seat for a minute, though it works on. A done episode is sent
 once when the session state becomes done, and its work once whatever episodes, or versions,
 it turns up in. A card once out is never edited: he has read it by the time he answers, and
 a question over before its card went out is never sent late. Nothing is sent, or
@@ -1826,8 +1824,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                wait=CARD_WAIT):
     """The command and tick share a session lock, the decision and the episode file.
 
-    `wait` is how long the word and the owner's last key hold its card: a notice is asked on
-    purpose and waits for neither.
+    `wait` is how long the word and the owner's last key hold its card.
     """
     if os.environ.get("AK_RUN_ROLE") == "worker" or dry_run:
         return 0
@@ -1986,11 +1983,8 @@ def keep_back(name, text, question_id=None):
 
 
 def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask_origin=None):
-    """Record a line or a batch of validated (question, id) pairs, then evaluate the latch.
-
-    A question the seat itself asks waits for its turn's end where `watch.keeps_back` says so:
-    nothing is recorded here but the question, in the seat's record, which `ask_kept` turns
-    into this notice when that turn has ended."""
+    """Record a line, though the turn asking it runs on, and evaluate the latch.  (question, id)
+    pairs are native cards, kept for that turn's end (`ask_kept`): the screen shows each open."""
     if worker_blocked(kind, dry_run):
         return 0
     if paths:
@@ -2004,34 +1998,32 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
         raise config.Error("notify needs a session: use --session NAME")
     from . import orch, watch
     try:
-        own = name == config.current_session()      # the seat's own word
-        if kind == "needs" and own and event_id is None and watch.keeps_back(name):
-            kept = (watch.keep_questions(name, text, ask_origin) if isinstance(text, list)
-                    else keep_back(name, text))
-            return 0 if kept else 1
-        ids = None
         if isinstance(text, list):
-            ids = {question_key(q): qid for q, qid in text}
-            text = [q for q, _ in text]
+            return 0 if watch.keep_questions(name, text, ask_origin) else 1
+        own = event_id is None and name == config.current_session()
         with session_lock(name) as name:
-            _said(name, kind, text, event_id, question_ids=ids)
+            # told to ask again, a reopened seat asks this in place of all it said before (`again`)
+            said = watch.seat_read(name) if own else {}
+            before = said.get("asked_again") or -math.inf
+            left = [q for q in watch.questions_kept(said.get("unasked")) if q.get("at", 0) < before]
+            _said(name, kind, text, event_id, replaces=before, since=min((q["at"] for q in left if "at" in q), default=None))
+            watch.kept_asked(name, left)
             if event_id is None:
-                # the seat's newer word ends its `ak wait`; a question it kept back waits for
-                # its own turn's end, and is asked beside this one then (`ask_kept`)
-                watch.seat_write(name, wait=None)
+                watch.seat_write(name, wait=None)     # its newer word ends its `ak wait`
             # A command is the visible start of the episode. Decide from now's facts, waiting
-            # for no earlier key, so the recorder's own question is not left waiting for the
+            # for no earlier key, but a live seat's own question, which stands its minute for the
             # three-minute watcher tick; the owner in the seat, or there within the minute,
             # still holds it. A repeated watcher event re-records nothing, but the latch is
             # still evaluated: the first attempt may have recorded without ever queueing the card.
             # A live seat on ak's own server publishes that word now, its record and bar moving
             # with the command; under this lock, so no rename between brings a retired name's
             # record back.  Any other seat, or a publish that failed, waits for the next look.
-            stamp, answer = time.time(), None
+            stamp, answer, wait = time.time(), None, 0
             try:
                 seat = orch.find(name)
                 if (seat and orch.on_own_server(seat)
                         and not any(seat.get(key) for key in orch.CLOSED)):
+                    wait = CARD_WAIT if own else 0
                     answer = watch.announce_state(seat, now=stamp)
             except (config.Error, OSError, ValueError):
                 pass
@@ -2041,7 +2033,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, ask
             if not (isinstance(since, (int, float)) and math.isfinite(since)
                     and since <= stamp):
                 answer["since"] = stamp
-        return transition(name, answer=answer, now=stamp, wait=0)
+        return transition(name, answer=answer, now=stamp, wait=wait)
     except (OSError, ValueError, config.Error) as exc:
         print(f"notify: record could not be persisted ({type(exc).__name__}); retry required", file=sys.stderr)
         return 1
@@ -2100,8 +2092,8 @@ def _said(name, kind, text, event_id=None, at=None, said_at=None, question_times
                 target = words
                 seen.add(target)
                 asked.append(question)
-            dated[target] = took.get(target, took.get(words, time.time() if at is None else at))
-            original = (question_times or {}).get(words, dated[target])
+            dated[target] = took.get(target, took.get(words, now := time.time() if at is None else at))
+            original = (question_times or {}).get(words, now)
             cur_id = ids.get(target)
             if question_times is None or original > said_dates.get(target, -math.inf):
                 said_dates[target] = original

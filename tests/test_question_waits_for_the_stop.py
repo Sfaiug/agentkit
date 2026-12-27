@@ -5,8 +5,7 @@ notice: the seat reads, recovers and is typed into as its turn and runs say, no 
 and nothing typed meanwhile answers it.  The first fresh look that finds that turn ended -- a
 prompt, or a Stop on background work -- asks it, and from there it is the question it always
 was: `needs you` until his answer, whatever its runs do and through any turn a hand-back opens
-meanwhile.  A question asked during that turn waits for its stop too, beside the one standing
-(tests/test_questions_during_work.py).
+meanwhile.  Another kept back during that turn waits for its stop too, beside the one standing.
 hooks/seat-state.sh and hooks/orchestrator-stop.sh run as the harness runs them, on their own
 JSON on stdin, in a temporary HOME, with card delivery and tmux faked.
 """
@@ -96,8 +95,6 @@ class QuestionWaitsForTheStop(Sandbox):
             "background_tasks": [], "last_assistant_message": "\n\n".join(questions.pending(SEAT)) or "Finished.",
             **payload})
 
-    # `needs you` begins only once questions are visible and the turn ends, or
-    # pauses on a blocking card. [21 Oct 2026]
     def test_the_seat_reads_working_while_the_turn_that_asked_runs(self):
         fact = self.hook("UserPromptSubmit", prompt="Build the acme parser.")
         self.asks()
@@ -185,12 +182,12 @@ class QuestionWaitsForTheStop(Sandbox):
         self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
         self.assertEqual(self.carded(1200 + notify.CARD_WAIT), [CARD, CARD])
 
-    def test_what_he_types_while_the_turn_that_asked_runs_answers_nothing(self):
+    def test_what_he_types_once_it_is_asked_answers_it_though_that_turn_runs(self):
         self.hook("UserPromptSubmit", prompt="Build the acme parser.")
         self.says("needs", QUESTION)            # by the command, which ends no turn
         notify.answered(SEAT, CLOCK())          # his line into the running turn
         answer = self.looked(PROMPT, self.stop())
-        self.assertEqual((answer["word"], answer["reason"]), ("needs you", QUESTION))
+        self.assertEqual((answer["word"], answer["reason"]), ("idle", ""))
 
     def test_a_line_queued_into_the_turn_that_asked_does_not_send_its_stop_back(self):
         """A prompt typed mid-turn goes in at the next tool step and dates the turn anew."""
