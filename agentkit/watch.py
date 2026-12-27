@@ -57,7 +57,8 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
+from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
+                      load as harness_load, says)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -8863,6 +8864,13 @@ def health(cfg, state, dry_run, log, names=None):
                 now = time.time()
                 stood = now - entry["since"]
                 if stood >= GIVE_UP and not after_reset:
+                    # Tries through its own server come up to an hour apart (`safety_continued`):
+                    # a refusal younger than two may not have stood through an hour of them.
+                    if mark == SAFETY_REFUSAL and orch.harness_plugin(harness).queues_on(
+                            config.session_record(name) or {}) is not False:
+                        error, when = recorded_error_at(harness, name)      # as it stands now
+                        if error != mark or when and now - when < 2 * GIVE_UP:
+                            continue
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "

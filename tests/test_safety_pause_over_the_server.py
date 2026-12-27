@@ -41,6 +41,10 @@ class Health(seats.SeatErrorRecord):
         with self.rollout.open("a") as out:
             out.writelines(json.dumps(entry) + "\n" for entry in self.refused())
 
+    def turn_begins(self):
+        with self.rollout.open("a") as out:
+            out.write(json.dumps(seats.started("turn-2")) + "\n")
+
     def look(self, after=0, cfg={"continue_safety_pause": True}, dry=False):
         """How many tries one look makes, `after` seconds on."""
         self.now, before = self.now + after, len(self.tries)
@@ -55,12 +59,37 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
         self.assertEqual([self.look(120), self.look(60)], [1, 0])
-        self.look(watch.GIVE_UP)
+        self.look(2 * watch.GIVE_UP)
         self.assertTrue(self.state["stalls"][self.name]["told"])
         self.assertEqual(self.look(watch.GIVE_UP), 1)
         self.assertEqual(self.typed, [])
         self.assertEqual(sum(self.name in line and "through its own server" in line
                              for line in self.lines), len(self.tries))
+
+    def test_its_owner_is_asked_only_about_a_refusal_two_hours_old(self):
+        def asked(after):
+            self.look(after)
+            return bool(self.state["stalls"][self.name].get("told"))
+
+        self.seat_refused()
+        self.look()
+        for _ in range(3):      # each try begins a turn, refused as well
+            self.refuse_again()
+            self.assertFalse(asked(watch.GIVE_UP))
+        with patch.object(harness.Harness, "queues_on", return_value=None):     # not to be read now
+            self.assertFalse(asked(watch.GIVE_UP - 60))
+        for then in self.refuse_again, self.turn_begins:    # as it is about to ask
+            with patch.object(watch, "_same_pane", side_effect=lambda _seat: then() or True):
+                self.assertFalse(asked(2 * watch.GIVE_UP))
+        self.answer = "unsent"
+        self.refuse_again()
+        self.assertEqual([asked(watch.GIVE_UP), asked(watch.GIVE_UP), self.typed], [False, True, []])
+        # An older launch, a refusal of no recorded time, any other error: after an hour, as ever.
+        for launch, kind, when in ((None, "cyber_policy", {}), (True, "cyber_policy", {"timestamp": None}),
+                                   (True, "server_overloaded", {})):
+            self.name = self.record("codex", [entry | when for entry in self.refused(kind)], "› half a line")
+            config.update_session(self.name, codex_queues=launch)
+            self.assertEqual([asked(0), asked(watch.GIVE_UP)], [False, True])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -189,11 +218,7 @@ class Health(seats.SeatErrorRecord):
         self.assertEqual(self.look(), 0)
 
     def test_permission_is_checked_again_before_writing(self):
-        def new_turn():
-            with self.rollout.open("a") as out:
-                out.write(json.dumps(seats.started("turn-2")) + "\n")
-
-        for self.meanwhile in (new_turn, lambda: config.update_session(self.name, codex_queues=None),
+        for self.meanwhile in (self.turn_begins, lambda: config.update_session(self.name, codex_queues=None),
                                lambda: config.set_seat_paused(self.name, True),
                                lambda: orch.mark_owner_closed(self.name),
                                lambda: self.switch.write_text("continue_safety_pause = false\n")):
