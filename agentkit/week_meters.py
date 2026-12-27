@@ -103,36 +103,45 @@ def before(cfg, until, weeks=4):
     """{provider: {account: [used or None, ...]}}: how full each login's shared week got in each of
     the `weeks` before the one it is in at `until`, oldest first: the most a probe read that named
     a reset in it, None without one, and no login without any.  Its weeks end every seven days
-    from the last reset named, so one cut short falls into the week its reset ended; between two
-    resets at least a week apart, what passes whole weeks (to the nearest) is no week's: drift, or
-    a login idle before its next window began.  Resets no more than `RESET_SHIFT` from the next
-    are one week's, moving with each probe while its window has not begun."""
-    found, walked, since = {}, {}, until - (weeks + 2) * WEEK
+    from the last reset named, so one cut short falls into the week its reset ended; but of the
+    time between two resets a week or more apart only whole weeks count, neither drift nor the
+    days a login was idle before its next window began.  A week may be `RESET_SHIFT` short.
+
+    Resets no more than `RESET_SHIFT` from the next are one week's, which ends when its latest
+    probe says.  A window not begun reads 0 and names a later reset at each probe, so a 0 less
+    than a week before the next reset is no week's, while a whole week idle is one at 0."""
+    found, logins, since, least = {}, {}, until - (weeks + 2) * WEEK, WEEK - RESET_SHIFT
     try:
         with closing(history._connect(readonly=True)) as db:
             meters = shared_weeks(cfg, since, until, db=db)
             rows = db.execute(
-                "SELECT provider, account, meter, window_secs, resets_at, MAX(used) "
+                "SELECT provider, account, meter, window_secs, resets_at, MAX(at), MAX(used) "
                 f"FROM meter_readings WHERE {_countable(db)} AND resets_at < ? "
                 "GROUP BY 1, 2, 3, 4, 5 ORDER BY 5 DESC",
                 (since, until, until + WEEK + RESET_SHIFT)).fetchall()
     except (OSError, sqlite3.Error):
         return {}
-    for provider, account, meter, spans, reset, used in rows:
+    # {(provider, account): [((at, reset) of its latest probe, most read, first reset)]}: the
+    # weeks each login's probes named, the last first
+    for provider, account, meter, spans, reset, at, used in rows:
         if spans in (None, WEEK) and of_week(meters.get((provider, account)), meter, spans):
-            # the end of the week it is in, the last reset of the week walked, the one just walked
-            end, last, later = walked.get((provider, account)) or (
-                reset + max(0, (until - reset) // WEEK + 1) * WEEK, reset, reset)
-            if later - reset > RESET_SHIFT:     # an earlier week's
-                if (apart := last - reset) >= WEEK - RESET_SHIFT:
-                    end -= apart - round(apart / WEEK) * WEEK
-                last = reset
-            walked[provider, account] = end, last, reset
-            # a window not begun for weeks names a reset in each of them
-            back = round((last - reset) / WEEK) - int((last + RESET_SHIFT - end) // WEEK)
+            named = logins.setdefault((provider, account), [])
+            (_, end), most, first = named[-1] if named else ((at, reset + WEEK), 0, reset)
+            if end - reset >= least or used and first - reset > RESET_SHIFT:
+                named.append(((at, reset), used, reset))
+            elif first - reset <= RESET_SHIFT:
+                named[-1] = max(named[-1][0], (at, reset)), max(most, used), reset
+    for (provider, account), named in logins.items():
+        (_, later), *_ = named[0]
+        ago = max(0, (until - later) // WEEK + 1) * WEEK    # before the end of the week it is in
+        took = [None] * weeks
+        for (_, end), most, _ in named:
+            ago += (later - end) // least * WEEK or later - end
+            back, later = -int((RESET_SHIFT - ago) // WEEK), end
             if 0 < back <= weeks:
-                week = found.setdefault(provider, {}).setdefault(account, [None] * weeks)
-                week[-back] = max(week[-back] or 0, used)
+                took[-back] = max(took[-back] or 0, most)
+        if took != [None] * weeks:
+            found.setdefault(provider, {})[account] = took
     return found
 
 

@@ -100,9 +100,10 @@ class KeptCountAndOpen(Sandbox):
             "an hour off, undated, late": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (-7.9, 72, -8), (0, 3, 6)), [None, None, 72, None]),
             "hours off each way": (7, ((-9, 33, -8), (-1.9, 50, -1), (-1.5, 60, -1.06), (-1.2, 95, -0.94)), [None, None, 33, 95]),
             "an hour later each week": (7, ((-23, 41, -22.12), (-16, 52, -15.08), (-9, 33, -8.04), (-2, 95, -1.04), (0, 3, 6)), [41, 52, 33, 95]),
-            "begun a night late": (7, ((-8, 33, -7.4), (-1, 95, -0.4), *((-at / 20, 0, 7 - at / 20) for at in range(8))), [None, None, 33, 95]),
+            "corrected at last": (7, ((-8, 33, -7.08), (-1.5, 60, -0.02), (-1, 70, 0.04), (-0.1, 95, -0.08)), [None, None, 33, 95]),
+            "begun days late": (7, ((-12, 33, -11), (-5, 95, -4), *((-at / 20, 0, 7 - at / 20) for at in range(5, 80)), (0, 8, 6.9)), [None, None, 33, 95]),
             "unused": (7, [(-at / 20, 0, 7 - at / 20) for at in range(600)], [0, 0, 0, 0]),
-            "new": (7, ((0, 8, 4),), None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
+            "new": (7, ((0, 8, 4),), None), "not begun": (7, [(-at / 20, 0, 7 - at / 20) for at in range(80)], None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
         with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked)), \
                 patch.object(week_meters, "shared_weeks", return_value={(prov, login): ("weekly_all", None) for login in cases}):
             history.keep_readings([(prov, login, "weekly_all", used, reset and now + reset * day, spans * day, now + at * day, "probe", None, None)
