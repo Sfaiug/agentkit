@@ -96,8 +96,16 @@ def scores(wt, base, times, files, renamed):
     keep = sorted(files - set(entries.values()) - renamed)
     if not entries or not (changed := _changed_words(wt, base, keep)):
         return {}
-    words = _file_words(wt, base, list(dict.fromkeys(entries.values())))
-    score = _scores(words, changed)
+    # Keep only each test's length and its words in the change between batches.
+    paths = list(dict.fromkeys(entries.values()))
+    matches = {}
+    for i in range(0, len(paths), _BATCH):
+        words = _file_words(wt, base, paths[i:i + _BATCH])
+        if words is None:
+            return {}
+        matches.update(_matches(words, changed))
+        del words
+    score = _scores(matches)
     return {name: score[p] for name, p in entries.items() if p in score}
 
 
@@ -106,14 +114,18 @@ def nearest(wt, base, head, existing, added):
     words = _file_words(wt, base, existing)
     new = _file_words(wt, head, added) or {}
     for path in added:
-        score = _scores(words, new.get(path, set()))
+        score = _scores(_matches(words or {}, new.get(path, set())))
         yield path, sorted(score, key=lambda p: (-score[p], p))[:2] or [min(existing)]
 
 
-def _scores(words, changed):
-    if not words or not (held := Counter(w for ws in words.values() for w in ws & changed)):
+def _matches(words, changed):
+    return {p: (len(ws), tuple(ws & changed)) for p, ws in words.items()}
+
+
+def _scores(matches):
+    if not matches or not (held := Counter(w for _, common in matches.values() for w in common)):
         return {}
-    mean = sum(map(len, words.values())) / len(words) or 1
-    rare = rarity(len(words), held)
-    return {p: math.fsum(rare[w] for w in common) / (0.25 + 0.75 * len(ws) / mean + 1 / 1.2)
-            for p, ws in words.items() if (common := ws & changed)}
+    mean = sum(n for n, _ in matches.values()) / len(matches) or 1
+    rare = rarity(len(matches), held)
+    return {p: math.fsum(rare[w] for w in common) / (0.25 + 0.75 * n / mean + 1 / 1.2)
+            for p, (n, common) in matches.items() if common}
