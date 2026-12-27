@@ -1328,7 +1328,8 @@ def _covered(current, delivered):
 
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
-    carried = {"completed": card["completed"]} if card.get("completed") else {}
+    # Each question in `terminal_queue` goes by its own asking, so one closed since matches none after it.
+    carried = {key: card[key] for key in ("completed", "terminal_queue") if card.get(key)}
     went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1336,9 +1337,6 @@ def _carry_card(session, card):
         open_ids = {*_pending_question_ids(session), *notice_question_ids(last(session))}
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
-    if isinstance(terminal := card.get("terminal_queue"), list):
-        if kept := [item for item in _pending_question_ids(session).identity() if item in terminal]:
-            carried["terminal_queue"] = kept
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
@@ -1558,7 +1556,8 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if confirmed is None:
         return 0
     question_ids, candidates = confirmed
-    terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else None
+    # The queue or forms a terminal notice shows: what one showed is not shown again, taken by Discord or not.
+    terminal_queue = asking and (recheck and question_ids and answer.get("terminal_queue") or answer.get("current_form"))
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
@@ -1594,8 +1593,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             card["completed"] = event["completion"]
         _card_write(session, card)
         if fresh:
-            prior = card.get("terminal_queue")
-            already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            already = terminal_queue and _covered(terminal_queue, card.get("terminal_queue"))
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
@@ -1762,10 +1760,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
-    elif _form_ids(answer) and (answer.get("since") or 0) > card["since"]:
-        # A form's word is its list's, no redraw's: one closed or unread since the last tick
-        # starts the minute again (the owner, 21 Dec 2026).
-        card = {**card, "since": answer["since"]}
+    elif _form_ids(answer) and (start := max(answer.get("since") or 0, answer.get("again") or 0)) > card["since"]:
+        # A form's word is its list's, no redraw's: one closed or unread since the last tick starts
+        # the minute again (the owner, 21 Dec 2026), a gap only the seat's plugin saw (`again`) too.
+        card = {**card, "since": start}
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)

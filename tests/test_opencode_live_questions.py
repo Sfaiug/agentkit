@@ -38,7 +38,8 @@ def tool_part(status="running", at_ms=10_005_000, question="Which color?", *, ca
 OPEN = [(SESSION, "user", 10_000_000, {"text": "Pick."}, ()),
         (SESSION, "assistant", 10_001_000, {"content": []}, (tool_part(),))]
 # The real plugin on a fake OpenCode: each stdin line sets the clock and the open forms listed
-# per session ("held" answers once a later line releases it), then ticks or sends an event.
+# per session ("held" answers once a later line releases it) and how many of the next reads are
+# `refused`, then ticks or sends an event.
 # A config reload loads the plugin again in the same server while its first read is out.
 FORMS = r"""
 import { createInterface } from "node:readline";
@@ -54,7 +55,7 @@ const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID
       const step = JSON.parse(line);
       Date.now = () => step.now * 1000;
       lists = { ...lists, ...step.lists };
-      refused = step.refused ?? 0;
+      refused = step.refused ?? refused;
       if (step.release) held?.(step.release);
       if (step.tick) void tick();
       if (step.event) yield step.event;
@@ -578,7 +579,8 @@ class OpencodeLiveQuestions(Sandbox):
     def test_form_read_error(self):
         """A sole form Discord took, seen again after a read of its unchanged list failed, is no
         news; another id with the same text, the same id asked afresh, or a form read beside
-        another, is.  A form's delivery leaves the SQLite question's on record."""
+        another, is.  The desktop's one notice of it stands too, taken by Discord or not.  A form's
+        delivery leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         gap = self.form_gap
@@ -591,7 +593,7 @@ class OpencodeLiveQuestions(Sandbox):
             put((fid, at))
             return self.look(CLIPPED)["word"], self.card_pass()
 
-        self.status = "pending"
+        self.status, notify.terminal_notice.return_value = "pending", True
         at = self.now
         self.assertEqual((ask("frm_a", at), gap()), (("needs you", [CARD]), ("working", [CARD])))
         # Readable again, the card Discord did not take goes out once more; one it took, never.
@@ -599,6 +601,7 @@ class OpencodeLiveQuestions(Sandbox):
         for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
             self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
                              (("needs you", [CARD] * sent), ("working", [CARD] * sent)) * 2)
+        self.assertEqual(notify.terminal_notice.call_count, 3)
         put(("frm_b", at + 1), ("frm_c", at))
         self.assertEqual(self.look(CLIPPED)["word"], "needs you")
         put(("frm_b", at + 1), ("frm_d", at))
@@ -628,6 +631,12 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual(self.look(CLIPPED, advance=30)["word"], word)
             notify._card_read(SEAT) or self.card_pass(advance=0)
         self.assertEqual([self.card_pass(advance=wait) for wait in (notify.CARD_WAIT - 1, 1)], [[], [CARD]])
+        # So does one whose gap only the plugin saw.
+        shape = {"id": "frm_b", "text": "Which shape?", "at": self.now}
+        forms.write_text(json.dumps({SESSION: [shape]}))
+        self.assertEqual((self.look(CLIPPED)["word"], self.card_pass(advance=0)), ("needs you", [CARD]))
+        forms.write_text(json.dumps({SESSION: [{**shape, "again": self.now + 30}]}))
+        self.assertEqual([self.card_pass(advance=wait) for wait in (30, notify.CARD_WAIT - 1, 1)], [[CARD], [CARD], [CARD] * 2])
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
@@ -951,12 +960,17 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             self.assertEqual(step(release=[]), theirs)
             self.assertEqual(step(refused=2, tick=True)[:3], ("working", "", None))
             self.assertEqual(step(tick=True), theirs)
+            again = self.now - 0.5
             (receipt.parent / "forms.json").chmod(0)
             self.assertEqual(step(tick=True), theirs)
+            self.assertEqual(watch.seat_fact(SEAT, "opencode")["forms"][0]["again"], again)
             # Reads of one session land in order: a slow one that saw the form never follows the reply.
             step(lists={OTHER: "held"}, tick=True)
             step(lists={OTHER: []}, event=settled("replied", OTHER))
             self.assertEqual(step(release=[other])[:3], ("working", "", None))
+            # An answered form's id asked afresh is a new form.
+            self.assertEqual(step(lists={OTHER: [other]}, tick=True), (*theirs[:3], self.now - 0.5))
+            step(lists={OTHER: []}, tick=True)
             # A nested OpenCode inherits the receipt, never the claim.
             nested = subprocess.run(plugin, env=env, input=json.dumps({"now": self.now, "lists": {OTHER: [other]},
                                     "release": [], "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
