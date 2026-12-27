@@ -1,12 +1,13 @@
 """With "Continue after safety pause" on, health resumes the main conversation through its
 server regardless of the screen. Only a launch whose server takes no line is typed into."""
 from datetime import datetime, timezone
+import itertools
 import json
 import unittest
 from unittest.mock import Mock, patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, orch, watch
+from agentkit import config, harness, orch, usage, watch
 from agentkit.harness import codex
 
 
@@ -19,6 +20,7 @@ class Health(seats.SeatErrorRecord):
         super().setUp()
         self.answer, self.tries = "accepted", []
         self.enterContext(patch.object(harness.Harness, "continue_main", self.continue_main))
+        self.enterContext(patch.object(watch, "sync_title"))    # it waits on a real clock
         self.state = watch.load_state()
         self.switch, self.meanwhile = config.HOME / config.CONFIG_NAME, bool
         self.switch.write_text("continue_safety_pause = true\n")
@@ -62,14 +64,36 @@ class Health(seats.SeatErrorRecord):
 
     def test_its_owner_is_asked_only_where_its_server_takes_no_try_for_an_hour(self, shaped=watch.notify.shaped):
         self.enterContext(patch.object(watch.notify, "shaped", shaped))
-        self.seat_refused()
-        for self.answer, minutes, asked in [("accepted", 60, False)] * 5 + [
-                ("unsent", 60, False), ("unsent", 59, False), ("unsent", 1, True), ("unsent", 60, True),
-                ("accepted", 1, False)]:
-            self.assertEqual(self.look(minutes * 60), 1)
-            self.assertEqual(bool(watch.notify.last(self.name)), asked)
+        self.enterContext(patch.object(usage, "collect", side_effect=OSError))      # its meters unread
+        cfg, alert = self.cfg | {"continue_safety_pause": True}, lambda: watch.notify.last(self.name)
+        self.seat_refused(kind="server_overloaded")
+        self.look()
+        self.look(watch.GIVE_UP)
+        self.assertTrue(alert())        # of another stall, whose hour is not this one's
+        self.refuse_again()
+        hour = [("unsent", 60, False), ("unsent", 59, False), ("unsent", 1, True), ("unsent", 60, True),
+                ("accepted", 1, False)]
+        screens = itertools.cycle(("› half a line", "", "› half a\n  line", "• Noted.\n› Ask Codex"))
+        for self.answer, minutes, asked in hour + [("accepted", 60, False)] * 5 + hour:
+            self.pane = next(screens)
+            self.assertEqual(self.look(minutes * 60, cfg), 1)
+            self.assertEqual(bool(alert()), asked)
+            if not asked:
+                watch.save_state(self.state)
+            self.state = watch.load_state()     # as after a look that ended once it had asked
             if self.answer == "accepted":
                 self.refuse_again()
+        self.answer = "unsent"
+        watch.seat_write(self.name, usage_wait={"since": self.now, "reason": "out of usage"})
+        self.assertEqual([self.look(watch.GIVE_UP), self.look(watch.GIVE_UP), alert()], [1, 1, None])   # ak's
+        watch.seat_write(self.name, usage_wait=None)
+        watch.notify.record(self.name, "needs", "Which port?")
+        self.look()
+        self.look(watch.GIVE_UP)
+        self.assertEqual(alert()["text"], "Which port?")
+        watch.notify.clear(self.name)       # answered, and its server still takes none
+        self.look(60)
+        self.assertIn("safety check", alert()["text"])
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
@@ -92,6 +116,10 @@ class Health(seats.SeatErrorRecord):
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
                 client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
                 self.assertEqual(self.look(1), tries, (status, at))
+            self.answer = "unsent"
+            for told in None, self.now + 2 * watch.GIVE_UP:
+                self.look(watch.GIVE_UP)
+                self.assertEqual(self.state["stalls"][self.name].get("told"), told)
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
     def test_after_forty_minutes_the_next_try_waits_four(self):
@@ -141,16 +169,14 @@ class Health(seats.SeatErrorRecord):
             watch.notify.record(self.name, "needs", "Which port?")
             self.assertEqual((self.look(watch.STALL_WAIT), self.tries[1:]), (tries, self.tries[:1]))
             config.update_session(self.name, codex_queues=None)     # an older launch
-            self.look()
-            self.assertEqual((self.look(watch.STALL_WAIT), self.typed), (0, typed))
+            self.assertEqual((self.look(), self.look(watch.STALL_WAIT), self.typed), (0, 0, typed))
             self.assertEqual(watch.notify.last(self.name)["text"], "Which port?")
             self.tries.clear()
 
     def test_what_changes_before_the_keys_go_in_holds_them_back(self, type_into=watch.type_into):
         typing = lambda _seat, text, *_a, veto, **_kw: (
             self.meanwhile(), not (veto(self.name) or self.typed.append(text)))[1]
-        self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing,
-                                         sync_title=lambda *_a, **_kw: None))
+        self.enterContext(patch.multiple(watch, type_into=type_into, type_checked=typing))
         stopped = self.enterContext(patch.object(harness.Harness, "goal_stopped", return_value=False))
         ask = lambda: watch.notify.record(self.name, "needs", "Should I go on?")
         for self.meanwhile in (lambda: self.switch.write_text("continue_safety_pause = false\n"),

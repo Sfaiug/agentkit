@@ -8572,12 +8572,16 @@ def health(cfg, state, dry_run, log, names=None):
     clients = {}
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
 
-    def clear_stall(who, entry):
-        if entry.get("told") and not dry_run:
-            forget(who, acknowledge=False, notice=entry.get("notice"))
+    def clear_stall(who):
+        """End that seat's stall and take back its alert, known by the alert's own source: a look
+        can end between giving one and keeping that it did."""
+        alert = notify.last(who) or {}
+        ours = str(alert.get("source")).startswith(("auth:", "stuck:", "stall:"))
+        if (ours or stalls.get(who, {}).get("told")) and not dry_run:
+            forget(who, acknowledge=False, notice=alert["text"] if ours else None)
             sync_seen(state, load_state())
         else:
-            stalls.pop(who, None)       # no stall while it stands paused: play begins anew
+            stalls.pop(who, None)
 
     for session in seats:
         name = session["name"]
@@ -8633,13 +8637,13 @@ def health(cfg, state, dry_run, log, names=None):
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
             if config.paused(name):
-                clear_stall(name, stalls.get(name, {}))
+                clear_stall(name)       # play begins anew
                 continue
             if safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
             if config.paused(name):
-                clear_stall(name, stalls.get(name, {}))
+                clear_stall(name)       # play begins anew
                 continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
             # Whether a login is expired is the `auth` verb's answer and never the pane's: a
@@ -8723,14 +8727,34 @@ def health(cfg, state, dry_run, log, names=None):
                 log(f"{name}: {entry.get('harness') or harness} can authenticate again; "
                     "cleared needs login")
                 entry = {}
+            # A safety pause is its owner's once its server has taken no try for an hour, whatever its
+            # screen shows; one out of usage is ak's to resume (`seat_account`).
+            if continued == "unsent" and not seat_read(name).get("usage_wait"):
+                if entry.get("kind") != "unsent":
+                    clear_stall(name)       # an earlier stall is over
+                    entry = stalls[name] = {"kind": "unsent", "since": now}
+                if (now - entry["since"] >= GIVE_UP and not entry.get("told")
+                        and not owner_question(notify.last(name))):     # asked already
+                    text = (f"{name} was stopped by its provider's safety check and its server has "
+                            "taken no try to continue it for an hour; open the host, press this "
+                            "session's number, and get it going again.")
+                    with state_lock():
+                        if name in sync_seen(state, load_state()):
+                            continue
+                        if notify.shaped("needs", text, session=name,
+                                         event_id=f"stall:{name}:{entry['since']}") == 0:
+                            entry["told"] = now
+                            log(f"{name}: its server took no try for an hour; asked the user")
+                        else:
+                            log(f"WARN {name}: notification was not accepted; retry required")
+            elif continued or entry.get("kind") == "unsent":
+                clear_stall(name)
+                entry = {}
             # Account recovery, like other capacity recovery, leaves closed seats alone.
             account = seat_account(cfg, session, harness, provider, pane, dry_run, log)
             if account == "paused":
-                clear_stall(name, entry)
-            if account:
-                continue
-            if continued is True:       # ak's own tries go on with it: no stall for its owner to end
-                clear_stall(name, entry)
+                clear_stall(name)
+            if account or continued:
                 continue
             if blank:
                 continue        # no screen: nothing below this can be decided on one
@@ -8757,7 +8781,7 @@ def health(cfg, state, dry_run, log, names=None):
             if signature and logged_in(harness, state.get("auth_out")):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
-                if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
+                if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
                     if (name in sync_seen(state, load_state()) or not _same_pane(session) or
@@ -8779,8 +8803,7 @@ def health(cfg, state, dry_run, log, names=None):
                     log(f"{name}: moving again")
                 if not stuck_on(harness, tail, name):
                     stalls.pop(name, None)
-                    if not continued:
-                        stop_nudge(session, harness, pane, notice, records, dry_run, log)
+                    stop_nudge(session, harness, pane, notice, records, dry_run, log)
                     continue
                 if entry.get("pane") != pane:
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
@@ -8869,10 +8892,10 @@ def health(cfg, state, dry_run, log, names=None):
                         if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
-                        entry["told"], entry["notice"] = now, text
+                        entry["told"] = now
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
-                if (continued or (entry.get("reset_nudged_at") and not after_reset) or
+                if ((entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
                 if dry_run:
