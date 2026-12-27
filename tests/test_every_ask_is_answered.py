@@ -4,6 +4,7 @@ Black-box: AK_BIN."""
 
 import json
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import sys
@@ -68,9 +69,8 @@ class EveryAskIsAnswered(unittest.TestCase):
             printf '2 | gap at line 2\\n3 | gap at line 2\\n' >> "$holds"
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
-        self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
-                         + "".join(f'- {gap}\n  the owner: "{receipt}"\n'
-                                   for gap in ("no email", "no total")))
+        self.assertEqual(done.out, "acme: 1 thing its owner asked not in its work\n"
+                         f'- no email\n  also: no total\n  the owner: "{receipt}"\n')
         refused = (self.dir / "refused").read_text()
         self.assertIn("asks.md:1", refused)
         self.assertIn("asks.md:3", refused)
@@ -117,7 +117,7 @@ class EveryAskIsAnswered(unittest.TestCase):
                 {HAND_IN} finding asks.md:2 'no sender' 'asked for'
                 {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
                 {HAND_IN} done""", weighs=True)
-            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines() if line[:2] == "- "]),
+            self.assertEqual((done.code, re.findall("^(?:- |  also: )(.*)", done.out, re.M)),
                              (1, gaps), done.out + done.err)
             self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
         self.assertRegex((self.dir / "refused").read_text(), r"no answer for 3, 4, 5\nAdd a line for each to \S+, ")
@@ -168,7 +168,7 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'""")
         self.assertIn("no answer for asks.md:1, asks.md:4\n", (self.dir / "why").read_text())
         self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
-                         '- still blank\n  the owner: "Print it"\n'), done.err)
+                         '- still blank\n  the owner: "Print it"\n  the check before named this too\n'), done.err)
         self.assertIn("line by line, 2 to 4,", told)
         for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
                     "asks.md:4: the page | is blank I opened it"):
@@ -263,8 +263,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.fake.answer("auth", "not logged in", code=1)
         self.assertEqual((self.again("exit")[0].code, opus.n), (0, 4))
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
-            self.assertEqual(db.execute("SELECT gaps, checker FROM done_checks").fetchall(),
-                             [(2, "astra, opus, sol"), (1, "astra, opus, sol"), (0, "astra, opus"), (0, "opus")])
+            self.assertEqual(db.execute("SELECT gaps, repeated, checker FROM done_checks").fetchall(), [
+                (2, 0, "astra, opus, sol"), (1, 1, "astra, opus, sol"), (0, 0, "astra, opus"), (0, 0, "opus")])
 
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case
@@ -284,7 +284,7 @@ class EveryAskIsAnswered(unittest.TestCase):
                           f"""mkdir {self.dir}/first && echo '1 | seen by astra' > "$holds" && touch {self.dir}/left && exit
                           {look}; {HAND_IN} finding asks.md:1 'no total' 'asked for'
                           echo '2 | gap at line 1' > "$holds"; {HAND_IN} done""")
-        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual((done.code, done.out.split(" its")[0]), (1, "acme: 1 thing"), done.out + done.err)
         self.assertEqual((self.dir / "found").read_text(), "looked\n" * 2)
         gaps = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())["gaps"]
         self.assertEqual([sorted(what for what, *_ in rows) for rows in gaps.values()],

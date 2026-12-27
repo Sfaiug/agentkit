@@ -819,6 +819,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
             seen.add(key)
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
+        for row in found:
+            row["again"] = bool(before and row["path"] == asks.FILE
+                                and before["gaps"].get(ask_lines[row["line"] - 1]))
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
         # the older commits to look at, even where other turns found gaps at the newer ones.
         previous = before["code"] if before else {}
@@ -874,16 +877,21 @@ def check(name, launch):
         return FAILED, str(exc)
     except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
         return FAILED, f"could not check {name}: {exc}"
-    history.done_check(name, time.time(), len(found), checker=identity,
-                       seconds=time.monotonic() - started, fingerprint=digest,
+    # one ask is one thing, however many turns, or gaps of one turn, name what it lacks
+    things = [[*rows] for _, rows in itertools.groupby(
+        found, lambda row: row["line"] if row["path"] == asks.FILE else id(row))]
+    history.done_check(name, time.time(), len(things), sum(rows[0]["again"] for rows in things),
+                       checker=identity, seconds=time.monotonic() - started, fingerprint=digest,
                        seat=history.seat_key(launch))
     if not found:
         return 0, f"{name}: its work holds everything its owner asked"
-    lines = [f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
+    lines = [f"{name}: {len(things)} thing{'s' if len(things) > 1 else ''} its owner asked "
              "not in its work"]
-    for row in found:
-        quote = row["evidence"]["quote"].replace("\n", "\n  ")
-        lines.append(f'- {row["what"]}\n  the owner: "{quote}"')
+    for rows in things:
+        quote = rows[0]["evidence"]["quote"].replace("\n", "\n  ")
+        lines.append("- " + "\n  also: ".join(row["what"] for row in rows)
+                     + f'\n  the owner: "{quote}"'
+                     + "\n  the check before named this too" * rows[0]["again"])
     return GAPS, "\n".join(lines)
 
 
