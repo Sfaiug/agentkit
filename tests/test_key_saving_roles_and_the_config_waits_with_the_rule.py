@@ -8,7 +8,7 @@ the lock is let go, the save lands as it always has, what the press changed flas
 The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: Space on a
 reviewer mark on the seat's page of
 tests/test_key_saving_a_seats_held_efforts_waits_with_the_rule.py, the seat's record lock held,
-and Space on `On` on `config · weekly audit`, the config lock (the directory config.toml is in)
+and → on `Review rounds` on `config · limits`, the config lock (the directory config.toml is in)
 held, each held by this test until ak waits on it and judged as that test judges the efforts'
 wait.  Fails against `/bin/false`.
 """
@@ -61,19 +61,20 @@ class SavingTheConfigWaitsWithTheRule(unittest.TestCase):
         saves.CSavesNothingOverAChangedConfig.setUp(self)
         self.clock = self.home.root / "clock"
         self.at(1000.0)
-        self.term = Terminal(self.home, page="config_audit", env={
+        self.term = Terminal(self.home, env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
-        self.term.wait("○ off")
+        self.term.open("Limits")
+        self.term.wait("› Review rounds")
 
-    def test_space_on_a_page_waits_with_the_rule_then_is_written(self):
+    def test_a_step_on_a_page_waits_with_the_rule_then_is_written(self):
         self.at(1001.0)
-        with self.held(self.home.path / ".agentkit", "Space"):
-            self.judged("saving config", "config · weekly audit · saving")
+        with self.held(self.home.path / ".agentkit", "Right"):
+            self.judged("saving config", "config · limits · saving")
 
         # its flash stands on the held clock: moved on at each look till it has passed
         moments = count(1003)
-        self.term.wait(lambda screen: self.at(float(next(moments))) or "● on" in screen)
-        self.assertEqual(akconfig.read(self.home)["audit"], {"on": True})
+        self.term.wait(lambda screen: self.at(float(next(moments))) or "◂ 4 ▸" in screen)
+        self.assertEqual(akconfig.read(self.home)["review_rounds"], 4)
 
 
 if __name__ == "__main__":
