@@ -99,6 +99,33 @@ def days(cfg, since, until, *, meters=None):
             for (provider, _, plan, day, _), (points, tokens) in found.items()]
 
 
+def before(cfg, until, weeks=4):
+    """{provider: {account: [used or None, ...]}}: how full each login's shared week got in each of
+    the `weeks` before the one it is in at `until`, oldest first: the most a probe read that named
+    a reset in it, None without one, and no login without any.  Its weeks end every seven days
+    from the last reset named, a drift of `RESET_SHIFT` later still in time."""
+    found, ends, since = {}, {}, until - (weeks + 2) * WEEK
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            meters = shared_weeks(cfg, since, until, db=db)
+            rows = db.execute(
+                "SELECT provider, account, meter, window_secs, resets_at, MAX(used) "
+                f"FROM meter_readings WHERE {_countable(db)} AND resets_at < ? "
+                "GROUP BY 1, 2, 3, 4, 5 ORDER BY 5 DESC",
+                (since, until, until + WEEK + RESET_SHIFT)).fetchall()
+    except (OSError, sqlite3.Error):
+        return {}
+    for provider, account, meter, spans, reset, used in rows:
+        if spans in (None, WEEK) and of_week(meters.get((provider, account)), meter, spans):
+            end = ends.setdefault((provider, account),
+                                  reset + max(0, (until - reset) // WEEK + 1) * WEEK)
+            back = -int((reset + RESET_SHIFT - end) // WEEK)
+            if 0 < back <= weeks:
+                week = found.setdefault(provider, {}).setdefault(account, [None] * weeks)
+                week[-back] = max(week[-back] or 0, used)
+    return found
+
+
 def run_usage(cfg, since, until, fitted, *, meters=None):
     """{(run_id, role): rates.Usage} of the `turn_usage` rows in
     (since, until] naming a run and a role, valued at `fitted`, `rates.fitted`'s exact rates.

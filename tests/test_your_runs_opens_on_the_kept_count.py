@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm, week_meters  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -91,6 +91,22 @@ class KeptCountAndOpen(Sandbox):
             ran = subprocess.run([sys.executable, "-m", "agentkit.kept_count"],
                                  cwd=REPO, capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": str(sub)})
             self.assertEqual((ran.returncode, db_path.read_bytes() == before_db), (0, True), ran.stderr)
+
+    def test_the_ticks_count_keeps_how_full_each_of_the_four_weeks_before_got(self):
+        (prov, plans, teams, worked), now, day, kept = sample_count(self.cfg), 2_000_000_000, 86400, []
+        cases = {                   # probes (at, used, reset), in days from now, of so many days
+            "reset early, one unread": (7, ((-27, 61, -21), (-9, 85, -6), (-2.1, 100, 1), (-1, 6, 5)), [61, None, 85, 100]),
+            "not read since": (7, ((-10, 27, -8),), [None, None, 27, None]),
+            "an hour off, undated, late": (7, ((-9, 60, -7.96), (-8.5, 70, -8), (-8.2, 99, None), (-7.9, 72, -8), (0, 3, 6)), [None, None, 72, None]),
+            "new": (7, ((0, 8, 4),), None), "monthly": (30, ((-20, 50, -4), (0, 25, 3)), None)}
+        with patch.object(history.time, "time", return_value=now), patch.object(matrix, "counted", return_value=(None, plans, {}, teams, worked)), \
+                patch.object(week_meters, "shared_weeks", return_value={(prov, login): ("weekly_all", None) for login in cases}):
+            history.keep_readings([(prov, login, "weekly_all", used, reset and now + reset * day, spans * day, now + at * day, "probe", None, None)
+                                   for login, (spans, probes, _) in cases.items() for at, used, reset in probes])
+            for quiet in (False, True):         # a page's own count reads none: it waits for that
+                kept_count.build(self.cfg, quiet=quiet)
+                kept.append(json.loads(kept_count.path().read_text())["before"])
+        self.assertEqual(kept, [{prov: {login: took for login, (*_, took) in cases.items() if took}}, {}])
 
 
 if __name__ == "__main__":
