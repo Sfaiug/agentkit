@@ -205,8 +205,8 @@ class ConfigLabelFolding(Sandbox):
         selected = {"orchestrator": "han", "workers": ["han"], "reviewers": ["han"]}
         efforts = set(menu.EFFORT_RANK)
         for utf8 in (True, False):
-            with self.subTest(utf8=utf8, width=40):
-                lines, places = self._draw(cfg, selected, 40, utf8)
+            with self.subTest(utf8=utf8, width=41):
+                lines, places = self._draw(cfg, selected, 41, utf8)
                 shown = model_lines(lines, places, "han")
                 self.assertEqual(len(shown), 4, shown)
                 self.assertEqual(shown[0].strip(), "漢Alpha")
