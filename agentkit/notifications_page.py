@@ -104,12 +104,15 @@ def show():
     terminal.keep_lit(True)
     clock, top, said = motion.Clock(page=True), 0, ""
     here = name = channels.settings()["on"]
-    phone, rows = channels.new_phone(), [*PLACES, *WHEN, SEND]
+    phone, rows = None, [*PLACES, *WHEN, SEND]
     while True:
         data = channels.settings()
         if here in PLACES:
             name = here
-        steps = name == "push" and not channels.connected(data, name) and [
+        if name == "push" and not channels.connected(data, name):
+            phone = phone or channels.new_phone()
+        # A topic shown may be subscribed to, so it stays until Enter, whatever is saved since.
+        steps = name == "push" and phone and [
             "Install the app ntfy on your phone", f"Subscribe in it to {phone['topic']}",
             "Press Enter for a first message"]
         lines, spots, moves = body(data, name, here, steps)
@@ -134,7 +137,12 @@ def show():
                 continue
             try:
                 channels.choose(name, phone)
-                data, steps = channels.settings(), ()
+                data = channels.settings()
+                if data.get(name) == phone:
+                    steps = ()
+                else:
+                    said = "Already connected in another window."
+                phone = None
             except config.Error as exc:
                 said = str(exc)
         if here == SEND and act in ("space", "enter") and not steps:
