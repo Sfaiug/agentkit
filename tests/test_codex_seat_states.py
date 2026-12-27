@@ -239,16 +239,26 @@ class CodexSeatStates(Sandbox):
                                      watch.strip_sgr(rows[-2]).strip())
 
     def test_a_running_turn_s_row_without_its_key_or_cut(self):
-        """As 0.180.0 draws it beside a side chat, or in a narrow pane; its time is faint."""
-        reply = "\x1b[2m• \x1b[0mChecks pass (12s)\n"
-        row = "• \x1b[2mWorking\x1b[0m \x1b[2m("
-        draft = "\x1b[0m\n› What does\n  Worked for 14s mean?\n  GPT-6 Sol default · ~/acme\n"
-        for pane, seen in ((reply + row + "1h 2m 11s)\x1b[0m" + " " * 90 + "\x1b[2m│\x1b[0m\n"
-                            + " " * 107 + "│› Ask a follow-up question\n", "working"),
-                           *((reply + row + cut + draft, "working") for cut in (
-                               "…", "1…", "13s…", "12s …", "11s •…", "7s • esc to interrup…")),
-                           (reply, None),
-                           (reply + "\x1b[2m  Worked for\n  14s • 01:55\x1b[0m\n", None)):
+        """As 0.180.0 draws it beside a side chat, or in a narrow pane, its bullet blinking."""
+        reply = "\x1b[2m• \x1b[0mChecks pass (12s)\n   x   Working (12s)\n   y   Working…\n"
+        bar = " " * 40 + "\x1b[2m│\x1b[0m"
+        draft = "\x1b[0m\n› What does\n  Worked for 14s mean?\n" + "  more\n" * watch.PANE_LINES
+        for bullet in ("• ", "\x1b[2m◦\x1b[0m ", bar + " \x1b[2m◦\x1b[0m "):
+            for row in ("Working\x1b[0m \x1b[2m(1h 2m 11s)\x1b[0m" + bar, "Reading it\x1b[0m \x1b[2m(2s)",
+                        *("Working\x1b[0m \x1b[2m(" + cut for cut in (
+                            "…", "1…", "13s…", "12s …", "11s •…", "7s • esc to interrup…"))):
+                pane = reply + bullet + "\x1b[2m" + row + draft
+                self.assertEqual(watch.screen_state("codex", pane)[0], "working", pane)
+        for row in ("◦ Working (1h 2m 11s)", "• Working (4s •…", "• \x1b[2mWorking…",
+                    "\x1b[2m◦\x1b[0m \x1b[2mReconnecting... 4/5\x1b[0m …", "• \x1b[2mReading i…",
+                    # with `animations = false`
+                    "Working \x1b[2m(2s)\x1b[0m" + bar, "Working \x1b[2m(0s • \x1b[0;1mes…", "Working …"):
+            self.assertEqual(watch.screen_state("codex", row + "\n")[0], "working", row)
+        renamed = (REPO / "tests/fixtures/codex-title-accepted-pane.txt").read_text()
+        for pane, seen in ((reply, None), (reply.replace("\n", bar + "\n"), None),
+                           (reply + "\x1b[2m  Worked for\n  14s • 01:55\x1b[0m\n", None),
+                           ("• Checks pass (12s)\n  Worked for 14s • 01:55\n", None),
+                           (renamed.replace("lagoon", "QA (2)"), "at_prompt")):
             self.assertEqual(watch.screen_state("codex", pane)[0], seen, pane)
 
     def test_the_hook_review_asks(self):

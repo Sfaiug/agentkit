@@ -294,14 +294,21 @@ lines = 8
 any = ["esc to interrupt"]
 
 # That row while a side chat beside it has the keys, `◦ Working (11s)`, or cut in a narrow pane, to
-# `◦ Working (…` at 12 columns (0.180.0): the lowest row like it, its time drawn faint, as a
-# reply's own text (`• Checks pass (12s)`), bright after its faint bullet, never is.
+# `• Working…` (0.180.0).  Its heading can be any words, a reasoning summary's too; its bullet blinks
+# and `animations = false` drops it; the Command Center opens to its left, behind a divider.  So it
+# is told by how it is drawn at its left edge: a faint time, or a cut faint heading, as no reply is
+# (`• Checks pass (12s)`, bright after its bullet).  A heading with no bullet is bright: once its
+# time is cut off, and in a capture without styles, only Codex's own two words tell it.  Read
+# `whole`, as a draft under it grows with no cap.
 [[rule]]
 id = "working.elapsed"
 state = "working"
 whole = true
-rows = '^[•◦] \S.* \((?:\d+[hms] ?)*\d*(?:…|\)|•).*(?:\n(?![•◦] .* \([\d…]).*)*\Z'
-raw_rows = '\A(?:.*\x1b\[[01;]*2m)?(?:\x1b\[[34][\d;]*m|[^\x1b\n])*\([\d…]'
+rows = '(?s).+'
+raw_rows = '''(?x)
+  ^(?:.*│(?:\x1b\[0m)?[ ])?(?:\x1b\[[\d;]*m)*[^\s\x1b›»].*\x1b\[[01;]*2m[^\x1b\n]*\(\d*(?:[hms]|…)
+| ^(?:\x1b\[[\d;]*m)*[•◦](?:\x1b\[0m)?[ ]\x1b\[[01;]*2m[^\x1b\n]*(?:\x1b\[0m)?[ ]?…(?:\x1b\[[\d;]*m)*$
+| ^(?:\x1b\[[\d;]*m)*(?:[•◦][ ])?(?:Working|Reconnecting)\b[^\x1b\n]*(?:…|\(\d+[hms])'''
 
 # A picker the owner opened at the composer -- /model, its effort list, /permissions -- ends on
 # its key hint, `enter select · esc back` or `enter default · s session · esc back`.  It is the
