@@ -37,7 +37,7 @@ def lines(screen):
 def acts(screen, label):
     """The acts at the end of `label`'s highlighted row on Subscriptions, the lit one bracketed."""
     return [act for row in lines(screen) if PAGE in screen and row.startswith(f"› {label} ")
-            for act in re.findall(r"\[?(?:sign in|reset|remove)\]?", row)]
+            for act in re.findall(r"\[?(?:sign in|price|reset|remove)\]?", row)]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

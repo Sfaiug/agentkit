@@ -2206,7 +2206,7 @@ def pressed(key):
 
 
 @clicks_its_own
-def field(prompt, placeholder="", around=None, tabs=False):
+def field(prompt, placeholder="", around=None, tabs=False, text=""):
     """One answer typed a key at a time on a taken keyboard: `readline`'s while the menu has it.
 
     What was typed on Enter; ESC the moment Esc is pressed, which every question reads as going
@@ -2214,11 +2214,11 @@ def field(prompt, placeholder="", around=None, tabs=False):
     character back, and a key that types nothing is let go; with `tabs`, Tab keeps `\\t` (drawn
     as a space) so a caller that refuses whitespace sees pasted tabs too.  `placeholder` is the
     answer Enter takes with nothing typed, shown dim where the answer goes until a key replaces
-    it.  An answer wider than the screen shows its end, so the line is drawn over in place and
-    never wraps.  `around` draws the screen with the field's line and returns its row, counted
-    from 1; a resize draws that frame again too, keeping its keys below the field.
+    it, and `text` one already typed as it opens.  An answer wider than the screen shows its
+    end, so the line is drawn over in place and never wraps.  `around` draws the screen with the
+    field's line and returns its row, counted from 1; a resize draws that frame again too,
+    keeping its keys below the field.
     """
-    text = ""
     sys.stdout.write("\033[?25h")        # the cursor, where the answer goes
     try:
         while True:

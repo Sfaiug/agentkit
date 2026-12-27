@@ -24,12 +24,19 @@ def _shown(sizes, most, on, lo):
     return list(range(lo, hi + 1))
 
 
+def clear(rows, words, width):
+    """Whether no row's `words`, texts of one each, would stand over a cell of `rows` at `width`."""
+    return (sum(max(map(terminal.cells, column)) + 2 for column in zip(*rows))
+            + max((sum(terminal.cells(word) + 2 for word in said) for said in words), default=0)
+            < width)
+
+
 def laid(columns, going, rows, width, lit=None, words=(), on=None, was=None):
     """(lines, `matrix_key`'s places) of `rows`, (row, a text a column), under the names `columns`,
     those numbered in `going` going in that order as `width` narrows.  Rows None, the last, are
-    nobody's, as a sum is, and go with their column.  Row `lit` ends in `words`, (text, identity),
-    number `on` lit: those by `on` that fit beside its name, over other cells, keeping what stood
-    on `was` (`places` of the draw before) while `on` is among them."""
+    nobody's, as a sum is.  Row `lit` ends in `words`, (text, identity), number `on` lit: those by
+    `on` that fit beside its name, over other cells, keeping what stood on `was` (`places` of the
+    draw before) while `on` is among them."""
     kept, rows = list(range(len(columns))), [(None, columns), *rows]
     wide = [max(terminal.cells(cells[n]) for _, cells in rows) for n in kept]
     most = width - 4 - min(wide[0], width // 3)     # a name keeps its place, a third at most
@@ -64,4 +71,4 @@ def laid(columns, going, rows, width, lit=None, words=(), on=None, was=None):
             start += size
         lines.append(line if at else terminal.styled(line, "dim"))
     places = {at: place for at, place in places.items() if place[0] is not None}
-    return [line for line in lines if line] if places else [], places
+    return lines if places else [], places

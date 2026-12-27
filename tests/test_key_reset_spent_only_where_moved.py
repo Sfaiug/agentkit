@@ -1,5 +1,5 @@
 """A usage-limit reset is spent only by a key or a click on `→ spend a reset` itself: a line on
-`c` → Subscriptions, as `c` or a meter opens it, opens lit only on `→ log in again`, and the
+`c` → Subscriptions, as `c` or a meter opens it, opens lit only on `→ log in again` or `price`, and the
 light stays on the act it is on, by what it is, nothing lit once that act is gone.
 Antigravity's usual login offers no `log in again` (`[auth] again = false`): holding a reset,
 its line opens with nothing lit, and Enter spends nothing.  ChatGPT's line, its login ending
@@ -80,9 +80,11 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
     def test_the_act_lit_gone_from_under_the_light_leaves_nothing_lit(self):
         self.subscriptions()
         self.term.keys("Down")
-        self.term.wait(lambda screen: acts(screen, "ChatGPT") == ["[sign in]", "reset", "remove"])
-        self.term.keys("Right")
-        self.term.wait(lambda screen: acts(screen, "ChatGPT") == ["sign in", "[reset]", "remove"])
+        self.term.wait(lambda screen: acts(screen, "ChatGPT") == [
+            "[sign in]", "price", "reset", "remove"])
+        self.term.keys("Right", "Right")
+        self.term.wait(lambda screen: acts(screen, "ChatGPT") == [
+            "sign in", "price", "[reset]", "remove"])
         # the menu's opening probe written first, or it writes back the reading it took before
         self.term.wait(lambda _: all("probed_at" in prov for prov in json.loads(
             self.usage.read_text())["providers"].values()))
@@ -92,7 +94,7 @@ class ResetSpentOnlyWhereMoved(unittest.TestCase):
             if reading["providers"]["openai"].get("resets"):
                 reading["providers"]["openai"]["resets"] = 0
                 self.home.write(".agentkit/state/usage.json", reading)
-            return (acts(screen, "ChatGPT") == ["sign in", "remove"]
+            return (acts(screen, "ChatGPT") == ["sign in", "price", "remove"]
                     and UNLIT in lines(screen))
         self.term.wait(rewritten)
         self.term.keys("Enter", "Right")

@@ -21,14 +21,14 @@ class RowsKeepTheirSize(Sandbox):
                        {**week, "name": "session", "used": 60, "window_secs": 5 * 3600}],
             "resets": 2, "plan": "X Premium"}, "anthropic": {"plan": "found", "meters": [
                 {**week, "window_secs": 30 * day}], "resets": 1, "reset_kinds": [
-                {"kind": "c" * 60, "left": 1, "usable": True}]},
+                {"kind": "c" * 40, "left": 1, "usable": True}]},
             "meta": {"plan": "pro", "meters": [{**week, "used": 100, "window_secs": None}]}}}))
         (config.STATE / "logins.json").write_text('{"openai": {"default": {"ends": 96400}}}')
         paid = {"openai": {"X Premium": 1172.9}, "meta": {"pro": 23.02}}
         self.cfg["money"] = {"paid": {"USD": paid}}
         config.save(self.cfg)
-        for width, cols in ((120, head.replace("plan", "plan $ a month")), (60, head),
-                            (46, head[:19]), (40, head[5:19])):
+        for width, cols in ((120, head.replace("plan", "plan $ a month")), (105, head),
+                            (60, head), (46, head[:19]), (40, head[5:19])):
             pages = []
             def matrix_key(_title, body, places, rows, here, top, *_a, **_kw):
                 self.assertEqual(len(places), len(rows))    # one line each: a press moves one row
@@ -46,8 +46,10 @@ class RowsKeepTheirSize(Sandbox):
                 "        ?", " 1,172.90", "    23.02", *["        –"] * 3, "─" * 9, " 1,195.92"]
                 if width == 120 else [""])
             self.assertFalse(any(line.endswith(" ") for line in rest[1:len(pages)]))
-            for at, page in enumerate(lit, 1):        # row `at` lit, its name where it was
-                self.assertEqual(page[at][:9], "› " + rest[at][2:9])
+            # row `at` lit, its name where it was, and where there is room its meter
+            stays = rest[0].index("new week") if width > 100 else 9
+            for at, page in enumerate(lit, 1):
+                self.assertEqual(page[at][:stays].rstrip(), "› " + rest[at][2:stays].rstrip())
                 self.assertEqual([*page[:at], len(page), *page[at + 1:len(pages)]],
                                  [*rest[:at], len(rest), *rest[at + 1:len(pages)]])
             self.assertRegex(lit[1][2].rstrip(), "^› ChatGPT .*sign in.* reset  remove$")
