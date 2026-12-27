@@ -109,6 +109,23 @@ class LinePastOwnersText(EditorSeat):
                 self.assertFalse(send())
                 self.assertEqual((self.keys, self.typed), ([], []))
 
+    def test_the_answer_closed_for_a_line_opens_again(self):
+        """Its owner's own `/btw`, typed later, is not ak's to send."""
+        press = self.press
+
+        def pressed(key, pane=PANE):
+            press(key, pane)
+            self.pane = self.base if key == "Space" else ANSWER if "/btw" in self.sent else self.pane
+        self.show("")
+        self.pane = ANSWER
+        with patch.object(self, "press", side_effect=pressed):
+            self.assertTrue(self.typed_line())
+        self.assertEqual((self.sent, self.pane), ([DOCS, "/btw"], ANSWER))
+        self.assertTrue(watch._pane_sent(self.seat, "claude", ANSWER, "/btw"))      # though the answer names it
+        self.show("/btw ")
+        watch.finish_own_lines(self.cfg, lambda _: None)
+        self.assertEqual(self.sent, [DOCS, "/btw"])
+
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
         press = self.press
 

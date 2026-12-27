@@ -5392,7 +5392,7 @@ def _pane_sent(session, harness, pane, text):
     """The typed line left the composer, or a dialog took over the screen."""
     state = (_decided_state(session["name"], harness, pane)
              if harness is not None else None)
-    if state == "asking":
+    if state == "asking" or _beside(harness, pane):
         # A dialog owns the screen: the line landed, and no Enter goes into it blind.
         return True
     # read whole where the composer can be read: a long line wraps past the bottom rows, and
@@ -5552,7 +5552,8 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
                receipt_fields=None, aside=None):
     """Type one literal line; the caller waits KEY_GAP before sending its Enter.
 
-    `typed` is told the moment the text is in, before the Enter that can still fail.
+    `typed` is told the moment the text is in, before the Enter that can still fail.  Then this
+    says True, or the line that opens again the answer closed for this one (`_opened_again`).
     `source="owner"` marks an owner's reply relayed unchanged, including from Discord, "move" a
     line that moves the seat's model.
     None means unread input, a cursor off the composer (`off_composer`), `aside` over it yet or, for ak's own line,
@@ -5568,7 +5569,8 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     if pane_unread(session) or source == "ak" and config.paused(name):
         return None
     plugin = orch.seat_plugin(record)
-    if aside and not _put_away(session, plugin.name, aside) or off_composer(session):
+    back = not aside or _put_away(session, plugin.name, aside)
+    if not back or off_composer(session):
         return None
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
     if receipt_fields:
@@ -5583,7 +5585,7 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
             log(f"WARN could not type into the {name} seat: {out[-200:]}")
             return False
     typed()
-    return True
+    return back
 
 
 def kept_asked_first(session, harness=None, held=True):
@@ -5610,13 +5612,21 @@ def _beside(harness, pane):
 
 
 def _put_away(seat, harness, aside):
-    """Whether the answer in that composer's place (`_beside`) is closed for a line now: only one
-    whose owner gave no key for as long as past text of theirs (`_past_text`)."""
+    """The line that opens the answer in that composer's place (`_beside`) again, closed for a line
+    now: only one whose owner gave no key for as long as past text of theirs (`_past_text`)."""
     with suppress(OSError):
         if (where := seat_editor(seat)) and time.time() - os.stat(where["tty"]).st_atime >= DRAFT_STILL:
             orch.tmux_out("send-keys", "-t", where["id"], aside["away"], socket=orch.seat_socket(seat))
-            return _wait_ready(lambda _: composer_draft(harness, pane_text(seat)) == "", None)
+            return (_wait_ready(lambda _: composer_draft(harness, pane_text(seat)) == "", None)
+                    and aside["back"])
     return False
+
+
+def _opened_again(seat, back, log, harness, guard):
+    """True, the answer closed for the line that just left (`back`, `_send_line`'s word) open again."""
+    if back is not True:
+        type_checked(seat, back, log, harness, guard)
+    return True
 
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
@@ -5665,7 +5675,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         except (config.Error, OSError):
             harness = None
 
-    lines = None        # what the composer held at the check an Enter goes on
+    lines, sent = None, True        # what the composer held at the check an Enter goes on
 
     def alone(held):
         nonlocal lines
@@ -5699,7 +5709,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             return False
         entered(lines)
     if _wait_sent(seat, harness, lines):
-        return True
+        return _opened_again(seat, sent, log, harness, guard)
     with guard() as held:
         if (veto(held if held is not None else name)
                 or not alone(held if held is not None else name)):
@@ -5708,7 +5718,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             return False
         entered(lines)
     if _wait_sent(seat, harness, lines):
-        return True
+        return _opened_again(seat, sent, log, harness, guard)
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
 
@@ -5955,6 +5965,8 @@ def composer_lines(name, session, line, cfg=None, *, exact=False, end=False, har
     pane = pane_text(session) if pane is None else pane
     if not harness or not pane.strip() or asking(name, harness, pane):
         return None
+    if _beside(harness, pane):
+        return []       # the question it answers left the composer behind it
     rows = _composer_rows(harness, pane, exact=exact)
     if rows is not None and not re.sub(r"\s+", "", "".join(rows)):
         return []
@@ -5999,7 +6011,8 @@ def _joined(name, held, *, owner=True):
     has left is no longer the seat's to be sent, and none is proven its own while its harness
     names no conversation: receipts of two launches that named none look alike.  Nor is one
     queued into the conversation directly, whose receipt holds its `message_id`: it never went
-    through the composer, so a draft matching it is the owner's.  With `owner` false, a latest
+    through the composer, so a draft matching it is the owner's, as is the line that opens an
+    answer again (`_opened_again`), which they type too.  With `owner` false, a latest
     match touching an owner receipt returns None so no fixed line overrides it.  A latest match
     touching a job receipt whose job rejects it (`job.receipt_eligible`) makes the whole group
     ineligible."""
@@ -6007,9 +6020,10 @@ def _joined(name, held, *, owner=True):
     if seat is None or (owner and not seat[3]):
         return None if seat is None and not owner else []
     plugin, conversation = seat[0], seat[3]
+    back = config.manifest(plugin.name).get("aside", {}).get("back")
     receipts = [sent for sent in entries(config.seat_file("input", name))
                 if sent.get("harness") == plugin.name and "message_id" not in sent
-                and (plugin.went_into(sent) or None) == (conversation or None)]
+                and sent.get("text") != back and (plugin.went_into(sent) or None) == (conversation or None)]
     bare = [re.sub(r"\s+", "", str(sent.get("text"))) for sent in receipts]
     for end in range(len(bare), 0, -1):     # the latest first
         start = end
