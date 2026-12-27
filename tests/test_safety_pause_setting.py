@@ -69,17 +69,22 @@ class SafetyPauseSetting(unittest.TestCase):
             record.save_state(run_dir, {"run_id": run_dir.name, "state": "running", "started_at": self.now,
                                         "launched_session": self.name, "repo": str(self.work)})
 
-        for busy in None, waits, runs:      # neither goes on with the refused line
+        def spent():
+            watch.seat_write(self.name, usage_wait={"since": self.now, "until": self.now + 86400,
+                                                    "continue": True, "reason": "openai out of usage"})
+
+        # none goes on with the refused line
+        for busy, else_reads in (None, "working"), (waits, "working"), (runs, "working"), (spent, "out of usage"):
             with self.subTest(busy=busy and busy.__name__):
                 self.refused()
                 self.lines.clear()
                 if busy:
                     busy()
                 self.assertEqual([row(60, 60), row(), row(-1), row(60, blank=True), row(60, on=True)],
-                                 ["needs you", "working", "needs you", "needs you", "working"])
+                                 ["needs you", else_reads, "needs you", "needs you", else_reads])
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
                 if busy:    # a turn that ended since was no refused one, before a look says so
-                    self.assertEqual([row(60), row(event="Stop")], ["needs you", "working"])
+                    self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

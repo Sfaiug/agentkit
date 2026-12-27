@@ -3776,7 +3776,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
-      runs do;
+      runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -4600,8 +4600,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # The owner, 21 Dec 2026: "pause and play is good".  What only they can settle is above.
     if paused and not gone:
         return {"word": "paused", "reason": "nothing new starts until play", "since": None}
-    # So is a turn a safety check refused: its runs and its `ak wait` go on without it.
-    if refused and last and not gone and not waiting:
+    # So is a turn a safety check refused, whatever its runs, its `ak wait` and its usage do.
+    if refused and last and not gone:
         return {"word": "needs you", "reason": " ".join(str(last["text"]).split()),
                 "since": last.get("time")}
     # What ak moves in the seat besides what it waits on, each read at its own rung below.
