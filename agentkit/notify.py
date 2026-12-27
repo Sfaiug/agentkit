@@ -723,7 +723,7 @@ def typed_since(session, since):
             and not isinstance(sent.get("at"), bool) and sent["at"] >= since]
 
 
-def ak_prompt(session, said, notice):
+def ak_prompt(session, said, notice, seat=None):
     """The prompt is a line ak typed, rather than the owner's answer to that notice: one typed
     since its question -- a hand-back, a wait notice -- or the one that put the question to the
     seat, which carries its words and is typed before the question is recorded
@@ -735,21 +735,32 @@ def ak_prompt(session, said, notice):
     met a new order of hooks or clocks in review.  A line queued into the conversation directly
     reaches the prompt hook as a typed one does (Codex 0.179.0); the owner's own prompt in the
     same words answers by the conversation, where that line keeps its `message_id`
-    (`answer_written`).
+    (`answer_written`).  Given its `seat` (`conversation_of`), a prompt hook tells it sooner: a
+    harness writes a prompt there only after that hook, so with each line ak typed there already
+    the one it hears is the owner's.
     """
     since = (notice or {}).get("time")
     if not isinstance(since, (int, float)) or not said:
         return False
     # by its key: asked again in other spelling, a question keeps its first words (`_said`)
     asking = any(question_key(q).casefold() in question_key(said).casefold() for q in questions(notice))
-    return any(sent.get("text") == said and (asking or sent["at"] >= since)
-               for sent in typed_since(session, 0))
+    since = 0 if asking else since
+    typed = sum(sent.get("text") == said for sent in typed_since(session, since))
+    if not typed or not seat or not seat[3]:
+        return typed > 0
+
+    def written(messages):
+        return sum(m["text"] == said and m["at"] >= since for m in messages)
+    try:
+        return written(seat[0].user_messages(*seat[1:])) - written(owner_messages(session, seat)) < typed
+    except (OSError, ValueError):
+        return True
 
 
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
     The owner's words answer them all (`answered`): only their seat can tell which they leave
-    open, and is told to ask those again.  What its running turn asked it has in view, so that
+    open, and is told to ask those again.  A card its running turn asked it has in view, so that
     is not repeated to it; an answer on a native card leaves every other question up.
 
     Read without the notice lock: a sender holds it while typing a prompt and waiting for
@@ -760,16 +771,19 @@ def answer_context(session, said):
     kept = asking.unskipped(session, watch.questions_kept(watch.seat_read(session).get("unasked")))
     notice = last(session)
     standing = notice if watch.owner_question(notice) else {}
-    if not (standing or kept) or ak_prompt(session, said, standing or {
-            "questions": [q["text"] for q in kept], "time": kept[0].get("at")}):
+    if not (standing or kept):
         return ""
-    if (seat := conversation_of(session)) and seat[0].card_reply(said):
+    seat = conversation_of(session)
+    if seat and seat[0].card_reply(said) or ak_prompt(session, said, standing or {
+            "questions": [q["text"] for q in kept], "time": kept[0].get("at")}, seat):
         return ""
     dated = standing.get("asked_at") or {}
+    asked = {q: dated.get(question_key(q), notice["time"]) for q in questions(standing)}
+    # an ended turn's cards too, dated as their notice will be: this prompt can come before it
+    asked.update((q["text"], q["ended"]) for q in kept if "ended" in q)
     context = []
-    for question in questions(standing):
-        asked = dated.get(question_key(question), notice["time"])
-        stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    for question, at in asked.items():
+        stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
     return "\n\n".join(["You asked the owner; ask again now any this leaves open" + (":" if context else "."),
                         *context])

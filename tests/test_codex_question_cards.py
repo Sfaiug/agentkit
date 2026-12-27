@@ -80,11 +80,20 @@ class CodexQuestionCards(Sandbox):
         card = notify.owner_messages(SEAT)[-1]['text']
         self.assertEqual(told(card), '')                # the other card is still up
         config.seat_file('input', SEAT).write_text(json.dumps(
-            {'source': 'ak', 'at': 10002, 'text': 'continue'}) + '\n')
+            {'source': 'ak', 'at': 10002, 'text': 'continue', 'harness': 'codex',
+             'conversation': 'acme-thread', 'after': 0}) + '\n')
         self.assertEqual(told('continue'), '')          # ak's own line
+        self.add('event_msg', {'type': 'item_completed', 'item': {
+            'type': 'UserMessage', 'content': [{'type': 'text', 'text': 'continue'}]}}, 10003)
+        self.assertEqual(told('continue'), again + '.')     # the owner's, once ak's is written
         self.stopped()
-        self.assertEqual(told(), again + ':' + ''.join(
-            f'\n\nAsked 1970-01-01 02:46:40 UTC:\n{q}' for q in TEXTS))
+        listed = again + ':' + ''.join(f'\n\nAsked 1970-01-01 02:46:40 UTC:\n{q}' for q in TEXTS)
+        self.assertEqual(told(), listed)
+        port = {'title': 'Which port?'}
+        self.assertIsNone(codex.ask(dict(CALL, tool_use_id='call-port', tool_input={'questions': [port]})))
+        self.assertEqual(told(), listed)
+        watch.turn_ended(SEAT)                          # its turn over, not yet on the notice
+        self.assertEqual(told(), f"{listed}\n\nAsked 1970-01-01 02:46:40 UTC:\n{port['title']}")
 
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
