@@ -2,9 +2,10 @@
 
 The owner, 25 Dec 2026, of `pause`, `models`, `first` and `close`: "right now, I have to go into the
 menu and from there press the buttons, but would be great to do it in both ways like inside of the
-session, be able to press the buttons".  A mark is turned there; `models` and `stop` have their own
-screens, and leaving either is back in the session.  Black-box: `AK_BIN` from outside through
-tests/fixtures/akbin.py; it fails against `/bin/false`.
+session, be able to press the buttons".  A mark is turned there; `models` has its own screen, and
+so has `stop` on a bar written before it asked there
+(tests/test_a_session_is_stopped_from_its_own_bar.py), and leaving either is back in the session.
+Black-box: `AK_BIN` from outside through tests/fixtures/akbin.py; it fails against `/bin/false`.
 """
 
 import fcntl
@@ -57,6 +58,10 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         at = f"{lines[row - 1].rindex(word) + 1};{row}"
         self.term.type("".join(f"\x1b[<{button};{at}{end}" for button in (1, 0) for end in "Mm"))
 
+    def older(self, name):
+        """That seat's bar as one written before its `stop` asked there: no question."""
+        self.assertEqual(self.home.tmux("set-option", "-u", "-t", f"={name}:", "@ak_ask").code, 0)
+
     def marks(self, name):
         record = json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())
         return {key for key in ("seat_paused", "seat_first") if record.get(key)}
@@ -96,6 +101,7 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         self.term.wait("esc leave", bound=60)
         self.term.keys("1")
         self.bar("acme", "stop")
+        self.older("acme")
         for word, opens in (("models", "acme · models"), ("stop", "Stop acme and everything it runs?")):
             self.click(word)
             self.term.wait(opens)
@@ -117,6 +123,7 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         self.term.wait("esc leave", bound=60)
         self.term.keys("1")
         self.bar("acme", "stop")
+        self.older("acme")
         self.click("stop")
         self.term.wait("Stop acme and everything it runs?")
         self.term.keys("Escape")

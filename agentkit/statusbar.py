@@ -13,10 +13,12 @@ the seat needs you for where its chat cannot say it: an expired login, a parked 
 a failed move (`whys`); its question is the chat's last message or card.  At its right end stand
 its buttons, a click away (`seat_options.on_bar`): the options the main screen has at this seat's
 name, `↑`, `↓` and `menu`, as many whole ones from the right as fit; the owner, 25 Dec 2026: "we
-replace the control B menu, etc, with buttons".  The seat is where the owner reads and types, so
-the bar moves at one moment alone, and only line one's right end: when a seat's word turns `needs
-you`, every other bar's on ak's server is lit twice, as that word's cell pulses on the `ak` screen
-(`retell`; the owner, 24 Nov 2026).
+replace the control B menu, etc, with buttons".  Its `stop`, and `Ctrl-b x`, ask there whether
+to stop the seat, on the client that pressed it alone, while tmux holds that client in `ASKING`
+(`bindings`), so the question costs no process while it stands.  The seat is where the owner
+reads and types, so the bar moves at one moment alone, and only line one's right end: when a
+seat's word turns `needs you`, every other bar's on ak's server is lit twice, as that word's cell
+pulses on the `ak` screen (`retell`; the owner, 24 Nov 2026).
 
 The bar sets a background on its state's chip alone, never tmux's green: the rest of it stands on
 the terminal's own, as the pane where the harness draws does, and its plain text is in the
@@ -25,7 +27,8 @@ theme a menu kept last as it is drawn (`layout`, terminal.kept), so each write a
 another draws it in that one.
 
 The text is data: each write puts it in the session's own options (`@ak_top` at each bar
-width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the buttons), and
+width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the buttons,
+the question), and
 fixed formats draw them, so nothing a reason says is ever read as a format and each client
 picks what fits its own width.  Only ak's own tmux server is written to.
 
@@ -37,7 +40,7 @@ Who else needs you is drawn in a `range=right`, which nothing else on a bar draw
 tmux's own is bound to, and the one key ak binds there is a click (CLICK): `@ak_hit` is the
 seat it leads to while the pointer is on it, and the click switches that client there.  Each
 button is a `range=user` of its word, and a click there does what it says
-(`_clicks`).  The wheel and every other click over them do what they do anywhere else on the bar,
+(`bindings`).  The wheel and every other click over them do what they do anywhere else on the bar,
 which is nothing.
 """
 
@@ -55,6 +58,8 @@ NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other sea
 LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
 NEWS = "@ak_news"   # the server's: the name of a seat turning `needs you`, while it lights the rest
 OPTIONS = "@ak_buttons"   # line two's right end: its buttons
+ASKS = ("@ak_ask", "@ak_ask1", "@ak_ask2")   # line two while `stop` asks, and shorter (`asks`)
+ASKING = "ak-stop"      # the key table of a client whose `stop` asks
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
 _TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
@@ -95,19 +100,49 @@ def _end(option):
             "#{" + LIT[option] + "},#{" + option + "}}")
 
 
-def _clicks():
-    """What a click on a seat's bar does, bound with every write of one (`_tell`): on who else
-    needs you, CLICK; on a word of the seat's own that is a mark, a job turns it (`press`); on an
-    arrow, what its key does (`seat_switch.steps`); on any other of them, what Ctrl-b m does, which
-    hears the word (`orch.left_seat`).  Elsewhere it goes to the window clicked, tmux's own way in
-    a session no seat is in.  The owner, 25 Dec 2026: "do it in both ways like inside of the
-    session, be able to press the buttons"."""
+def _ask():
+    """What `stop` and `Ctrl-b x` do: they hold the client in ASKING (`bindings`), whose line two
+    asks (`_question`): tmux draws the bar again after every key it runs.  A seat whose buttons
+    offer no `stop`, or whose bar is older than the question, goes to the menu, which closes a done
+    one at once and asks of any other.  The owner, 25 Dec 2026: "if the session is already done,
+    then it closes instantly and if it's not then then it asks the user"."""
+    asks = f"#{{&&:#{{{ASKS[0]}}},#{{m:*|stop]*,#{{{OPTIONS}}}}}}}"
+    return (f"if-shell -F '{asks}' {{ switch-client -T {ASKING} }} "
+            f"{{ {orch.menu_key('stop')} }}")
+
+
+def bindings():
+    """What a click on the seat's own words on its bar does, `Ctrl-b x`, and the keys of a client
+    that is asked, for `orch.server_conf`: too long for every bar's write, as CLICK is not.
+
+    On a word that is a mark, a job turns it (`press`); on an arrow, what its key does
+    (`seat_switch.steps`); on `stop`, what `Ctrl-b x` does (`_ask`);
+    on any other of them, what Ctrl-b m does, which hears the word (`orch.left_seat`).  Elsewhere
+    it goes to the window clicked, tmux's own way in a session no seat is in, where `Ctrl-b x`
+    stays tmux's own too.  The owner, 25 Dec 2026: "do it in both ways like inside of the session,
+    be able to press the buttons".
+
+    Asked, Enter, `y` or a click on `stop it` go to the menu told it was answered, `close`, and it
+    stops the seat as its own `stop` does; any other key or click, typed into nothing, takes the
+    question away.  The click's own release keeps it, and so does the pointer's way to an answer:
+    a harness may ask for its moves, which tmux gives no name to bind, so `Any` keeps whatever has
+    a place on the screen and the clicks that end it are named."""
     does = "switch-client -t ="
-    actions = {seat_options.SCREENS: orch.menu_key(), **seat_switch.steps(),
-               seat_options.MARKS: orch.job("press #{q:session_name} " + _ON)}
-    for words, command in actions.items():
+    for words, command in {seat_options.SCREENS: orch.menu_key(), "stop": _ask(),
+                           **seat_switch.steps(),
+                           seat_options.MARKS: orch.job("press #{q:session_name} " + _ON)}.items():
         does = f"if-shell -F '#{{m/r:^({words})$,{_ON}}}' {{ {command} }} {{ {does} }}"
-    return [CLICK, ("bind-key", "-n", "MouseDown1Status", does)]
+    stop, ends = orch.menu_key("close"), "refresh-client -S"
+    keys = {"-n MouseDown1Status": does,
+            "x": f"if-shell -F '#{{{orch.MARK}}}' {{ {_ask()} }} "
+                 '{ confirm-before -p "kill-pane #P? (y/n)" kill-pane }',
+            **{f"-T {ASKING} {key}": does for key, does in {
+                "Any": f"if-shell -F '#{{!=:#{{mouse_x}},}}' {{ switch-client -T {ASKING} }} "
+                       f"{{ {ends} }}",
+                **{f"MouseDown1{on}": ends for on in ("Pane", "StatusDefault", "StatusRight")},
+                "MouseDown1Status": f"if-shell -F '#{{==:{_ON},close}}' {{ {stop} }} {{ {ends} }}",
+                "Enter": stop, "y": stop}.items()}}
+    return "".join(f"bind-key {key} {{ {does} }}\n" for key, does in keys.items())
 
 
 def _line_one():
@@ -143,15 +178,25 @@ def _left():
 
 
 def _line_two():
-    """The left part, then the longest run of whole buttons that fits beside it."""
+    """The left part, then the longest run of whole buttons that fits beside it; on a client its
+    `stop` asks, the question (`_question`)."""
     left = "#{e|-:#{client_width},#{w;E:" + LEFT + "}}"
     cells = _MENU
     for run in _LONGER:
         cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
     buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
     key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + _MENU + ":" + KEY + "}}"
-    return ("#[align=left]#{E:" + LEFT + "}#[align=right]"
-            "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}")
+    asked = "#{&&:#{==:#{client_key_table}," + ASKING + "},#{" + ASKS[0] + "}}"
+    return ("#{?" + asked + "," + _question() + ",#[align=left]#{E:" + LEFT + "}#[align=right]"
+            "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}}")
+
+
+def _question():
+    """The longest of `ASKS` that fits the client, else the last cut."""
+    found = _cut(ASKS[-1], "#{e|-:#{client_width},1}")
+    for ask in reversed(ASKS):
+        found = "#{?#{e|<=:#{w:" + ask + "},#{client_width}},#{" + ask + "}," + found + "}"
+    return found
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the
@@ -196,6 +241,23 @@ def lines(name, word=None, last="", why=""):
     title = f"{name} · {word}" if word else name
     # tmux reads a title as a time too, unlike the bar's options: its `%` doubles as well
     return (top, f"  {why}" if why else "", _hint(HINT), orch.tmux_text(title).replace("%", "%%"))
+
+
+def asks(name, progress):
+    """Line two while that seat's `stop` asks, one version for each of `ASKS`, as tmux text:
+    whether to stop it and how many of its lines are open of `progress`, (done, total), alone
+    where none is; then without the count, then without the name; each with its two answers, a
+    click away."""
+    muted, amber = (terminal.colour(role, tmux=True) for role in ("muted", "amber"))
+    answers = "".join(f"   #[range=user|{range_}]#[fg=#{tone}]{said}#[default]#[norange]"
+                      for range_, tone, said in (("close", amber, "stop it"),
+                                                 ("keep", muted, "keep going")))
+    done, total = progress
+    left = total - done
+    count = (f" #[fg=#{muted}]{left} of {total} {'is' if left == 1 else 'are'} still open."
+             "#[default]" if left > 0 else "")
+    named = f" Stop {orch.tmux_text(name)}?"
+    return [f"{named}{count}{answers}", f"{named}{answers}", f" Stop?{answers}"]
 
 
 def _hint(text):
@@ -400,7 +462,7 @@ def _tell(only=None, own=()):
         # a seat gone since it was listed fails its own list and no other's (`orch.tmux_lists`)
         told = [*_ends(listed or [], only), *mine]
         if told:
-            orch.tmux_options(told, _clicks(), socket=orch.socket_name())
+            orch.tmux_options(told, [CLICK], socket=orch.socket_name())
     return True
 
 
@@ -444,14 +506,14 @@ def redress(session, answer, records=None, mine=None):
                 "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
-        _write(name, word, lasts, whys(info))
+        _write(name, word, lasts, whys(info), progress=progress)
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
         pass
 
 
 def press(name, word):
-    """A click on the seat's own `pause`, `play` or `first` (`_clicks`): its mark is turned from what
-    that word said it was, whatever was marked elsewhere since, and its bar says so at once."""
+    """A click on the seat's own `pause`, `play` or `first` (`bindings`): its mark is turned from
+    what that word said it was, whatever was marked elsewhere since, and its bar says so at once."""
     from . import menu, watch   # as in `seats`
     said = {**config.marks(name), "paused": word == "play"}      # `first` is one word for both
     seat_options.press({"name": name, **said}, word if word == "first" else "pause", daemon=False)
@@ -465,14 +527,15 @@ def _options(name, word):
     return OPTIONS, seat_options.on_bar({**config.marks(name), "word": word})
 
 
-def _write(name, word=None, lasts=None, versions=(), every=False):
+def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0)):
     """Set the bar on that seat's own session, never the server's or another seat's: a seat
     whose session is gone is not written (`_tell`), and one gone mid-draw fails its `set-option`
     quietly.  `={name}:` is that session alone: tmux reads a plain name as the start of any
     session's, so a gone `new-1` would write `new-10`'s bar, and it refuses `=name` without the
     colon as a target.  `lasts` are the seat's last column at each of `BARS`, and `versions`
-    its line two at each of `WHYS` (`whys`), tmux text.  `every` has each other seat's bar
-    count this one again, in the same call."""
+    its line two at each of `WHYS` (`whys`), tmux text, and `progress` its (done, total), which
+    its question counts (`asks`).  `every` has each other seat's bar count this one again, in
+    the same call."""
     lasts = lasts or [""] * len(BARS)
     versions = list(versions) or [""] * len(WHYS)
     tops = [lines(name, word, last)[0] for last in lasts]
@@ -485,5 +548,5 @@ def _write(name, word=None, lasts=None, versions=(), every=False):
     _tell(None if every else name,
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
-                                 _options(name, word),
+                                 _options(name, word), *zip(ASKS, asks(name, progress)),
                                  ("set-titles-string", title))])

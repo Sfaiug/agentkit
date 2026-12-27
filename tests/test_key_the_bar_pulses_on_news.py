@@ -4,9 +4,9 @@ The owner, 24 Nov 2026: the count at line one's right end, `! 2 other seats need
 silence under the pane the owner reads.  At the one moment a seat's word turns `needs you`, one
 tmux call on ak's server sets `@ak_news` globally and queues three changes, at half, one and one
 and a half `motion.PULSE`: every other bar's right end is lit -- the tone a cell turning `needs
-you` pulses to on the `ak` screen -- then its own yellow, lit, its own; the turning seat's own is
-tests/test_key_a_turning_seat_leaves_its_own_bar_unlit.py's.  The same word told again, or
-another word, sets nothing; a session renamed while it is lit ends unlit.
+you` pulses to on the `ak` screen -- then its own yellow, lit, its own; the turning seat's own,
+which counts the others, stays its own yellow throughout, as the news is that seat itself.  The
+same word told again, or another word, sets nothing; a session renamed while it is lit ends unlit.
 
 Black-box: the program AK_BIN names, its tmux calls logged, on a tmux server of its own with
 three seats of tests/fixtures/akseat.py.  tmux itself notes what line one draws on each bar after
@@ -108,7 +108,7 @@ class Bars(unittest.TestCase):
 
 
 class TheBarPulsesOnNews(Bars):
-    def test_a_a_seat_turning_lights_every_other_bar_twice_on_tmuxs_clock(self):
+    def test_a_a_seat_turning_lights_every_other_bar_twice_on_tmuxs_clock_and_its_own_not(self):
         self.turn("beta", "claude-question-pane.txt")
         (call,) = self.queued()     # one call, which tmux runs whole or refuses whole
         lit, *changes = call
@@ -126,6 +126,10 @@ class TheBarPulsesOnNews(Bars):
             self.assertEqual(self.noted(name), [(flag, LIT, end), ("", YELLOW, end)] * 2, name)
             said = self.home.tmux("display-message", "-p", "-t", f"={name}:", f"#{{E:{LINE}}}")
             self.assertIn(f"#[align=right]#[range=right]#[fg=#{YELLOW},bold]", said.out, name)
+        one = "! 1 other seat needs you"
+        self.assertEqual(self.noted("beta"), [(flag, YELLOW, one), ("", YELLOW, one)] * 2)
+        said = self.home.tmux("display-message", "-p", "-t", "=beta:", f"#{{E:{LINE}}}")
+        self.assertIn(f"#[range=right]#[fg=#{YELLOW},bold]{one}", said.out)
 
     def test_b_the_same_word_again_or_a_word_turning_elsewhere_sets_nothing(self):
         self.turn("beta", "claude-question-pane.txt")

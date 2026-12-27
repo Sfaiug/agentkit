@@ -106,7 +106,8 @@ turn, past the options of a row the owner points at, from a pipe the one `j` and
 it is drawn, so what a number opens never depends on the page that is up.
 
 `Ctrl-b m` inside a seat comes back here, that seat's row lit (`orch.left_seat`), and a click on
-its bar's `models`, `stop` or `close` presses that here, the seat again after it.
+its bar's `models` or `close`, or `stop it` there (`statusbar`), presses that here, the seat again
+after `models`.
 
 On the server the menu is this process.  On a client -- a machine where install.sh recorded the
 server's ssh alias in ~/.agentkit/state/server -- `ak` runs the same menu over `ssh -t <alias>
@@ -5654,6 +5655,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             if not (on_page := any(row == here and part == (keyed[0] if isinstance(keyed, tuple) else keyed)
                                    for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
+        terminal.rows_are({None: here})     # what the key line's keys act on
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
                                             timeout=STIR, going=asked.is_alive if dropped and asked
@@ -9417,9 +9419,9 @@ def loop(cfg, client=False, dry_run=False, said=()):
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
             if key == "stop" and drawn is not None:
-                # the lit row's seat: a done one closes at once, any other is asked under its row;
-                # which, its bar said where the word was clicked there
-                if (inside or shown["offers"]["word"]) not in ("close", "done"):
+                # the lit row's seat: a done one, or one its bar has asked of (`close`), closes
+                # at once, any other is asked under its row
+                if inside != "close" and shown["offers"]["word"] != "done":
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does

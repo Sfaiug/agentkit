@@ -1,6 +1,8 @@
 """On `c`, a harness drops its models open, and its name stays when its last model goes, on every
 visit while its login is there. On a seat, it stays a heading. Offline on a pty."""
 
+from pathlib import Path
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -81,6 +83,23 @@ class DropsItsModels(unittest.TestCase):
         self.assertEqual(highlighted(screen.through(ESC)), "› Acme  DeepSeek V4.1 Flash Free")
         screen.through(ESC)
         screen.leave()
+
+    def test_a_double_click_takes_out_one_of_two_older_releases(self):
+        """On its line, where the other comes up, or on `␣ on or off`, which the other is lit for."""
+        clock = Path(self.enterContext(tempfile.TemporaryDirectory())) / "clock"
+        clock.write_text("1000")        # held: no time passes between the two presses
+        older = "".join(f'{name} = {{harness = "claude", model = "claude-opus-5-{n}", '
+                        'provider = "acme"}\n' for name, n in (("a", 4), ("b", 3)))
+        for rows, on in (30, "■ Opus 5.4"), (20, "␣ on or off"):    # so few that the key line stays
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=TWO.replace(
+                "[models.flash]", older + "[models.flash]"), env={"AK_MOTION_CLOCK": str(clock)})
+            lines = screen.press(UP + ENTER, shown)
+            while "■ Opus 5.4" not in lines[lines.lit[0]]:
+                lines = screen.through(DOWN)
+            row = next(number for number, line in enumerate(lines, 1) if on in line)
+            for _ in range(2):
+                screen.click(lines[row - 1].index(on) + 1, row)
+            self.assertEqual([*screen.saved()["models"]], ["opus", "b", "flash"])
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
