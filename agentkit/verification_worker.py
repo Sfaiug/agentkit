@@ -105,7 +105,7 @@ def piece(repo, commit, target, env, index, total, times, limit):
     The suite reads exactly the text `times` at a read-only `AK_TIMES` and gets `limit` seconds.
     "pass" is a clean exit 0 naming tests run and none failed, "fail" a clean other exit naming
     failed tests, each among those run; anything else is "unknown".  It speaks for its share
-    alone: only `check`'s kind, "whole", is ever credited as the suite."""
+    alone: only `check` and `all_reported` have kind "whole" and can be credited as the suite."""
     if not (type(index) is type(total) is int and 1 <= index <= total
             and 2 <= total <= verification_result.PIECES and type(times) is str
             and len(times) <= verification_delta.LIMIT    # before a copy: never more than its bytes
