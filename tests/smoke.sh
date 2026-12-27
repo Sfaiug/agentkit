@@ -4047,8 +4047,8 @@ case "$*" in
   "api --paginate search/issues?q=is:pr+is:open+author:@me&per_page=100")
     printf '{"total_count":2,"incomplete_results":false,"items":[{"pull_request":{"html_url":"https://github.com/me/owned/pull/4"}}]}\n'
     printf '{"total_count":2,"incomplete_results":false,"items":[{"pull_request":{"html_url":"https://github.com/other/theirs/pull/8"}}]}\n' ;;
-  "pr view https://github.com/other/theirs/pull/8 --json state,reviewDecision,title,number")
-    printf '{"state":"OPEN","reviewDecision":"CHANGES_REQUESTED","title":"Their thing","number":8}\n' ;;
+  "pr view https://github.com/other/theirs/pull/8 --json state,reviewDecision,number")
+    printf '{"state":"OPEN","reviewDecision":"CHANGES_REQUESTED","number":8}\n' ;;
   *) echo "fake gh: unexpected $*" >&2; exit 1 ;;
 esac
 SH
@@ -4057,7 +4057,7 @@ WATCH=0
 HOME="$WH" PATH="$WBIN:$PATH" python3 "$REPO/tests/fixtures/tick.py" --dry-run >"$WORK/watch.log" 2>&1 || WATCH=1
 grep -q '^would review https://github.com/me/owned/pull/3 (#3 by bob: Fix parser) at abcdef123456$' "$WORK/watch.log" || WATCH=1
 grep -q 'pull/4\|pull/5' "$WORK/watch.log" && WATCH=1
-grep -q '^would hand on: PR #8 Their thing: the maintainer requested changes (https://github.com/other/theirs/pull/8)$' "$WORK/watch.log" || WATCH=1
+grep -q '^would hand on: PR #8: the maintainer requested changes (https://github.com/other/theirs/pull/8)$' "$WORK/watch.log" || WATCH=1
 [ "$(ls "$WH/.agentkit/runs" 2>/dev/null | wc -l)" -eq 0 ] || WATCH=1
 [ -e "$WH/.agentkit/state/watch.json" ] && WATCH=1
 [ "$WATCH" = 0 ] && ok "23 ak watch --dry-run: names bob's PR #3, skips ours and the draft, would hand the changes requested on our PR #8 elsewhere to its seat or its run and not to Discord, launches nothing, writes nothing" \

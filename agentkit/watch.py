@@ -10839,11 +10839,12 @@ def outgoing(state, me, dry_run, log):
         if session:
             own["session"] = session
         view, why = gh_json(config.RUNS, "pr", "view", url, "--json",
-                            "state,reviewDecision,title,number")
+                            "state,reviewDecision,number")
         if not isinstance(view, dict):
             log(f"WARN {url}: gh pr view failed: {why}")
             continue
-        label = f"PR #{view.get('number')} {view.get('title')}"
+        # Its title is the maintainer's to edit, and this goes into a seat as ak's own words.
+        label = f"PR #{view.get('number')}"
         if view.get("state") == "MERGED":
             if say(dry_run, log, f"{label}: merged by the maintainer", url, session, merged=True):
                 own["done"] = True
