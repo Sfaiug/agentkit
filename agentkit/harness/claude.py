@@ -7,6 +7,7 @@ login's settings through a link (adapters/claude.sh's `share`).
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import codecs
+import fcntl
 import hashlib
 import json
 import math
@@ -1215,6 +1216,10 @@ def status_meters(windows):
 
 if __name__ == "__main__":
     checking = sys.argv[1:] == ["--check"]
+    # Two seats opened at once: each would write the config back without the folder the other had
+    # it trust.  Let go as Claude Code starts below, which closes it.
+    with suppress(OSError):
+        fcntl.flock(os.open(Path.home(), os.O_RDONLY), fcntl.LOCK_EX)
     account_config(check=checking)
     if not checking:
         os.execvp(sys.argv[2], sys.argv[2:])

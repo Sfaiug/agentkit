@@ -4,11 +4,14 @@ Offline: a temporary HOME and working directory, invented names, the plugins' re
 `account_config` and `main`.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -88,6 +91,40 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 self.codex_launch()
                 self.assertEqual(config.read_text(), text)
 
+
+    def test_opened_twice_at_once_neither_launch_undoes_the_other_s(self):
+        def while_the_other_writes(path, held, launch, write):
+            """`launch` begun once another has read `path`, and what that one then writes."""
+            fcntl.flock(lock := os.open(held, os.O_RDONLY), fcntl.LOCK_EX)
+            read = path.read_text()
+            began = threading.Thread(target=launch)
+            began.start()
+            began.join(1)       # past its own write by now, or held
+            write(read)
+            os.close(lock)
+            began.join()
+
+        config = self.root / ".codex" / "config.toml"
+        config.parent.mkdir()
+        config.write_text('model = "gpt"\n')
+        entry = f'\n[projects.{json.dumps(self.here, ensure_ascii=False)}]\ntrust_level = "trusted"\n'
+
+        def append(_read):
+            with config.open("a") as out:
+                out.write(entry)
+        while_the_other_writes(config, config, self.codex_launch, append)
+        self.assertEqual(tomllib.loads(config.read_text())["projects"],
+                         {self.here: {"trust_level": "trusted"}})
+
+        settings = self.root / ".claude.json"
+        settings.write_text('{"projects": {}}')
+        while_the_other_writes(
+            settings, self.root,
+            lambda: subprocess.run([sys.executable, claude.__file__, "--", "true"], check=True),
+            lambda read: settings.write_text(json.dumps(
+                {"projects": {**json.loads(read)["projects"], "/invented/other": {}}})))
+        self.assertEqual(json.loads(settings.read_text())["projects"].keys(),
+                         {self.here, "/invented/other"})
 
     def test_codex_opens_on_a_config_it_cannot_read_or_write(self):
         if os.geteuid() == 0:

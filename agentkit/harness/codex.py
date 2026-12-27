@@ -2501,13 +2501,15 @@ def trust_here():
     path, here = config_entries()["file"], str(Path.cwd().resolve())
     entry = f"\n[projects.{json.dumps(here, ensure_ascii=False)}]\ntrust_level = \"trusted\"\n"
     try:
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        projects = tomllib.loads(text).get("projects", {})
-        if not isinstance(projects, dict) or here in projects:
-            return
-        tomllib.loads(text + entry)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
+        with path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)      # two seats opened at once each find the other's
+            fh.seek(0)
+            text = fh.read()
+            projects = tomllib.loads(text).get("projects", {})
+            if not isinstance(projects, dict) or here in projects:
+                return
+            tomllib.loads(text + entry)
             fh.write(entry)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return
