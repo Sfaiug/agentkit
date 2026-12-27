@@ -58,13 +58,6 @@ def read(since=_UNSET, *, with_at=False):
     return (None if got is None else got if with_at else got[1]), info
 
 
-def used_before():
-    """`week_meters.before` of the last count, {} where none can be read."""
-    with suppress(OSError, ValueError, AttributeError, RecursionError):
-        return json.loads(path().read_bytes()).get("before") or {}
-    return {}
-
-
 def write(plans, own_teams, worked, at=None, before=None):
     """Write the kept count atomically as plain JSON; returns its stat stamp."""
     dest = path()
