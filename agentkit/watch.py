@@ -1777,10 +1777,11 @@ _PANE_TEXT = pane_text
 
 
 def pane_capture(session, *, timeout=None):
-    """The whole pane, "" where it shows nothing, or None where tmux gives no capture."""
+    """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
+    row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
     extra = {} if timeout is None else {"timeout": timeout}
     rc, out = orch.tmux_out("capture-pane", "-p", "-e", "-J", "-t", _pane(session),
-                            socket=orch.seat_socket(session), **extra)
+                            socket=orch.seat_socket(session), rows=True, **extra)
     return out if rc == 0 else None
 
 

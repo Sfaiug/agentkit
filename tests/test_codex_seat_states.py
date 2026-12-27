@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import config, watch
+from agentkit import config, orch, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
@@ -99,11 +99,17 @@ class CodexSeatStates(Sandbox):
             found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
             self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), hint)
 
-        # and cut off under the selected choice at 40x6 and 40x4, its hint gone
-        choice = "  \x1b[1;7m› 2. Pear  \x1b[0;7mChoose Pear.\x1b[1m             \x1b[0m\n"
-        for above in ("  \x1b[2mQuestion 1/2 (2 unanswered)\x1b[0m\n  \x1b[38;5;75mWhich fruit?\x1b[39m\n", ""):
-            found = watch.classify("codex", above + choice, watch.hook_facts(SEAT), None, {}, 10000)
-            self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), above)
+        # and cut off under the selected choice, its hint gone, as ak's own capture gives it at
+        # 40x6, 40x5 and 40x4
+        rows = ["  \x1b[2mQuestion 1/2 (2 unanswered)", "\x1b[0m  \x1b[38;5;75mWhich fruit?",
+                "\x1b[39m  \x1b[1;7m› 1. Apple  \x1b[0;7mChoose Apple.\x1b[1m           ", "\x1b[0m "]
+        for drawn in (rows, ["  \x1b[38;5;75mWhich fruit?", *rows[2:]],
+                      [rows[2].removeprefix("\x1b[39m"), rows[3]]):
+            said = subprocess.CompletedProcess([], 0, "\n".join([" ", " ", *drawn]) + "\n", "")
+            with patch.object(orch.subprocess, "run", return_value=said):
+                pane = watch.pane_capture({"name": SEAT, "pane": "%7"})
+            found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
+            self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), drawn)
         # those words typed into a draft are no choice
         self.assertNotEqual(watch.screen_state("codex", "› Pick one\n  › 2. Pear\n")[0], "asking")
 
