@@ -34,7 +34,7 @@ Before the harness draws its question prompt (PreToolUse, where its adapter inst
 refuses the question of a seat whose plan is done with nothing from the owner since
 (`stop.question_refused`): it would block nothing but the owner, so its last message says it,
 and a turn ending on it in prose stands.  Letting it through, it keeps each question the card
-asks back for the turn's end, as every seat's own question is kept (`watch.keep`): the owner's
+asks back for the turn's end (`watch.keep`): the owner's
 answer on the card drops it as their time (`watch.answered_kept`), and a card that answered
 nothing has it asked when the turn ends.
 
@@ -233,7 +233,7 @@ def parked_reason(found):
 def asked_owner(seat, said):
     """A third stop with work open and nothing recorded is a seat that cannot go on: its last
     words follow the question the owner is paged with, so the card says what it is stuck on.
-    It is kept back as `ak notify needs` keeps one for its turn's end, which this stop is."""
+    It is kept back for its turn's end, which this stop is."""
     words = " ".join((said or "").split())
     if len(words) > 200:
         words = "\u2026" + words[-199:]        # the end, where what it is stuck on is said
@@ -316,14 +316,18 @@ def unpark(launched, payload):
         pass        # the login stays parked as it was; the Stop is no less judged
 
 
-def asked_as(launched):
+def asked_as(launched, typed=False):
     """The seat's name and its unanswered questions, read again where a rename came between the
-    two: it moves the seat's files under the lock of its record, waited for here."""
+    two: it moves the seat's files under the lock of its record, waited for here.  `typed`: less
+    those a message of the owner's answered, which only the look after this stop records."""
     while True:
         seat = resolve(launched)
         with suppress(OSError, config.Error), config._record_lock(config.session_path(seat)):
             pass
         pending = questions.pending(seat)
+        if typed and pending:       # their words first: what is asked since is read after them
+            with suppress(OSError, config.Error):
+                pending = questions.pending(seat, notify.reply_at(seat, 0) or 0)
         if resolve(launched) == seat:
             return seat, pending
 
@@ -359,7 +363,7 @@ def held(launched, payload, records=None):
 
     def refresh(items):
         nonlocal asked, ends, undecided
-        now_asked = transcript_asked or bool(questions.own(items)) or told(seat, turn)
+        now_asked = transcript_asked or bool(questions.own(items)) or not pending and told(seat, turn)
         if now_asked != asked:
             asked = now_asked
             ends, undecided = recorded_ending(seat, records, question=asked, since=turn)
@@ -367,14 +371,14 @@ def held(launched, payload, records=None):
     said = last_message(payload)
     # Re-read after the first pass and closing-message read so stuck-notice retirement, the
     # reminder and unfinished work all decide from the latest questions.
-    seat, latest = asked_as(launched)
+    seat, latest = asked_as(launched, typed=True)
     refresh(latest)
     if any(q.startswith(STUCK) for q in latest):
         if ends or lifecycle.waits_on(payload):
             with suppress(config.Error):    # its record cannot be read: that question stands
                 notify.clear(seat, prefix=STUCK, wait=False)
             said = last_message(payload)
-            seat, latest = asked_as(launched)
+            seat, latest = asked_as(launched, typed=True)
             refresh(latest)
         else:
             return ""    # still stuck: the owner was asked once, and nothing has changed

@@ -46,7 +46,7 @@ def blocks(screen):
 def panel_split(screen):
     """Apply's folded rows up to Choose sessions, and the lines standing under them."""
     shown = blocks(screen)
-    first = next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"])
+    first = next(n for n, block in enumerate(shown) if block.split()[:1] == ["orchestrates"])
     tail = shown[-2].split("\n")
     cut = next(n for n, line in enumerate(tail) if "Choose sessions" in line) + 1
     return [*shown[first:-2], "\n".join(tail[:cut])], tail[cut:]
@@ -87,7 +87,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         after = term.wait(lambda screen: "⏎ apply to " in key_line(screen) and "restart" not in screen
                           and any(line.startswith(f"  {names[0]}") for line in lines(screen)))
         # every row stays on screen, from the headings down to the last
-        self.assertEqual(matrix(after)[0].split()[:1], ["orch"], after)
+        self.assertEqual(matrix(after)[0].split()[:1], ["orchestrates"], after)
         self.assertEqual(matrix(after)[-1].split("\n")[-1], "  ▸ Choose sessions  All 6 selected", after)
         note = panel_split(after)[1]
         self.assertEqual(len(note), 1, after)

@@ -60,6 +60,7 @@ class Sessions(unittest.TestCase):
         self.seats = {name: Seat(self.home, name, **{**seat, "record": {**seat["record"], **given}})
                       for name, seat in seats.items()}
         self.before = self.records()
+        self.to_choose = ("Down", "Down") if size[0] == 40 else ("Down",)
         self.term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
@@ -69,7 +70,7 @@ class Sessions(unittest.TestCase):
 
     def asked(self, *before):
         """`a`'s page with its list, which starts folded, opened and the highlight on All."""
-        self.term.keys(*before, "a", "Down", "Space", "Down")
+        self.term.keys(*before, "a", *self.to_choose, "Space", "Down")
         return lines(self.term.wait("› ■ All"))
 
     def leave(self, shown):     # Esc out of Apply as `shown` stands: a list left open folds first
@@ -82,7 +83,7 @@ class Sessions(unittest.TestCase):
         at = shown.index("  ↓ Choose sessions  All 3 selected")
         self.assertRegex(shown[at - 3], r"^  6 Astra ")
         self.assertEqual("\n".join(shown[at - 1:]).rstrip(), "\n".join([
-            "  Apply to current sessions    ■ orch   □ builds   □ reviews",
+            "  Apply to current sessions    ■ orchestrates   □ builds   □ reviews",
             "  ↓ Choose sessions  All 3 selected", *PAGE, *QUESTION, "", PAGE_KEYS]))
         self.term.keys(*keys)
 
@@ -123,7 +124,7 @@ class ApplyToAllListsItsSessions(Sessions):
                   for line in lines(self.term.screen())[2:8]]
         self.term.keys(*BUILDS, "a")
         self.assertEqual(lines(self.term.wait("⏎ apply to 3").replace("−", "□"))[2:12], [
-            *models, "", "  Apply to current sessions    □ orch › ■ builds   □ reviews",
+            *models, "", "  Apply to current sessions    □ orchestrates › ■ builds   □ reviews",
             "  ▸ Choose sessions  All 3 selected", "  3 sessions  + Fable 5.1 xhigh"])
         self.click("Choose sessions", "Choose")
         self.assertEqual(lines(self.term.wait("› ↓ Choose sessions").replace("−", "□"))[2:8], models)
@@ -133,7 +134,7 @@ class ApplyToAllListsItsSessions(Sessions):
         models = [re.sub("[›[\\]]", " ", line) for line in lines(self.term.screen())[2:8]]
         self.term.keys("a")
         self.assertEqual(lines(self.term.wait("⏎ apply to 12").replace("−", "□"))[2:16], [
-            *models, "", "  Apply to current sessions  › ■ orch   □ builds   □ reviews",
+            *models, "", "  Apply to current sessions  › ■ orchestrates   □ builds   □ reviews",
             "  ▸ Choose sessions  All 12 selected", "  12 sessions  6 Astra low → Fable 5.1 xhigh",
             "  acme-component-0-tools, acme-component-1-tools and 10 more restart on Fable",
             "  5.1 at xhigh.", "", "  ↑↓←→ move   ␣ mark   ⏎ apply to 12   esc back"])
@@ -174,7 +175,7 @@ class ApplyToAllListsItsSessions(Sessions):
         before = self.records()
         self.term.keys("a")
         self.term.wait("Enlarge the terminal")
-        self.term.keys("Enter", "Down", "Space", *["Down"] * 3)
+        self.term.keys("Enter", *self.to_choose, "Space", *["Down"] * 3)
         self.term.wait("› ■ acme-component-0")
         self.assertEqual(self.records(), before)
         self.term.resize(100, 30)

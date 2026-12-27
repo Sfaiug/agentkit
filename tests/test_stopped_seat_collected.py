@@ -56,6 +56,30 @@ class StoppedSeatCollected(Sandbox):
         self.clock.return_value = at
         orch.sweep(self.swept.append)
 
+    def test_only_a_collectible_seat_needs_its_other_runs_for_an_ending(self):
+        from agentkit import plan, record
+
+        plan.path(SEAT).write_text("- [ ] finish the fix\n")
+        for i in range(4):
+            self.ended(f"change-{i}", owner=SEAT, handback_pending=True, merged=True)
+        for status in ({"exited": False}, {"exited": True, "attached": True},
+                       {"exited": True, "legacy": True}):
+            with self.subTest(status=status), \
+                    patch.object(orch, "sessions", return_value=[dict(name=SEAT, **status)]), \
+                    patch.object(record, "matching_or_snapshot",
+                                 wraps=record.matching_or_snapshot) as scan:
+                self.sweep(NOW)
+                self.assertIn(SEAT, config.session_records())
+                scan.assert_not_called()
+        # Gone, with a result to hear, then explicitly closed by its owner.
+        self.sweep(NOW)
+        self.assertIn(SEAT, config.session_records())
+        self.stop()
+        with patch.object(record, "matching_or_snapshot", wraps=record.matching_or_snapshot) as scan:
+            self.sweep(NOW + config.SESSION_STALE)
+            self.assertNotIn(SEAT, config.session_records())
+            scan.assert_not_called()
+
     def test_sweep_reuses_unchanged_runs_and_protects_a_returning_owner(self):
         from agentkit import parsed, record
 

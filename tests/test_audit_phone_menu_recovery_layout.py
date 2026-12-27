@@ -661,7 +661,7 @@ class Phone(Sandbox):
         phone.press("n")
         phone.until("tab models", prompt="esc back")
         phone.keys("Tab")
-        screen = phone.until("agentkit · new session", "orch", "builds", "reviews",
+        screen = phone.until("agentkit · new session", "orchestrates", "builds", "reviews",
                              prompt="esc back")
         self.fits(screen, width, height)
         phone.keys("Down", "Down", "Space")  # astra orchestrates, two rows below fable, the first

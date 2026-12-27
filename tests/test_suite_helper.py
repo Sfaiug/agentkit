@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import config, gate, helper, machines, worker
+from agentkit import config, gate, helper, machines, verification_delta, worker
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -531,6 +531,33 @@ class HelperMac(unittest.TestCase):
                 helper.finish(away)
                 self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "merged")
                 self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_shadow_verification_gets_four_original_reports_in_one_connection(self):
+        away = helper.Away("acme-mac", "key", *[None] * 9)
+        out = self.root / "key/ak-key-1-2.out"
+        out.mkdir(parents=True)
+        ran = b"a\r\na\r\n\xff"
+        (out / "ran").write_bytes(ran)
+        (out / "failed").write_bytes(b"b")
+        (out / "not-there").write_bytes(b"c")
+        flaky = out / "flaky"
+        with patch.object(verification_delta, "LIMIT", len(ran)):
+            with patch.object(machines, "ssh", wraps=machines.ssh) as ssh:
+                self.assertEqual(helper.reports(away, "1/2"), (ran, b"b", b"", b"c"))
+                ssh.assert_called_once_with(away.alias)
+            flaky.write_bytes(ran + b"x")
+            self.assertIsNone(helper.reports(away, "1/2"))
+        flaky.write_bytes(b"a\0b")
+        self.assertIsNone(helper.reports(away, "1/2"))
+        flaky.unlink()
+        flaky.symlink_to("gone")
+        self.assertIsNone(helper.reports(away, "1/2"))
+        flaky.unlink()
+        flaky.hardlink_to(out / "ran")
+        self.assertIsNone(helper.reports(away, "1/2"))
+        flaky.unlink()
+        os.mkfifo(flaky)
+        self.assertIsNone(helper.reports(away, "1/2"))
 
     def test_a_vm_still_starting_or_up_after_its_charger_went_stops(self):
         for path in ("key/image", "mirrors/acme"):

@@ -1,16 +1,19 @@
 """`ak orch check SEAT` lists every ask of the owner's first, in a turn seeing only owner/,
-conversation.md, sent/ and pictures/. The checking turn reads asks.md line by line. Black-box: AK_BIN."""
+conversation.md, sent/ and pictures/. The checking turn reads asks.md line by line.  While the seat
+plans, `ak plan add` has that list written or brought up to date in the background, its last line
+and `ak plan`'s name it, and a check waits for one being written.  Black-box: AK_BIN."""
 
 import json
 from pathlib import Path
 import shlex
 import sqlite3
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_key_owner_answers_kept as cards
-from fixtures import akconfig, fakeadapter
+from fixtures import akbin, akconfig, fakeadapter
 from fixtures.akbin import AK, Home
 from fixtures.akseat import Seat
 from fixtures.gitrig import Rig
@@ -18,12 +21,24 @@ from fixtures.hookdrive import conversation
 
 FIRST = "Add a retry button to the upload page."
 THIRD = "Show upload progress on every screen."
+PIPE, DRAWING, EXPORT = "Run ps aux | grep x daily.", "Match the picked drawing.", "Add an export button."
 
 
 def rows(*items):
     return "".join(json.dumps({**(
         {"type": "user", "message": {"role": "user", "content": r}} if isinstance(r, str) else r),
         "timestamp": f"2026-11-05T10:0{n}:00Z"}) + "\n" for n, r in enumerate(items))
+
+
+def list_step(lines, *, begun=None, go=None, prompt=None, was=None):
+    sh = [cmd for cond, cmd in (
+        (prompt, f'cp "$1" {shlex.quote(str(prompt))}'),
+        (was, f"cp asks.md {shlex.quote(str(was))}"),
+        (begun, f"echo $$ >> {shlex.quote(str(begun))}"),
+        (go, f"while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.05; done"),
+        (True, f"printf %s {shlex.quote(''.join(line + chr(10) for line in lines))} > asks.md"),
+    ) if cond]
+    return {"sh": "; ".join(sh), "final": "Listed.", "hand_in": [["done"]]}
 
 
 class AsksAreListedWhole(unittest.TestCase):
@@ -68,7 +83,7 @@ class AsksAreListedWhole(unittest.TestCase):
             self.assertIn("Go through asks.md line by line", (d / "p2").read_text())
             kept = (home.path / ".agentkit/state/asks-acme.md").read_text().splitlines()
             self.assertEqual(kept[:2], [l1, l2_none])
-            self.assertRegex(kept[2], r"^# 2 messages [0-9a-f]{64}$")
+            self.assertRegex(kept[2], r"^# 2 messages, 1 picture [0-9a-f]{64}$")
             with sqlite3.connect(home.path / ".agentkit/history.db") as db:
                 self.assertEqual(db.execute("SELECT input, output FROM done_checks").fetchall(), [(40, 60)])
 
@@ -93,6 +108,120 @@ class AsksAreListedWhole(unittest.TestCase):
             self.assertEqual(home.ak("orch", "check", "acme").code, 0)
             self.assertEqual((d / "fresh").read_text().strip(), "fresh")
             self.assertNotIn("Update it from owner/", (d / "pg").read_text())
+
+    def test_plan_add_writes_updates_reuses_and_shares_the_asks_list(self):
+        with Home(outside_tmp=True) as home:
+            rig, fake = Rig(home, "acme"), fakeadapter.install(home, claude="pass")["claude"]
+            akconfig.write(home, ["opus"])
+            begun, go, p2, p3, was, refused, seen = (fake.dir / name for name in (
+                "begun", "go", "p2", "p3", "was", "refused", "seen"))
+            state = home.path / ".agentkit/state"
+
+            def say(seat, *texts):
+                home.write(conversation(home, seat), rows(*texts))
+
+            def seat(name, *said):
+                created = Seat(home, name, cwd=rig.path, alive=False, record={"repo": str(rig.path)})
+                if said:
+                    say(created, *said)
+                return created
+
+            def ak(name, *args):
+                """The last line it prints."""
+                done = home.ak(*args, env={"AGENTKIT_SESSION": name}, cwd=rig.path)
+                self.assertEqual(done.code, 0, done.out + done.err)
+                return done.out.splitlines()[-1]
+
+            def add(name, tag):
+                return ak(name, "plan", "add", tag, "--check", f"test -f {tag}.txt")
+
+            def until(holds, what):
+                for _ in range(1200):
+                    if holds():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"never: {what}")
+
+            def ended(turns):
+                until(lambda: not akbin._strays(home.root, home.tmux_dir), "all ak left to itself ended")
+                self.assertEqual(fake.n, turns)
+
+            acme = seat("acme", PIPE, "Thanks.")
+            l1, l2, l3 = (f"owner/1.md | {PIPE} | a cron job", "owner/2.md | nothing | just thanks",
+                          f"owner/3.md | {DRAWING} | keep drawing")
+            fake.behave(list_step([l1, l2], begun=begun, go=go),
+                        list_step([l1, l2, l3], prompt=p2, was=was), asks=True)
+            for tag in ("a", "b"):
+                self.assertTrue(add("acme", tag).endswith("names the list of them once a model has written it."))
+                until(begun.exists, "the first list turn begun")
+            say(acme, PIPE, "Thanks.", DRAWING)     # said once the turn at work had read the rest
+            add("acme", "c")
+            go.touch()
+            ended(2)
+            self.assertIn("Update it from owner/3.md.", p2.read_text())
+            self.assertEqual(was.read_text().splitlines(), [l1, l2])
+            self.assertRegex(ak("acme", "plan"), r"in \S+/asks-acme\.md \(written \d{4}-\d\d-\d\d \d\d:\d\d\): "
+                                                 r"plan each, or have your owner drop it\.$")
+
+            # one from before pictures counted; nothing new starts no turn
+            kept = state / "asks-acme.md"
+            kept.write_text(kept.read_text().replace(", 0 pictures", ""))
+            self.assertIn("; what came since follows): ", add("acme", "d"))
+            ended(2)
+
+            # a picture only adds: a line it lost is refused
+            (acme.cwd / "drawing.png").write_bytes(b"\x89PNG\r\n")
+            ak("acme", "orch", "look", "drawing.png")
+            part = f"owner/3.md | {DRAWING} | header bar"
+            lost = list_step([l2, l3, part], prompt=p3)
+            fake.behave({**lost, "sh": f"{lost['sh']}; {shlex.quote(AK)} hand-in done 2> {shlex.quote(str(refused))}; "
+                                       f"printf '%s\\n' {shlex.quote(l1)} >> asks.md"}, asks=True)
+            add("acme", "e")
+            ended(3)
+            self.assertIn("Update it from pictures/1.png.", p3.read_text())
+            self.assertIn(f"put back, as they said nothing new: {l1}\n", refused.read_text())
+            self.assertEqual(kept.read_text().splitlines()[:-1], [l2, l3, part, l1])
+
+            # a done check waits for a list being written and makes none of its own
+            say(acme, PIPE, "Thanks.", DRAWING, EXPORT)
+            go.unlink()
+            begun.unlink()
+            l4 = f"owner/4.md | {EXPORT} | export button"
+            fake.behave(
+                list_step([l1, l2, l3, part, l4], begun=begun, go=go),
+                {"sh": f"cp asks.md {shlex.quote(str(seen))}; "
+                       f"{shlex.quote(AK)} hand-in finding asks.md:1 'no cron job' 'asked for'",
+                 "final": "Checked.", "hand_in": [["done"]]}, asks=True)
+            add("acme", "f")
+            until(begun.exists, "the last list turn begun")
+            proc = home.spawn("orch", "check", "acme")
+            log = lambda s: home.log(f"spawn-{len(home._spawned)}.{s}").read_text()
+            until(lambda: "waiting for the list of what acme's owner asked" in log("err"), "the check waits")
+            go.touch()
+            self.assertEqual(proc.wait(60), 1, log("out") + log("err"))
+            self.assertTrue(f'the owner: "{PIPE}"' in log("out") and l4 in seen.read_text())
+            ended(5)
+            self.assertEqual([r["role"] for r in fake.runs()[-2:]], ["asks", "reviewer"])
+
+            # one that failed is tried again by the next add; with nothing said, or no model, there is none
+            seat("beta", PIPE)
+            fake.behave("silent", asks=True)
+            add("beta", "a")
+            ended(6)
+            self.assertFalse((state / "asks-beta.md").exists())
+            fake.behave(list_step([l1]), asks=True)
+            add("beta", "b")
+            ended(7)
+            self.assertIn("asks-beta.md", ak("beta", "plan"))
+            (state / "session-beta.json").unlink()      # the list of a seat that is gone is no one's
+            self.assertNotIn("your owner asked", ak("beta", "plan"))
+            seat("gamma")
+            self.assertNotIn("your owner asked", add("gamma", "a") + ak("gamma", "plan"))
+            seat("delta", PIPE)
+            fake.answer("auth", "signed out", code=1)
+            add("delta", "a")
+            ended(7)
+            self.assertNotIn("your owner asked", ak("delta", "plan"))
 
 
 if __name__ == "__main__":

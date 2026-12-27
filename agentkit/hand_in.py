@@ -706,7 +706,7 @@ def main(argv):
                           masked=checks.get("masked", ()), commit=checks.get("commit"))
             if row["kind"] == "done" and asked:
                 from . import asks
-                if why := (asks.refusal(rows[0]["workspace"], asked["said"]) if "said" in asked
+                if why := (asks.refusal(rows[0]["workspace"], asked["said"], asked["keep"]) if "said" in asked
                            else asks.unanswered(asked, rows[1:])):
                     raise config.Error("done refused: " + why)
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):

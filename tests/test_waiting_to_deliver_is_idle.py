@@ -225,13 +225,13 @@ class WaitingToDeliverIsIdle(Sandbox):
     def test_wait_completing_during_read_never_flashes_needs_you_or_done(self):
         self.pane, wait = DRAFT, {"on": THEIRS, "kind": "run", "at": NOW - 3600}
         harness, live = watch.look_at(self.seat, cfg=self.cfg)
-        unseen = watch.questions.unseen
+        asks = watch.owner_question
         for lines in (OWED, "- [x] the parser reads both schemas\n"):
             config.plan_path(SEAT).write_text(lines)
             watch.seat_write(SEAT, wait=wait)
             done = []
-            finish = lambda *a, **kw: (done or done.append(watch.wait_mark(SEAT, wait, over=OVER)), unseen(*a, **kw))[1]
-            with patch.object(watch.questions, "unseen", side_effect=finish):
+            finish = lambda *a, **kw: (done or done.append(watch.wait_mark(SEAT, wait, over=OVER)), asks(*a, **kw))[1]
+            with patch.object(watch, "owner_question", side_effect=finish):
                 raced = watch.session_state(SEAT, now=NOW, session=self.seat, cfg=self.cfg, records=[],
                                             live=live, harness=harness, auth_out={}, gh_out={},
                                             token_out=None, stalls={}, previous={})

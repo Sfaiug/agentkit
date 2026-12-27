@@ -54,7 +54,7 @@ def c_names(screen):
     """The `c` screen's harnesses and models, each by the name it shows, from its headings to
     `Models`."""
     shown = lines(screen)
-    block = shown[next(n for n, line in enumerate(shown) if "orch" in line.split()) + 1:]
+    block = shown[next(n for n, line in enumerate(shown) if "orchestrates" in line.split()) + 1:]
     return [re.split(r" {2,}", line.lstrip("› ").strip())[0]
             for line in block[:block.index("  Models")] if line]
 

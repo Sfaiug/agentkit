@@ -33,7 +33,7 @@ class ApplySaysWhatItWillChange(Sessions):
     def roles(self, *names):
         """Apply with its list open and the roles `names` ticked in place of `orch`."""
         self.asked()
-        for name in ("■ orch", *(f"□ {name}" for name in names)):
+        for name in ("■ orchestrates", *(f"□ {name}" for name in names)):
             self.click("Apply to current", name)
             self.term.wait(name.translate({ord("■"): "□", ord("□"): "■"}))
 
@@ -104,14 +104,14 @@ class ApplySaysWhatItWillChange(Sessions):
     def test_a_starts_on_the_role_last_worked_in(self):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
         self.term.keys("Right", "Right", "a")       # only the highlight moved: orchestrators
-        self.term.wait("■ orch   □ builds   □ reviews")
+        self.term.wait("■ orchestrates   □ builds   □ reviews")
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
         self.click("Opus 5.5 ", "□", 2)
         self.term.wait(lambda screen: next(
             line for line in lines(screen) if "Opus 5.5 " in line).count("■") == 1)
         self.term.keys(*["Down"] * 5, "a")
-        self.term.wait("□ orch   □ builds › ■ reviews")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
 
 class TheWords(unittest.TestCase):

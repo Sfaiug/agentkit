@@ -82,7 +82,7 @@ class SessionModels(Sandbox):
         self.assertNotIn("reviewers", config.load_session(self.cfg, "old"))
         with patch.object(terminal, "layout_width", return_value=100):
             lines, places = menu.config_body(self.cfg, selected=self.selected("old"))
-        self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
         self.assertEqual(self.rows(lines)["Opus 5.5"], "●■■")
         self.assertEqual(self.rows(lines)["Fable 5.1"], "○□□")
         cells = next(cells for row, cells in places.values() if row == ("model", "opus"))

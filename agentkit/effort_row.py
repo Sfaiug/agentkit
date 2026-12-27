@@ -3,6 +3,8 @@ lines drawn under that model, its name and role heading first, then every effort
 role at, each a square mark and its word (`render`).
 """
 
+from itertools import groupby
+
 from . import terminal
 
 # `c`'s marks where any may be on (menu.ROLE_MARKS), on, off, then on in only some of Apply's
@@ -66,18 +68,28 @@ def render(name, role, offered, chosen, focus=None, kept=()):
             for number, text in enumerate([*lines, line])], places, targets
 
 
-def widest(levels):
-    """Room for any single word or the count of all efforts, before any are marked."""
+def widths(levels):
+    """Room for the widest offered word and for the largest count, before any are marked."""
     plain = not terminal.utf8()
     count = len(f"{max(map(len, levels), default=0)} efforts")
     words = (terminal.cells(_label(word, plain)) for offered in levels for word in offered)
-    return max(count, max(words, default=0))
+    return max(words, default=0), count
 
 
-def cell(words, room):
-    """The marked words in order, or their count when they do not fit."""
+def cell(words, room, offered=()):
+    """Runs of three or more in offered order, then retired words, or a count if too wide."""
     plain = not terminal.utf8()
-    text = " + ".join(_label(word, plain) for word in words)
+    words, offered = dict.fromkeys(words), dict.fromkeys(offered)
+    parts = []
+    for marked, group in groupby(offered, lambda word: word in words):
+        if marked:
+            run = [_label(word, plain) for word in group]
+            if len(run) >= 3:
+                parts.append(run[0] + (" - " if plain else " – ") + run[-1])
+            else:
+                parts.extend(run)
+    parts.extend(_label(word, plain) for word in words if word not in offered)
+    text = ", ".join(parts)
     if terminal.cells(text) > room:
         return f"{len(words)} effort{'s' * (len(words) > 1)}"
     return text

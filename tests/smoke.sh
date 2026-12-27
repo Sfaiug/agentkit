@@ -590,8 +590,6 @@ class SessionState(unittest.TestCase):
         return 0
 
     def notice(self, kind, text):
-        # said for the seat from outside it: a question the seat asks itself is kept back
-        # until its turn ends (tests/test_question_waits_for_the_stop.py)
         with redirect_stdout(io.StringIO()), patch.dict(os.environ, {config.SESSION_ENV: ""}):
             self.assertEqual(notify.shaped(kind, text, session=self.seat["name"]), 0)
 
@@ -3263,7 +3261,7 @@ grep -q 'p preview\|b browser\|r runs\|u update\|s shell' "$WORK/menu-q.log" && 
 # `c` lists the config with its values, with no seat new seats' marks;
 # `i`/`r`/`p`/`b`/`s`/`u` are not keys
 printf 'c\n\n' | HOME="$MHOME" ak --dry-run >"$WORK/menu-c.log" 2>&1 || MENU=1
-grep -qxE ' *orch +builds +reviews' "$WORK/menu-c.log" || MENU=1
+grep -qxE ' *orchestrates +builds +reviews' "$WORK/menu-c.log" || MENU=1
 for key in i r p b s u; do
   printf "$key\n\n" | HOME="$MHOME" ak --dry-run >"$WORK/menu-$key.log" 2>&1 || MENU=1
   grep -q "not a key: '$key'" "$WORK/menu-$key.log" || MENU=1
@@ -3976,9 +3974,6 @@ jq -e '.content == "🙋 Needs you · smoke-shape <@424242>" and .username == "a
   and .allowed_mentions == {"users": ["424242"]} and (has("embeds") | not)' "$WORK/needs.json" >/dev/null 2>&1 || SHAPE=1
 [ "$(cat "$WORK/needs.err")" = 'terminal notice: 🙋 Needs you · smoke-shape' ] || SHAPE=1
 [ -e "$NSH/.agentkit/state/notify-smoke-shape.json" ] && SHAPE=1   # and records nothing
-# the real form, with no webhook: stderr, exit 0, and the record the menu reads.  Asked from
-# outside the seat: its own question is held until its turn ends
-# (tests/test_question_waits_for_the_stop.py)
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= ak notify needs "Which branch?" --session smoke-shape \
   >"$WORK/needs-real.log" 2>&1 || SHAPE=1
 grep -q 'no webhook configured; message: Needs you . smoke-shape: Which branch?' "$WORK/needs-real.log" || SHAPE=1
@@ -4016,9 +4011,7 @@ jq -e '.orchestrator == "astra"' "$NSH/.agentkit/state/session-smoke-shape-renam
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= AGENTKIT_SESSION=smoke-shape ak notify needs "still me?" >"$WORK/rename-notify.log" 2>&1 || RN=1
 [ ! -s "$WORK/rename-notify.log" ] || RN=1   # same needs-you episode across the rename: recorded, not reposted
-# kept for its turn's end beside check 21's question, which nobody answered
-jq -e '.text == "Which branch?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
-jq -e '.unasked.text == "still me?"' "$NSH/.agentkit/state/seat-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
+jq -e '.text == "Which branch? Also: still me?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
 HOME="$NSH" ak orch rename smoke-shape-renamed smoke-shape-final >"$WORK/rename2.log" 2>&1 || RN=1
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
 HOME="$NSH" ak orch rename nosuch-seat other >"$WORK/rename-bad.log" 2>&1; [ "$?" = 2 ] || RN=1
@@ -5063,7 +5056,7 @@ for key in ("i", "r", "p", "b", "s", "u"):
     out = menu_lines(f"{key}\n\n")
     assert any(f"not a key: {key!r}" in line for line in out), (key, out)
 shown = menu_lines("c\n\n")      # a pipe highlights no seat: new seats' marks
-assert any(line.split() == ["orch", "builds", "reviews"] for line in shown), shown
+assert any(line.split() == ["orchestrates", "builds", "reviews"] for line in shown), shown
 assert watch.plan_progress("atoll-fix") == (2, 5)
 assert watch.plan_progress("no-such-seat") == (0, 0)
 print("ok")

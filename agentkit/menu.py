@@ -4560,7 +4560,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     Every offered model once, under its harness's name (model_heading), a line each: label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
-    (config_columns): its word alone, `high + xhigh`, or their count (effort_row.cell).  With
+    (config_columns): words, ranges or their count (effort_row.cell).  With
     no `selected` the marks are new seats'; `moves` gets marks' and efforts' clock moves.
     A model `providers` read as spent is dim.  Then `Models`,
     `Subscriptions`, `Notifications`, `Machines`, `Limits`, `Continue after safety
@@ -4590,15 +4590,15 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     left = max(room // 5, 2 + max(map(terminal.cells, labels.values()), default=0))
     share = (room - left) // 3 - 2       # two spaces before each role
     head = max(map(terminal.cells, orch.ROLE_HEADS))
-    word = effort_row.widest(levels.values())
-    folded = share < max(1 + head, 3 + word)
+    word, count = effort_row.widths(levels.values())
+    folded = share < max(head, 3 + max(word, count))
     if folded:
         left = room
-        head_width = max(1, min(head, room - 9 - word))
+        head_width = max(1, min(head, room - 9 - count))
         share = room - 6 - head_width    # indent, head, gap
     width = (3,) * 3 + (share - 3,) * 3
-    lines = [] if folded else [Heads(terminal.styled((" " * left + "".join(
-        "   " + terminal.pad(head, share - 1) for head in orch.ROLE_HEADS)).rstrip(), "dim"))]
+    lines = [] if folded else [Heads(terminal.styled(" " * (left + 3) + "  ".join(
+        terminal.pad(head, share) for head in orch.ROLE_HEADS).rstrip(), "dim"))]
     places = {}
     for harness in dict.fromkeys(models[name]["harness"] for name in names):
         lines.append(model_heading(harness))
@@ -4628,7 +4628,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 else:
                     role = list(config.ROLE_EFFORTS)[number - 3]
                     words = cell_efforts(cfg, selected, name, role, chosen[number - 3])
-                    effort = text = effort_row.cell(words, width[number])
+                    effort = text = effort_row.cell(words, width[number], levels[name])
                 if text == marks[3] and (name, number) in kept:
                     text = effort_row.MARKS[not terminal.utf8()][2]
                 keyed = at == row and number == column
@@ -7152,7 +7152,7 @@ def discord_secret(draw, name, hint):
 
 def audit_value(cfg):
     """`Weekly audit`'s value: on or off, and who orchestrates, executes and reviews it, under
-    the matrix's own column words, each model by its full name, `on · orch Opus 5.5 · builds
+    the matrix's own column words, each model by its full name, `on · orchestrates Opus 5.5 · builds
     Opus 5.5, 6 Astra · reviews 6 Astra`; a setting the config cannot read is shown as
     the error that says why."""
     try:

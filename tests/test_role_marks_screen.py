@@ -107,7 +107,7 @@ class RoleMarks(Sandbox):
         with patch.object(terminal, "utf8", return_value=False), \
                 patch.object(terminal, "layout_width", return_value=66):
             lines, places = menu.config_body(self.cfg, second, 2, selected, rows=())
-        self.assertEqual(lines[0].split(), ["orch", "builds", "reviews"])
+        self.assertEqual(lines[0].split(), ["orchestrates", "builds", "reviews"])
         self.assertTrue(all(terminal.cells(line) <= 66 for line in lines))
         for row, cells in places.values():
             want = {1, 2} if row == ("model", selected["orchestrator"]) else {0, 1, 2}
@@ -168,7 +168,7 @@ class RoleMarks(Sandbox):
         last = shapes[folds[-1], False]
         self.assertEqual(last[0].split()[1:], ["Opus", "5.5"])      # folded, the name is whole
         self.assertEqual([part.split()[:2] for part in last[1:]],
-                         [["orch", "●"], ["builds", "■"], ["reviews", "□"]])
+                         [["orchestrates", "●"], ["builds", "■"], ["reviews", "□"]])
         self.assertEqual([part[0] for part in last], ["›", " ", " ", " "])    # one row, one mark
 
     def test_new_session_and_config_share_model_names_and_harness_headings(self):
@@ -314,7 +314,7 @@ class RoleMarksScreen(unittest.TestCase):
         screen = ConfigScreen(self, workers=["opus"], cols=66, rows=27)
         lines = screen.frame()
         number, line = row(lines, "astra")
-        first = next(line for line in lines if line.split()[:1] == ["orch"]).index("review") + 1
+        first = next(line for line in lines if line.split()[:1] == ["orchestrates"]).index("review") + 1
         mark = first + len(line[first - 1:]) - len(line[first - 1:].lstrip())   # its review mark
         lines = screen.click(mark, number,
                              lambda lines: marks(row(lines, "astra")[1]) == "○□■")
