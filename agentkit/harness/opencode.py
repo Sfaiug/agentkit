@@ -875,6 +875,7 @@ def card(record, cwd, conversation):
             try:
                 listed = json.loads(raw).get(conversation) or []
                 if isinstance(listed, list):
+                    listed = [form for form in listed if form.get("read", 0) is not None]
                     return ({"event": "Question", "kind": "", "text": listed[0]["text"], "at": listed[0]["at"],
                              "question_ids": [form["id"] for form in listed], "forms": listed} if listed else None)
             except (AttributeError, TypeError, ValueError, LookupError):
