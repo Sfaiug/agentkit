@@ -1762,6 +1762,10 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
                 "episode": secrets.token_hex(16), "sent": False, **_carry_card(session, card)}
     elif card.get("sent"):
         return 0
+    elif _form_ids(answer) and (answer.get("since") or 0) > card["since"]:
+        # A form's word is its list's, no redraw's: one closed or unread since the last tick
+        # starts the minute again (the owner, 21 Dec 2026).
+        card = {**card, "since": answer["since"]}
     card = _update_displayed(card, answer, now)
     if card is not previous:
         _card_write(session, card)

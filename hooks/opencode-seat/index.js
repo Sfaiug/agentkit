@@ -140,7 +140,9 @@ function titleSync(ctx) {
 // Each session keeps its own list, so a slow read of one the seat left never erases another's,
 // and the server reads one at a time, whichever copy of this module asks (a config reload loads
 // it again, a read perhaps still out), so a slow read never lands after a later one of its session.
-// A failed read writes nothing, as an unread list is no evidence that none is open.
+// A read that fails is tried once more, and one that fails again lists none until one succeeds
+// (the owner, 21 Dec 2026).  When each form was first seen stays in the server (`reads.seen`), so
+// neither that nor a file it cannot read back makes an open form a new one.
 const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
 async function publishForms(ctx) {
   if (reads.out) {
@@ -151,25 +153,28 @@ async function publishForms(ctx) {
   try {
     const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
     if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-    const listed = await ctx.session.form.list({ sessionID });
+    const read = async () => [...await ctx.session.form.list({ sessionID })];
+    const listed = await read().catch(read).catch(() => null);
     const file = join(RECEIPT, "forms.json");
     let known;
     try {
       known = JSON.parse(readFileSync(file, "utf8"));
     } catch {
-      known = {};   // none published yet
+      known = {};   // none published yet, or none to read back
     }
+    if (!listed && !known[sessionID]) return;      // an OpenCode without forms, too
     const was = JSON.stringify(known);
-    const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
-    known[sessionID] = listed.map((form) => ({
-      id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
+    const seen = reads.seen ??= new Map(Object.values(known).flat().map((form) => [form.id, form.at]));
+    for (const { id } of listed ?? []) if (!seen.has(id)) seen.set(id, Date.now() / 1000);
+    known[sessionID] = (listed ?? []).map((form) => ({
+      id: form.id, at: seen.get(form.id),
       text: form.fields?.find((field) => typeof field?.description === "string"
         && field.description.trim())?.description ?? "" }));
     if (JSON.stringify(known) === was) return;
     writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
     renameSync(join(RECEIPT, "forms.next"), file);
   } catch {
-    // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
+    // No session yet, or a list in no shape this reads: the file stays as it was.
   } finally {
     reads.out = false;
     const next = reads.waiting;

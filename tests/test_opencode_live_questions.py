@@ -44,16 +44,17 @@ FORMS = r"""
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 const plugin = pathToFileURL(process.argv[1]).href;
-let lists = {}, held, tick;
+let lists = {}, held, tick, refused = 0;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
-const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) => refused-- > 0 ? null :
   lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
   event: { async *subscribe() {
     for await (const line of createInterface({ input: process.stdin })) {
       const step = JSON.parse(line);
       Date.now = () => step.now * 1000;
       lists = { ...lists, ...step.lists };
+      refused = step.refused ?? 0;
       if (step.release) held?.(step.release);
       if (step.tick) void tick();
       if (step.event) yield step.event;
@@ -617,6 +618,17 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
+    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("UserPromptSubmit")
+        listed = [{"id": "frm_a", "text": "Which size?", "at": self.now}]
+        for found, word in ((listed, "needs you"), ([], "working"), (listed, "needs you")):
+            forms.write_text(json.dumps({SESSION: found}))
+            self.assertEqual(self.look(CLIPPED, advance=30)["word"], word)
+            notify._card_read(SEAT) or self.card_pass(advance=0)
+        self.assertEqual([self.card_pass(advance=wait) for wait in (notify.CARD_WAIT - 1, 1)], [[], [CARD]])
+
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
         while the card decision names that same question: not for another drawn in its place, nor while
@@ -928,16 +940,19 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             other = form("frm_other", "Which tab?", OTHER)
             self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
             # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that read lands
-            # late, a refused read of OTHER publishes nothing, and OTHER's form keeps its first sight.
+            # late.  OTHER's form keeps its first sight, a read of its list refused, or of its file.
             follow(OTHER)
             theirs = ("needs you", "Which tab?", ["frm_other"], self.now + 0.5)
             self.assertEqual(step(tick=True), theirs)
             follow(SESSION)
             self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
             follow(OTHER)
-            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
+            self.assertEqual(step(refused=1, tick=True), theirs)
             self.assertEqual(step(release=[]), theirs)
-            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
+            self.assertEqual(step(refused=2, tick=True)[:3], ("working", "", None))
+            self.assertEqual(step(tick=True), theirs)
+            (receipt.parent / "forms.json").chmod(0)
+            self.assertEqual(step(tick=True), theirs)
             # Reads of one session land in order: a slow one that saw the form never follows the reply.
             step(lists={OTHER: "held"}, tick=True)
             step(lists={OTHER: []}, event=settled("replied", OTHER))
