@@ -4556,6 +4556,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             began = _stamp(mark.get("at"))
             flight = began is not None and began > max(_stamp(found.get("hooked_at")) or 0,
                                                        _stamp(marks.get("stop_said_at")) or 0)
+        # Codex runs no hook where a turn fails: one its owner was told of (`safety_held`) is over,
+        # and it began no later than the last hook heard by then (`config.heard_at` only grows).
+        if flight and (began or 0) <= (stalls.get(name) or {}).get("heard", -1):
+            return
         if flight:
             long = (isinstance(began, (int, float)) and not isinstance(began, bool)
                     and at - began > TURN_SECS)
@@ -8428,6 +8432,9 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     name, on = session["name"], False
     with suppress(config.Error):    # mistyped is off
         on = config.continue_safety_pause(cfg)
+    # its hooks' own word, which no look may have written down yet; and before its record, which has
+    # a line before its hook runs
+    heard = (last_look(name, harness) or {}).get("hooked_at") or 0
     try:
         found = None if on else safety_refusal(orch.harness_plugin(harness), name)
     except OSError:
@@ -8441,7 +8448,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         return False
     text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
             "off; press this session's number and get it going again, or turn that on (c).")
-    if told and notify.last(name):      # none where a question now settled kept it out
+    # told of this turn, no earlier one's; no notice where a question now settled kept it out
+    if told and entry.get("heard") == heard and notify.last(name):
         return True
     if dry_run:
         log(f"would notify needs: {text}")
@@ -8451,7 +8459,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             return True     # opened or renamed meanwhile: the next look tells
         now = time.time()       # not the refusal's: a notice taken back is never said again
         if notify.shaped("needs", text, session=name, event_id=f"stall:{name}:{now}") == 0:
-            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text}
+            state["stalls"][name] = {"kind": "safety", "since": now, "told": now, "notice": text,
+                                     "heard": heard}
             _write_state(state)     # replace an older told latch before the next sync
             log(f"{name}: a safety check stopped it; asked the user")
         else:
