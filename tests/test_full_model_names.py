@@ -67,6 +67,14 @@ class FullNames(Sandbox):
                     self.assertFalse(label and family and re.match(rf"{re.escape(family)}\b",
                                                                    label, re.I), label)
 
+    def test_a_shipped_plan_s_name_fits_a_column_and_leaves_its_company_to_its_row(self):
+        named = {plan: menu.harness_plugin(path.stem).plan_name(plan)
+                 for path in (config.REPO / "adapters").glob("*.toml")
+                 for plan in tomllib.loads(path.read_text()).get("plans", {})}
+        # as in the table of `Subscriptions` the owner chose, 25 Dec 2026
+        self.assertEqual([named["promax"], named["Google AI Ultra"]], ["Pro Max", "AI Ultra"])
+        self.assertLessEqual(max(map(len, named.values())), 14, named)
+
     def test_a_seat_row_and_its_crew_say_the_full_names(self):
         selection = {"orchestrator": "opus", "workers": ["gpt-sol"], "reviewers": ["opus"]}
         self.assertEqual(menu.seat_crew(self.cfg, selection),

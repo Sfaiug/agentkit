@@ -76,6 +76,10 @@ free = 0
 free_workspace = 0
 promax = 429
 
+# What a screen calls a plan above where that is not `login-end`'s word.
+[plan_names]
+promax = "Pro Max"
+
 # A Codex seat owns only the threads its own Codex's SessionStart hook reported, so its row is
 # recomputed rather than read: a seat tmux has lost keeps it, and one that owns no thread comes
 # back under its own name with no past.

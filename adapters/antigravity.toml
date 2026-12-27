@@ -315,6 +315,12 @@ signatures = [
 [plans_eur]
 "Gemini Code Assist for individuals" = 0
 
+# What a screen calls the plans above, short enough for a table's column.
+[plan_names]
+"Gemini Code Assist for individuals" = "free"
+"Google AI Pro" = "AI Pro"
+"Google AI Ultra" = "AI Ultra"
+
 # The effort words this harness takes, in the order the menu's `c` screen cycles them.
 # `suffixed_ids`: a legacy `<model>-<effort>` full id at effort `none` still runs that effort.
 [effort]
