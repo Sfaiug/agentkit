@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, warm, week_meters  # noqa: E402
+from agentkit import config, history, kept_count, ledger, live_sync, matrix, menu, money, own, terminal, usage, warm, week_meters  # noqa: E402
 
 
 def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
@@ -113,12 +113,24 @@ class KeptCountAndOpen(Sandbox):
                 ("new as its week begins", 7, ((-1, 7, 6),), None),
                 ("a month, new", 30, ((0, 25, 20),), None),
                 ("the week over read again", 7, ((-9.1, 90, -9), (-8.9, 100, -9), (-8.8, 6, -2), (-3, 80, -2), (0, 3, 5)), [None, None, 90, 80]),
-                ("its new reset named late", 7, ((-9.1, 90, -9), (-8.9, 6, -9), (-8.8, 6, -2), (-3, 80, -2), (0, 3, 5)), [None, None, 90, 80])):
+                ("its new reset named late", 7, ((-9.1, 90, -9), (-8.9, 6, -9), (-8.8, 6, -2), (-3, 80, -2), (0, 3, 5)), [None, None, 90, 80]),
+                ("the week over read again after an undated reading", 7, ((-9.1, 90, -9), (-8.9, 6, None), (-8.8, 90, -9), (-8.7, 6, -2), (-3, 80, -2)), [None, None, 90, 80]),
+                ("its reset an hour later than first named", 7, ((-2, 50, -1), (-.99, 80, -1), (-.98, 80, -.96), (0, 3, 6.04)), [None, None, None, 80]),
+                ("and still open", 7, ((-2, 60, -.03), (-.1, 85, .01), (-.02, 85, None)), None),
+                ("undated weeks after a small one", 7, ((-16, 4, -15), (-14, 0, None), (-12, 60, None), (-7, 62, None), (0, 3, 6)), [None, 4, 60, 62]),
+                ("reset early at a small use", 7, ((-13, 4, -8), (-12, 3, -5), (-6, 80, -5)), [None, None, 4, 80]),
+                ("reset early, its date moving later", 7, ((-14, 95, -9), (-12, 6, -9), (-11.9, 6, -5), (-6, 80, -5)), [None, None, 95, 80]),
+                ("an undated reading in an open month", 30, ((-9, 10, 6), (-7, 12, None), (0, 15, 6)), [None, None, 10, 2])):
             with self.subTest(account), patch.object(history.time, "time", return_value=now):
                 history.keep_readings([(prov, account, "weekly_all", used, resets and now + resets * day, spans * day, now + at * day, "probe", None, None)
                                        for at, used, resets in readings])
                 with patch.object(week_meters, "shared_weeks", return_value={(prov, account): ("weekly_all", None)}):
                     self.assertEqual(week_meters.before(self.cfg, now), {prov: {account: took}} if took else {})
+        # a reset spent by hand: the snapshot names the new week before any reading does
+        with patch.object(history.time, "time", return_value=now):
+            history.keep_readings([(prov, "spent", "weekly_all", 100, now + 2 * day, 7 * day, now - 600, "probe", None, None)])
+            usage._patch(prov, {"meters": [{"name": "weekly_all", "used": 0, "window_secs": 7 * day, "resets_at": now - 300 + 7 * day}]}, "spent")
+            self.assertEqual(week_meters.before(self.cfg, now)[prov]["spent"], [None, None, None, 100])
 
 
 if __name__ == "__main__":
