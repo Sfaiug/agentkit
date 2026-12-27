@@ -46,7 +46,6 @@ logins = ["~/.grok/auth.json", "$GROK_HOME/auth.json", "~/.grok-$AGENTKIT_ACCOUN
 version = ["grok", "--version"]
 upgrade = ["grok", "update"]
 revert = ["grok", "update", "--version", "{version}"]
-pins = { GROK_DISABLE_AUTOUPDATER = "1" }
 latest = ["sh", "-c", '''
 command -v grok >/dev/null || PATH="${GROK_BIN_DIR:-$HOME/.grok/bin}${PATH:+:$PATH}"
 out=$(grok update --check --json 2>/dev/null)

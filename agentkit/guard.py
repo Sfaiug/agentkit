@@ -98,9 +98,7 @@ SERVER_VALUED = set("fLScT")                            # tmux server options th
 
 def tmux_owned(args):
     """Tag each new session at creation, including unnamed ones and commands chained with `;`,
-    and give each command that starts a process (`STARTS`) the seat's name and the pins that keep
-    a harness from updating itself (`config.update_pins`): tmux starts it in its server's
-    environment, not the seat's.
+    and give each command that starts a process (`STARTS`) the seat's name.
 
     `-e` belongs to new-session itself: no later lookup can tag the wrong session, and `-A`
     attaching an existing session leaves its ownership alone.
@@ -109,8 +107,6 @@ def tmux_owned(args):
     result = args[:i]
     changed = False
     own = config.current_session()
-    told = [word for key, value in {config.SESSION_ENV: own, **config.update_pins()}.items()
-            for word in ("-e", f"{key}={value}")]
     for cmd in commands(args[i:]):
         if len(result) > i:
             result.append(";")
@@ -118,7 +114,7 @@ def tmux_owned(args):
         if command == "new-session":
             cmd = [cmd[0], "-e", f"{TMUX_OWNER}={own}", *cmd[1:]]
         if command:
-            cmd = [cmd[0], *told, *cmd[1:]]
+            cmd = [cmd[0], "-e", f"{config.SESSION_ENV}={own}", *cmd[1:]]
             changed = True
         result.extend(cmd)
     return result if changed else args

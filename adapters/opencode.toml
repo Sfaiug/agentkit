@@ -28,7 +28,6 @@ logins = ["~/.local/share/opencode/auth.json", "$XDG_DATA_HOME/opencode/auth.jso
 version = ["opencode", "--version"]
 upgrade = ["opencode", "upgrade"]
 revert = ["opencode", "upgrade", "{version}"]
-pins = { OPENCODE_DISABLE_AUTOUPDATE = "1" }
 latest = ["curl", "-fsSL", "https://opencode.ai/update/api/latest/cli/npm"]
 
 # What a seat launch tells this harness and no child of that seat may be told.  OpenCode takes

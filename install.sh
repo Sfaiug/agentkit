@@ -931,7 +931,7 @@ fi
 # --yolo is the whole story.
 [ "$ROLE" != server ] || echo "yolo: muse has no config-level yolo (muse 1.0.2); the adapter's --yolo covers it"
 # Muse's launcher checks its channel hourly and replaces the binary in the background unless
-# MUSE_NO_AUTO_UPDATE=1 is in the environment. ak puts it in all it starts (adapters/muse.toml);
+# MUSE_NO_AUTO_UPDATE=1 is in the environment. ak puts it in all it starts (`config.PINS`);
 # the shell export below covers the owner's own terminal.
 
 # (d) Shell aliases, in one block this script owns

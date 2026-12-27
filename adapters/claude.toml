@@ -61,7 +61,6 @@ heartbeats = ["tool_progress"]
 version = ["claude", "--version"]
 upgrade = ["claude", "install", "latest"]
 revert = ["claude", "install", "{version}"]
-pins = { DISABLE_AUTOUPDATER = "1" }
 latest = ["npm", "view", "@anthropic-ai/claude-code", "version"]
 
 # Where a Linux machine fetches the program a turn needs (`machine_turn._program`).

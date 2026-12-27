@@ -43,7 +43,6 @@ logins = ["~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.gemini/antigr
 version = ["agy", "--version"]
 upgrade = ["agy", "update"]
 cannot = "agy update installs the latest release only"
-pins = { AGY_CLI_DISABLE_AUTO_UPDATE = "true" }     # an older agy ignores `1`
 latest = ["sh", "-c", '''
 case $(uname -m) in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
 platform=$(uname -s | tr A-Z a-z)_$arch

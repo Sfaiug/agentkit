@@ -10,19 +10,13 @@ asked or touched; that tmux keeps the last of two `-e` for one name is its own (
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-from agentkit import config
-
 SHIM = REPO / "tools/tmux-shim"
 REAL = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RAN_LOG\"\n"
-# and what keeps a harness it starts from updating itself, which its server may not hold
-SEAT = ["-e", "AGENTKIT_SESSION=mine", *(word for key, value in config.update_pins().items()
-                                         for word in ("-e", f"{key}={value}"))]
+SEAT = ["-e", "AGENTKIT_SESSION=mine"]
 OWNED = [*SEAT, "-e", "AK_TMUX_OWNER=mine"]      # a new session also names its creator
 REVIEW = "ak run --review-pr https://github.com/acme/api/pull/7 --bg"
 
@@ -80,9 +74,6 @@ class TmuxCarriesSeat(unittest.TestCase):
                  ["new-session", *OWNED, "-d", "-e", "AGENTKIT_SESSION="])):
             with self.subTest(args=args):
                 self.assertEqual(self.handed(args), want)
-
-    def test_a_session_it_starts_updates_no_harness(self):
-        self.assertIn("MUSE_NO_AUTO_UPDATE=1", self.handed(["new-session", "-d", "muse"]))
 
     def test_what_starts_nothing_is_handed_on_as_typed(self):
         for args in (["list-sessions"], ["has-session", "-t", "=watch"],

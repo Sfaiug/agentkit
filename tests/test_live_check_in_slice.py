@@ -89,9 +89,6 @@ class LiveCheckInSlice(Sandbox):
                  'required=os.environ.get("AGENTKIT_ACCEPTANCE_REQUIRED"), '
                  f'marker=os.environ.get({worker.RUN_MARKER!r}), '
                  'pin=os.environ.get("DISABLE_AUTOUPDATER"))))')
-        (self.repo / "adapters").mkdir()
-        (self.repo / "adapters/acme.toml").write_text(
-            '[update]\npins = { DISABLE_AUTOUPDATER = "1" }\n')
         self.live = tests / "live.sh"
         self.live.write_text(f"{shlex.quote(sys.executable)} -c {shlex.quote(probe)}\n")
         self.stack.enter_context(patch.object(config, "REPO", self.repo))

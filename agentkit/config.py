@@ -90,6 +90,12 @@ PROVIDER_ENV = "AGENTKIT_PROVIDER"         # ... and which providers, where a ha
 REMOTE_CONTROL_ENV = "AGENTKIT_REMOTE_CONTROL"  # ... and `on` or `off`, a seat's (remote_control)
 DEFAULT_ACCOUNT = "default"                # ... the login it has when it lists none: the empty name
 UNATTENDED_ENV = "AGENTKIT_UNATTENDED"   # set below a run loop: what it starts is machinery
+# What keeps each harness from updating itself, in every session and all a run starts: on 27 Dec
+# 2026 a bare `muse --version` in a session's shell installed a release `ak update` had never
+# tried.  Here, not in the manifests: one that will not read must not let its harness move.
+PINS = {"DISABLE_AUTOUPDATER": "1", "MUSE_NO_AUTO_UPDATE": "1", "MUSE_LAUNCHER_INSTALL": "0",
+        "GROK_DISABLE_AUTOUPDATER": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}   # an older agy ignores `1`
 CODE = Path.home() / "code"                # where the checkouts live, and where a new seat opens
 RENAME_HOPS = 8                            # how many renames a session name is followed through
 DEFAULT_MODEL = "default"                  # config.toml: the harness runs its own model, no -m
@@ -281,7 +287,7 @@ def child_env():
     adapter call is for, and a turn on one account starts nothing that should run on it unasked.
     """
     dropped = {RUN_DIR_ENV, "AK_RUN_SCOPE", ACCOUNT_ENV, *seat_env_names()}
-    return {**{k: v for k, v in os.environ.items() if k not in dropped}, **update_pins()}
+    return {**{k: v for k, v in os.environ.items() if k not in dropped}, **PINS}
 
 
 def owner_env():
@@ -3453,22 +3459,6 @@ def state_env_names():
                 if found:
                     names.add(found[1] or found[2])
     return names
-
-
-def update_pins():
-    """The variables that keep each harness from updating itself, as its adapter names them
-    (`[update] pins`), for every session and all a run starts: on 27 Dec 2026 a bare
-    `muse --version` in a session's shell installed a release `ak update` had never tried.
-    From this checkout's own adapters alone: $AGENTKIT_ADAPTER_DIR stands in for the calls, and
-    the harnesses installed here would move all the same."""
-    root = REPO / "adapters"
-    try:
-        stems = parsed.read(root, _manifest_stems)
-    except OSError:
-        return {}
-    return {key: value for stem in stems
-            for key, value in ((parsed.read(root / f"{stem}.toml", _read_toml) or {})
-                               .get("update", {}).get("pins", {})).items()}
 
 
 def shown_manifest(harness):

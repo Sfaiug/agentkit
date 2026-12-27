@@ -118,11 +118,6 @@ class HarnessUpdatePins(PinnedHome):
         assert (root / "launches.updated").exists()
 
     def test_a_bare_muse_in_a_run_updates_nothing(self):
-        # an adapter directory standing in for the calls takes no pin away and sets none
-        stand_in = self.root / "adapters"
-        stand_in.mkdir()
-        (stand_in / "muse.toml").write_text("[update]\npins = { MUSE_NO_AUTO_UPDATE = 0 }\n")
-        os.environ[config.ADAPTER_DIR_ENV] = str(stand_in)
         env = gitcall.run_child_env()
         subprocess.run(["muse", "--version"], env=env, check=True, capture_output=True)
         assert [(r["pin"], r["install"]) for r in records(self.root)] == [("1", "0")]
@@ -155,6 +150,9 @@ class HarnessUpdatePins(PinnedHome):
             return ["tmux", "-L", "agentkit-test", "-S", "./agentkit-test", *args]
         self.enterContext(patch.object(orch, "tmux_argv", tmux_argv))
         try:
+            # a server up since before ak pinned anything
+            subprocess.run(tmux_argv("agentkit-test", "new-session", "-d", "-s", "old", "sleep 60"),
+                           check=True)
             orch.start("pin-fixture", Path.cwd(), cmd)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not (root / "launches.jsonl").exists():
@@ -166,6 +164,12 @@ class HarnessUpdatePins(PinnedHome):
             while time.monotonic() < deadline and len(records(root)) < 2:
                 time.sleep(.02)
             assert (records(root)[1]["pin"], records(root)[1]["install"]) == ("1", "0")
+            # and one in a session the seat makes, which holds its server's environment alone
+            subprocess.run(tmux_argv("agentkit-test", "new-session", "-d", "-s", "side",
+                                     "muse --version"), check=True)
+            while time.monotonic() < deadline and len(records(root)) < 3:
+                time.sleep(.02)
+            assert (records(root)[2]["pin"], records(root)[2]["install"]) == ("1", "0")
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)

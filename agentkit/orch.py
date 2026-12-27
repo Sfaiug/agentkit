@@ -1143,10 +1143,11 @@ def tmux_env(client=False):
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
     and what says a main screen is behind a client (MENU_ENV, which `attach` sets): any may start
     a server, whose global environment is the starting client's; a pane takes the PATH of the
-    client that spawns it, and both outlive the caller.
+    client that spawns it, and both outlive the caller.  So each holds `config.PINS`, for the
+    sessions a seat makes of its own.
     """
-    return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k != MENU_ENV and (client or k != "TMUX")}
+    return {**{k: v for k, v in versions.unpinned(owner.unmarked()).items()
+               if k != MENU_ENV and (client or k != "TMUX")}, **config.PINS}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2493,7 +2494,7 @@ def seat_env(name, server):
     It names its server only where its HOME would not: a seat carrying `agentkit` took an `ak`
     opened inside it under a scratch HOME to the seats' server, past that HOME's own."""
     from . import notify
-    values = {**config.update_pins(), "HOME": str(Path.home()), config.SESSION_ENV: name,
+    values = {**config.PINS, "HOME": str(Path.home()), config.SESSION_ENV: name,
               SOCKET_ENV: None if server == home_socket() else server,
               owner.MARK: None, guard.TMUX_OWNER: None, versions.CODE_ENV: None}
     for key in sorted(config.state_env_names() | set(notify.ENV_NAMES)):
@@ -2537,7 +2538,9 @@ def start(name, cwd, cmd, started=lambda: None):
     # that is not up this says so and does nothing, and `-f` below is what dresses that one.
     # Its answer is also what says whether this command is the one starting the server: only
     # that one can put the server in agentkit's slice.  The harness goes in either way.
-    running = tmux_out("source-file", str(conf))[0] == 0
+    # One up since before ak set `config.PINS` gets them here, as `tmux_env` gives a new one.
+    running = tmux_out("source-file", str(conf), *(
+        word for pin in config.PINS.items() for word in (";", "set-environment", "-g", *pin)))[0] == 0
     command, launch = seat_command(name, cmd)
     rc, out = tmux_out("-f", str(conf), "new-session", "-d", "-s", name, "-c", tmux_folder(cwd),
                        *pane_env(values), command, path_shim=True,

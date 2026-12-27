@@ -168,7 +168,7 @@ def serve(lock):
     # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
     # reader's to match; nor are the pins, which ak sets the same for all it starts
     names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER}
-                   - set(config.update_pins()))
+                   - set(config.PINS))
     own = [os.environ.get(name) for name in names]
     state, base = place(str(config.REPO))
     os.chdir(state)                    # never made here: a HOME taken away stays away
