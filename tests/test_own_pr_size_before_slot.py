@@ -54,19 +54,34 @@ class OwnPrSizeBeforeSlot(OwnPr):
         def unreachable(*_args, **_kw):
             marked()                                    # the queue reads the record meanwhile
             raise config.Error("no network")
-        for older, version, read in ((False, "next", "fetch"), (True, "next", "pr_view"),
-                                     (True, "next", "fetch"), (True, None, "pr_view")):
+
+        def wait(**older):                              # what an older ak's check left on it
             with record.record(self.run_dir) as waiting:
-                waiting["state"] = "queued"
-                if older:
-                    waiting["own_pr"] = True            # as an older ak's check left it
-            with patch.object(run, read, unreachable), patch.object(run, "started_on", return_value=version):
+                waiting.update(state="queued", slot_waiting=True, slot_started_at=None, **older)
+        for older, read in (({}, "fetch"), ({"own_pr": True}, "pr_view"), ({"own_pr": True}, "fetch")):
+            wait(**older)
+            with patch.object(run, read, unreachable), patch.object(run, "started_on", return_value="next"):
                 self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
             marked()
+        wait(own_pr=True, judged_on="next")             # it ran beside this version's install
+        with patch.object(run, "started_on", return_value="next"):
+            self.assertFalse(run.judge_queued(self.run_dir, opts, lambda _: None, self.cfg))
+        claiming = record.read_state(self.run_dir)
+        with gate.admission(self.run_dir):
+            marked()
+            gate.claim_slot(claiming)
+            marks.append("own_pr" in claiming)
         run.preflight(self.run_dir, opts, lambda _: None)
         marked()
         with patch.object(run, "viewer_login", side_effect=AssertionError("asked again")):
-            self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 8, True))
+            self.assertEqual((marks, self.review(["PASS"])["own_pr"]), ([False] * 9, True))
+
+    def test_a_review_that_gave_its_slot_back_keeps_its_place(self):
+        with record.record(self.run_dir) as retrying:   # a model retry's wait, no verdict yet
+            retrying.update(state="queued", slot_waiting=True, slot_started_at=1, own_pr=True,
+                            own_orchestrator="opus")
+        with gate.admission(self.run_dir):
+            self.assertIs(record.read_state(self.run_dir)["own_pr"], True)
 
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)

@@ -95,16 +95,41 @@ def slot_lock(run_dir=None):
 def admission(run_dir=None):
     """`slot_lock` for a check (`claim_slot`), the records it counts read first with the lock free,
     so under it only those changed since are parsed again (`run_record.unended`): a host keeps
-    a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
+    a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026).
+    The run at `run_dir` is counted as it claims (`_unmark`)."""
     run_record.prewarm_unended()
     with slot_lock(run_dir):
+        if run_dir and _unmark(state := run_record.read_state(run_dir) or {}):
+            run_record.save_state(run_dir, state)
         yield
+
+
+def takes_turn(state):
+    """Whether that launch waits for its first slot in its seat's turn: its record names the
+    writer, so it is a seat's own PR, and no review has judged the change.  Its record goes without
+    `own_pr`, which puts a PR ahead of whatever is new (`slot_order`), until the review writes it
+    as it starts: 53 such PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.
+    The record says it, not the order: of two versions' waiters that sort differently, each would
+    wait for the other."""
+    return bool(state.get("own_orchestrator") and not run_record.review_off({**state, "own_pr": True})
+                and not transitions.change_reviewed(pr=state.get("review_pr")))
+
+
+def _unmark(state):
+    """Takes `own_pr` off a launch yet to hold its first slot that `takes_turn`, and says whether
+    it did: an older ak marked every seat's own PR, and may have checked this one beside the
+    install of this version.  Each claim asks, so no check before it that failed lets one ahead."""
+    marked = (state.get("own_pr") and slot_place(state) == "waiting"
+              and not transitions.slot_started(state) and takes_turn(state))
+    if marked:
+        del state["own_pr"]
+    return bool(marked)
 
 
 def slot_order(state):
     # A green member only needs delivery before the target moves.
     # Finished work precedes fresh launches without joining the first element's gate bypass:
-    # a later round, and an orchestrator's own PR once its record is marked (`run.takes_turn`).
+    # a later round, and an orchestrator's own PR once its record is marked (`takes_turn`).
     # A held install's fix (`update.first_place`) is admitted as `--first` is.
     wait = state.get("waiting_on") or {}
     return (not (state.get("first") or "land" in wait or "fix" in wait
@@ -682,6 +707,7 @@ def _gates_admit(state, readings, is_first, holders):
 def claim_slot(state, readings=None, launch=False):
     """Called under slot_lock: queue order, seat turns and the host gates decide admission.  A
     gated `launch` only records why it waits: its waiter owns the start."""
+    _unmark(state)
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     bypass = state.get("run_depth", 0) or ungated
