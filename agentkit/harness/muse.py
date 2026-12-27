@@ -674,15 +674,17 @@ def user_messages(record, cwd, conversation):
 
 
 def answers(record, cwd, conversation):
-    """Each label the owner picked on a card that settled `answered`, beside the question and
-    options its request asked with, dated when Muse recorded the settling: a `request_user_input`
-    card named by its prompt and tool call, as `card` names one.  An Esc's settling picks none."""
+    """What the owner answered on a card that settled `answered`, beside the question and options
+    its request asked with, dated when Muse recorded the settling: a `request_user_input` card
+    named by its prompt and tool call, as `card` names one.  Muse 1.5.1 records one label, a
+    multi-select's list of them, or `None of the above` as free text, and any note beside it.
+    An Esc's settling answers none."""
     from . import entries
     asked = {}
     for entry in entries(read_by(record, cwd, conversation)):
         request = run_event(entry, "user_input_prompt_requested")
         done = run_event(entry, "user_input_prompt_settled")
-        at, said = entry.get("recorded_at"), []
+        at = entry.get("recorded_at")
         try:    # a line of any other shape answers nothing
             named = request.get("prompt_id"), request.get("tool_call_id")
             if (request.get("tool_name") == "request_user_input"
@@ -693,16 +695,20 @@ def answers(record, cwd, conversation):
             if done.get("outcome") != "answered" or type(at) is not int:
                 continue
             questions = asked[done["prompt_id"], done["tool_call_id"]]
-            for picked in done["answers"]:
-                question = questions[picked["id"]]
-                said.append({"at": at / 1_000_000, "question": question["question"],
-                             "answer": picked["selected_label"], "choices": [
-                                 {"label": option["label"],
-                                  "description": option.get("description", "")}
-                                 for option in question["options"]]})
+            given = list(done["answers"])
         except (AttributeError, KeyError, TypeError):
             continue
-        yield from said
+        for picked in given:
+            # an answer in two shapes at once, or with any part not text, is not the owner's words
+            with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
+                question, note = questions[picked["id"]], picked.get("note", "")
+                shape, = picked.keys() & {"selected_label", "selected_labels", "free_text"}
+                words = picked[shape] if shape == "selected_labels" else [picked[shape]]
+                yield {"at": at / 1_000_000, "question": question["question"],
+                       "answer": "\n".join(words + [note] * (note != "")),
+                       "choices": [{"label": option["label"],
+                                    "description": option.get("description", "")}
+                                   for option in question["options"]]}
 
 
 def card(record, cwd, conversation):
