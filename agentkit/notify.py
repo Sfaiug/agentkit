@@ -1102,11 +1102,12 @@ def _remember_retry(event, session):
 def _unsendable(event, session):
     """Why a queued event may no longer go out, or "".
 
-    A retry is a card sent late, and the rules for sending hold for it too: nothing queued
-    before the agentkit running now was installed, and nothing about a seat the owner has
-    closed himself since.  A question that is over had its card retired then (`_retire`).
+    A retry is a card sent late, and the rules for sending hold for it too: no done, nor page of
+    what `happened`, of before the agentkit running now was installed, and nothing about a seat
+    the owner has closed himself since.  A question that is over had its card retired then
+    (`_retire`), so one still queued stands, whatever was installed since.
     """
-    if event.get("created_at", 0) < installed_at():
+    if (event.get("kind") == "done" or event.get("happened")) and event.get("created_at", 0) < installed_at():
         return "queued before the agentkit running now was installed"
     if session:
         from . import watch
@@ -1577,14 +1578,6 @@ def _sole_question(data):
             and all(isinstance(part, str) and part for part in sole) else None)
 
 
-def _question_at(data):
-    """Finite timestamp from `current_question[1]`, or None."""
-    current = data.get("current_question") if isinstance(data, dict) else None
-    when = current[1] if isinstance(current, list) and len(current) == 2 else None
-    return (when if isinstance(when, (int, float)) and not isinstance(when, bool)
-            and math.isfinite(when) else None)
-
-
 def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     """Do the forms, sole legacy SQLite question or queue asking now share no question with
     those `card` was queued for?
@@ -1595,9 +1588,8 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     sent, must not hold back the next forms' own.
     A sole legacy SQLite question (`sole_question`) gives way only to a different sole native
     call id on the same database and conversation: unconditionally once delivered, and during
-    a normal card poll (`pending_sole`) for a question begun in the current installation
-    (`current_question[1] >= installed_at()`) when the previous event is pending, blocked or
-    already disabled for its episode ending.
+    a normal card poll (`pending_sole`) when the previous event is pending, blocked or already
+    disabled for its episode ending.
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
@@ -1617,14 +1609,9 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
         if prev[:2] != cur[:2] or prev[2] == cur[2]:
             return False
         status = event.get("status")
-        if status == "delivered":
-            return True
-        if pending_sole and (
-                status in ("pending", "blocked")
-                or status == "disabled" and event.get("error") == RETIRED_ERROR):
-            when = _question_at(answer)
-            return when is not None and when >= installed_at()
-        return False
+        return status == "delivered" or pending_sole and (
+            status in ("pending", "blocked")
+            or status == "disabled" and event.get("error") == RETIRED_ERROR)
     chat = answer.get("question_source") == "chat"
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
@@ -1719,13 +1706,12 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         return _attempt(event, session=session, after=after.callback)
 
 
-def page(key, about, text, line=None, owed=False, mention=True, happened=False, plain=None):
+def page(key, about, text, line=None, mention=True, happened=False, plain=None):
     """Page the owner about no seat, once per `key` however often it is asked: the outbox
     keeps the event, so no later tick or restart queues it again. One the webhook did not
     take is tried again on a card's schedule and rules only when asked again, so a caller
     asking while the page is still due never has it sent once it is not: 0 once it is out
-    or never will be, 1 while it waits to be asked again.  An install since it was queued
-    drops it unless the caller says it is `owed` still.  One of what `happened`, which no
+    or never will be, 1 while it waits to be asked again.  One of what `happened`, which no
     caller asks for again, is retried as a card is (`retry_pending`).
     It reads as a seat's question does, `about` standing where the seat's name would, or as
     `line` where given, pinging the owner if `mention`; `plain` is the line sent to channels
@@ -1741,8 +1727,6 @@ def page(key, about, text, line=None, owed=False, mention=True, happened=False, 
                      "next_attempt": 0, "happened": happened}
             _write_event(event)
         elif event["status"] not in ("delivered", "disabled"):
-            if not owed and _dropped(event, None):
-                return 0
             event.update(text=text, payload=payload, message=text)     # what is true now, until out
         _attempt(event, after=after.callback)
         return 0 if event["status"] in ("delivered", "disabled") else 1

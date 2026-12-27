@@ -139,13 +139,13 @@ class CardGoesOutOnce(Sandbox):
         self.word = {"word": "working", "reason": "", "since": self.now}
         self.assertEqual(self.late(), [])
 
-    def test_explicit_notify_cannot_resend_an_interrupted_card_from_before_the_install(self):
+    def test_explicit_notify_sends_an_interrupted_card_whatever_was_installed_since(self):
         self.interrupted_card()
         key = notify._card_key(notify._card_read(SEAT)["episode"])
         with patch.object(notify, "installed_at", return_value=self.now - 1):
             self.assertEqual(notify.main(["needs", "Which branch?", "--session", SEAT]), 0)
-        self.assertEqual(self.requests, [])
-        self.assertEqual(notify._read_event(key)["status"], "disabled")
+        self.assertEqual([request[2] for request in self.requests], [200])
+        self.assertEqual(notify._read_event(key)["status"], "delivered")
 
     def test_a_question_asked_after_a_cleared_one_has_its_own_card(self):
         notify.record(SEAT, "needs", "Which branch?", time=10000)

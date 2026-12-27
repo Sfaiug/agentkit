@@ -383,8 +383,7 @@ def tick_notice(*, since=None, line=None, ended=None, log=print):
                     # Keep the episode before sending: a sender killed after delivery still
                     # owes its back line, and the outbox already owns deduplication.
                     orch.replace_file(path, json.dumps(stop).encode())
-                notify.page(f"tick-stopped:{stop['since']}", "ak ticks", line, line=line,
-                            owed=True)
+                notify.page(f"tick-stopped:{stop['since']}", "ak ticks", line, line=line)
             elif stop:
                 if notify.paged(f"tick-stopped:{stop['since']}"):
                     from .alive import lasted
@@ -392,7 +391,7 @@ def tick_notice(*, since=None, line=None, ended=None, log=print):
                     orch.replace_file(path, json.dumps(stop).encode())
                     line = f"ak ticks end again after {lasted(back - stop['since'])}"
                     if notify.page(f"tick-back:{stop['since']}", "ak ticks", line, line=line,
-                                   owed=True, mention=False):
+                                   mention=False):
                         return
                 path.unlink(missing_ok=True)
     except PASS_ERRORS as exc:

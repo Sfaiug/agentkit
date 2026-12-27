@@ -852,7 +852,7 @@ def tell():
                     who, here = machines.label(path.name, host=path.name), machines.label(machines.HERE)
                     line = (f"\U0001f534 the copy of {here if here != machines.HERE else 'this home'} "
                             f"on {who} is {terminal.format_age(age)} old")
-                    notify.page(f"copy:{path.name}:{stamp.line()}", who, line, line=line, owed=True)
+                    notify.page(f"copy:{path.name}:{stamp.line()}", who, line, line=line)
 
 
 def _stamp(path, *lines):
@@ -941,7 +941,7 @@ def _page(alias, why):
         line = (f"\U0001f534 the copy of {who} is {terminal.format_age(stamp.age_at_least())} "
                 f"old; the pass from it failed: {why}")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            notify.page(f"standby:{alias}:{stamp.line()}", who, line, line=line, owed=True)
+            notify.page(f"standby:{alias}:{stamp.line()}", who, line, line=line)
     except Exception as exc:    # whatever it meets, the pass's exit is its copy's
         # one line, however the error reads, and its kind where it says nothing
         said = " ".join(str(exc).split()) or type(exc).__name__

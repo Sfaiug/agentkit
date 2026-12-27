@@ -712,17 +712,17 @@ class OpencodeLiveQuestions(Sandbox):
             self.assertEqual((retry(), resend()), ([CARD], [CARD]))
         self.assertEqual((retry(), resend()), ([CARD] * 2, [CARD] * 3))
         # A decision that fails outright holds back this card alone, and no rule dropping it:
-        # the pass goes on, and an install since drops the card on that same pass, as it would any.
+        # the pass goes on, and one of a seat its owner has closed is dropped on that same pass, as any is.
         with patch.object(watch, "session_state", side_effect=[RecursionError, TypeError]):
             self.assertEqual(retry(), [CARD] * 3)
-            (config.STATE / "installed-at").write_text(str(self.now))
+            orch.mark_owner_closed(SEAT)
             self.assertEqual(retry(), [CARD] * 3)
         event = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
-        self.assertEqual((event["status"], event.get("error")), ("disabled", "queued before the agentkit running now was installed"))
+        self.assertEqual((event["status"], event.get("error")), ("disabled", "its seat was closed by the owner"))
 
     def test_sole_pending_replaced(self):
-        """A new sole SQLite call in the current install replaces a pending, blocked or retired
-        prior sole episode, retiring it and giving the new call its own wait and one page."""
+        """A new sole SQLite call replaces a pending, blocked or retired prior sole episode,
+        retiring it and giving the new call its own wait and one page."""
         opencode.launched(SEAT, self.root, SESSION)
         seat = {"name": SEAT, "attached": False}
 
@@ -755,7 +755,9 @@ class OpencodeLiveQuestions(Sandbox):
         self.status = "delivered"
         self.assertEqual((self.card_pass(advance=1), self.card_pass(), retry()),
                          ([CARD, CARD], [CARD, CARD], [CARD, CARD]))
-        # Blocked, interrupted-unsent and interrupted-after-retire episodes all replace cleanly.
+        # Blocked, interrupted-unsent and interrupted-after-retire episodes all replace cleanly,
+        # whatever is installed after the question was asked.
+        self.enterContext(patch.object(notify, "installed_at", return_value=self.now + 10 ** 6))
         for key, status, sent, retired in (("shape", "blocked", True, False),
                                            ("edge", "pending", False, False),
                                            ("trim", "pending", True, True)):
@@ -776,34 +778,6 @@ class OpencodeLiveQuestions(Sandbox):
                               [CARD] * (had + 2), [CARD] * (had + 2)))
             self.assertEqual((notify._read_event(prev_key)["status"], notify._read_event(prev_key).get("error")),
                              ("disabled", notify.RETIRED_ERROR))
-        # A question already standing before the current install is not new; one at/after it is.
-        self.status = "pending"
-        had = len(self.posts)
-        self.assertEqual((ask("old_first"), self.card_pass(advance=0), self.card_pass()),
-                         ("Which old_first?", [CARD] * had, [CARD] * (had + 1)))
-        old_key = notify._card_key(notify._card_read(SEAT)["episode"])
-        boundary = self.now + 10
-        with patch.object(notify, "installed_at", return_value=boundary):
-            self.assertEqual((ask("pre_install", boundary - 1), self.card_pass(advance=0), self.card_pass()),
-                             ("Which pre_install?", [CARD] * (had + 1), [CARD] * (had + 1)))
-            self.assertEqual(notify._read_event(old_key)["status"], "pending")
-            self.status = "delivered"
-            self.assertEqual((ask("post_install", boundary), self.card_pass(advance=0),
-                              self.card_pass(advance=notify.CARD_WAIT - 1), self.card_pass(advance=1)),
-                             ("Which post_install?", [CARD] * (had + 1), [CARD] * (had + 1), [CARD] * (had + 2)))
-            self.assertEqual((notify._read_event(old_key)["status"], notify._read_event(old_key).get("error")),
-                             ("disabled", notify.RETIRED_ERROR))
-        # An upgrade-dropped event keeps its policy and is not replaced.
-        self.status = "pending"
-        had = len(self.posts)
-        self.assertEqual((ask("pre_drop"), self.card_pass(advance=0), self.card_pass()),
-                         ("Which pre_drop?", [CARD] * had, [CARD] * (had + 1)))
-        drop_boundary = self.now + 10
-        with patch.object(notify, "installed_at", return_value=drop_boundary):
-            self.assertEqual(retry(), [CARD] * (had + 1))
-            self.status = "delivered"
-            self.assertEqual((ask("after_drop", drop_boundary + 1), self.card_pass(advance=0), self.card_pass()),
-                             ("Which after_drop?", [CARD] * (had + 1), [CARD] * (had + 1)))
         # An explicit notify command leaves a pending sole episode alone and never pages early with wait=0.
         self.write_db([OPEN[0], (SESSION, "assistant", int((self.now + 1) * 1000), {"content": []},
                                  (tool_part("completed", int((self.now + 1) * 1000), "Done?", call_id="call_done",

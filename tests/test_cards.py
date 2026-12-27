@@ -346,10 +346,12 @@ class Cards(unittest.TestCase):
             return 0
         with patch.object(notify, "post", side_effect=down):
             self.assertEqual(notify.main(["needs", "Which branch?"]), 0)
+            finished = {"word": "done", "since": time.time() - 60, "episode": "ep-over", "sent": False}
+            notify._card_write("over", finished)
+            notify._send_card("over", "done", finished, self.answer("done", 0))
             installed = time.time()
-            for name in ("other", "third"):
+            for name in ("other", "paused"):
                 self.assertEqual(notify.main(["needs", "Which one?", "--session", name]), 0)
-            self.assertEqual(notify.main(["needs", "Which one?", "--session", "paused"]), 0)
         orch.mark_owner_closed("other")
         orch.mark_owner_closed("paused")
         logs = []
@@ -357,11 +359,11 @@ class Cards(unittest.TestCase):
                 patch.object(notify.time, "time", return_value=installed + 3600):
             notify.retry_pending(log=logs.append)
             notify.retry_pending(log=logs.append)
-        self.assertEqual([post["content"] for post in self.posts],
-                         ["🙋 Needs you · third"])
+        # a question asked before an install stands after it; a done of then is over
+        self.assertEqual([post["content"] for post in self.posts], ["🙋 Needs you · seat"])
         events = {event["session"]: event for event in
                   (json.loads(path.read_text()) for path in notify.outbox().glob("*.json"))}
-        self.assertEqual([events[name]["status"] for name in ("seat", "other", "paused")],
+        self.assertEqual([events[name]["status"] for name in ("over", "other", "paused")],
                          ["disabled"] * 3)
         self.assertEqual(len(logs), 3)
 

@@ -66,15 +66,14 @@ def tick(fetched):
                 tail = (said.splitlines() or ["no output"])[-1][:CUT]
                 plain = f"\U0001f534 {name} is down since {_clock(since)} · {tail}"    # 🔴
                 discord = f"\U0001f534 {name} is down since <t:{int(since)}:t> · {tail}"
-                notify.page(f"down:{repo}:{since}", name, plain, line=discord, plain=plain,
-                            owed=True)
+                notify.page(f"down:{repo}:{since}", name, plain, line=discord, plain=plain)
         elif since is not None and notify.paged(f"down:{repo}:{since}"):
             back = back or now
             after = lasted(back - since)
             plain = f"{name} is back since {_clock(back)}, after {after}"
             discord = f"{name} is back since <t:{int(back)}:t>, after {after}"
             if notify.page(f"back:{repo}:{since}", name, plain, line=discord, plain=plain,
-                           owed=True, mention=False):
+                           mention=False):
                 kept[repo] = [since, back]
     if kept != last:
         orch.replace_file(_path(), json.dumps(kept).encode())

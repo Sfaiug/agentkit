@@ -1,10 +1,9 @@
-"""An install neither silences a question a tick had seen nor sends again what was refused.
+"""An install silences no question, neither one a tick had seen nor one the webhook refused.
 
 install.sh stamps state/installed-at, many times a day.  A question a tick was holding back when
-one lands pages once after it, as the same question with no install does.  A page the
-webhook refused before the install, queued for its retry, is history: the tick drops it
-unsent, its event saying why, and posts nothing.  A page that comes late only interrupts the
-owner with what he has already seen.  Neither tick touches the owner's units or logins.
+one lands pages once after it, as the same question with no install does.  So does a page the
+webhook refused before the install, queued for its retry: nobody has read it, and the question
+stands.  Neither tick touches the owner's units or logins.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, before
 seats of tests/fixtures/akseat.py, paging tests/fixtures/sink.py.
 """
@@ -26,7 +25,6 @@ from fixtures.sink import Sink
 QUESTION = "Which database should the app use?"
 PROXIES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 HOST = ("systemctl", "systemd-run", "loginctl", "journalctl")
-LATE = "queued before the agentkit running now was installed"
 
 
 def state(home, name):
@@ -113,7 +111,7 @@ class QuestionBeforeTheInstall(Paging):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RetryBeforeTheInstall(Paging):
-    def test_a_page_queued_before_the_install_is_dropped_unsent_saying_why(self):
+    def test_a_page_refused_before_the_install_goes_out_once_after_it(self):
         home, sink = self.home(503)
         Seat(home, "acme")
         done = home.ak("notify", "needs", QUESTION, "--session", "acme")
@@ -128,11 +126,8 @@ class RetryBeforeTheInstall(Paging):
         self.tick(home)
         self.tick(home)
         event, = events(home)
-        self.assertEqual({key: event[key] for key in ("status", "error", "attempts",
-                                                      "next_attempt")},
-                         {"status": "disabled", "error": LATE, "attempts": 1,
-                          "next_attempt": None})
-        self.assertEqual([request.method for request in sink.requests], ["POST"])
+        self.assertEqual((event["status"], event["attempts"]), ("delivered", 2))
+        self.assertEqual([request.method for request in sink.requests], ["POST"] * 2)
         self.untouched_host(home)
 
 
