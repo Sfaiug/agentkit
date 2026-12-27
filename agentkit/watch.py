@@ -6505,16 +6505,24 @@ def _offer_main(session, mark, receipt, stale, cfg):
             plugin, thread = _main_route(held, cfg) if held else (None, None)
             if not thread:
                 return False
+
+            def stands():
+                record = config.session_record(held) or {}
+                return plugin.stands(record, record.get("cwd"), thread)
+
+            stood = stands()
             text = refused_too(plugin, held, text, beside=True)
             mark |= {"harness": plugin.name, "conversation": thread, "text": text, "source": "ak",
                      "message_id": str(uuid.uuid4()), "at": time.time()}
 
             def allow():
                 nonlocal kept
-                # first whether it still asks for the same: that can wait on the seat's server
-                kept = not (refused_too(plugin, held, mark["line"], beside=True) != mark["text"]
-                            or stale(held) or config.paused(held) or seat_closed_by_owner(held)
+                kept = not (stale(held) or config.paused(held) or seat_closed_by_owner(held)
                             or hook_may_ask(held, plugin.name)
+                            # what `refused_too` went by, the goal too: asking its server again could
+                            # outlast the offer
+                            or stands() != stood
+                            or mark["text"] != mark["line"] and not config.continue_safety_pause(config.load())
                             # a question kept back is a look's to ask first (`ask_kept_back`)
                             or receipt and (seat_read(held).get("unasked") or receipt(mark) is False))
                 return kept

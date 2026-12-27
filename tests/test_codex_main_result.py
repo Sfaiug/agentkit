@@ -172,9 +172,6 @@ class MainResult(LocalPeer, FreshStart):
     def test_switch_during_permission(self):
         self.check_switch(lambda: config.update_session("acme", conversation="side"))
 
-    def test_turn_during_permission(self):
-        self.check_switch(lambda: self.path.write_text(self.path.read_text() + "{}\n"))
-
     def test_disconnect_during_permission(self):
         self.check_switch(lambda: self.peer.close())
 

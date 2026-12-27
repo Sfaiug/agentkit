@@ -1181,6 +1181,12 @@ class Harness:
         return hook(record, cwd, conversation) if hook else (
             self.error(record, cwd, conversation), None)
 
+    def stands(self, record, cwd, conversation):
+        """What tells that conversation as it is now from the same one written to since or gone on
+        in another file; None where its plugin does not say. OSError where it cannot be read."""
+        hook = self._hook("stands")
+        return hook(record, cwd, conversation) if hook else None
+
     def safety_paused(self, record, cwd, conversation):
         """Whether that conversation's last turn ended on its provider's safety check refusing it:
         its error's kind (`error_kind`) is one of `[stall] safety_kinds`.  False where it lists or

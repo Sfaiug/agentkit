@@ -38,11 +38,7 @@ class SideChat(MainResult):
         self.enterContext(patch.dict(os.environ, AK_RUN_ROLE="orchestrator"))    # a worker's tells nobody
 
     def connect(self, _family):
-        own = []
-
         def sendall(data):
-            own or own.extend((self.sent, self.chunks, self.peer))
-            self.sent, self.chunks, self.peer = own     # another may have opened and closed since
             send(data)
             if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
@@ -198,45 +194,52 @@ class SideChat(MainResult):
         *message, refusal = failed("codex", "cyber_policy", None, "Declined.")
         done, switch = answered("codex", "Done."), config.HOME / config.CONFIG_NAME
         self.goal, answer = "paused", self.answer
-        switch.write_text("continue_safety_pause = true\n")
+        on = lambda word: switch.write_text(f"continue_safety_pause = {word}\n")
 
-        def write(path, *entries):
-            with path.open("a") as out:
+        def write(*entries, edit=None):
+            if edit is not None:
+                self.goes_on_in("next", edit=edit)
+            with self.paths["next"].open("a") as out:
                 out.writelines(json.dumps(entry) + "\n" for entry in entries)
 
+        def slow(method, **kw):     # longer than an offer may take
+            self.now += (watch.SENT_WAIT + 1) * (method == "thread/goal/get")
+            return answer(method, **kw)
+
         # Its owner edited that conversation: the seat's record names the rollout from before that.
+        on("true")
         for first, edited, tail in (((*message, *done), (*message, pause, refusal), ""),
                                     ((*message, *done, pause), (pause, *message, refusal), watch.REFUSED_TOO)):
-            for thread, edit, entries in ("next", "", first), ("main", "", ()), ("next", "_edit", edited):
-                self.goes_on_in(thread, edit=edit)
-                write(self.paths[thread], *entries)
-                os.utime(self.paths[thread], (10 + len(edit),) * 2)
+            write(*first, edit="")
+            os.utime(self.paths["next"], (10, 10))
+            self.goes_on_in("main")
+            write(*edited, edit="_edit")
             send, _mark, told = self.owed()
-            send()
+            with patch.object(self, "answer", slow):
+                send()
             self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["next"]))
             self.queued.clear()
-        self.goes_on_in("main")
-        # While its server says it is idle, and while it answers the last look at the goal.
-        for at, ask in ("thread/read", 1), ("thread/goal/get", 2):
-            for change in (lambda: switch.write_text("continue_safety_pause = false\n"),
-                           lambda: write(self.path, *done), lambda: write(self.path, pause)):
-                asked = []
+        # While its server answers how the goal stands, and while it says it is idle.
+        for at in "thread/goal/get", "thread/read":
+            for change in (lambda: on("false"), lambda: write(*done), lambda: write(pause),
+                           lambda: write(*done, edit="_edit")):
+                changes = [change]
 
                 def meanwhile(method, **kw):
-                    asked.append(method)
-                    if method == at and asked.count(at) == ask:
-                        change()
+                    if method == at and changes:
+                        changes.pop()()
                     return answer(method, **kw)
 
-                switch.write_text("continue_safety_pause = true\n")
-                write(self.path, pause, *message, refusal)
+                on("true")
+                self.goes_on_in("next", edit="_edit")       # older than what follows
+                write(pause, *message, refusal, edit="")
+                os.utime(self.paths["next"], (20, 20))
                 send, mark, told = self.owed()
                 with patch.object(self, "answer", meanwhile):
                     send()
-                self.assertGreaterEqual(asked.count(at), ask)
-                self.assertEqual((self.queued, mark(), told()), ([], None, False))
+                self.assertEqual((changes, self.queued, mark(), told()), ([], [], None, False))
                 send()
-                self.assertEqual((told(), said(), self.queued), (True, "continue the API", ["main"]))
+                self.assertEqual((told(), said(), self.queued), (True, "continue the API", ["next"]))
                 self.queued.clear()
 
     def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):

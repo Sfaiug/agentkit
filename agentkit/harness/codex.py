@@ -750,6 +750,20 @@ def _continued(path, thread, *, newer=False):
                 yield info.st_mtime_ns, candidate
 
 
+def _open_rollout(saved, thread):
+    """The rollout its server has open for that thread: the last continuation written since the
+    recorded one, whether an edit, a reopening or a /resume back began it."""
+    return max(_continued(Path(saved), thread, newer=True), default=(0, saved))[1]
+
+
+def stands(record, cwd, conversation):
+    """That thread's open rollout and its size: a turn, an edit and a pause of its goal each change
+    them, a pause before Codex answers it (0.179.0, 26 Dec 2026)."""
+    saved = transcript(record, cwd, conversation)
+    path = saved and _open_rollout(saved, conversation)
+    return path and (str(path), os.stat(path).st_size)
+
+
 BAD_HEADER = ValueError, RecursionError, KeyError, TypeError, AttributeError
 
 
@@ -1289,9 +1303,7 @@ def _main_target(name, expected, deadline, confirm, *, reopened=False):
     thread, path, cwd = found
     remote = receipt["remote"]
     link = remote_home(remote) / "sessions"
-    # Its server has open the last continuation written since the recorded rollout, whether an
-    # edit, a reopening or a /resume back began it.
-    path = max(_continued(Path(path), thread, newer=True), default=(0, path))[1]
+    path = _open_rollout(path, thread)
     sessions, rollout = link.resolve(strict=True), Path(path).resolve(strict=True)
     if ("\x00" in thread or "\x00" in cwd or _remote_of(rollout) not in (None, remote)
             or not rollout.parent.is_relative_to(sessions)):
@@ -1816,10 +1828,12 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             if current != target or peer.poll(0):
                 return False
             _remaining(client.deadline)
+            if not goal:
+                return allow() is True
             # What `allow` reads can change while the server answers, and the goal while `allow` runs:
             # Codex writes a pause to the rollout before it answers it (0.179.0, 26 Dec 2026).
             written = target.rollout.stat().st_size
-            return ((not goal or goal(client, target) == instead) and allow() is True
+            return (goal(client, target) == instead and allow() is True
                     and target.rollout.stat().st_size == written)
 
         @contextlib.contextmanager
