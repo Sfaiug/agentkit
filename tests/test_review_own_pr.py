@@ -533,8 +533,9 @@ class OwnPr(unittest.TestCase):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
                     with patch.object(config, "load", return_value=self.cfg):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
-                    self.assertEqual(run.pr_writer(self.cfg, record.read_state(run_dir), "fix-api", LOGIN)[:2],
-                                     (True, "opus"))
+                    saved = record.read_state(run_dir)
+                    self.assertEqual(run.pr_writer(self.cfg, saved, "fix-api", LOGIN)[:2], (True, "opus"))
+                self.assertEqual(saved.get("own_pr"), mark.get("own_pr"))   # its place in the queue
 
 
 if __name__ == "__main__":

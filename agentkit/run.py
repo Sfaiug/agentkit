@@ -1859,8 +1859,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  A mark already on
         # the record stays, so what an older ak launched keeps its place.  The record says it, not
         # the order: of two versions' waiters that sort differently, each would wait for the other.
-        # With review off it is saved: `review_off` reads it.
-        run_record.save_state(run_dir, saved if orch and not run_record.review_off(state) else state)
+        # A record naming no writer says whose the PR is by the mark alone.
+        run_record.save_state(run_dir, saved if state["own_orchestrator"] else state)
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)
         if is_own and not orch:

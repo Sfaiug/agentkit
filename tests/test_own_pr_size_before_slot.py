@@ -37,10 +37,10 @@ class OwnPrSizeBeforeSlot(OwnPr):
     def test_a_new_launch_takes_its_seats_turn(self):
         task = {"run_id": "task", "queued_at": 1}       # launched before both, not started yet
         new = self.launch()[2]
-        with patch.object(record, "review_off", return_value=True):
-            unreviewed = self.launch()[2]               # nothing to review: it only lands
-        self.assertEqual([gate.slot_order(state) < gate.slot_order(task) for state in (new, unreviewed)],
-                         [False, True])
+        config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"reviewers": []})
+        unreviewed = self.launch()[2]                   # nothing to review: it only lands
+        self.assertEqual([(record.review_off(state), gate.slot_order(state) < gate.slot_order(task))
+                          for state in (new, unreviewed)], [(False, False), (True, False)])
 
     def test_its_review_marks_it_and_the_mark_stays(self):
         def marked():                                   # at launch, and once each version it waits on
