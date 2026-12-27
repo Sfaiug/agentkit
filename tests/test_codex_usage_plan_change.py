@@ -8,7 +8,7 @@ import unittest
 from fixtures.akbin import REPO, Home
 
 sys.path.insert(0, str(REPO))
-from agentkit import usage  # noqa: E402
+from agentkit import config, money, usage  # noqa: E402
 
 OMITTED = object()
 METERS = {
@@ -121,6 +121,14 @@ class PlanChange(unittest.TestCase):
         for table in ("plans", "plans_eur"):
             for tier in ("free", "free_workspace"):
                 self.assertEqual(manifest[table].get(tier), 0)
+
+    def test_a_login_refused_as_unpaid_costs_nothing_whichever_it_is_of(self):
+        cfg = config.shipped()
+        plan = usage.plan_on({"unpaid_at": 1060}, "Google AI Ultra", None)
+        self.assertEqual({(provider, paid): money.price(cfg, provider, plan, paid)
+                          for provider in cfg["providers"] for paid in money.TABLES},
+                         {(provider, paid): 0 for provider in cfg["providers"]
+                          for paid in money.TABLES})
 
 
 if __name__ == "__main__":
