@@ -6324,8 +6324,9 @@ def main(argv):
     # home's: on 22 Nov 2026 a standby opened its home's 21 seats a second time.  Refused here,
     # a dry run too, before this command reads or writes anything of a seat.
     if alias := config.server_alias():
-        raise config.Error(f"this machine is a client of {alias} and opens no seat: "
-                           f"its seats are on {alias}")
+        from . import machines
+        who = machines.label(alias)
+        raise config.Error(f"this machine is a client of {who} and opens no seat: its seats are on {who}")
     if not dry_run:
         maintenance()
     cfg = config.load()

@@ -12176,7 +12176,8 @@ def main(argv):
     # printed, not `tick_log`'s: a roll of the log takes a lock in the state folder.
     alias = config.server_alias()
     if alias:
-        print(f"this machine is a client of {alias} and runs no tick")
+        from . import machines
+        print(f"this machine is a client of {machines.label(alias)} and runs no tick")
         return 0
     config.migrate_policy()
     if dry_run:

@@ -2,12 +2,13 @@
 config.toml and the `suite_helper`.  Hidden here: the probe, tools/machine.sh, each tick's on all
 of them side by side and one on a machine `c` adds, over ssh but for this one; how ak's ssh
 reaches each, with ak's key to those it adds, and the line that makes a new machine one of them,
-and how one that ran it is found; and their answers, state/machines.json, the last three days'
+and how one that ran it is found; their owner-given names (`[machine_names]`, `label`, `rename`); and their answers, state/machines.json, the last three days'
 checks.
 """
 
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import json
 import os
 import posixpath
@@ -23,6 +24,7 @@ from . import config, gitcall, readings
 from . import record as run_record
 
 HERE = "this one"
+NAMES, MAX_NAME = "machine_names", 24
 PROBE = config.REPO / "tools" / "machine.sh"
 TIMEOUT = 10        # the seconds a machine that does not answer holds the tick, all of them
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
@@ -54,16 +56,17 @@ class Machine(namedtuple("Machine", "name checks said")):
         return "always on" if 20 * answered >= 19 * len(self.checks) else "sometimes on"
 
     def __str__(self):
+        shown = label(self.name, host=(self.said or {}).get("name") if self.name != HERE else None)
         said = self.said
         if not said:
-            return f"{self.name}: {self.kind} · never answered"
+            return f"{shown}: {self.kind} · never answered"
         words = [self.kind, f"{said['system']} {said['processor']}",
                  f"{said['cores']} cores, load {said['load']:.1f}",
                  f"{_gb(said['memory_mb'])}, {_gb(said['free_mb'])} free",
                  f"{_gb(said['disk_free_mb'])} disk free",
                  *(["on power" if said["power"] else "on battery"] if said["battery"] else []),
                  f"last answered {_when(said['at'])}"]
-        return f"{self.name}: {' · '.join(words)}"
+        return f"{shown}: {' · '.join(words)}"
 
 
 def helpers():
@@ -124,6 +127,131 @@ def _listed(cfg=None):
     named = cfg.get("machines")
     names = [*(named if isinstance(named, dict) else ()), config.suite_helper(cfg)]
     return [name for name in dict.fromkeys(names) if name]
+
+
+def _short(listed):
+    host = listed.rpartition("@")[2]
+    return (host.partition(".")[0] if host[0].isalpha() else host) if host else listed
+
+
+def _said_host(record, key):
+    said = (record.get(key, {}).get("said") or {}).get("name")
+    return said if isinstance(said, str) and said else None
+
+
+def _host_of(name, cfg, record):
+    if name == HERE:
+        return socket.gethostname()
+    if said := _said_host(record, name):
+        return said
+    if name == config.server_alias():
+        # A standby's copied machines.json holds its home's probe reading under `this one`.
+        return home if (home := _said_host(record, HERE)) and home != socket.gethostname() else name
+    return None if name in _listed(cfg) else name
+
+
+def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
+    """What ak calls `name` to a person: `[machine_names]` by probe host name, else `this one`
+    for `HERE`, else its short ssh address, or `name` on a collision."""
+    if cfg is None:
+        with suppress(config.Error, OSError):
+            cfg = config._read_toml(config.HOME / config.CONFIG_NAME, read=config.read_regular)
+        cfg = cfg or {}
+    table = ({k: v.strip() for k, v in cfg[NAMES].items()
+              if isinstance(k, str) and k and isinstance(v, str) and v.strip()}
+             if isinstance(cfg.get(NAMES), dict) else {})
+    listed = _listed(cfg)
+    peers = [HERE, *listed] if names is None and name in listed else names
+    rec = (_record() if record is None else record) if table and (host is None or peers is not None or listed) else {}
+
+    def given(item, h=None):
+        if not table:
+            return None
+        who = h if h is not None else _host_of(item, cfg, rec)
+        custom = table.get(who)
+        if not custom:
+            return None
+        # Ignore a hand-edited or stale entry colliding with another listed machine's full address.
+        if any(a != item and (_said_host(rec, a) or a) != who and custom.casefold() == a.casefold()
+               for a in listed):
+            return None
+        return custom
+
+    if (custom := given(name, host)) or name == HERE:
+        return custom or HERE
+    shown = _short(name)
+    fold = shown.casefold()
+    seen = lambda other: given(other) or (HERE if other == HERE else _short(other))
+    return name if fold in {t.casefold() for t in taken} or (
+        peers is not None and sum(seen(o).casefold() == fold for o in dict.fromkeys(peers)) > 1
+    ) else shown
+
+
+def _check_name(host, to, cfg, record=None, *, stand_ins=()):
+    """Why `to` cannot name `host`, in a sentence, or "".  Address collisions are checked only
+    when `record` is given (`rename`), so `config.load` never depends on the mutable probe record."""
+    if not isinstance(to, str) or not (cleaned := to.strip()):
+        return "a machine's name must be text" if not isinstance(to, str) else "a machine's name cannot be empty"
+    if not cleaned.isprintable() or len(cleaned) > MAX_NAME:
+        return (f"a machine's name cannot be longer than {MAX_NAME} characters"
+                if cleaned.isprintable() else "a machine's name must be one line of printable text")
+    wanted = cleaned.casefold()
+    if wanted == HERE.casefold():
+        return f'"{cleaned}" is reserved for {HERE}'
+    other = {v.strip().casefold() for k, v in (cfg[NAMES].items() if isinstance(cfg.get(NAMES), dict) else ())
+             if k != host and isinstance(v, str)}
+    other |= {p.casefold() for s in stand_ins if s != host for p in (s, _short(s))}
+    if wanted in other:
+        return f'"{cleaned}" is already the name of another machine'
+    if record is not None and any(
+            (_said_host(record, a) or a) != host and wanted in (a.casefold(), _short(a).casefold())
+            for a in _listed(cfg)):
+        return f'"{cleaned}" is already an address on the list'
+    return ""
+
+
+def validate_names(cfg):
+    """Refuse an invalid `[machine_names]` table in `cfg` with a sentence."""
+    if (names := cfg.get(NAMES)) is None:
+        return
+    path = config.HOME / config.CONFIG_NAME
+    if not isinstance(names, dict):
+        raise config.Error(f"{path}: [{NAMES}] must be a table")
+    for host, to in names.items():
+        if why := ("keys must be host names" if not isinstance(host, str) or not host.strip()
+                   else _check_name(host, to, cfg)):
+            raise config.Error(f"{path}: [{NAMES}.{host}] {why}")
+
+
+def rename(name, to):
+    """Set or clear `name`'s name in `[machine_names]` by probe host name; empty `to` removes it."""
+    if not isinstance(name, str) or not name.strip():
+        return "a machine must be named to rename it"
+    try:
+        config.ensure_dirs()
+        with config._config_lock():
+            cfg, record = config._load(check_defaults=False), _record()
+            if not (host := _host_of(name, cfg, record)):
+                return f"{name} has not answered yet, so ak does not know its host name"
+            names = cfg.get(NAMES)
+            if to == "":
+                if names and names.pop(host, None) is not None:
+                    if not names:
+                        cfg.pop(NAMES, None)
+                    config.save(cfg)
+                return ""
+            from . import standby
+            stand_ins = ()
+            with suppress(config.Error, OSError):
+                stand_ins = [shost for shost, _, _ in standby.copies()]
+            if why := _check_name(host, to, cfg, record, stand_ins=stand_ins):
+                return why
+            if (cleaned := to.strip()) != (names or {}).get(host):
+                cfg.setdefault(NAMES, {})[host] = cleaned
+                config.save(cfg)
+            return ""
+    except (config.Error, OSError) as exc:
+        return str(exc)
 
 
 def work(name, cfg=None):
@@ -192,7 +320,7 @@ def add(name):
     "" for the caller to write its `[machines.<name>]`, else why not.  One ak may use already is
     not asked."""
     if name in (HERE, *_listed()):
-        return f"{name} is a machine already"
+        return f"{label(name)} is a machine already"
     now = time.time()
     # typing it answers the question ssh would ask of a host key it has not seen: that one is
     # learned, and one it knows otherwise still refused

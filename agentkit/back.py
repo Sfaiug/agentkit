@@ -19,7 +19,7 @@ import sys
 import time
 
 import agentkit
-from . import config, notify, terminal, update, versions, watch
+from . import config, machines, notify, terminal, update, versions, watch
 
 WAIT = 2 * watch.TICK_HUNG      # where ak pages that ticks stopped ending: 36 min ones were healthy
 
@@ -37,7 +37,7 @@ def main(argv):
         within, alias = terminal.format_age(WAIT), config.server_alias()
         return put_back(f": its install.sh has not passed within {within}"
                         if (config.STATE / update.PENDING).exists()
-                        else f": no pass of it copied {alias} within {within}" if alias
+                        else f": no pass of it copied {machines.label(alias)} within {within}" if alias
                         else f": no tick of it completed within {within}", WAIT)
 
 
