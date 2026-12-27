@@ -98,6 +98,10 @@ class CodexSeatStates(Sandbox):
             self.assertEqual(watch.screen_state("codex", pane)[:2], ("asking", "asking.question"), hint)
             found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
             self.assertEqual((found["state"], found["authority"]), ("asking", "hook"), hint)
+        # below 7 rows its hint is cut off: the option left last is no draft in a composer
+        pane = "  Question 1/2 (2 unanswered)\n  Which fruit?\n  \x1b[1;7m› 1. Apple  \x1b[0;7mChoose Apple\n"
+        found = watch.classify("codex", pane, watch.hook_facts(SEAT), None, {}, 10000)
+        self.assertEqual((found["state"], found["authority"]), ("asking", "hook"))
 
     def test_an_approved_call_runs_on_at_once(self):
         self.hook("UserPromptSubmit", prompt="Touch a file outside the workspace.")

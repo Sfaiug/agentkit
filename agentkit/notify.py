@@ -1359,7 +1359,7 @@ def _carry_card(session, card):
 def _visible_queued(captured, evidence):
     """Exact queued Codex question count proven by the matched control, or None."""
     from . import watch
-    if match := re.match(r"^\? (\d+) questions?(?:\b|$)", evidence):
+    if match := re.match(r"\? (\d+)", evidence):
         return int(match.group(1)) or None
     if not evidence.startswith("enter"):
         return None

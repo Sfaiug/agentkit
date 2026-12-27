@@ -66,6 +66,12 @@ PANES = {
     "queued-20-columns": [WORKING, "\x1b[2m  ? \x1b[0;1m\x1b[38;5;75m2 questions\x1b[0m",
                           "    \x1b[1mshift+←\x1b[0;2m to answe", "\x1b[0m" + "─" * 20,
                           "› Ask Codex to do a", "─" * 20, "  GPT-6.3 Astra"],
+    # both rows cut there, and nothing left of the hint after its key
+    "queued-13-columns": ["\x1b[2m◦\x1b[0m \x1b[2mWorking\x1b[0m \x1b[2m(6…",
+                          "\x1b[2m  ? \x1b[0;1m\x1b[38;5;75m1 questio", "\x1b[0m    \x1b[1mshift+←\x1b[0;2m t",
+                          "\x1b[0m" + "─" * 13, "› Ask Codex", "─" * 13, "  GPT-6.3 As…"],
+    "queued-9-columns": ["\x1b[2m◦\x1b[0m \x1b[2mWorkin…", "\x1b[2m  ? \x1b[0;1m\x1b[38;5;75m1 que",
+                         "\x1b[0m    \x1b[1mshift", "\x1b[0m" + "─" * 9, "› Ask Co", "─" * 9, "  GPT-6.3"],
     # the command list, or the mentions list with more below, that `/` and `@` open over the composer
     "queued-commands": [WORKING, *STREAMING[1:4], "\x1b[0m",
                         "\x1b[1;7m› /model     \x1b[0;7mchoose model\x1b[1m",
@@ -109,6 +115,9 @@ NOT_ASKING = {
     "streamed bold key without dim": [
         *STREAMING[:2], BOLD_QUOTE[0], "\x1b[0m    \x1b[1m\x1b[38;5;211mshift+←\x1b[0m to answer",
         *STREAMING[4:]],
+    # its key alone asks only in a pane too narrow for the rest of the hint
+    "streamed bold key alone": [
+        *STREAMING[:2], BOLD_QUOTE[0], "\x1b[0m    \x1b[1mshift+←\x1b[0m", *STREAMING[4:]],
     "continued work": PANES["worked-on"],
     "plain queued input": [WORKING, QUEUED[0], "  ↳ Also update the changelog",
                            "    alt+↑ edit", *COMPOSER],
@@ -166,6 +175,8 @@ class CodexLiveQuestions(Sandbox):
                              ("queued", "? 2 questions"), ("queued-jobs", "? 1 question"),
                              ("queued-drafting", "? 2 questions"),
                              ("queued-20-columns", "? 2 questions"),
+                             ("queued-13-columns", "? 1 questio"),
+                             ("queued-9-columns", "? 1 que"),
                              ("queued-commands", "? 1 question"),
                              ("queued-mentions", "? 1 question"), ("streaming", "? 1 question"),
                              ("streaming-drafting", "? 1 question"),

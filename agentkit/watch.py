@@ -1259,6 +1259,7 @@ def screen(harness):
              else None,
              "queue_rows": (v if isinstance(v := block.get("queue_rows"), int)
                             and not isinstance(v, bool) else None),
+             "queue_under": _pattern(block.get("queue_under"), path, re.M),
              "folded": _pattern(block.get("folded"), path),
              "scrolled": _pattern(block.get("scrolled"), path),
              # the top rule of a ruled composer scrolled past its height, opening it in place of
@@ -2698,8 +2699,12 @@ def screen_rule(harness, pane):
                         if not strip_sgr(raws[row])[:1].isspace():
                             return None
                     return None
-                marked = [index for index in marked if index + 1 == len(region)
-                          or (under(index) is not None and chrome_line(chrome, region[-1]))]
+                # A mark set in from the left edge, in no box, is a dialog's selected option: Codex
+                # 0.180.0 cuts its question's hint off below 7 rows and leaves that row last.
+                marked = [index for index in marked
+                          if not re.match(rf"\s+[{PROMPT}]", strip_sgr(raws[index]))
+                          and (index + 1 == len(region) or under(index) is not None
+                               and chrome_line(chrome, region[-1]))]
                 marked = [index for index in marked if index + 1 < len(region)
                           and re.fullmatch(RULE, region[index + 1])] or [
                               index for index in marked
@@ -2873,6 +2878,14 @@ def _launch_frame(name, server):
     return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
 
 
+def _queue_hidden(harness, frame):
+    """Does what stands under a queue on that launch frame -- its composer, the draft in it, a
+    list open over it -- leave too few of the pane's rows to draw the queue's controls?"""
+    chrome, (height, captured) = screen(harness), frame
+    under = chrome["queue_under"].search(strip_sgr(captured).rstrip())
+    return height - (under.group().count("\n") + 1 if under else 0) < chrome["queue_rows"]
+
+
 def _prompt_turn(name):
     """(prompted_at, native_turn) of the current prompt latch for `name`."""
     from . import plan as plan_mod
@@ -2905,10 +2918,9 @@ def _turn_questions(name, data=None):
 
 
 def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
-    """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
-    `frame` where the caller already has the launch's."""
-    limit = screen(harness)["queue_rows"]
-    if limit is None:
+    """Live same-turn ids of a confirmed queue the launch pane has no rows to draw
+    (`_queue_hidden`), read off `frame` where the caller already has the launch's."""
+    if screen(harness)["queue_rows"] is None:
         return []
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
@@ -2922,7 +2934,7 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
         frame = frame or _launch_frame(name, orch.seat_socket(session))
-        if active and frame and frame[0] >= limit:
+        if active and frame and not _queue_hidden(harness, frame):
             origins.retire(active)
     if not check:
         return candidates if held else []
@@ -2931,12 +2943,12 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
         # leave as many of the confirmed ids as were drawn. A count alone never says which went.
         live = {q["id"] for q in _turn_questions(name)}
         try:
-            hidden = frame and frame[0] < limit and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
+            hidden = frame and _queue_hidden(harness, frame) and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
         except config.Error:
             hidden = False
         exact = hidden and live <= set(group) and len(live) == previous["queued_group"]["drawn"]
         return [qid for qid in group if qid in live] if exact else []
-    if frame is None or frame[0] < limit:
+    if frame is None or _queue_hidden(harness, frame):
         return candidates if frame is not None or held else []
     try:
         return candidates if screen_state(harness, frame[1])[:2] == ("asking", notify.QUEUED_RULE) else []
@@ -3458,11 +3470,11 @@ def ask_origin(harness, native):
     except (OSError, config.Error):
         return None
     try:
-        limit = screen(harness)["queue_rows"]
         # seat_env explicitly names the default server with an empty string.
         server = os.environ.get(orch.SOCKET_ENV, orch.home_socket())
         frame = _launch_frame(name, server)
-        return native, limit is not None and frame is not None and frame[0] < limit
+        return native, (screen(harness)["queue_rows"] is not None and frame is not None
+                        and _queue_hidden(harness, frame))
     except (OSError, ValueError, config.Error):
         return native, False
 
@@ -5255,9 +5267,10 @@ def unseen(launched, harness, pane):
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
-        limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
-        frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
-        if frame and frame[0] >= limit:
+        asks = _first_asks(name, previous)
+        frame = (asks and screen(harness)["queue_rows"] is not None
+                 and _launch_frame(name, orch.seat_socket({"name": name})))
+        if frame and not _queue_hidden(harness, frame):
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]

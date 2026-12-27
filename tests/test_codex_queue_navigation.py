@@ -139,7 +139,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual([q["id"] for q in watch.seat_read(SEAT)["unasked"]["questions"]], ids[1:])
             self.assertEqual(ask(), ids[1:])
 
-            for call, sample in (("tall", (9, WORKING)), ("unknown", None)):
+            for call, sample in (("tall", (10, WORKING)), ("unknown", None)):
                 frame.return_value = sample
                 self.assertEqual(ask(tool_use_id=call), ids[1:])
                 watch.seat_write(SEAT, unasked=None)
@@ -207,7 +207,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             # A second call's questions cleared at full height before any look retire there; a resize revives none.
             later = [codex.question_id("call-later", n) for n in range(3)]
             self.assertEqual((seen(), ask("call-later")), (False, None))
-            frame.return_value = (9, "\n".join(COMPOSER))
+            frame.return_value = (10, "\n".join(COMPOSER))
             self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch._first_asks(SEAT, watch.seat_read(SEAT))),
                              (True, [["acme", "first"], later]))
             self.assertEqual((look(COMPOSER), watch.AskOrigins(SEAT).active()), ("working", []))
@@ -218,7 +218,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         seat = {"name": SEAT, "pane": "%3", "legacy": True}
         ids = [codex.question_id("call_1", n) for n in range(3)]
         other, queued = WORKING, "\n".join(PANES["recounting"])
-        short, whole = (8, queued), (9, WORKING)
+        short, whole = (8, queued), (10, WORKING)
 
         def ask(turn, questions):
             native = ["acme", turn]
@@ -261,7 +261,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             # Only the old turn's first id was a candidate when the capture started.
             watch.seat_write(SEAT, unasked=None, queued_questions=ids[:2])
             ask("first", ids[:1])
-            frame.side_effect = lambda *_: replace_turn("next", (9, partial))
+            frame.side_effect = lambda *_: replace_turn("next", (10, partial))
             self.assertEqual(look(), ids[1:])
             self.assertEqual(watch.seat_read(SEAT)["clipped_questions"], ids[:1])
             frame.side_effect = None
@@ -364,13 +364,13 @@ class CodexQueueNavigation(CodexLiveQuestions):
             reply(ids[3]), watch.keep(SEAT, "Which branch?", question_id=ids[4])
             self.assertEqual((look("counting"), look("counting"), len(self.posts), self.card_event()["question_ids"]),
                              ("needs you", "needs you", 3, [ids[4]]))
-            # Stop, Interrupt, normal height (>= 9), later prompt and old records without turn owner release.
+            # Stop, Interrupt, normal height (>= 10), later prompt and old records without turn owner release.
             self.assertEqual(look("clipped", clipped), "needs you")
             for end in ("Interrupt", "Stop"):
                 self.fact["event"] = end
                 self.assertNotEqual(state()["word"], "needs you", end)
             self.fact["event"] = "UserPromptSubmit"
-            set_frame(9, COMPOSER)
+            set_frame(10, COMPOSER)
             self.assertTrue(watch.unseen(SEAT, "codex", "\n".join(clipped) + "\n"))
             self.assertEqual((look("clipped", COMPOSER), look("counting")), ("working", "needs you"))
             set_frame(4, clipped)
@@ -380,6 +380,37 @@ class CodexQueueNavigation(CodexLiveQuestions):
                              ("working", "needs you", "working"))
             watch.seat_write(SEAT, unasked={"text": "Old?", "questions": [{"text": "Old?", "at": 9950, "id": ids[4]}]})
             self.assertEqual((look("counting"), look("clipped", clipped)), ("needs you", "working"))
+
+    def test_a_confirmed_queue_asks_while_something_takes_its_rows(self):
+        # Codex 0.180.0, its question queued: `/` at 80x12, `@` at 48x24 under the status row, a
+        # six-row draft at 80x14, and at 80x9 with neither; the count's row alone may stay
+        qid, status = codex.question_id("call_1", 0), COMPOSER[2:4]
+        hiding = {
+            "commands": (12, ["› /model         choose model and reasoning effort", "  /fast          2x speed",
+                              "  /ide           include current selection, open files, and other context from",
+                              "                 your IDE", "  /permissions   choose what Codex is allowed to do",
+                              "  /keymap        remap TUI shortcuts", COMPOSER[0], "› /", *status, "  Plan mode"]),
+            "mentions": (24, [WORKING, "  Mentions", "  Files, directories, plugins, skills and task", "",
+                              "   All Results   Filesystem Only   Plugins", "", "  Type to search mentions", "",
+                              "› Image Gen          Generate or edit i…  Skill", *["  OpenAI Docs        …  Skill"] * 7,
+                              "", "  enter/tab insert · esc close · ↑/↓ select ·…", COMPOSER[0], "› @", *status,
+                              "  Plan mode"]),
+            "draft": (14, [WORKING, "", "  ? 1 question", COMPOSER[0], "› a", *["  b"] * 5, *status,
+                           "  tab to queue message"]),
+            "short": (9, [WORKING, "", "  ? 1 question", *COMPOSER])}
+        for turn, (name, (height, rows)) in enumerate(hiding.items(), 1):
+            with self.subTest(name), patch.object(orch, "launch_pane", return_value="%7"), \
+                    patch.object(watch, "_pane_frame", return_value=(height, "\n".join(rows))) as frame:
+                config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn})
+                watch.seat_write(SEAT, unasked=None)
+                watch.keep(SEAT, "Which fruit?", question_id=qid)
+                self.assertEqual((self.looked("counting", advance=1)[0], self.posts), ("needs you", []))
+                self.assertEqual([self.looked(name, rows)[0] for _ in "ab"], ["needs you"] * 2)
+                self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
+                # the same pane with rows to spare draws no queue: it is gone
+                frame.return_value = (40, "\n".join(rows))
+                self.assertEqual(self.looked(name, rows)[0], "working")
+                self.posts.clear()
 
     def test_same_turn_reply(self):
         clipped, ids = COMPOSER[:4], [codex.question_id("call_1", n) for n in range(3)]
@@ -499,7 +530,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         # in the frame; two drawn before the reply to the third is recorded, the last, keep both.
         cases = ((lambda: (keep(3), draw(2), reply(2, 3)), clipped, 4), (lambda: (draw(2), keep(3), reply(1, 2)), clipped, 4),
                  (lambda: draw(2), clipped, 4), (lambda: (reply(2), draw(1), reply(0)), clipped, 4),
-                 (lambda: (draw(1), draw(2), reply(2)), clipped, 4), (lambda: (draw(2), reply(2)), COMPOSER, 9),
+                 (lambda: (draw(1), draw(2), reply(2)), clipped, 4), (lambda: (draw(2), reply(2)), COMPOSER, 10),
                  (lambda: (draw(2), reply(2)), PANES["open-last"], 7), (lambda: (draw(2), reply(2)), clipped, 4))
         with patch.object(orch, "launch_pane", return_value="%7"), patch.object(orch, "tmux_out", side_effect=tmux):
             for call, (steps, rows, height) in enumerate(cases):
