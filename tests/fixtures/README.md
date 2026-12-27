@@ -441,11 +441,7 @@ wrapped pieces. All throwaway sessions, homes and the tmux server were removed a
 
 `codex-title-index.jsonl` is the resulting `session_index.jsonl`: two appended entries
 with `id`, `thread_name` and `updated_at`, with the same UUID replacement.
-`codex-title-row.json` projects that thread's `id`, `title` and `name` from
-`state_5.sqlite`'s `threads` row: the name is `quay`, while `title` is separate and
-empty. This prompt-free probe did not establish that index entries are explicit names.
-The mid-turn refusal test simulates a cleared composer without a stored name; this
-build accepted both captured renames.
+This prompt-free probe did not establish that index entries are explicit names.
 
 `codex-title-prompts.json` corrects that gap with live 0.153.4 interactive probes on
 2026-09-28, using the default `gpt-6-astra` model at low effort. Each had a separate

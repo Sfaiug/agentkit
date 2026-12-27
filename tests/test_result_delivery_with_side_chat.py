@@ -57,6 +57,9 @@ class SideChat(MainResult):
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
+        if method == "thread/name/set":
+            self.queued.append(params["name"])
+            return {}
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -270,6 +273,11 @@ class SideChat(MainResult):
         self.goes_on_in("main")
         self.told_once(*self.run_ending(), self.goes_on_in("next", edit="_edit"))   # its start names the edit
         self.assertEqual(config.session_record("acme")["transcript"], str(first.resolve()))
+
+    def test_its_name_is_set_on_main_busy_or_idle(self):
+        for self.status in "active", "idle":
+            self.assertFalse(watch.sync_title(self.seats[0]))       # until its index says so
+            self.assertEqual(self.queued.pop(), "acme")
 
     def test_a_busy_seat_holds_up_no_other(self):
         self.start("beta", "beta-main")

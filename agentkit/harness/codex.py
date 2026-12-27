@@ -921,34 +921,19 @@ def retire(record):
         path.unlink(missing_ok=True)
 
 
-def title_command(name):
-    return f"/rename {name}"
+def sync_title(name, record):
+    """Name the main thread over its own server, as keys go to whichever chat its pane has open:
+    True once its index says so. Codex names a thread itself after its first prompt, in the same
+    field as an owner's /rename, so neither names a seat: there is no session_title hook."""
+    thread = conversation(record)
+    if thread and _thread_name(record, thread) != name:
+        _with_main(name, thread, time.monotonic() + 1, on_known=lambda client, _target: client.call(
+            "thread/name/set", {"threadId": thread, "name": name}))
+    return bool(thread) and _thread_name(record, thread) == name
 
 
-def title_ready(record, state):
-    if not conversation(record):
-        return False
-    # Inline /rename works during a turn, but a cleared composer alone can also be a
-    # refusal. Without its receipt, wait for the prompt before spending another try.
-    attempt = record.get("title_sync") or {}
-    return not (state == "working" and attempt.get("tries")
-                and not attempt.get("pending", True))
-
-
-def title_restores(record, title):
-    """Whether an acknowledged name absent from the index needs retyping.
-
-    Codex's own naming replaces ak's /rename after the first prompt. An empty receipt
-    means the seat's name is gone from its thread; restore it with the same retry cap.
-    """
-    return title == ""
-
-
-def session_title(record):
-    """Acknowledge ak's names only: Codex stores generated and /rename names alike."""
-    sid = conversation(record)
-    if not sid:
-        return None
+def _thread_name(record, sid):
+    """The last name that seat's index gives a thread, "" for none, None where it cannot say."""
     receipt = read(record)
     account = record.get("account")
     home = receipt.get("home") or str(Path.home() / (
@@ -971,8 +956,7 @@ def session_title(record):
         return ""
     except (OSError, UnicodeError):
         return None
-    return title if title in (record.get("session_title"),
-                              (record.get("title_sync") or {}).get("name")) else ""
+    return title
 
 
 def _left_thread(records, cwd, thread):
