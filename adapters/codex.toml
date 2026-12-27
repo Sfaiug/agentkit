@@ -83,12 +83,6 @@ promax = 429
 fresh_words = "it starts a new Codex conversation"
 always_offered = true
 
-# /rename <name> is accepted idle and mid-turn in 0.153.4. Neither a launch nor a
-# cleared composer proves the name: only this launch's thread in session_index.jsonl does.
-[title]
-at_launch = false
-unreadable = false
-
 [authority]
 working = "hooks"
 asking = "hooks"
