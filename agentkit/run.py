@@ -1310,9 +1310,9 @@ def take_seats_turn(state):
     seat's turn, its record naming its writer alone: 53 such PRs got a first slot in six hours of
     26 Dec 2026, and three tasks did.  The record says it, not the order: of two versions' waiters
     that sort differently, each would wait for the other.  Every way into the queue comes through
-    here, before the slot lock, as it may read every run's record."""
-    if (state.get("own_pr") and state.get("own_orchestrator") and not state.get("reviewer")
-            and not run_record.review_off(state) and not change_reviewed(pr=state.get("review_pr"))):
+    here."""
+    if (state.get("own_pr") and transitions.awaits_first_reviewer(state)
+            and not change_reviewed(pr=state.get("review_pr"))):
         state.pop("own_pr")
     return state
 
@@ -1335,8 +1335,7 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         config.RUN_DIR_ENV: str(run_dir), _RESUME_CHECKED_ENV: str(run_dir) if checked else ""})
     child = ([sys.executable, str(versions.live() / "bin" / "ak"), "run"]
              + [a for a in argv if a != "--bg"])
-    own = "own_pr" in take_seats_turn(run_record.read_state(run_dir) or {})
-    with gate.slot_lock(run_dir):
+    with gate.admission(run_dir):       # its place in the queue may read every run's record
         previous = run_record.read_state(run_dir) or {}
         if seat_launch(previous):
             # These are siblings owned by the seat, not descendants for the ending's
@@ -1357,6 +1356,8 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
             # it and dying on the guard with a traceback no terminal could read.
             raise config.Error(f"{run_dir.name} was stopped before it could start; "
                                "nothing was launched")
+        if previous.get("state") == "queued":
+            take_seats_turn(previous)       # it waits on as this record if the child cannot start
         # A fresh launch already claimed any free slot. Transfer it to the child without
         # releasing it or moving behind later waiters while preflight was running.
         claimed = (argv[:1] != ["resume"] and previous.get("state") == "running"
@@ -1365,12 +1366,11 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         # Stamp this handoff's own grace clock and launcher evidence without altering queue place.
         now, owner = time.time(), run_record.process_owner()
         handoff = pending_handoff(previous)
-        state = {**previous, "run_id": run_dir.name, "state": "running" if claimed else "queued",
+        state = take_seats_turn({
+                 **previous, "run_id": run_dir.name, "state": "running" if claimed else "queued",
                  "queued_at": inherited_place(previous, claimed or handoff) or now,
                  "slot_waiting": not claimed, "launch_pending": True, "launch_started_at": now,
-                 "launch_owner": owner, **owner}
-        if not own:
-            state.pop("own_pr", None)
+                 "launch_owner": owner, **owner})
         # a new loop, held by no backoff of the last one's: a child that dies before adopting
         # this record dies a death of its own (`watch.dead_loop`)
         state.pop("resume_after", None)
@@ -1839,13 +1839,15 @@ def judge_queued(run_dir, opts, log, cfg):
     GitHub or of git, refuses nothing; the next version, or the run itself, asks again."""
     state = run_record.read_state(run_dir) or {}
     now = started_on()
-    if state.get("state") != "queued" or not now or state.get("judged_on") == now:
+    if state.get("state") != "queued":
         return False
     try:
-        if "own_pr" in state and "own_pr" not in take_seats_turn(state):
-            # queued by a version that marked it at launch: unmarked whether or not GitHub answers
+        if state.get("own_pr"):
+            # an older version marked it at launch: its place waits on no judging and no GitHub
             with run_record.record(run_dir) as current:
-                current.pop("own_pr", None)
+                take_seats_turn(current)
+        if not now or state.get("judged_on") == now:
+            return False
         preflight(run_dir, opts, log, inherit_cwd=False)
     except Refused as exc:
         refused(run_dir, exc, log, cfg)

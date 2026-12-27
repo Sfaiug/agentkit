@@ -216,11 +216,14 @@ def pinned(state):
     rescoping, so that the installed ak's refusal holds for it whichever version ended it, and
     one delivering the line's green verdict until its slot admits it on the installed ak
     (`run.run_slot`), as its landing is the installed ak's (`land.start_line`): a verdict an
-    older lander saved it is the installed ak's to refuse."""
+    older lander saved it is the installed ak's to refuse.  One no reviewer was picked for yet
+    queues again as a fresh launch does, without `own_pr` (`run.take_seats_turn`), which only the
+    installed ak is sure to read."""
     from . import land, transitions  # here, not at the top: every command starts in this module
     if not state or state.get("state") == "error" or transitions.rescoped(state) or (
             state.get("state") != "running" and land.green_delivery(state.get("waiting_on") or {})) or (
-            state.get("state") == "queued" and state.get("resume_from") == "error"):
+            state.get("state") == "queued" and state.get("resume_from") == "error") or (
+            state.get("state") != "running" and transitions.awaits_first_reviewer(state)):
         return None
     return state.get("ak_checkout")
 

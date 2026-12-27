@@ -1592,6 +1592,13 @@ def pr_keys(state):
     return {pr_key(state.get("pr")), pr_key(state.get("review_pr"))} - {None}
 
 
+def awaits_first_reviewer(state):
+    """Whether no reviewer was picked yet for a seat's own pull request that is to have one.  Its
+    record names its writer (`own_orchestrator`), with or without the mark `own_pr`."""
+    return bool(state.get("own_orchestrator") and not state.get("reviewer")
+                and not run_record.review_off(state))
+
+
 def change_reviewed(*, pr=None, change=None, passed=False):
     """Whether a review of that pull request or change handed in its verdict, with `passed` a PASS
     (`round_summaries`), on any run of it (`runs_on`): a round under way holds its place in the

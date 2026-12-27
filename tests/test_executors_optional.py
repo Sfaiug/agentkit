@@ -115,6 +115,7 @@ class ExecutorsOptional(Sandbox):
 
         def drive(cfg, directory, opts, log, job=None, **_kw):
             receipt = record.read_state(directory)
+            self.assertEqual(receipt["own_orchestrator"], "opus")
             self.assertEqual(run.pr_writer(cfg, receipt, "fix-api", "acme-owner")[:2], (True, "opus"))
             self.assertEqual((receipt["workers"], receipt["reviewers"]), ([], ["astra"]))
             return job()

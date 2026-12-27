@@ -9,6 +9,7 @@ whatever their size.  One yet to be judged waits its seat's turn among the new l
 Offline, on the `fixtures.own_pr` stage.
 """
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -17,7 +18,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.own_pr import OwnPr, URL
-from agentkit import config, gate, record, run
+from agentkit import config, gate, orch, record, run, versions
 
 
 class OwnPrSizeBeforeSlot(OwnPr):
@@ -69,13 +70,44 @@ class OwnPrSizeBeforeSlot(OwnPr):
                 self.assertEqual((again["state"], "own_pr" in again, again["own_orchestrator"]),
                                  ("queued", False, "opus"))
 
-    def test_a_launch_an_older_version_marked_is_unmarked_though_github_is_down(self):
+    def marked(self, **fields):
+        """The run as a version that marks a PR at launch left it."""
         with record.record(self.run_dir) as state:
-            state.update(state="queued", own_pr=True, own_orchestrator="opus", judged_on="old")
-        with patch.object(run, "started_on", return_value="new"), \
-                patch.object(run, "pr_view", side_effect=config.Error("HTTP 502")):
-            self.assertFalse(run.judge_queued(self.run_dir, {"--review-pr": URL}, lambda _: None, self.cfg))
-        self.assertNotIn("own_pr", record.read_state(self.run_dir))
+            state.update({"state": "queued", "slot_waiting": True, "own_pr": True,
+                          "own_orchestrator": "opus", "judged_on": "old", **fields})
+
+    def test_a_launch_an_older_version_marked_is_unmarked_judged_again_or_not(self):
+        for now in ("new", "old", None):                # GitHub down; judged already; git timed out
+            self.marked()
+            with self.subTest(now), patch.object(run, "started_on", return_value=now), \
+                    patch.object(run, "pr_view", side_effect=config.Error("HTTP 502")):
+                self.assertFalse(run.judge_queued(self.run_dir, {"--review-pr": URL}, lambda _: None, self.cfg))
+                self.assertNotIn("own_pr", record.read_state(self.run_dir))
+
+    def spawn(self, **start):
+        with patch.object(run, "run_placement", return_value=("test", None, {})), \
+                patch.object(orch, "start_in_slice", **start):
+            run.spawn_bg(self.run_dir, ["resume", self.run_dir.name])
+        return record.read_state(self.run_dir)
+
+    def test_a_waiter_whose_restart_fails_waits_on_unmarked(self):
+        self.marked()
+        with self.assertRaises(config.Error):
+            self.spawn(side_effect=OSError("cannot start"))
+        state = record.read_state(self.run_dir)
+        self.assertEqual((state["state"], "own_pr" in state), ("queued", False))
+
+    def test_a_parked_pr_queues_again_on_the_installed_version(self):
+        self.marked(state="exhausted", slot_waiting=False, ak_checkout="/older")
+        self.assertIsNone(versions.pinned(record.read_state(self.run_dir)))
+        state = self.spawn(return_value=os.getpid())
+        self.assertEqual((state["state"], "own_pr" in state, "ak_checkout" in state), ("queued", False, False))
+        self.marked(state="exhausted", reviewer="astra", ak_checkout="/older")
+        self.assertEqual(versions.pinned(record.read_state(self.run_dir)), "/older")
+
+    def test_somebody_elses_pr_stays_theirs_through_a_spawn(self):
+        self.marked(own_pr=False, own_orchestrator=None)
+        self.assertIs(self.spawn(return_value=os.getpid())["own_pr"], False)
 
     def test_a_reviewed_pr_and_somebody_elses_launch_whatever_their_size(self):
         self.hand_push(1)
