@@ -107,6 +107,14 @@ class SideChat(MainResult):
 
     def test_told_once_in_a_reopened_main_not_prompted_yet(self):
         self.reopened("main", self.root)
+        up, (send, mark, told) = self.connection.read_text(), self.wait_end()
+        self.pane = "Side chat\n\n› Ask Codex\n  Astra high · /acme"     # no draft holds a key back
+        for connection in "", "{":      # its server is not up yet, or cannot be read
+            self.connection.write_text(connection)
+            send()
+            self.assertEqual((told(), mark(), self.queued), (False, None, []))
+        self.connection.write_text(up)
+        self.told_once(send, mark, told)
         self.test_told_once_main_is_idle()
 
     def test_what_arrives_after_the_idle_read_holds_the_line(self):

@@ -190,21 +190,22 @@ class MainTarget(FreshStart):
         config.update_session("acme", codex_queues=None)
         self.assertIs(route(), False)
 
-        def launched(thread):
-            launch = codex.prepare("acme", self.root, thread)
-            self.assertIs(route(), False)       # its server is not up yet
-            token = json.loads(launch.read_text())["launch"]
-            self.connection.write_text(json.dumps({"socket": self.sock, "launch": token}))
-            return launch
-
-        launch = launched("main")
-        self.assertEqual(route(), "main")       # a side chat can open before its first prompt
+        launch = codex.prepare("acme", self.root, "main")
+        self.connection.unlink()
+        for damage in (lambda: None, lambda: os.mkfifo(self.connection)):
+            damage()
+            self.assertEqual(route(), "main")   # its server's to take, up yet or not
+        for doubt in {"transcript": None}, {"conversation": "other"}:
+            seat = config.session_record("acme")
+            config.update_session("acme", **doubt)
+            self.assertIsNone(route(), doubt)
+            config.update_session("acme", **{key: seat[key] for key in doubt})
         codex.capture(launch, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()
         os.mkfifo(self.path)
         self.assertEqual(route(), "main")
-        launched(None)
+        codex.prepare("acme", self.root, None)
         self.assertIs(route(), False)           # opened fresh, it has no thread yet
 
     def test_sessions_directory(self):

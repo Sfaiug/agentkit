@@ -1784,9 +1784,10 @@ def _bounded_receipt(fh):
 
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): the one its launch has open
-    (`_open_thread`), None while the receipt is missing, held or doubtful, or False for a
-    launch from before `prepare` marked it, or not prompted yet and opened fresh or not up yet:
-    only its keyboard takes a line.  Never its rollout, which a FIFO would hold up."""
+    (`_open_thread`), None while the receipt is missing, held or doubtful, or False where only
+    its keyboard takes a line: a launch from before `prepare` marked it, one with no server
+    (`main`), or one opened fresh and not prompted yet, where Codex refuses `/side`.  Its server
+    may still be starting: a line waits for that.  Never its rollout, which a FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
@@ -1794,8 +1795,8 @@ def result_thread(record):
         found = _open_thread(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
-    if receipt and not receipt.keys() & {"event", "ambiguous"} and not (
-            found and _launch_socket(receipt, None)):
+    fresh = receipt.get("expected") is None and not receipt.keys() & {"event", "ambiguous"}
+    if receipt and (fresh or receipt.get("socket", "") is None):
         return False
     return found[0] if found else None
 
@@ -2483,6 +2484,10 @@ def main(argv, launch=None):
                 cmd += ["-c", f'hooks.{event}=[{{{matcher}hooks=[{run}]}}]']
             cmd += ["-c", trust(hooks, matchers)]
         else:
+            # Nor does it get a server: its lines go in as keys (`result_thread`).
+            with contextlib.suppress(OSError, ValueError), _locked_receipt(receipt) as launched:
+                if launched is not None:
+                    launched["socket"] = None
             print("orch: Codex cannot capture seat ownership on this version; "
                   "an unbound seat starts fresh next time", file=sys.stderr)
     cmd += prompt

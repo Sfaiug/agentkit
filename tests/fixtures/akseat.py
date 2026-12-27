@@ -25,6 +25,7 @@ import unicodedata
 
 from .akbin import SOCKET
 from .akpane import stamp
+from .hookdrive import ROOT
 
 FIXTURES = Path(__file__).resolve().parent
 PANE = FIXTURES / "akpane.py"
@@ -38,6 +39,12 @@ def plan_line(check, outcome=None):
 
 
 PLAN_LINE = plan_line("test -f retry.txt", "The work is done")
+
+
+def codex_alone(command):
+    """That pane command as ak's seat wrapper starts a Codex it cannot give a server: only its
+    keyboard takes a line.  What the wrapper adds to the line goes to bash, which ignores it."""
+    return shlex.join([sys.executable, str(ROOT / "tools/codex-seat.py"), "--", "bash", "-c", command])
 
 
 class Seat:
