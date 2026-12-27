@@ -490,7 +490,7 @@ class OwnPr(unittest.TestCase):
                     mocks.enter_context(patch.object(run, "viewer_login", return_value=LOGIN))
                     run.preflight(run_dir, {"--review-pr": URL}, lines.append)
                 saved = record.read_state(run_dir)
-                self.assertEqual(bool(saved.get("own_pr")), want_own)
+                self.assertEqual(run.pr_writer(self.cfg, saved, session, author)[0], want_own)
                 if want_own:
                     self.assertEqual(saved.get("own_orchestrator"), "opus")
                 self.assertIn(want_line, "\n".join(lines))
@@ -531,8 +531,8 @@ class OwnPr(unittest.TestCase):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
                     with patch.object(config, "load", return_value=self.cfg):
                         run.preflight(run_dir, {"--review-pr": URL}, lambda line: None)
-                saved = record.read_state(run_dir)
-                self.assertEqual((saved["own_pr"], saved["own_orchestrator"]), (True, "opus"))
+                    self.assertEqual(run.pr_writer(self.cfg, record.read_state(run_dir), "fix-api", LOGIN)[:2],
+                                     (True, "opus"))
 
 
 if __name__ == "__main__":

@@ -1857,7 +1857,13 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
-        run_record.save_state(run_dir, state)
+        # The queue puts a seat's own PR ahead of whatever is new by `own_pr` (`gate.slot_order`).  Until
+        # its first review starts it takes its seat's turn, its record naming its writer alone: 53 such
+        # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  The record says it, not
+        # the order: of two versions' waiters that sort differently, each would wait for the other.
+        first = orch and not run_record.review_off(state) and not change_reviewed(pr=url)
+        run_record.save_state(run_dir, {key: value for key, value in state.items()
+                                        if not (first and key == "own_pr")})
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)
         if is_own and not orch:
@@ -3030,7 +3036,7 @@ def pr_writer(cfg, state, session_name, author):
     (the seat's for its orchestrator role at launch, on the receipt; a record from before it
     was kept has none),
     never the config's since: `ak models` counts the pull request under it."""
-    if "own_pr" not in state:
+    if "own_pr" not in state and not state.get("own_orchestrator"):
         if "launched_orchestrator" in state:
             is_own = bool(session_name and by_viewer(author))
             orchestrator = state.get("launched_orchestrator") if is_own else None
@@ -3043,14 +3049,15 @@ def pr_writer(cfg, state, session_name, author):
             is_own, orchestrator = own_pr_orchestrator(cfg, session_name, author)
         return is_own, orchestrator, config.worker_effort(config.at_efforts(cfg, state),
                                                           orchestrator, "orchestrator")
-    orchestrator = state.get("own_orchestrator") if state["own_pr"] else None
+    is_own = bool(state.get("own_pr", True))    # until its first review it names its writer alone
+    orchestrator = state.get("own_orchestrator") if is_own else None
     if orchestrator:
         try:
             config.model(cfg, orchestrator)
         except (config.Error, OSError, ValueError, KeyError, TypeError):
             orchestrator = None
     effort = state.get("own_orchestrator_effort") if orchestrator else None
-    return bool(state["own_pr"]), orchestrator, effort
+    return is_own, orchestrator, effort
 
 
 def local_checkout(name_with_owner):
@@ -3943,8 +3950,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
                 # the seat's terminal sees the launch line; the child's stdout is the log
                 saved = run_record.read_state(run_dir) or {}
                 print(launch_line(run_dir.name, title, None, reviewer,
-                                  self_review=bool(saved.get("own_pr") and same_model(
-                                      cfg, saved.get("own_orchestrator"), reviewer))))
+                                  self_review=same_model(cfg, saved.get("own_orchestrator"), reviewer)))
             return rc
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and

@@ -1,5 +1,6 @@
 """Finished work queues ahead of fresh launches, under the same host and count gates: a later
-round, and an orchestrator's own PR waiting for its first review.
+round, and an orchestrator's own PR from its first review on, which marks it `own_pr`
+(`test_own_pr_size_before_slot.py`).
 
 Offline: temporary state, fake process owners and injected host readings.
 """
