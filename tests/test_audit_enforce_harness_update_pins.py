@@ -83,11 +83,13 @@ class HarnessUpdatePins(PinnedHome):
         for session in ([], ["resume-me"]):
             cmd = shlex.split(adapter("interactive", "fake model", "ultra", *session).stdout)
             subprocess.run(cmd, check=True, capture_output=True)
+            argv = records(root)[-1]["argv"]
+            assert argv[argv.index("--model") + 1] == "fake model"
+            assert argv[argv.index("--reasoning-effort") + 1] == "ultra"
         installed = adapter("install").stdout
         assert "build 1.1.1-R2514.1 (commit abcdef123)" in installed
         assert all(r["pin"] == "1" and r["install"] == "0" for r in records(root))
         assert not (root / "launches.updated").exists()
-        assert records(root)[1]["argv"][-3:] == ["fake model", "--reasoning-effort", "ultra"]
 
     def test_version_and_dry_run_preserve_build_identity(self):
         root = self.root
