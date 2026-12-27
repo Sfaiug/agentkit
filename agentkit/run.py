@@ -1851,10 +1851,16 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         # whatever the config says of its model now: only a probed writer is written down
         is_own, orch, effort = pr_writer(config.as_launched(config.load(), state), state,
                                          state.get("launched_session"), info["author"])
-        state.setdefault("own_pr", is_own)
         state.setdefault("own_orchestrator", orch if is_own else None)
         state.setdefault("own_orchestrator_effort", effort if is_own else None)
-        run_record.save_state(run_dir, state)
+        saved, state = state, {"own_pr": is_own, **state}
+        # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`), so a new launch
+        # is saved without it and takes its seat's turn; the review writes it as it starts.  53 such
+        # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  A mark already on
+        # the record stays, so what an older ak launched keeps its place.  The record says it, not
+        # the order: of two versions' waiters that sort differently, each would wait for the other.
+        # With review off it is saved: `review_off` reads it.
+        run_record.save_state(run_dir, saved if orch and not run_record.review_off(state) else state)
         history.update_run(state.get("run_id"), kind=run_kind(state),
                            no_review=int(run_record.no_review(state)), log=log)
         if is_own and not orch:
@@ -3944,8 +3950,7 @@ def review_pr_main(cfg, opts, flags, argv, resumed):
                 # the seat's terminal sees the launch line; the child's stdout is the log
                 saved = run_record.read_state(run_dir) or {}
                 print(launch_line(run_dir.name, title, None, reviewer,
-                                  self_review=bool(saved.get("own_pr") and same_model(
-                                      cfg, saved.get("own_orchestrator"), reviewer))))
+                                  self_review=same_model(cfg, saved.get("own_orchestrator"), reviewer)))
             return rc
     if not resumed and foreground_cli(run_dir):
         # as a task run: a worker reviews the PR and parks it in its line, processless, and
