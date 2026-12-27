@@ -1,12 +1,13 @@
 """With "Continue after safety pause" on, health resumes the main conversation through its
 server regardless of the screen. Only a launch whose server takes no line is typed into."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import unittest
 from unittest.mock import Mock, patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, orch, watch
+from agentkit import config, harness, notify, orch, watch
 from agentkit.harness import codex
 
 
@@ -90,6 +91,46 @@ class Health(seats.SeatErrorRecord):
             self.name = self.record("codex", [entry | when for entry in self.refused(kind)], "› half a line")
             config.update_session(self.name, codex_queues=launch)
             self.assertEqual([asked(0), asked(watch.GIVE_UP)], [False, True])
+
+    def test_what_ends_its_record_is_read_as_its_owner_is_asked(self):
+        def told(after, then):
+            with patch.object(watch, "_same_pane", side_effect=lambda _seat: then() or True):
+                self.look(after)
+            return bool(self.state["stalls"][self.name].get("told"))
+
+        def path():
+            return codex.path_for(config.session_record(self.name))
+
+        self.answer = "unsent"
+        for words in "Overloaded.", "Not logged in.":       # the stall's alert, the quiet one's
+            with self.subTest(words):       # refused as it is about to ask of an earlier error
+                self.name = self.record("codex", seats.failed("codex", "other", None, words), "› half")
+                self.rollout, = self.root.glob(f"rollout-*{self.seats:02d}.jsonl")
+                self.look()
+                self.assertFalse(told(watch.GIVE_UP, self.refuse_again))
+        self.seat_refused()
+        self.pane = "Goal stalled\n› Ask Codex"
+        self.look()
+        held = path().rename(self.root / "held")       # its receipt is back only as ak asks
+        self.assertFalse(told(watch.GIVE_UP, lambda: held.rename(path())))
+        path().rename(held)
+        self.assertEqual([told(0, bool), told(2 * watch.GIVE_UP - 60, bool), told(60, bool)],
+                         [False, False, True])      # never back: two hours from then
+        held.rename(path())
+
+        self.seat_refused()
+        self.look()
+        with patch.object(config, "resolved_record", side_effect=config.Error("I/O error")):
+            self.assertFalse(told(watch.GIVE_UP, bool))
+        lock = notify.session_lock
+
+        @contextmanager
+        def refused_meanwhile(name, *args):     # whoever held it had a turn refused
+            with lock(name, *args) as held:
+                self.refuse_again()
+                yield held
+        with patch.object(notify, "session_lock", refused_meanwhile):
+            self.assertFalse(told(watch.GIVE_UP, bool))
 
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()

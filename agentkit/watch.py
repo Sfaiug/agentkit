@@ -2177,6 +2177,29 @@ def recorded_error_at(harness, name):
         return None, None
 
 
+def asks_too_soon(harness, name, mark, entry):
+    """Whether asking the owner to get that seat going, stalled on `mark` (None for no known
+    stall), waits for a later look.  Its tries through its own server come up to an hour apart
+    (`safety_continued`), so a refusal younger than two may not have stood through an hour of
+    them.  Decided on the disk as it is now, not on what this pass read: where a refusal began or
+    ended the record since `mark` was read, the next look names it anew.  What ends the record may
+    be a refusal while that cannot be read, so that waits two hours too, from `entry`'s `unread`.
+    The caller holds the seat's session lock until it has asked."""
+    plugin, error, when = orch.harness_plugin(harness), None, None
+    with suppress(OSError, config.Error), look.aside():
+        record = config.resolved_record(name) or {}
+        if plugin.queues_on(record) is False:
+            return False
+        cwd = record.get("cwd")
+        error, when = plugin.error_at(record, cwd, plugin.conversation(record, cwd))
+    now = time.time()
+    if error is None:
+        return now - entry.setdefault("unread", now) < 2 * GIVE_UP
+    entry.pop("unread", None)
+    return SAFETY_REFUSAL in (mark, error) and (
+        error != mark or when is not None and now - when < 2 * GIVE_UP)
+
+
 def recorded_refusal_at(harness, name):
     """(began, ended) of a conversation ending on a refusal step after its last owner step, or
     None where the plugin does not say or the conversation does not end on one."""
@@ -8795,22 +8818,25 @@ def health(cfg, state, dry_run, log, names=None):
                         if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
-                        text = stuck_notice(name, harness)
-                        if at_prompt:
-                            # nothing is running and the user has opened this seat since: it is
-                            # sitting at its own prompt, which is not a seat stuck on anything
-                            if not dry_run:
-                                entry["told"] = now
-                            log(f"{name}: no progress for an hour, but sitting at its own prompt; "
-                                "the user is not asked")
-                        elif dry_run:
-                            log(f"would notify needs: {text}")
-                        elif notify.shaped("needs", text, session=name,
-                                           event_id=f"stuck:{name}:{entry['since']}") == 0:
-                            entry["told"], entry["notice"] = now, text
-                            log(f"{name}: no progress for an hour; asked the user")
-                        else:
-                            log(f"WARN {name}: notification was not accepted; retry required")
+                        with nullcontext() if dry_run else notify.session_lock(name):
+                            if asks_too_soon(harness, name, mark, entry):
+                                continue
+                            text = stuck_notice(name, harness)
+                            if at_prompt:
+                                # nothing is running and the user has opened this seat since: it is
+                                # sitting at its own prompt, which is not a seat stuck on anything
+                                if not dry_run:
+                                    entry["told"] = now
+                                log(f"{name}: no progress for an hour, but sitting at its own prompt; "
+                                    "the user is not asked")
+                            elif dry_run:
+                                log(f"would notify needs: {text}")
+                            elif notify.shaped("needs", text, session=name,
+                                               event_id=f"stuck:{name}:{entry['since']}") == 0:
+                                entry["told"], entry["notice"] = now, text
+                                log(f"{name}: no progress for an hour; asked the user")
+                            else:
+                                log(f"WARN {name}: notification was not accepted; retry required")
                 continue
             if done_unprompted(name, records, cfg=cfg, harness=harness, found=live):
                 continue
@@ -8864,25 +8890,21 @@ def health(cfg, state, dry_run, log, names=None):
                 now = time.time()
                 stood = now - entry["since"]
                 if stood >= GIVE_UP and not after_reset:
-                    # Tries through its own server come up to an hour apart (`safety_continued`):
-                    # a refusal younger than two may not have stood through an hour of them.
-                    if mark == SAFETY_REFUSAL and orch.harness_plugin(harness).queues_on(
-                            config.session_record(name) or {}) is not False:
-                        error, when = recorded_error_at(harness, name)      # as it stands now
-                        if error != mark or when and now - when < 2 * GIVE_UP:
-                            continue
                     # asked at its prompt too: an error that ends a turn leaves the harness at
                     # its composer, which says nothing of anyone having opened the seat
                     text = (f"{name} is stalled on {mark} for an hour and typing has not moved it; "
                             "open the host, press this session's number, and get it going again.")
-                    if dry_run:
-                        log(f"would notify needs: {text}")
-                    else:
-                        event_id = f"stall:{name}:{entry['since']}"
-                        if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
-                            log(f"WARN {name}: notification was not accepted; retry required")
+                    with nullcontext() if dry_run else notify.session_lock(name):
+                        if asks_too_soon(harness, name, mark, entry):
                             continue
-                        entry["told"] = now
+                        if dry_run:
+                            log(f"would notify needs: {text}")
+                        else:
+                            event_id = f"stall:{name}:{entry['since']}"
+                            if notify.shaped("needs", text, session=name, event_id=event_id) != 0:
+                                log(f"WARN {name}: notification was not accepted; retry required")
+                                continue
+                            entry["told"] = now
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
