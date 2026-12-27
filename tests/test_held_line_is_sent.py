@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import NOW, PANE, SEAT, Seats
-from agentkit import config, job as jobs, notify, orch, watch
+from agentkit import config, handback, job as jobs, notify, orch, watch
 
 FIRST = "run 20261022-1750-acme-parser ended PASS, merged. Decide the next step."
 SECOND = "run 20261022-1740-acme-docs ended PASS, merged; your wait is over."
@@ -93,6 +93,20 @@ class HeldLineIsSent(Seats):
         self.assertTrue(self.type(FIRST, typed=marks[0]))
         self.assertEqual(self.keys, ["Enter"])
         self.assertEqual(self.typed, [FIRST, SECOND])
+
+    def test_a_line_is_finished_only_in_the_harness_it_was_typed_into(self):
+        marks, tmux = [], orch.tmux_out
+        running = lambda pid: patch.object(orch, "tmux_out", lambda *args, **kw: (
+            (0, f"{PANE}\t{pid}") if args[-1].endswith("\t#{pane_pid}") else tmux(*args, **kw)))
+        with running(41):
+            self.assertFalse(self.type(FIRST, receipt=marks.append))
+        with running(42):       # reopened in place, its composer empty
+            self.assertTrue(handback.finish_typed(SEAT, marks[0], lambda _: None, self.cfg))
+        self.assertEqual((self.typed, self.keys), ([FIRST], []))
+        self.draw(FIRST)
+        with running(41):
+            self.assertFalse(handback.finish_typed(SEAT, marks[0], lambda _: None, self.cfg))
+        self.assertEqual((self.typed, self.keys), ([FIRST], ["Enter"]))
 
     def test_owner_text_joined_to_aks_line_is_neither_sent_nor_hidden(self):
         for texts in ((FIRST, OWNER), (OWNER, FIRST), (FIRST, OWNER, SECOND)):

@@ -11944,7 +11944,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                     # Finish text already typed before discarding the receipt that owns it.
                     seat = next((s for s in orch.sessions() if after_merge_live(s)
                                  and s.get("created") == mark.get("seat")), None)
-                    if seat and not type_at_prompt(seat, mark["line"], log, typed=mark):
+                    if seat and not handback.finish_typed(seat["name"], mark, log):
                         continue
                 episode.pop("pending", None)
                 if not episode and episodes.get(key) is episode:

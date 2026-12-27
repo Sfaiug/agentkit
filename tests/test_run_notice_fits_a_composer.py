@@ -240,6 +240,16 @@ class RunNotice(Sandbox):
         self.assertEqual(self.composer, "")
         blame.assert_not_called()
 
+    def test_a_retired_notice_typed_into_a_harness_that_ended_goes_untyped(self):
+        self.result(merged=True, pr=PR, finished_at=80000, merge_sha="a" * 40)
+        typed = {"line": "nightly failed on main after this merge.", "seat": 100, "pid": 41}
+        episodes = {"after_merge": {watch.after_merge_repo(PR)[3]: {"pending": {"typed": typed}}}}
+        with patch.object(orch, "sessions", return_value=[self.seat]), \
+                patch.object(orch, "tmux_out", side_effect=lambda *args, **kw: (0, "%1\t42")
+                             if args[-1].endswith("\t#{pane_pid}") else self.tmux(*args, **kw)):
+            watch.after_merge_checks(episodes, False, self.logs.append, now=100000)
+        self.assertEqual((episodes["after_merge"], self.keys), ({}, []))
+
     def test_a_report_finishing_after_failure_delivery_keeps_the_whole_notice(self):
         directory, state = self.result(merged=True, pr=PR, repo=str(self.root), finished_at=9999,
                                        merge_sha="a" * 40, target="origin/main")

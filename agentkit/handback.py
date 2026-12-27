@@ -1320,6 +1320,10 @@ def finish_typed(session, mark, log, cfg=None):
         seat = orch.find(session) if live else None
         if not (watch.after_merge_live(seat) and seat.get("created") == mark.get("seat")):
             return True
+        if "pid" in mark and "message_id" not in mark:
+            there = watch.pinned(dict(seat, pane=mark["pane"]) if mark.get("pane") else seat)
+            if there.get("pid", mark["pid"]) != mark["pid"]:
+                return True     # typed into a harness that has ended: this pane runs another
         return watch.type_at_prompt(seat, mark["line"], log, cfg=cfg, typed=mark)
 
 
