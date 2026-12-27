@@ -9,6 +9,7 @@ PROVISION = re.search(r"\$provision = @'\n(.*?)\n'@", SCRIPT.read_text(), re.S).
 INSTALL = re.search(r"\$cmd = '(.*)'", SCRIPT.read_text()).group(1)
 PWSH = shutil.which("pwsh")
 AK = "ak:x:1000:1000::/home/ak:/bin/bash\n"
+RULE = "ak ALL=(ALL:ALL) NOPASSWD: ALL\n"
 # Each logs its words; accounts are files in passwd/; chmod first makes /etc's $RACE, a directory if it
 # ends in /, as another publishing it meanwhile; curl downloads a script unless it fails with $CURL_RC.
 STANDIN = """#!/bin/sh
@@ -16,9 +17,7 @@ echo "${0##*/} $*" >>"$ROOT/log"
 case ${0##*/} in
 id) [ -e "$ROOT/passwd/$2" ] ;;
 getent) cat "$ROOT/passwd/$2" ;;
-useradd) echo "$4:x:1000:1000::/home/$4:$3" >"$ROOT/passwd/$4" ;;
-usermod) exit "${USERMOD_RC:-0}" ;;
-userdel) [ -z "$USERDEL_RC" ] || exit "$USERDEL_RC"; rm "$ROOT/passwd/$2" ;;
+useradd) [ -z "$USERADD_RC" ] || exit "$USERADD_RC"; echo "$6:x:1000:1000::/home/$6:$3" >"$ROOT/passwd/$6" ;;
 chmod) case $RACE in */) mkdir "$ROOT/etc/$RACE" ;; ?*) echo theirs >"$ROOT/etc/$RACE" ;; esac
   [ -z "$FAIL_CHMOD" ] || case $2 in *"$FAIL_CHMOD"*) exit 1 ;; esac; exec "$REAL_CHMOD" "$@" ;;
 curl) [ -z "$CURL_RC" ] || exit "$CURL_RC"; echo 'echo installed >>"$ROOT/log"' ;;
@@ -73,7 +72,7 @@ class WindowsMachine(unittest.TestCase):
         self.root = root = Path(tempfile.mkdtemp(), "a machine"); self.addCleanup(shutil.rmtree, root.parent)
         for path in ("bin", "sbin", "etc/sudoers.d", "passwd"): (root / path).mkdir(parents=True)
         (root / "log").write_text(""); (root / "standin").write_text(STANDIN); (root / "standin").chmod(0o755)
-        for name in ("sudo", "curl", "systemctl", "id", "getent", "useradd", "usermod", "userdel", "chmod", "apt-get"):
+        for name in ("sudo", "curl", "systemctl", "id", "getent", "useradd", "chmod", "apt-get"):
             (root / "bin" / name).symlink_to(root / "standin")
         for name in ("mktemp", "mv", "mkdir", "rm", "cat", "sh", "awk"): (root / "bin" / name).symlink_to(shutil.which(name))
         for path, text in dict(files).items():
@@ -87,10 +86,10 @@ class WindowsMachine(unittest.TestCase):
 
     def test_a_new_debian_gets_systemd_its_account_and_wsl_conf(self):
         ran, log, files = self.provision()
-        self.assertEqual((ran.returncode, files), (0, {"etc/sudoers.d/ak": "ak ALL=(ALL:ALL) NOPASSWD: ALL\n",
+        self.assertEqual((ran.returncode, files), (0, {"etc/sudoers.d/ak": RULE,
                                                        "etc/wsl.conf": "[boot]\nsystemd=true\n", "passwd/ak": AK, "etc/ak-host-drive": "/mnt/d\n"}), ran.stderr)
         self.assertEqual([oct((self.root / "etc" / p).stat().st_mode & 0o777) for p in ("sudoers.d/ak", "wsl.conf", "ak-host-drive")], ["0o440", "0o644", "0o644"])
-        self.assertEqual([w in log for w in ("apt-get install -y sudo curl systemd-sysv", "useradd -m -s /bin/bash ak", "usermod -aG sudo ak")], [True] * 3)
+        self.assertEqual([w in log for w in ("apt-get install -y sudo curl systemd-sysv", "useradd -m -s /bin/bash -G sudo ak")], [True] * 2)
 
     def test_existing_config_must_enable_systemd_and_only_the_drive_is_replaced(self):
         ready = {"passwd/ak": AK, "etc/sudoers.d/ak": "kept\n", "sbin/init": "", "etc/ak-host-drive": "/mnt/c\n"}
@@ -119,19 +118,20 @@ class WindowsMachine(unittest.TestCase):
             self.assertEqual((ran.returncode, after), (1, files), ran.stderr)
 
     def test_what_is_there_stays_and_what_fails_or_finds_its_name_taken_leaves_all_but_another_s_file_as_it_was(self):
-        readme, mine, theirs = {"etc/sudoers.d/README": "x\n"}, {"passwd/ak": AK}, "theirs\n"
+        readme, mine, theirs, rule = {"etc/sudoers.d/README": "x\n"}, {"passwd/ak": AK}, "theirs\n", {"etc/sudoers.d/ak": RULE}
+        rest = {"etc/wsl.conf": "[boot]\nsystemd=true\n", "etc/ak-host-drive": "/mnt/d\n"}
         for files, env, failed, made, other in (
-                (mine, {}, False, False, {"etc/wsl.conf": "[boot]\nsystemd=true\n", "etc/ak-host-drive": "/mnt/d\n"}),
-                (readme, {"USERMOD_RC": "1"}, True, True, {}), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, True, {}),
-                (readme, {"RACE": "sudoers.d/ak"}, True, True, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, True, {"etc/sudoers.d/ak": []}),
+                # cut off between its rule and its account, the next run goes on
+                (mine, {}, False, False, rest), (rule, {}, False, True, {**mine, **rest}),
+                (readme, {"USERADD_RC": "1"}, True, True, rule), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, False, {}),
+                (readme, {"RACE": "sudoers.d/ak"}, True, False, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, False, {"etc/sudoers.d/ak": []}),
                 ({"etc/sudoers.d/ak": "stale\n"}, {}, True, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, True, False, {}),
                 *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, True, False, {}) for entry in (
                     "999:999::/var/lib/ak:/bin/bash", "60000:60000::/home/ak:/bin/sh", "1000:1000::/home/ak:/usr/sbin/nologin", "1000:1000::/home/ak:/bin/false")),
                 (mine, {"FAIL_CHMOD": "wsl.conf"}, True, False, {}),
                 (mine, {"RACE": "wsl.conf"}, True, False, {"etc/wsl.conf": theirs}), (mine, {"RACE": "wsl.conf/"}, True, False, {"etc/wsl.conf": []})):
-            ran, log, after = self.provision(files, **env)   # a new account is undone whole
-            self.assertEqual((ran.returncode != 0, after, "useradd" in log, "userdel -r ak" in log), (failed, {**files, **other}, made, made), (env, ran.stderr))
-        self.assertIn("run userdel -r ak", self.provision(FAIL_CHMOD="sudoers.d", USERDEL_RC="1")[0].stderr)
+            ran, log, after = self.provision(files, **env)
+            self.assertEqual((ran.returncode != 0, after, "useradd" in log), (failed, {**files, **other}, made), (env, ran.stderr))
         bash, got = (shutil.which("bash"), "--noprofile", "-lc", INSTALL, "_", "https://acme.example/install"), "curl -fsSL https://acme.example/install\n"
         self.assertEqual([(ran.returncode, log) for ran, log, _ in (self.provision(script="", words=bash, **env) for env in ({}, {"CURL_RC": "22"}))],
                          [(0, got + "installed\n"), (22, got)])

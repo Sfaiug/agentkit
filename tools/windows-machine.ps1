@@ -153,12 +153,11 @@ if ! command -v sudo >/dev/null || ! command -v curl >/dev/null || ! command -v 
   DEBIAN_FRONTEND=noninteractive apt-get install -y sudo curl systemd-sysv
 fi
 if ! id -u "$1" >/dev/null 2>&1; then
-  if [ -e "/etc/sudoers.d/$1" ] || [ -L "/etc/sudoers.d/$1" ]; then echo "windows-machine: /etc/sudoers.d/$1 has no account $1" >&2; exit 1; fi
-  useradd -m -s /bin/bash "$1"
-  usermod -aG sudo "$1" && put "/etc/sudoers.d/$1" 0440 "$1 ALL=(ALL:ALL) NOPASSWD: ALL\n" || {
-    userdel -r "$1" || echo "windows-machine: the half-made account $1 is left; run userdel -r $1" >&2
-    exit 1
-  }
+  # Its rule goes first and the account last: one that is there without a rule is somebody's own.
+  rule="/etc/sudoers.d/$1" text="$1 ALL=(ALL:ALL) NOPASSWD: ALL"
+  if [ ! -e "$rule" ] && [ ! -L "$rule" ]; then put "$rule" 0440 "$text\n"
+  elif [ -L "$rule" ] || [ "$(cat "$rule")" != "$text" ]; then echo "windows-machine: $rule has no account $1" >&2; exit 1; fi
+  useradd -m -s /bin/bash -G sudo "$1"
 else
   # A uid that is no number fails the test as one out of range does.
   entry=$(getent passwd "$1") && uid=${entry#*:*:} && uid=${uid%%:*}
