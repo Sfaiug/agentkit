@@ -41,10 +41,13 @@ def plan_line(check, outcome=None):
 PLAN_LINE = plan_line("test -f retry.txt", "The work is done")
 
 
-def codex_alone(command):
-    """That pane command as ak's seat wrapper starts a Codex it cannot give a server: only its
-    keyboard takes a line.  What the wrapper adds to the line goes to bash, which ignores it."""
-    return shlex.join([sys.executable, str(ROOT / "tools/codex-seat.py"), "--", "bash", "-c", command])
+def codex_command(home, thread, *pane):
+    """The command reopening `thread` through ak's seat wrapper on a stand-in Codex, its server and
+    all (codex-remote-fake.py).  Its TUI is `pane`, akpane.py and its arguments, which a line
+    queued on the server goes into as one typed does, though no key does."""
+    home.fake("codex", f"#!/bin/sh\nexec {sys.executable} {FIXTURES}/codex-remote-fake.py \"$@\"\n")
+    return shlex.join(["env", "AGENTKIT_REMOTE_CONTROL=off", f"FAKE_PANE={json.dumps(list(map(str, pane)))}",
+                       sys.executable, str(ROOT / "tools/codex-seat.py"), "--", "codex", "resume", thread])
 
 
 class Seat:

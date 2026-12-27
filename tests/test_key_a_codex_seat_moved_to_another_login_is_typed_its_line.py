@@ -1,10 +1,10 @@
 """A Codex seat moved to another login is typed its line instead of taking a first prompt.
 
 Codex 0.172.0 drops a first prompt when resuming a thread whose last turn ended on 429
-usage_limit_reached, while a line typed into its composer is sent every time.  With no `[launch]
+usage_limit_reached, while a line sent to it once it is up goes in every time.  With no `[launch]
 first_prompt` in `adapters/codex.toml`, `_resume_on` relaunches Codex without a first prompt and
-`switched turns` types `ACCOUNT_LINE` once; Claude Code still takes the line as its first prompt
-and has nothing typed.
+`switched turns` queues `ACCOUNT_LINE` on its server once; Claude Code still takes the line as its
+first prompt and has nothing typed.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, one
 `home.tick()`, on a Codex seat and a Claude Code seat of tests/fixtures/akseat.py, each on a
@@ -22,7 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akseat import PANE, Seat, codex_alone
+from fixtures.akseat import PANE, Seat, codex_command
 from test_key_a_limit_menu_is_dismissed import CONVERSATION, REFUSED
 
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
@@ -56,7 +56,7 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
                             composer="›", record={"conversation": THREAD, "codex_launch": LAUNCH,
                                                   "account": "default"})
                 rollout = (home.path / ".codex/agentkit-seats" / REMOTE
-                           / f"sessions/2026/11/30/rollout-2026-11-30T10-00-00-{THREAD}.jsonl")
+                           / f"sessions/rollout-{THREAD}.jsonl")
                 rollout.parent.mkdir(parents=True)
                 rollout.write_text("".join(json.dumps(line) + "\n" for line in (
                     {"type": "session_meta", "payload": {"id": THREAD, "cwd": str(seat.cwd)}},
@@ -82,15 +82,18 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
                     )))
                 (home.path / ".claude-second").mkdir()
                 (home.path / ".claude-second/projects").symlink_to(home.path / ".claude/projects")
-            pane_cmd = [sys.executable, str(PANE), str(seat.screen_file), str(seat.typed_file),
-                        seat.composer]
+            pane = PANE, seat.screen_file, seat.typed_file, seat.composer
+            command = (codex_command(home, THREAD, *pane) if harness == "codex"
+                       else shlex.join([sys.executable, *map(str, pane)]))
+            lines = lambda: [line for line in seat.lines() if line != "/rename acme"]
+            up = home.path / "server-may-start"
             if loading:
-                pane_cmd = [sys.executable, "-c",
-                            "import os, pathlib, sys; pathlib.Path(sys.argv[2]).write_text("
-                            "'Resuming thread...\\n'); os.execv(sys.executable, "
-                            "[sys.executable, *sys.argv[1:]])", *pane_cmd[1:]]
-            command = shlex.join(pane_cmd)
-            fake.answer("interactive", codex_alone(command) if harness == "codex" else command)
+                command = shlex.join(["sh", "-c", f"echo Resuming thread...; exec {command}"])
+                script = (home.bin / "codex").read_text()
+                home.fake("codex", script.replace("exec", f'''[ "$1" != app-server ] ||
+until [ -e {up} ]; do sleep .05; done
+exec''', 1))
+            fake.answer("interactive", command)
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
             account = json.loads(
@@ -99,12 +102,14 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
             self.assertEqual(len(launches), 1, f"expected 1 launch, got {launches}")
             if loading:
                 seat_file = home.path / ".agentkit/state/seat-acme.json"
-                first, marked = seat.lines(), json.loads(seat_file.read_text()).get("midturn")
-                seat.show("codex-prompt-pane.txt")
+                first, marked = lines(), json.loads(seat_file.read_text()).get("midturn")
+                up.touch()
+                while not list(home.path.rglob("connection.json")):
+                    time.sleep(.05)
                 done = home.tick()
                 self.assertEqual(done.code, 0, done.out + done.err)
-                return account, first, marked, seat.lines(), json.loads(seat_file.read_text()).get("midturn")
-            return account, launches[0], seat.lines()
+                return account, first, marked, lines(), json.loads(seat_file.read_text()).get("midturn")
+            return account, launches[0], lines()
 
     def test_a_codex_seat_moved_to_another_login_takes_no_first_prompt_and_is_typed_its_line(self):
         account, launch, typed = self.moved("codex")
@@ -113,10 +118,10 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
         self.assertEqual(launch["env"].get("AGENTKIT_FIRST_PROMPT"), "")
         self.assertEqual(typed, [ACCOUNT_LINE])
 
-    def test_a_codex_seat_without_a_composer_keeps_its_mark_and_is_typed_once_ready(self):
+    def test_a_codex_seat_whose_server_is_still_starting_keeps_its_mark_and_gets_its_line_once_up(self):
         account, first, marked, after, cleared = self.moved("codex", loading=True)
         self.assertEqual((account, first, cleared), ("second", [], None))
-        self.assertEqual([line for line in after if line != "/rename acme"], [ACCOUNT_LINE])
+        self.assertEqual(after, [ACCOUNT_LINE])
         self.assertEqual(marked["line"], ACCOUNT_LINE)
 
     def test_a_claude_seat_moved_to_another_login_keeps_its_first_prompt_and_is_typed_nothing(self):

@@ -200,6 +200,11 @@ class MainTarget(FreshStart):
             config.update_session("acme", **doubt)
             self.assertIsNone(route(), doubt)
             config.update_session("acme", **{key: seat[key] for key in doubt})
+        for damage in {"expected": None}, {"socket": None}:     # the record still names its thread
+            with codex._locked_receipt(launch) as receipt:
+                receipt.update(damage)
+            self.assertEqual(route(), "main", damage)
+        launch = codex.prepare("acme", self.root, "main")
         codex.capture(launch, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()

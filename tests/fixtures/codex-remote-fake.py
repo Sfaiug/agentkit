@@ -55,13 +55,7 @@ def receive(stream):
     return json.loads(bytes(v ^ mask[i % 4] for i, v in enumerate(stream.read(size))))
 
 
-if args == ['--help']:
-    print('old CLI' if os.environ.get('FAKE_UNSUPPORTED') else '--dangerously-bypass-hook-trust')
-    sys.exit(0)
-if os.environ.get('FAKE_UNSUPPORTED') and args != ['--help']:
-    assert '--remote' not in args and 'app-server' not in args
-    (home / 'last-command.json').write_text(json.dumps(args))
-    sys.exit(0)
+pane = json.loads(os.environ.get('FAKE_PANE', '[]'))    # tests/fixtures/akseat.py `codex_command`
 if args[:1] == ['app-server'] and 'FAKE_NATIVE' not in os.environ:
     # npm's entry point, a script, its child the native app server: two `codex` above each hook
     # (0.167), the native one Python here under the name npm's package keeps it by.  Like npm's,
@@ -141,8 +135,18 @@ if args[:1] == ['app-server']:
             fh.write(json.dumps({'timestamp': datetime.now(timezone.utc).isoformat(),
                                  'type': 'event_msg', 'payload': item}) + '\n')
 
+    def take(line):     # as that pane takes one typed: into its lines, its screen the line's then
+        _, screen, typed, _, *asks = pane
+        with open(typed + '.lines', 'a') as lines:
+            lines.write(json.dumps(line) + '\n')
+        for path in asks:
+            part = Path(screen + '.part')
+            part.write_text(json.loads(Path(path).read_text())[line])
+            part.replace(screen)
+
     loaded = threading.Event()
     opened = {}     # each thread /new or /resume opened, by its start's source at its next prompt
+    queued = []     # a turn for each line queued, newest first
 
     class Handler(socketserver.StreamRequestHandler):
         def send(self, message):
@@ -226,6 +230,22 @@ if args[:1] == ['app-server']:
                     said(sid, 'UserMessage', 'text', words)
                     said(sid, 'AgentMessage', 'Text', 'Done.')
                     hook(payload(sid, 'Stop', last_assistant_message='Done.'))
+                elif method == 'thread/read':
+                    result = {'thread': {'id': params['threadId'], 'ephemeral': False,
+                                         'status': {'type': 'idle'}, 'updatedAt': int(time.time()),
+                                         'path': str(rollout(params['threadId']).resolve())}}
+                elif method == 'thread/turns/list':
+                    result = {'data': queued, 'nextCursor': None}
+                elif method == 'thread/queue/add':
+                    sid, words = params['threadId'], params['input'][0]['text']
+                    if not queued:      # a reopened thread's start comes with its first prompt (0.180)
+                        hook(payload(sid, 'SessionStart', source='resume'))
+                    hook(payload(sid, 'UserPromptSubmit', prompt=words))
+                    queued.insert(0, {'id': str(len(queued)), 'startedAt': int(time.time()), 'items': [{
+                        'type': 'userMessage', 'clientId': params['clientUserMessageId'],
+                        'content': params['input']}]})
+                    take(words)
+                    result = {'queuedSubmission': {'id': 'queued', **params}}
                 elif method == 'fake/spawn':
                     # a sub-agent's thread: 0.167 fires no start for one, the fake fires one for a
                     # test to show it is not taken
@@ -263,6 +283,8 @@ if args[:1] == ['app-server']:
         server.serve_forever(poll_interval=.05)
     finally:
         server.server_close()
+elif pane:      # nothing prompts it, so no start of its thread is reported (0.180)
+    os.execv(sys.executable, [sys.executable, *pane])
 else:
     assert '--remote' in args, args
     assert 'AGENTKIT_CODEX_RECEIPT' not in os.environ

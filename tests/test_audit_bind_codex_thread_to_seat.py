@@ -229,19 +229,6 @@ assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
         new = self.create("old", "replacement")
         self.assertEqual(orch.seat_conversation(new), "replacement")
 
-    def test_unsupported_capture_and_stale_callback(self):
-        record = self.create("unsupported", "real-unbound", FAKE_UNSUPPORTED="1")
-        self.assertFalse(record["resumable"])
-        old_path = codex_plugin.path_for(record)
-        self.rollout("unrelated")
-        args, _ = self.resume("unsupported")
-        self.assertNotIn("resume", args)
-        codex_plugin.capture(old_path, {"hook_event_name": "SessionStart", "source": "startup",
-                                    "session_id": "real-unbound", "cwd": str(self.cwd),
-                                    "transcript_path": str(self.rollout("real-unbound"))})
-        self.assertFalse(old_path.exists())
-        self.assertEqual(orch.records()["unsupported"]["conversation"], "fresh-thread")
-
     def test_hook_trust_is_preserved_and_definition_is_stable(self):
         record = self.create("untrusted", "untrusted-thread", FAKE_UNTRUSTED="1")
         self.assertFalse(record["resumable"])

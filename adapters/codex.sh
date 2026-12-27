@@ -620,10 +620,7 @@ hooks)
   # A launch is the only place they can go: the receipt path differs for every one of them.
   echo "codex: hooks are installed per launch by tools/codex-seat.py (SessionStart," \
        "UserPromptSubmit, Stop, Interrupt, PermissionRequest, PreToolUse, PostToolUse);" \
-       "nothing to write here"
-  if program codex && ! codex --help 2>/dev/null | grep -q -- '--dangerously-bypass-hook-trust'; then
-    echo "codex: this build reports no hook support; its seats fall back to screen rules" >&2
-  fi ;;
+       "nothing to write here" ;;
 models)
   # `default`, then the listed models of `codex debug models`, refreshed for this login (never
   # --bundled, which skips that), each with the reasoning levels it supports, strongest last.

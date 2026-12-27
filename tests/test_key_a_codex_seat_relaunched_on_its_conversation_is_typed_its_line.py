@@ -1,7 +1,7 @@
 """A Codex seat relaunched on its conversation is typed its line, its launch prompt an empty one.
 
 Codex 0.172.0 drops a launch prompt when resuming a thread whose last turn ended on 429
-usage_limit_reached, while a line typed into its composer is sent every time.  So
+usage_limit_reached, while a line sent to it once it is up goes in every time.  So
 `adapters/codex.toml` declares no `[launch] first_prompt` and `adapters/codex.sh` ignores
 `$AGENTKIT_FIRST_PROMPT`.  It hands over an empty one: at a line without any, Codex 0.179.0 asks
 over that composer whether a goal that stands still goes on, and what is typed then lands
@@ -19,7 +19,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akpane import compose
 from fixtures.hookdrive import ROOT
 from test_key_usage_return_resumes_every_harness import (
     ACCOUNT_LINE, parked, refill, resume_pane,
@@ -65,11 +64,7 @@ class ACodexSeatRelaunchedOnItsConversationIsTypedItsLine(unittest.TestCase):
             self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
             self.assertEqual(seat.lines(), [ACCOUNT_LINE])
             self.assertIn("esc to interrupt", seat.capture())
-            typed = seat.typed_file.read_bytes()
-            self.assertEqual(compose(typed.decode("utf-8", errors="replace"))[:2],
-                             ("", [ACCOUNT_LINE]))
-            self.assertEqual((typed.count(ACCOUNT_LINE.encode()),
-                              typed.count(b"\r") + typed.count(b"\n")), (1, 1), typed)
+            self.assertEqual(seat.typed(), "")      # its server took it: no key can reach a side chat
 
     def test_interactive_hands_a_resumed_codex_an_empty_prompt_alone(self):
         with Home() as home:

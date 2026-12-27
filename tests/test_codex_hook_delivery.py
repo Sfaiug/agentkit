@@ -20,13 +20,10 @@ from agentkit.harness import codex
 
 class Delivery(unittest.TestCase):
     def launch(self, root):
-        executable = root / "codex"
-        executable.write_text("#!/bin/sh\necho ' --dangerously-bypass-hook-trust'\n")
-        executable.chmod(0o755)
         seen = []
         with patch.dict(os.environ, {"HOME": str(root),
                                      codex.RECEIPT_ENV: str(root / "receipt")}):
-            codex.main(["--", str(executable)], launch=lambda cmd, _: seen.append(cmd) or 0)
+            codex.main(["--", "codex"], launch=lambda cmd, _: seen.append(cmd) or 0)
         flags = [seen[0][i + 1] for i, word in enumerate(seen[0]) if word == "-c"]
         hooks = {}
         for flag in flags:

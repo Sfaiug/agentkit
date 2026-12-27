@@ -73,8 +73,7 @@ def _codex_hooks(root):
         probe = Path(tmp)
         stub, recorded, receipt = probe / "codex", probe / "argv.json", probe / "receipt.json"
         stub.write_text(
-            "#!/bin/sh\ncase \"$1\" in --help) echo '  --dangerously-bypass-hook-trust' ;;\n"
-            f"app-server) {shlex.quote(sys.executable)} -c "
+            f"#!/bin/sh\ncase \"$1\" in app-server) {shlex.quote(sys.executable)} -c "
             "'import json,sys; open(sys.argv[1],\"w\").write(json.dumps(sys.argv[2:]))' "
             f"{shlex.quote(str(recorded))} \"$@\" ;; esac\n")
         stub.chmod(0o755)

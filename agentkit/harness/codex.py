@@ -301,7 +301,7 @@ def _open_thread(record, receipt):
     one it left stands until then."""
     found = claimed(record, receipt)
     if not receipt.keys() & {"event", "ambiguous"}:
-        return found if found and found[0] == receipt.get("expected") else None
+        return found if found and receipt.get("expected") in (None, found[0]) else None
     begun = receipt.get("event") and receipt.get("event_launch") == receipt.get("launch")
     return found if begun and not receipt.get("ambiguous") else None
 
@@ -1785,9 +1785,10 @@ def _bounded_receipt(fh):
 def result_thread(record):
     """The thread a result queues on (`Harness.queues_on`): the one its launch has open
     (`_open_thread`), None while the receipt is missing, held or doubtful, or False where only
-    its keyboard takes a line: a launch from before `prepare` marked it, one with no server
-    (`main`), or one opened fresh and not prompted yet, where Codex refuses `/side`.  Its server
-    may still be starting: a line waits for that.  Never its rollout, which a FIFO would hold up."""
+    its keyboard takes a line: a launch from before `prepare` marked it, or one opened fresh and
+    not prompted yet, which neither receipt nor record names a thread of; Codex refuses `/side`
+    there.  Its server may still be starting: a line waits for that.  Never its rollout, which a
+    FIFO would hold up."""
     if not record.get("codex_queues"):
         return False
 
@@ -1795,8 +1796,8 @@ def result_thread(record):
         found = _open_thread(record, receipt := read(record, blocking=False, load=_bounded_receipt))
     except (OSError, ValueError, RecursionError):
         return None
-    fresh = receipt.get("expected") is None and not receipt.keys() & {"event", "ambiguous"}
-    if receipt and (fresh or receipt.get("socket", "") is None):
+    if receipt and not (found or record.get("conversation") or receipt.get("expected")
+                        or receipt.keys() & {"event", "ambiguous"}):
         return False
     return found[0] if found else None
 
@@ -2444,53 +2445,39 @@ def main(argv, launch=None):
     receipt = os.environ.pop(RECEIPT_ENV, None)
     os.environ.pop(CAPTURE_ENV, None)
     if receipt:
-        try:
-            help_text = subprocess.run([cmd[0], "--help"], capture_output=True,
-                                       text=True, timeout=5).stdout
-        except (OSError, subprocess.TimeoutExpired):
-            help_text = ""
-        if "--dangerously-bypass-hook-trust" in help_text:
-            # CLI overrides form their own hook layer; existing configured hooks still run.
-            # The help flag is a capability check only: never bypass trust for other hooks.
-            hooks = {"SessionStart": [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "capture"]), HOOK_TIMEOUT)]}
-            # The same launch carries the seat-state hooks: the events 0.153.x emits that say
-            # what this seat is doing.  They go here rather than into ~/.codex/config.toml
-            # because that file is the user's.  What each event means is
-            # adapters/codex.toml's to say; that script only writes down what arrived.  A Stop
-            # reaches it and the end-of-turn rule, the one that decides, with the background
-            # work the seat holds added (tools/codex-seat.py `stop_hook`).
-            # The script also rides SessionStart, where a compaction (0.160's `compact` source)
-            # leaves the seat holding its launch's rulebook again (`orch.rulebook_compacted`).
-            seat = (shlex.join(["bash", str(config.REPO / SEAT_STATE)]), HOOK_TIMEOUT)
-            hooks.update((event, [seat]) for event in SEAT_EVENTS)
-            hooks["Interrupt"] = [(seat[0], 3)]
-            hooks["SessionStart"].append(seat)
-            hooks["Stop"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "stop"]), HOOK_TIMEOUT)]
-            # The seat's question goes to its owner through ak (`ask`). A Plan-mode question
-            # going up is written down by it, once it lets the call through, and a call's end
-            # only while the seat's record holds a question (`answered`).
-            hooks["PreToolUse"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "ask"]), HOOK_TIMEOUT)]
-            hooks["PostToolUse"] = [(shlex.join(
-                [sys.executable, str(config.REPO / "tools/codex-seat.py"), "answered"]), HOOK_TIMEOUT)]
-            matchers = {"PreToolUse": QUESTIONS}
-            os.environ[CAPTURE_ENV] = receipt
-            for event, handlers in hooks.items():
-                run = ",".join(f'{{type="command",command={json.dumps(command)},timeout={timeout}}}'
-                               for command, timeout in handlers)
-                matcher = f"matcher={json.dumps(matchers[event])}," if event in matchers else ""
-                cmd += ["-c", f'hooks.{event}=[{{{matcher}hooks=[{run}]}}]']
-            cmd += ["-c", trust(hooks, matchers)]
-        else:
-            # Nor does it get a server: its lines go in as keys (`result_thread`).
-            with contextlib.suppress(OSError, ValueError), _locked_receipt(receipt) as launched:
-                if launched is not None:
-                    launched["socket"] = None
-            print("orch: Codex cannot capture seat ownership on this version; "
-                  "an unbound seat starts fresh next time", file=sys.stderr)
+        # CLI overrides form their own hook layer; existing configured hooks still run.
+        # Never bypass trust for other hooks.
+        hooks = {"SessionStart": [(shlex.join(
+            [sys.executable, str(config.REPO / "tools/codex-seat.py"), "capture"]), HOOK_TIMEOUT)]}
+        # The same launch carries the seat-state hooks: the events 0.153.x emits that say
+        # what this seat is doing.  They go here rather than into ~/.codex/config.toml
+        # because that file is the user's.  What each event means is
+        # adapters/codex.toml's to say; that script only writes down what arrived.  A Stop
+        # reaches it and the end-of-turn rule, the one that decides, with the background
+        # work the seat holds added (tools/codex-seat.py `stop_hook`).
+        # The script also rides SessionStart, where a compaction (0.160's `compact` source)
+        # leaves the seat holding its launch's rulebook again (`orch.rulebook_compacted`).
+        seat = (shlex.join(["bash", str(config.REPO / SEAT_STATE)]), HOOK_TIMEOUT)
+        hooks.update((event, [seat]) for event in SEAT_EVENTS)
+        hooks["Interrupt"] = [(seat[0], 3)]
+        hooks["SessionStart"].append(seat)
+        hooks["Stop"] = [(shlex.join(
+            [sys.executable, str(config.REPO / "tools/codex-seat.py"), "stop"]), HOOK_TIMEOUT)]
+        # The seat's question goes to its owner through ak (`ask`). A Plan-mode question
+        # going up is written down by it, once it lets the call through, and a call's end
+        # only while the seat's record holds a question (`answered`).
+        hooks["PreToolUse"] = [(shlex.join(
+            [sys.executable, str(config.REPO / "tools/codex-seat.py"), "ask"]), HOOK_TIMEOUT)]
+        hooks["PostToolUse"] = [(shlex.join(
+            [sys.executable, str(config.REPO / "tools/codex-seat.py"), "answered"]), HOOK_TIMEOUT)]
+        matchers = {"PreToolUse": QUESTIONS}
+        os.environ[CAPTURE_ENV] = receipt
+        for event, handlers in hooks.items():
+            run = ",".join(f'{{type="command",command={json.dumps(command)},timeout={timeout}}}'
+                           for command, timeout in handlers)
+            matcher = f"matcher={json.dumps(matchers[event])}," if event in matchers else ""
+            cmd += ["-c", f'hooks.{event}=[{{{matcher}hooks=[{run}]}}]']
+        cmd += ["-c", trust(hooks, matchers)]
+        return launch(cmd + prompt, receipt)
     cmd += prompt
-    if launch and receipt and os.environ.get(CAPTURE_ENV):
-        return launch(cmd, receipt)
     os.execvp(cmd[0], cmd)

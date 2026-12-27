@@ -22,18 +22,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import LOG, Home
 from fixtures.akterm import Terminal
 
-# Codex as far as a seat's launch asks it: hook support on `--help`, then a server that ends.
-CODEX = LOG + """case "$1" in --help) echo '  --dangerously-bypass-hook-trust' ;; esac
-"""
-
 
 class CodexInterrupt(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
-        cls.home.fake("codex", CODEX.format(python=sys.executable,
-                                            log=str(cls.home.log("codex"))))
+        # Codex as far as a seat's launch asks it: a server that ends
+        cls.home.fake("codex", LOG.format(python=sys.executable,
+                                          log=str(cls.home.log("codex"))))
         term = Terminal(cls.home, "orch", "launch", "--model", "astra", "--workers", "astra")
         deadline = time.monotonic() + 60
         while not (cls.served() or term.status.exists() or time.monotonic() > deadline):

@@ -6,7 +6,7 @@ inherits it, a person's `ak orch` typed there included.  A seat naming no accoun
 login's: its Codex reads ~/.codex, the login ak's auth check reads, never the inherited home,
 which would spend the other subscription.  Black-box: the program `AK_BIN` names opens a Codex
 seat from a person's terminal (tests/fixtures/akterm.py), its `codex` a fake that writes down
-the home its TUI was given; no provider is reached.
+the login its server was given; no provider is reached.
 """
 
 import socket
@@ -20,11 +20,11 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
-# Only the TUI, the one call carrying --yolo, stays up; whatever else asks Codex hears no.
+# Only the seat's server stays up; whatever else asks Codex hears no.
 FAKE = """#!/bin/sh
-case " $* " in *" --yolo "*) ;; *) exit 1 ;; esac
-printf %s "${CODEX_HOME:-$HOME/.codex}" >"$HOME/codex-home.tmp"
-mv "$HOME/codex-home.tmp" "$HOME/codex-home"
+[ "$1" = app-server ] || exit 1
+readlink -f "$CODEX_HOME/auth.json" >"$HOME/codex-login.tmp"
+mv "$HOME/codex-login.tmp" "$HOME/codex-login"
 exec sleep 600
 """
 
@@ -44,12 +44,12 @@ class CodexSeatOnTheUsualLogin(unittest.TestCase):
         akconfig.write(home, ["astra"], providers={"openai": {"accounts": ["default", "second"]}})
         Terminal(home, "orch", "acme", "--model", "astra", "--workers", "astra",
                  env={"CODEX_HOME": str(home.path / ".codex-second")})
-        written = home.path / "codex-home"
+        written = home.path / "codex-login"
         deadline = time.monotonic() + 60
         while not written.exists():
             self.assertLess(time.monotonic(), deadline, "the Codex seat never opened")
             time.sleep(0.05)
-        self.assertEqual(written.read_text(), str(home.path / ".codex"))
+        self.assertEqual(written.read_text().strip(), str(home.path / ".codex/auth.json"))
 
 
 if __name__ == "__main__":

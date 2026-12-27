@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akseat import FIXTURES, PANE, Seat, codex_alone
+from fixtures.akseat import FIXTURES, PANE, Seat, codex_command
 from fixtures.hookdrive import conversation
 from test_key_a_launch_carries_its_opencode_sessions_newest_copy_losing_none import SCHEMA
 from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
@@ -35,12 +35,12 @@ def parked(home, harness, now, continuing=True):
     sid = "ses_acme" if harness == "opencode" else f"conv-{name}"
     record = {"conversation": sid}
     if harness == "codex":
-        launch = "a" * 32
-        rollout = home.write("rollout-acme.jsonl", json.dumps({
+        launch, remote = "a" * 32, "b" * 32
+        rollout = home.write(f".codex/agentkit-seats/{remote}/sessions/rollout-{sid}.jsonl", json.dumps({
             "type": "session_meta", "payload": {"id": sid, "cwd": str(cwd)}}) + "\n")
         record["codex_launch"] = launch
         home.write(f".agentkit/state/codex-launch-{launch}.json", {
-            "launch": launch, "cwd": str(cwd), "event": {
+            "launch": launch, "cwd": str(cwd), "remote": remote, "event": {
                 "hook_event_name": "SessionStart", "source": "startup", "session_id": sid,
                 "cwd": str(cwd), "transcript_path": str(rollout)}})
         home.write(".codex/session_index.jsonl",
@@ -92,8 +92,8 @@ def resume_pane(home, seat, harness, adapter):
         working = (FIXTURES / f"{harness}-working-pane.txt").read_text()
         composer = {"codex": "›", "muse": "❯", "opencode": "┃  Ask anything…"}[harness]
         pane.extend([composer, home.write(f"acme-{harness}-screens.json", {ACCOUNT_LINE: working})])
-    command = shlex.join([sys.executable, str(PANE), *map(str, pane)])
-    adapter.answer("interactive", codex_alone(command) if harness == "codex" else command)
+    adapter.answer("interactive", codex_command(home, seat.record["conversation"], PANE, *pane)
+                   if harness == "codex" else shlex.join([sys.executable, str(PANE), *map(str, pane)]))
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "needs tmux and a boxed watch tick")

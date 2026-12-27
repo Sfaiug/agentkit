@@ -390,15 +390,6 @@ Path.write_text = paused_write
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
 
-    def test_legacy_cli_opens_local_seat_without_remote_flags(self):
-        with patch.dict(os.environ, {'FAKE_UNSUPPORTED': '1'}):
-            proc, home, _ = self.start(ready=False)
-            self.assertEqual(proc.wait(timeout=10), 0)
-        args = json.loads((self.root / 'last-command.json').read_text())
-        self.assertNotIn('--remote', args)
-        self.assertFalse(home.exists())
-        self.assertTrue(any(a.startswith('developer_instructions=') for a in args))
-
     def test_forget_removes_enrollment_only_after_server_stops(self):
         with patch.dict(os.environ, {'FAKE_PAIRING': '1', 'FAKE_DELETE_BUSY': '1'}):
             proc, home, receipt = self.start()
