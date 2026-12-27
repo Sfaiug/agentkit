@@ -1,4 +1,5 @@
 """With "Continue after safety pause" off, a seat a safety check stopped is left to its owner."""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -85,6 +86,20 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
                 if busy:    # a turn that ended since was no refused one, before a look says so
                     self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+
+    def test_what_was_refused_is_no_turn_that_the_end_of_its_harness_cut_off(self):
+        def told(on):
+            return watch.cut_off({**self.cfg, "continue_safety_pause": on}, self.name)[1]
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.assertEqual([told(on) for on in (False, "yes", True)],     # or mistyped
+                         [None, None, watch.MIDTURN_LINE])
+        with patch.object(harness.Harness, "safety_paused", side_effect=OSError):
+            self.assertEqual(told(False), watch.MIDTURN_LINE)
+        rollout, = self.root.glob("rollout-*.jsonl")
+        with rollout.open("a") as out:      # the next turn runs
+            out.write(json.dumps(seats.started("turn-2")) + "\n")
+        self.assertEqual(told(False), watch.MIDTURN_LINE)
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

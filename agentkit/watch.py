@@ -701,7 +701,8 @@ def cut_off(cfg, name, moved=None):
     the owner, in a turn or not: its question kept or on screen, or its own unanswered `ak notify
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
-    was answered.  A move to another account knows what it cut instead: `moved` says whether
+    was answered -- but no turn a safety check refused that ak is not to go on with
+    (`refused_goes_on`).  A move to another account knows what it cut instead: `moved` says whether
     that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
     relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
@@ -765,6 +766,12 @@ def _cut_line(cfg, name):
             or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0]:
+        # Codex runs no hook where a turn fails, so a refused one still reads as running.  Its
+        # record has the next turn before that turn's hook runs (0.180.0, 26 Dec 2026).
+        plugin = orch.harness_plugin(harness)
+        with suppress(OSError):
+            if safety_refusal(plugin, name) and not refused_goes_on(plugin, name, cfg):
+                return None
         return MIDTURN_LINE
     return None
 
