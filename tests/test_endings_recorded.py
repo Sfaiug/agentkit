@@ -28,7 +28,7 @@ from agentkit import config, handback, orch, run, stop, transitions, watch
 from agentkit import record
 
 OPEN = "- [ ] the parser parses\n"     # a plan line the seat still owes
-DECISION = "PR #7 Fix api: the maintainer requested changes"
+DECISION = "PR #7: the maintainer requested changes"
 
 
 class RoutineEndings(HandBack):
@@ -143,14 +143,14 @@ class InTheComposer(RunNotice):
                                                handed_back=9990, reported=True)
                 with patch.object(transitions, "run_for_pr", return_value=(directory, state)):
                     self.assertTrue(watch.say(False, self.logs.append,
-                                              "PR #7 Fix api: merged by the maintainer", PR,
+                                              "PR #7: merged by the maintainer", PR,
                                               name, merged=True))
                 self.assertEqual(self.sent, [])
                 if model == "opus":
-                    self.assertIn("PR #7 Fix api: merged by the maintainer", handback.riding(name))
+                    self.assertIn("PR #7: merged by the maintainer", handback.riding(name))
                     with patch.object(transitions, "run_for_pr", return_value=(directory, state)):
                         self.assertTrue(watch.say(False, self.logs.append,
-                                                  "PR #7 Fix api: merged by the maintainer", PR,
+                                                  "PR #7: merged by the maintainer", PR,
                                                   name, merged=True))
                     self.assertEqual(handback.riding(name), "")
                 else:
@@ -164,7 +164,7 @@ class InTheComposer(RunNotice):
                 with patch.object(watch, "at_prompt", return_value=prompt), \
                         patch.object(transitions, "run_for_pr", return_value=(directory, state)):
                     self.assertTrue(watch.say(False, self.logs.append,
-                                              "PR #7 Fix api: merged by the maintainer", PR,
+                                              "PR #7: merged by the maintainer", PR,
                                               "fix-api", merged=True))
                 self.assertTrue(handback.routine_ending(record.read_state(directory)))
                 self.assertEqual((self.keys, self.sent), ([], []))
@@ -205,8 +205,8 @@ class InTheComposer(RunNotice):
         self.assertIn("run-f FAIL (0 of 3): ", self.sent[-1])
 
     def test_a_decision_left_in_the_composer_is_sent_before_the_maintainer_moves_on(self):
-        for text, merged in (("PR #7 Fix api: closed by the maintainer without a merge", False),
-                             ("PR #7 Fix api: merged by the maintainer", True)):
+        for text, merged in (("PR #7: closed by the maintainer without a merge", False),
+                             ("PR #7: merged by the maintainer", True)):
             with self.subTest(merged=merged):
                 directory, _ = self.result(f"run-{merged}", merged=False, pr=PR)
                 self.sent.clear()
@@ -223,6 +223,36 @@ class InTheComposer(RunNotice):
                 self.assertEqual([text in line for line in self.sent[1:]], [] if merged else [True])
                 self.assertEqual(self.composer, "")         # nothing holds a later line back
                 self.assertNotIn("decision_typed", record.read_state(directory))
+
+    def test_a_decision_an_older_ak_named_by_title_is_told_once_and_by_number(self):
+        name, titled = self.served_plan(), "PR #7 Fix: merged by the maintainer, api"
+        config.update_session(name, orchestrator="opus")
+        line = (f"{titled}: the maintainer requested changes -- {PR}. Nothing was posted to Discord; "
+                "this is the maintainer's decision on a PR of ours, for you to act on or not.")
+        for pid, sent in ((None, line), (41, line.replace(titled, "PR #7"))):
+            with self.subTest(relaunched=bool(pid)):
+                # its Enter lost: still in the composer, or gone with the harness relaunched since
+                self.composer = "" if pid else line
+                self.sent.clear()
+                directory, _ = self.result(
+                    f"run-{pid}", merged=False, pr=PR, handed_back=1, reported=True,
+                    merge_note=f"{titled}: the maintainer requested changes",
+                    decision_typed={"line": line, "seat": 100, **({"pid": pid} if pid else {})})
+                with patch.object(transitions, "run_for_pr", side_effect=lambda _url: (
+                        directory, record.read_state(directory))):
+                    while not watch.say(False, self.logs.append, DECISION, PR, name):
+                        self.assertEqual(self.sent, [line])     # its Enter, then seen sent
+                self.assertEqual((self.sent, self.composer), ([sent], ""))
+                self.assertNotIn("decision_typed", record.read_state(directory))
+        merged = f"{titled}: merged by the maintainer"
+        self.result("run-m", merged=True, pr=PR, handback_pending=True, merge_note=merged,
+                    merge_handback=f"{merged} -- {PR}. ")
+        self.result("run-c", merged=False, no_merge=False, pr=PR, handback_pending=True,
+                    merge_note=f"{titled}: closed by the maintainer without a merge")
+        told = handback.riding(name)
+        self.assertIn(f"\nPR #7: merged by the maintainer -- {PR}. ", told)
+        self.assertIn(": PR #7: closed by the maintainer without a merge. Next: ", told)
+        self.assertNotIn("PR #7 Fix", told)
 
     def test_a_decision_whose_enter_is_read_late_is_typed_once(self):
         directory, state = self.result("run-d", merged=False, pr=PR)

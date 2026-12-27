@@ -4070,10 +4070,10 @@ case "$*" in
   "api user") printf '{"login":"me"}\n' ;;
   "api --paginate search/issues -X GET -f q=is:pr is:open draft:false user:me -author:me -f per_page=100")
     printf '{"items":[]}\n{"items":[{"number":3,"user":{"login":"bob"},"author_association":"COLLABORATOR","pull_request":{"html_url":"https://github.com/me/owned/pull/3"}},'
-    printf '{"number":4,"user":{"login":"me"},"pull_request":{"html_url":"https://github.com/me/owned/pull/4"}},'
-    printf '{"number":5,"user":{"login":"eve"},"pull_request":{"html_url":"https://github.com/me/owned/pull/5"},"draft":true}]}\n' ;;
+    printf '{"number":4,"user":{"login":"me"},"author_association":"OWNER","pull_request":{"html_url":"https://github.com/me/owned/pull/4"}},'
+    printf '{"number":5,"user":{"login":"eve"},"author_association":"COLLABORATOR","pull_request":{"html_url":"https://github.com/me/owned/pull/5"},"draft":true}]}\n' ;;
   "api repos/me/owned/pulls/3")
-    printf '{"state":"open","number":3,"user":{"login":"bob"},"title":"Fix parser","html_url":"https://github.com/me/owned/pull/3","head":{"sha":"abcdef1234567890"},"draft":false}\n' ;;
+    printf '{"state":"open","number":3,"user":{"login":"bob"},"author_association":"COLLABORATOR","title":"Fix parser","html_url":"https://github.com/me/owned/pull/3","head":{"sha":"abcdef1234567890"},"draft":false}\n' ;;
   "pr view https://github.com/me/owned/pull/3 --json reviews") printf '{"reviews":[]}\n' ;;
   # our own open PRs anywhere: one on a repo we do not own, opened by hand, with changes requested
   "api --paginate search/issues?q=is:pr+is:open+author:@me&per_page=100")

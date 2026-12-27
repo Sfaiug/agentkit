@@ -171,7 +171,7 @@ class Rule(unittest.TestCase):
                 # a merge is routine: on the run, typed into no seat (`handback.routine_ending`)
                 self.assertEqual(len(lines), 0 if pr_state == "MERGED" else 1, lines)
                 for line in lines:
-                    self.assertIn(expected, line)
+                    self.assertIn(f"PR #7: {expected}", line)
                     self.assertIn(PR, line)
                     self.assertNotIn("Fix the parser", line)      # a title others may edit
                 own = state["own"][PR]

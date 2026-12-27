@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -107,6 +108,17 @@ def _rename_policy(state):
     return policy
 
 
+# An older ak named a PR of ours elsewhere with its title, which can itself hold such an ending:
+# up to the last one is the title.
+_TITLED = re.compile(r"(PR #\d+) .*(?=: (?:(?:merged|closed) by the maintainer"
+                     r"|the maintainer requested changes))")
+
+
+def by_number(line):
+    """A maintainer's decision an older ak wrote, its PR named by number alone."""
+    return _TITLED.sub(r"\1", line, count=1)
+
+
 def record_limits(state):
     """Migrate old receipts without reviving task-specific time budgets."""
     for key in ("done_when_minutes", "turn_hours", "stall_minutes"):
@@ -157,6 +169,9 @@ def _parsed(text):
         state = json.loads(text)    # the hook's frames ran out first: a plain parse reaches deeper
     if isinstance(state, dict):
         _rename_policy(state)
+        for key in ("merge_note", "merge_handback"):
+            if isinstance(state.get(key), str):
+                state[key] = by_number(state[key])
         return state
 
 

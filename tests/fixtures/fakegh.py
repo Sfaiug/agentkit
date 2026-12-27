@@ -312,6 +312,7 @@ def _rest(pr):
     return {"number": pr["number"], "html_url": pr["url"], "title": pr["title"],
             "body": pr["body"], "state": "open" if pr["state"] == "OPEN" else "closed",
             "merged": pr["state"] == "MERGED", "draft": pr["isDraft"], "user": pr["author"],
+            "author_association": pr.get("authorAssociation", "COLLABORATOR"),
             "mergeable": graph["mergeable"] == "MERGEABLE" if pr["state"] == "OPEN" else None,
             "merge_commit_sha": (pr["mergeCommit"] or {}).get("oid"),
             **{side: {"ref": ref, "sha": sha,

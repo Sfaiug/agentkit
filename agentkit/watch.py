@@ -10529,6 +10529,10 @@ def launch(*words):
     raise config.Error(f"{asked} printed no result path")
 
 
+# GitHub's word for an author with access to the repository.
+WITH_ACCESS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def incoming(state, me, dry_run, log):
     """Other people's open PRs on this account's repos: review each head once.
 
@@ -10558,7 +10562,7 @@ def incoming(state, me, dry_run, log):
         name = "/".join(parts.path.strip("/").split("/")[:2]).lower()
         repo = repos.get(f"{parts.hostname}/{name}") or repos.get(name)
         if (not url or not found.get("number") or repo is None or found.get("draft")
-                or found.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR")
+                or found.get("author_association") not in WITH_ACCESS
                 or (found.get("user") or {}).get("login", "").lower() == me.lower()):
             continue
         pr, why = gh_json(repo, "api", f"repos/{name}/pulls/{found['number']}")
@@ -10568,7 +10572,8 @@ def incoming(state, me, dry_run, log):
         if pr.get("state") == "open":
             author = (pr.get("user") or {}).get("login") or "?"
             url, sha = pr.get("html_url"), (pr.get("head") or {}).get("sha")
-            if not url or not sha or author == me or pr.get("draft"):
+            if (not url or not sha or author == me or pr.get("draft")
+                    or pr.get("author_association") not in WITH_ACCESS):    # lost since the search
                 continue
             what = f"{url} (#{pr.get('number')} by {author}: {pr.get('title')}) at {sha[:12]}"
             seen = state["reviewed"].get(url)
@@ -10751,10 +10756,15 @@ def say(dry_run, log, text, url, session, merged=False):
         return False        # the line is owed it, and the tick reopens it first
     seat = orch.find(config.resolve_session(session)) if session else None
     if seat and not any(seat.get(key) for key in ("exited", "resumable", "restart")):
-        line = notice()
-        if held and held.get("line", "").removesuffix(REFUSED_TOO) != line and not finished():
-            return False
-        if not type_at_prompt(seat, line, log, typed=held, receipt=kept):
+        line, told = notice(), False
+        said = (held or {}).get("line", "").removesuffix(REFUSED_TOO)
+        if held and said != line:
+            # one an older ak typed here with the PR's title is this decision: sent, it is told
+            told = (run_record.by_number(said) == line
+                    and held.get("seat") == seat.get("created"))
+            if not finished():
+                return False
+        if not told and not type_at_prompt(seat, line, log, typed=held, receipt=kept):
             return False
         kept(None)
         log(f"told the {seat['name']} seat: {text}")

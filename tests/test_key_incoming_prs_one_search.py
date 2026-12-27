@@ -98,13 +98,22 @@ class IncomingSearch(unittest.TestCase):
     def test_a_pr_on_a_later_search_page_is_reviewed_but_an_uncloned_repo_is_not_read(self):
         url = self.open_pr()
         found = {"number": 1, "author_association": "MEMBER", "pull_request": {"html_url": url}}
-        other = {"number": 2, "pull_request": {
+        other = {"number": 2, "author_association": "MEMBER", "pull_request": {
             "html_url": "https://github.com/acme/uncloned/pull/2"}}
         self.gh.reply("api --paginate search/issues -X GET", out=
                       json.dumps({"items": [other]}) + "\n" + json.dumps({"items": [found]}))
         launched, calls = self.tick()
         self.assertEqual(launched, [url])
         self.assertFalse(any("uncloned" in word for call in calls for word in call))
+
+    def test_an_author_who_lost_access_since_the_search_launches_nothing(self):
+        url = self.open_pr()
+        self.gh.edit(1, "acme/web", authorAssociation="CONTRIBUTOR")
+        self.gh.reply("api --paginate search/issues -X GET", out=json.dumps({"items": [
+            {"number": 1, "author_association": "COLLABORATOR", "pull_request": {"html_url": url}}]}))
+        launched, calls = self.tick()
+        self.assertEqual(launched, [])
+        self.assertIn(["api", "repos/acme/web/pulls/1"], calls)
 
     def test_unavailable_pr_details_do_not_launch_a_review(self):
         self.open_pr()
