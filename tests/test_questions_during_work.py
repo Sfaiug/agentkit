@@ -175,9 +175,6 @@ class QuestionsDuringWork(Sandbox):
                         self.assertEqual(self.looked("working", bg), ("needs you", FIRST))
                         self.assertIn(FIRST, self.options[statusbar.WHY])
                         self.assertEqual(update.working_sessions(cfg=self.cfg), [SEAT])
-                if watch.stop_enforced(harness):
-                    with patch.object(notify, "conversation_of", chat(lambda: "Built.")):
-                        self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
                 notify.answered(SEAT, self.now + 1)
                 self.assertEqual(self.looked("working", self.fact("working"))[0], "working")
 

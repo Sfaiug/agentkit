@@ -4569,19 +4569,12 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             return {"word": "working", "since": began, "reason":
                     f"turn running {terminal_mod.format_age(at - began)}" if long else ""}
 
-    # A question its closing message left out is not the owner's yet: it goes back (`stop_nudge`)
-    if (not paused and not gone and harness and not waiting and _composer_open(harness, found)
-            and questions.unseen(name, harness, found)):
-        return {"word": "working", "reason": "repeating its question in the chat",
-                "since": found.get("began")}
     # ... and so is a question it asked with `ak notify needs` that nothing has answered: it
     # stays `needs you`, paused or not, through any turn the owner did not open and whatever
-    # its runs do, once a seat with no blocking Stop has shown it in the chat (`questions.shown`).
-    # A seat nobody is in names its number below, and a watcher's own alert about the seat
-    # waits for its prompt (rung 5).
-    if (not gone and owner_question(last)
-            and (not harness or waiting or _composer_open(harness, found)
-                 or questions.shown(name, harness, found, notify.questions(last)))):
+    # its runs do, one its closing message left out too (`stop_nudge` sends that back).  A seat
+    # nobody is in names its number below, and a watcher's own alert about the seat waits for
+    # its prompt (rung 5).
+    if not gone and owner_question(last):
         source = ({"question_source": "chat", "question_ids": notify.notice_question_ids(last)}
                   if card else {})
         in_turn = bool(turn()) and not _background_wait(harness, found)

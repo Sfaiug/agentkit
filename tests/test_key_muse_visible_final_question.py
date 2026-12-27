@@ -2,8 +2,8 @@
 
 Muse 1.4.12's chat shows a run's first final answer and none after it: a turn that closed on
 `Ready` and then, asked by Muse's own end-of-turn reminder, logged the question in the same
-run left the owner nothing to answer.  That seat reads `working` and is sent ak's reminder;
-`needs you` begins once a later run's shown final holds the question, a commentary before it
+run left the owner nothing to answer.  That seat reads `needs you` and is sent ak's reminder;
+it is sent none once a later run's shown final holds the question, a commentary before it
 no final, and the owner's answer clears it.  Black-box: `AK_BIN` through
 tests/fixtures/akbin.py, before a seat of tests/fixtures/akseat.py whose hooks fire as Muse
 fires them, its conversation in Muse's own store.
@@ -91,7 +91,7 @@ class MuseVisibleFinalQuestion(unittest.TestCase):
             {"kind": "assistant_message_committed", "message_id": "acme-later", "text": SHOWN},
             {"kind": "terminal", "terminal": "completed"})
         self.stop("Ready")
-        self.reads("working", 1)                # the later final is logged, never shown
+        self.reads("needs you", 1)              # the later final is logged, never shown
 
         self.prompt(self.seat.lines()[-1])
         self.logs(
