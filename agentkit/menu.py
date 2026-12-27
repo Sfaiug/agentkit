@@ -8933,14 +8933,16 @@ def _past(cfg, found, dry_run, keyboard, hub):
         keys = terminal.keys("x remove", "esc back", enter="reopen")
         here = here if here in names else names[0]
         was, of = of, {session["name"]: session for _, session in past}
-        said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again once
-                for name, seat in of.items()}       # its seat reads changed; a seat gone, gone
 
+        @look.one_look()                # the names each row's plan is read under, listed once
         def laid():
             """The rows at the terminal's size now, `here` lit on its page."""
             room = matrix_page([], {}, None, 0, [], keys, lead=page_mark(98, 99))[1]
             return past_body(past, here, room, said)
-        body, places, moves, page, turns = laid()
+        with look.one_look():
+            said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again
+                    for name, seat in of.items()}   # once its seat reads changed; one gone, gone
+            body, places, moves, page, turns = laid()
         first = page_mark(page, len(turns)) if len(turns) > 1 else None
         act, row, _column, top = matrix_key("past sessions", body, places,
                                             [("row", name) for name in names], ("row", here),
