@@ -90,9 +90,9 @@ def _newest(name, stamp, none):
 
 
 def forget(name):
-    """A seat taking a name inherits none of the previous seat's plan, pictures or done check."""
+    """A seat taking a name inherits none of the previous seat's plan, pictures, asks or done check."""
     for each in names(name):
-        for kind in ("plan", "pictures", "check", "checked", "answers"):
+        for kind in ("plan", "pictures", "check", "checked", "asks", "answers"):
             config.seat_file(kind, each).unlink(missing_ok=True)
 
 
@@ -1183,6 +1183,8 @@ def main(argv):
             for continuation in wrapped[1:]:
                 print(" " * (number_width + 2) + continuation)
         from . import done_check    # here, not at the top: it reads the plan through this module
+        if note := done_check.asks_line(name):
+            print(note)
         if done_check.owed(name, text, automatic=True) and done_check.main([name]):
             print("Build what is missing, or ask your owner whether to drop it. Where a gap is none, "
                   "say here what you ran that shows it: the next check weighs that. The check opens "
@@ -1209,6 +1211,9 @@ def main(argv):
             except (OSError, RuntimeError) as exc:
                 raise config.Error(f"{raw}: {exc}") from None
         print(add(name, argv[1], options["--check"], repo=repo, advise=True))
+        from . import done_check
+        if note := done_check.asks_line(name, start=True):
+            print(note)
         return 0
     if argv[0] == "check" and len(argv) == 3 and argv[1].isdigit():
         print(recheck(name, int(argv[1]), argv[2]))
