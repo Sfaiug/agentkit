@@ -57,7 +57,8 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, _plugins, entries, input_receipt, load as harness_load, says
+from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
+                      load as harness_load, says)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -100,6 +101,8 @@ CONTINUE_LINE = "continue"
 SAFETY_LINE = "continue where you left off"
 # ... which must not pass for their answer while a question of the seat's own is open
 STILL_ASKED = " (This does not answer your question to the owner, which is still open.)"
+# what its owner is told where ak is not to go on with it (`safety_held`)
+SAFETY_OFF = " is paused by its provider's safety check"
 # what a line handed to a seat right after a refused turn ends on (`refused_too`)
 REFUSED_TOO = " (Then go on with the turn that was cut off before this and finish it; do not start over.)"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
@@ -8453,8 +8456,8 @@ def safety_held(cfg, session, harness, state, dry_run, log):
             forget(name, acknowledge=False, notice=entry["notice"])
             sync_seen(state, load_state())
         return False
-    text = (f"{name} is paused by its provider's safety check and Continue after safety pause is "
-            "off; press this session's number and get it going again, or turn that on (c).")
+    text = (f"{name}{SAFETY_OFF} and Continue after safety pause is off; press this session's "
+            "number and get it going again, or turn that on (c).")
     # told of this turn, no earlier one's; no notice where a question now settled kept it out
     if told and entry.get("heard") == heard and notify.last(name):
         return True
@@ -8640,13 +8643,33 @@ def health(cfg, state, dry_run, log, names=None):
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
-            if config.paused(name):
-                clear_stall(name, stalls.get(name, {}))
-                continue
-            if safety_held(cfg, session, harness, state, dry_run, log):
+            paused = config.paused(name)    # played since, it is read anew at the next look
+            if not paused and safety_held(cfg, session, harness, state, dry_run, log):
                 continue
             continued = safety_continued(cfg, session, harness, dry_run, log)
-            if config.paused(name):
+            # A refused seat can go on without its owner: once its record ends on a refusal no more,
+            # whatever its screen shows, what asked them goes, and a later error is a stall of its
+            # own. The alert says itself what it asks: a look cut short before its stall was saved,
+            # a rename or a failed read can part the two. So does its row, which a blank screen
+            # keeps as the last one left it.
+            alert = notify.last(name) or {}
+            refused = alert["text"] if alert.get("watcher") and any(
+                words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
+            stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
+            if ((stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL)
+                    and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+                if stalled:
+                    if dry_run:
+                        stalls.pop(name, None)
+                    else:
+                        forget(name, acknowledge=False, notice=refused)
+                        sync_seen(state, load_state())
+                    log(f"{name}: moving again")
+                if not dry_run:
+                    with announcing(name):
+                        if seat_read(name).get("stall") == SAFETY_REFUSAL:
+                            seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
+            if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
             at_prompt = (live or seat_read(name)).get("state") == "at_prompt"
