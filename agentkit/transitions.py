@@ -354,9 +354,8 @@ def reviewed_lines(repo, base, head="HEAD"):
             added[new] = [" ".join(line[1:].split()) for line in lines if line[:1] == "+"]
         if old:
             deleted[old] = [" ".join(line[1:].split()) for line in lines if line[:1] == "-"]
-    skip_new = _marked(repo, base, sorted(added), "linguist-generated")
-    skip_old = _marked(repo, base, sorted(deleted), "linguist-generated")
-    gone = {name: lines for name, lines in deleted.items() if name not in skip_old}
+    generated = _marked(repo, base, sorted(added.keys() | deleted.keys()), "linguist-generated")
+    gone = {name: lines for name, lines in deleted.items() if name not in generated}
     # each deleted position is indexed by the run of lines from it that first reaches
     # MOVED_BLOCK alphanumerics: an added line starting no such run (a lone brace, a blank)
     # matches nothing, and an added block takes the first deleted block under its key not yet
@@ -371,7 +370,7 @@ def reviewed_lines(repo, base, head="HEAD"):
     cursor = {}     # how far each key's deleted positions are consumed
     read, carried = Counter(), 0
     for name, lines in added.items():
-        if name in skip_new:
+        if name in generated:
             continue
         keys = _windows(lines)
         i = 0

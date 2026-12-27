@@ -52,6 +52,27 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
         self.git("checkout", "-q", "main")
         return sha
 
+    def test_one_attribute_read_for_both_sides_of_a_review(self):
+        (self.repo / ".gitattributes").write_text("*.generated linguist-generated\n")
+        line = "def move_to_a_new_module(): return True"
+        (self.repo / "api.py").write_text(line + "\n")
+        (self.repo / "old.generated").write_text("def from_generated(): return True\n" * 4)
+        self.git("add", ".")
+        self.git("commit", "-qm", "Base with generated code")
+        base = self.git("rev-parse", "HEAD")
+        self.git("rm", "-q", "old.generated")
+        (self.repo / "new.generated").write_text("generated\n")
+        (self.repo / "new.py").write_text(line + "\ndef from_generated(): return True\n")
+        (self.repo / "api.py").write_text("edited\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Move and edit")
+        with patch.object(transitions, "_marked", wraps=transitions._marked) as marked:
+            read, carried = transitions.reviewed_lines(self.repo, base)
+        self.assertEqual((read, carried),
+                         (Counter(["edited", "def from_generated(): return True"]), 1))
+        names = ["api.py", "new.generated", "new.py", "old.generated"]
+        marked.assert_called_once_with(self.repo, base, names, "linguist-generated")
+
     def run_record(self, rounds=0, **fields):
         self.records += 1
         directory = config.RUNS / f"20261023-{self.records:04d}-run"
