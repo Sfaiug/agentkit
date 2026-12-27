@@ -37,7 +37,7 @@ class ApplySelectedRoles(Sessions):
                               "  3 sessions  + Fable 5.1 xhigh"}, set(shown))
         self.assertNotIn("restart", "\n".join(shown))
         after = self.enter()
-        skip = ("workers", "efforts", "role_choices")
+        skip = ("workers", "efforts", "role_choices", "given")
         for n in SEATS:
             self.assertEqual((after[n]["workers"], {k: v for k, v in after[n].items() if k not in skip}),
                              ([*before[n]["workers"], "fable"], {k: v for k, v in before[n].items() if k not in skip}))

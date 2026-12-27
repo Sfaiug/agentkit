@@ -190,10 +190,10 @@ class ToggleOrchestratorIntegration(Sandbox):
         pool = dict(both[FIELD]["orchestrator"])
         astra_eff = {"astra": {"effort": "high", "exec_effort": "xhigh", "review_effort": "xhigh"}}
         fable_seat = config.new_session(self.cfg, "acme-fable", "fable", ["opus", "astra", "spark"],
-                                        {"reviewers": ["opus", "astra"], FIELD: {"orchestrator": pool}})
+                                        {"reviewers": ["opus", "astra"], FIELD: {"orchestrator": pool}, "given": []})
         astra_seat = config.new_session(self.cfg, "acme-astra", "astra", ["opus", "astra", "spark"],
                                         {"reviewers": ["opus", "astra"], "efforts": copy.deepcopy(astra_eff),
-                                         FIELD: {"orchestrator": pool}})
+                                         FIELD: {"orchestrator": pool}, "given": []})
         astra_same = config.new_session(self.cfg, "acme-same", "astra", ["opus", "astra"],
                                         {"reviewers": ["opus", "astra"], "efforts": copy.deepcopy(astra_eff),
                                          FIELD: {"orchestrator": {"astra": ["xhigh", "high"]}}})
