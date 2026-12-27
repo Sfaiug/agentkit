@@ -3,11 +3,13 @@
 from contextlib import closing
 import hashlib
 import json
+import os
+from pathlib import Path
 import sqlite3
 import time
 
-from . import (batch_replay, config, gitcall, history, landing_history, record, verification_patterns,
-               verification_result, verification_service, waiter)
+from . import (batch_replay, config, gate, gitcall, history, landing_history, record, verification_patterns,
+               verification_result, verification_service, verification_worker, waiter)
 
 # What a selected answer holds beside its pins. One missing is no answer; more are ignored.
 _ANSWER = {"outcome", "reported", "labels", "flaky", "absent", "seconds", "box_cpu_seconds", "peak_mb"}
@@ -97,13 +99,19 @@ def _save(db, path, identity, trial, write_limit):
             landing_history._attach(db, "verification_trial", payload, where, identity)
 
 
-def _measure(repo, base, head, line, tree, sample, probe):
+def _frozen(sample):
     if type(sample) is not tuple or len(sample) != 5:
-        return
+        return False
     row, started, seal, digest, files = sample
-    if not (type(row) is int and row > 0 and verification_result._moment(started)
-            and type(digest) is str and type(files) is tuple and len(files) <= verification_patterns.MAX_OUTPUT):
+    return (type(row) is int and row > 0 and verification_result._moment(started)
+            and type(seal) is type(digest) is str and type(files) is tuple
+            and len(files) <= verification_patterns.MAX_OUTPUT and all(type(name) is str for name in files))
+
+
+def _measure(repo, base, head, line, tree, sample, probe):
+    if not _frozen(sample):
         return
+    _, started, seal, digest, files = sample
     names = list(files)
     request = verification_result.selected(names, [], [], [], [], None, False)
     subject = request and verification_service.integrated(repo, base, head, line, tree, seal)
@@ -140,3 +148,30 @@ def observe(repo, base, head, line, tree, sample, probe):
         raise
     except Exception:
         pass
+
+
+def dispatch(repo, target, base, head, line, tree, sample):
+    """Offer the frozen sample to a local observer. Only the child reads the integrated rule."""
+    if os.environ.get("AK_MAX_RUNS") != "0" and _frozen(sample):
+        verification_service._launch(__name__, (os.fspath(repo), target, base, head, line, tree, sample))
+
+
+def _main():
+    match verification_service._read_request():
+        case [str(path), target, base, head, line, tree, [row, at, seal, digest, list(files)]]:
+            repo = Path(path)
+        case _:
+            return
+    if not (repo.is_absolute() and verification_service._target(target) and verification_service._allowed()):
+        return
+
+    def probe(command, names):
+        with gate.spare_turn(repo, None, command) as env:
+            if env is not None:
+                return verification_worker.selected(repo, head, target, env, names)
+
+    observe(repo, base, head, line, tree, (row, at, seal, digest, tuple(files)), probe)
+
+
+if __name__ == "__main__":
+    _main()
