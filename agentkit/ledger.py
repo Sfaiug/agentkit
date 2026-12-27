@@ -89,6 +89,29 @@ def _size(runs):
                 if row.get("first_review_lines") is not None), default=None)
 
 
+def _policy(run):
+    """The limits `run` kept from its launch (`record.kept_policy`), none where unreadable."""
+    try:
+        return record.kept_policy({"policy": json.loads(run.get("policy") or "{}")})
+    except (TypeError, ValueError, RecursionError):
+        return {}
+
+
+def _launches(task, team, share, reviewed, turns):
+    """Split the task's seat usage evenly over its launches, as spent before any of them ran."""
+    share.append(planned := Usage())
+    launches = [(run, policy) for run in task if run["kind"] == task[0]["kind"]
+                and run["final_state"] in record.JUDGED and _whole(run.get("first_review_lines"))
+                and (policy := _policy(run))]
+    for run, policy in launches:
+        run_id, last = run["run_id"], {}    # the last review of each round, a landing's too
+        for row in filter(history.numbered_review, reviewed.get(run_id, ())):
+            last[row["round"]] = row["verdict"], (run_id, row["review_id"]), row["round"] in last
+        yield {**run, "team": team, "policy": record.policy_of({"policy": policy}),
+               "rounds": [last[number] for number in sorted(last)],
+               "took": [(-math.inf, planned, Fraction(1, len(launches))), *turns[run_id]]}
+
+
 def _rounds(runs, by_run):
     """Total rounds and the most extra rounds in any one run. Only extras are absent at zero.
     A relaunch starts at round one with its own limit. Three rounds then two under a
@@ -97,14 +120,8 @@ def _rounds(runs, by_run):
     for run, rows in zip(runs, by_run):
         rounds = max((row["round"] for row in rows), default=0)
         went += rounds
-        if not rounds or not run.get("policy"):
-            continue
-        try:
-            policy = json.loads(run["policy"])
-        except (TypeError, ValueError, RecursionError):
-            continue
-        limit = policy.get("review_rounds") if isinstance(policy, dict) else None
-        if _whole(limit, 1):
+        limit = _policy(run).get("review_rounds")
+        if rounds and _whole(limit, 1):
             extra = max(extra, rounds - limit)
     return went, extra or None
 
@@ -308,11 +325,15 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     and effort (`sum_seats`), with the own turns, done checks and outcomes of each, those of no
     effort under `_seat`'s: an outcome is the counted tasks whose first run names one plan line
     under one session, owned by its earliest task's orchestrator and effort, live where any of
-    its tasks went live.  `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`."""
+    its tasks went live.  `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
+    `with_own` adds each own team, the seats' work by release and every launch (`_launches`)."""
     until = time.time() if until is None else until
     since = until - WINDOW
-    usage = usage or {}
-    changes = {}
+    by_turn, usage, turns_of = usage or {}, {}, defaultdict(list)    # {run: [(at, Usage, 1)]}
+    for (run_id, role, at), used in by_turn.items():
+        usage.setdefault((run_id, role), Usage()).add(used)
+        turns_of[run_id].append((at, used, 1))
+    changes, launches = {}, []
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_reviews, disputes = history._reviews_read()
@@ -335,6 +356,14 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             writer, share = _share(wrote, own[0], "own_orchestrator")
             if writer:
                 _add_runs(took[writer], spent, usage, share)
+            if with_own:
+                first = own[0]
+                name, effort = writer or (first.get("orchestrator"), first.get("orchestrator_effort"))
+                release = first if name == first.get("orchestrator") else {}
+                who = {"name": name, "effort": effort, "harness": release.get("orchestrator_harness"),
+                       "model": release.get("orchestrator_model")}
+                launches += _launches(own, {"orchestrator": who, "executor": None, "reviewer": None},
+                                      share, reviewed, turns_of)
             if (size := _size(own)) is not None:
                 _, live = _merged(own)
                 count = own_sizes.setdefault(_upto(size, OWN_SIZE),
@@ -391,6 +420,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         issues = review.get("blocking")
         went, extra = _rounds(spent, by_run)
         writer, share = _share(wrote, first, "orchestrator")
+        if with_own:
+            launches += _launches(task, own_roles, share, reviewed, turns_of)
         owed = []
         if writer:
             carried[writer].append(owed)
@@ -470,5 +501,6 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
     if with_own:
-        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), by_release
+        return (result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), by_release,
+                launches)
     return result

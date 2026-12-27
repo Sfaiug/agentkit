@@ -30,7 +30,7 @@ class YourRunsLiveSync(Sandbox):
 
     def counted(self, _cfg, with_own=False):
         self.counts.append([])
-        return None, None, {}, self.counts[-1], {}
+        return None, None, {}, self.counts[-1], {}, []
 
     def opened(self, *steps):
         """The page read off `steps`, each what read_key answers, Esc after."""

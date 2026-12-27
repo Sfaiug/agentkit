@@ -136,7 +136,7 @@ def plans(cfg, until=None):
 
 
 def counted(cfg, until=None, *, with_own=False):
-    """`(runs, plans, paid)` (plus `own_teams` and the seats' `worked` when `with_own`) over the
+    """`(runs, plans, paid)` (plus the own teams, `worked` and launches when `with_own`) over the
     ledger's window ending at `until` (now): the shared week meters read once, models' rates
     fitted from them, runs' and seats' usage valued at those rates, the ledger counted with both
     (`ledger.counted`), the plans summed (`by_plan`), and each plan's monthly price
@@ -169,7 +169,7 @@ def main(argv):
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
     from . import menu, own
     now, marked = menu.team_over(cfg, seat)
-    runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
+    runs, plans, paid, own_teams, worked, _ = counted(cfg, with_own=True)
     as_json = "--json" in flags
     mine = own.by_role(own_teams, marked, worked, cfg, now, all_rows=as_json)
     if not as_json:
