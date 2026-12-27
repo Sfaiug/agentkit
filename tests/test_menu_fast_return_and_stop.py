@@ -281,19 +281,22 @@ class StopBehind(Sandbox):
         def reopening(name):       # one under way holds the lock: once it is free, the seat is up
             watch.seat_write(name, stopped_at=None, closed_by_owner=None)
             yield name
-
-        @contextmanager
-        def marked(name):          # its harness is up, its stop mark not cleared yet
-            config.update_session(name, launched=time.time())
-            yield name
-        for what, how, now in (("up", (orch, "find"), Mock(return_value={"name": SEAT})),
-                               ("under way", (notify, "session_lock"), reopening),
-                               ("still marked", (notify, "session_lock"), marked)):
+        gone = Mock(return_value=None)
+        for what, how, now, tmux, says in (
+                ("up", (orch, "find"), Mock(return_value={"name": SEAT}), None, "was opened"),
+                ("under way", (notify, "session_lock"), reopening, None, "was opened"),
+                # its pane up and its stop mark not cleared yet, as a listing went unanswered
+                ("still marked", (orch, "find"), gone, (0, ""), "may be open"),
+                ("no answer", (orch, "find"), gone, (124, "tmux did not answer"), "may be open")):
             orch.mark_owner_closed(SEAT)
+
+            def answer(*args, **_kw):
+                self.assertTrue(tmux and args[0] == "has-session", f"Remove asked tmux {args}")
+                return tmux
             with self.subTest(what), patch.object(*how, now), patch.object(menu, "pause") as refused, \
-                    patch.object(orch, "tmux_out", side_effect=AssertionError("Remove stopped it")):
+                    patch.object(orch, "tmux_out", answer):
                 menu.close_seat(SEAT, False, forget=True)
-                refused.assert_called_once_with(f"stop: {SEAT} was opened again, so it stays")
+                refused.assert_called_once_with(f"stop: {SEAT} {says} again, so it stays")
                 self.assertIn(SEAT, orch.records())
 
 

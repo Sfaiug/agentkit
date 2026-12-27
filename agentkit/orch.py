@@ -4591,11 +4591,12 @@ def cmd_stop(argv, forget=None):
                 known = ", ".join(s["name"] for s in listing()) or "none"
                 raise config.Error(f"no orchestrator session {name!r} (running: {known})")
             again = not session and watch.seat_closed_by_owner(name)
-            # A launch clears the stop mark once its lock is free: a harness up since the stop is
-            # one opened again, though a tmux that did not answer lists no seat.
-            if forget and (not again or (record.get("launched") or 0)
-                           >= (watch.seat_stopped_at(name) or math.inf)):
+            if forget and not again:
                 raise config.Error(f"{name} was opened again, so it stays")
+            # A launch clears the stop mark once its lock is free, and a listing tmux did not
+            # answer reads as no seat.
+            if forget and not session_absent(name):
+                raise config.Error(f"{name} may be open again, so it stays")
             if again:
                 # stopped already: off the list now rather than when the sweep comes
                 if forget is not False:
