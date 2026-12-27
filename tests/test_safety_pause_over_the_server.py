@@ -86,6 +86,11 @@ class Health(seats.SeatErrorRecord):
             self.state["stalls"].pop(self.name)
             self.records(*seats.answered("codex", "Done."))
 
+        def unwritten():    # only its row still says so, behind a blank screen
+            parted()
+            watch.notify.clear(self.name)
+            self.pane = ""
+
         def paused():
             self.records(*seats.answered("codex", "Done."))
             config.set_seat_paused(self.name, True)
@@ -107,8 +112,8 @@ class Health(seats.SeatErrorRecord):
         self.records(*seats.answered("codex", "Which port?"))
         watch.notify.record(self.name, "needs", "Which port?")      # its own, in that one's place
         self.assertEqual((asked(60), self.state["stalls"]), ("Which port?", {}))
-        for goes_on in continued, overloaded, unsaved, parted, paused, lambda: self.records(*seats.failed(
-                "codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
+        for goes_on in continued, overloaded, unsaved, parted, unwritten, paused, lambda: self.records(
+                *seats.failed("codex", limited, None, "exceeded retry limit, last status: 429 Too Many Requests")), exited:
             self.answer = "unsent"
             self.seat_refused()
             self.pane = quiet = "› Ask Codex\n  Astra high · /acme"

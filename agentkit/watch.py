@@ -8650,21 +8650,25 @@ def health(cfg, state, dry_run, log, names=None):
             # A refused seat can go on without its owner: once its record ends on a refusal no more,
             # whatever its screen shows, what asked them goes, and a later error is a stall of its
             # own. The alert says itself what it asks: a look cut short before its stall was saved,
-            # a rename or a failed read can part the two.
+            # a rename or a failed read can part the two. So does its row, which a blank screen
+            # keeps as the last one left it.
             alert = notify.last(name) or {}
             refused = alert["text"] if alert.get("watcher") and any(
                 words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
-            if ((refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL)
+            stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
+            if ((stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL)
                     and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
-                if dry_run:
-                    stalls.pop(name, None)
-                else:
-                    forget(name, acknowledge=False, notice=refused)
-                    sync_seen(state, load_state())
-                    with announcing(name):      # its row's word for it too, which a blank screen keeps
+                if stalled:
+                    if dry_run:
+                        stalls.pop(name, None)
+                    else:
+                        forget(name, acknowledge=False, notice=refused)
+                        sync_seen(state, load_state())
+                    log(f"{name}: moving again")
+                if not dry_run:
+                    with announcing(name):
                         if seat_read(name).get("stall") == SAFETY_REFUSAL:
                             seat_write(name, stall=stall_mark(harness, pane, name, lambda _: None))
-                log(f"{name}: moving again")
             if paused or config.paused(name):
                 clear_stall(name, stalls.get(name, {}))
                 continue
