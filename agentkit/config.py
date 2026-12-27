@@ -3458,9 +3458,17 @@ def state_env_names():
 def update_pins():
     """The variables that keep each harness from updating itself, as its adapter names them
     (`[update] pins`), for every session and all a run starts: on 27 Dec 2026 a bare
-    `muse --version` in a session's shell installed a release `ak update` had never tried."""
-    return {key: value for _, data in manifests()
-            for key, value in data.get("update", {}).get("pins", {}).items()}
+    `muse --version` in a session's shell installed a release `ak update` had never tried.
+    From this checkout's own adapters alone: $AGENTKIT_ADAPTER_DIR stands in for the calls, and
+    the harnesses installed here would move all the same."""
+    root = REPO / "adapters"
+    try:
+        stems = parsed.read(root, _manifest_stems)
+    except OSError:
+        return {}
+    return {key: value for stem in stems
+            for key, value in ((parsed.read(root / f"{stem}.toml", _read_toml) or {})
+                               .get("update", {}).get("pins", {})).items()}
 
 
 def shown_manifest(harness):

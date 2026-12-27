@@ -166,8 +166,9 @@ def serve(lock):
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", orch.MENU_ENV, *_STRIP):
         os.environ.pop(name, None)     # the menu's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
-    # reader's to match
-    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER})
+    # reader's to match; nor are the pins, which ak sets the same for all it starts
+    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER}
+                   - set(config.update_pins()))
     own = [os.environ.get(name) for name in names]
     state, base = place(str(config.REPO))
     os.chdir(state)                    # never made here: a HOME taken away stays away

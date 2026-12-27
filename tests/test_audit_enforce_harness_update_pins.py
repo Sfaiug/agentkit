@@ -118,13 +118,19 @@ class HarnessUpdatePins(PinnedHome):
         assert (root / "launches.updated").exists()
 
     def test_a_bare_muse_in_a_run_updates_nothing(self):
+        # an adapter directory standing in for the calls takes no pin away and sets none
+        stand_in = self.root / "adapters"
+        stand_in.mkdir()
+        (stand_in / "muse.toml").write_text("[update]\npins = { MUSE_NO_AUTO_UPDATE = 0 }\n")
+        os.environ[config.ADAPTER_DIR_ENV] = str(stand_in)
         env = gitcall.run_child_env()
         subprocess.run(["muse", "--version"], env=env, check=True, capture_output=True)
         assert [(r["pin"], r["install"]) for r in records(self.root)] == [("1", "0")]
         assert not (self.root / "launches.updated").exists()
         # every harness that can move itself, not Muse alone
-        assert {"DISABLE_AUTOUPDATER", "GROK_DISABLE_AUTOUPDATER", "OPENCODE_DISABLE_AUTOUPDATE",
-                "AGY_CLI_DISABLE_AUTO_UPDATE"} <= env.keys()
+        assert {"DISABLE_AUTOUPDATER": "1", "GROK_DISABLE_AUTOUPDATER": "1",
+                "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}.items() <= env.items()
 
     def test_detached_seat_pins_its_command_with_stale_tmux_environment(self):
         root = self.root

@@ -238,7 +238,7 @@ class Antigravity(unittest.TestCase):
         self.assertEqual(words[:5], ["python3", str(REPO / "tools/idle-compact.py"),
                                      "--harness", "antigravity", "--"])
         words = words[5:]
-        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy"])
+        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy"])
         self.assertEqual(words[words.index("--agent") + 1], "agentkit")
         # the id agy's own alias resolution makes of the model and the effort, mirrored in
         # --settings so agy's first status renders name it instead of settings.json's last pick
@@ -635,7 +635,7 @@ class Antigravity(unittest.TestCase):
                                          env=named).stdout)[5:]
         self.assertEqual(words[:11], ["env", "-u", "GEMINI_API_KEY", "-u", "GOOGLE_API_KEY",
                                       "-u", "AGY_ADC_AUTH", "DBUS_SESSION_BUS_ADDRESS=disabled:",
-                                      "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy",
+                                      "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy",
                                       "--app_data_dir=antigravity-cli-second"])
         self.assertEqual(words[words.index("--conversation") + 1], "c-two")
         # `--version` reads no login; the turn is agy on that login's own directory
@@ -710,7 +710,7 @@ class Antigravity(unittest.TestCase):
         self.assertEqual(env_log.read_text().splitlines(), ["unix:path=/run/usual-bus|"])
         words = shlex.split(self.adapter("interactive", "gemini-3.8-flash", "high",
                                          env=usual).stdout)[5:]
-        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "agy"])
+        self.assertEqual(words[:3], ["env", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy"])
         self.assertNotIn("--app_data_dir", " ".join(words))
         self.assertEqual([p.name for p in self.token.parent.iterdir()], ["antigravity-oauth-token"])
         self.assertEqual([p.name for p in own.parent.iterdir()], ["antigravity-oauth-token"])
