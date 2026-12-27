@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, notify, record, watch
+from agentkit import config, harness, notify, orch, record, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -85,6 +85,33 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
                 if busy:    # a turn that ended since was no refused one, before a look says so
                     self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+
+    def test_its_process_gone_it_comes_back_and_a_refused_turn_waits_for_its_owner(self):
+        def told(refused, before=None, on=False):
+            """What the tick tells it, its record read so from its listing on, and a reopening in place."""
+            watch.seat_write(self.name, reopened_at=None, owed_lines=None)
+            cfg = {**self.cfg, "continue_safety_pause": on}
+            with (patch.object(harness.Harness, "safety_paused", side_effect=before or refused) as reads,
+                  patch.object(orch, "listing", lambda: setattr(reads, "side_effect", refused)
+                               or [{**self.seat, "exited": True}]), patch.object(watch, "tell_owed"),
+                  patch.object(orch, "ensure", return_value=False) as back):
+                watch.revive_seats(cfg, self.lines.append)
+                back.assert_called_once()
+                owed = watch.seat_read(self.name).get("owed_lines") or [{"line": None}]
+                return *(line["line"] for line in owed), *watch.cut_off(cfg, self.name)
+
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        yes, no = (lambda *_: True), (lambda *_: False)
+        held = watch.HELD_LINE.format("shell")
+        left, cut, held = ((line, "turn", line) for line in (None, watch.MIDTURN_LINE, held))
+        self.assertEqual([told(yes), told(yes, no, on="yes"), told(yes, on=True), told(no), told(OSError)],
+                         [left, left, cut, cut, cut])
+        self.look()
+        self.assertEqual(told(OSError), left)       # its owner has been told
+        with patch.object(watch, "holding", return_value=["shell"]):
+            self.assertEqual(told(yes, no), held)
+        self.assertEqual(self.lines.count(f"reopened {self.name}"), 3)
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
