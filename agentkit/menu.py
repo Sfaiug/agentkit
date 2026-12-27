@@ -9257,8 +9257,8 @@ def loop(cfg, client=False, dry_run=False, said=()):
     keys have every seat looked at again as well, in a thread of its own (`Live.look`), so no
     seat's capture holds up a read or a draw: the first draw is the records as they stand, and
     a look landing has them read and drawn again.  The first draw's meters are the cache's, and
-    the probe that follows it runs in a thread and asks for one more draw when it lands.  Of notices
-    `said`, what `main` had to say before, is the first.
+    the probe that follows it runs in a thread and asks for one more draw when it lands.
+    `said`, what `main` had to say before, is the first notice.
     Nothing here waits on an adapter, and a key typed during a draw is read by the next wait.
     Between draws the working seats' dots breathe, and what changed since the draw before moves
     once, a frame whenever the clock says one is due and no key is waiting (`moving`), so a key

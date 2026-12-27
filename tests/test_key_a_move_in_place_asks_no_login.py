@@ -9,7 +9,6 @@ harnesses fakes; fails against `/bin/false`."""
 import json
 import sys
 from pathlib import Path
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -45,11 +44,8 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
         home.metered("anthropic", "openai")
         self.fakes["claude"].answer("auth", NO_LOGIN, 1)
         akconfig.write(home, ["opus", "fable", "astra"], workers=["opus"])
-        # `seen` now: the menu's maintenance, behind its first frame, dates a seat not yet seen
-        # (orch.stamp), which would change the record while a test holds it to stay as it was.
         self.seat = Seat(home, SEAT, model="opus",
-                         record={"reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}},
-                                 "seen": int(time.time())})
+                         record={"reviewers": ["astra"], "efforts": {"opus": {"effort": "xhigh"}}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         self.term = self.open_c("› Opus 5.5")
 
@@ -130,7 +126,7 @@ class AMoveInPlaceAsksNoLogin(unittest.TestCase):
         self.home.write(f".agentkit/state/opencode-launch-{token}/session", "ses_0fa1c2d3e4ffAcme")
         seat = Seat(self.home, SEAT, model="deepseek", screen="opencode-prompt-pane.txt",
                     composer="┃  Ask anything…",
-                    record={"opencode_launch": token, "seen": int(time.time())})
+                    record={"opencode_launch": token})
         term = self.open_c("› DeepSeek V4.1 Flash Free")
         pid, before = self.pid(seat), self.path.read_bytes()
         term.keys("Down", "Space")          # Acme GLM's orchestrator mark, on provider `acme`
