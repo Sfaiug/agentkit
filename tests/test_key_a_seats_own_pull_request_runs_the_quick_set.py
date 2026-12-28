@@ -29,6 +29,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, clock, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import READINGS
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
@@ -45,6 +46,7 @@ class SeatOwnPrQuickSet(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
+        cls.home.env["AK_HOST_READINGS"] = READINGS    # room to start before a FAIL cancels the group
         cls.addClassCleanup(cls.home.close)
         clock.standing(cls.home, "AK_ROUND_CLOCK", NOW)
         said = Notes()
