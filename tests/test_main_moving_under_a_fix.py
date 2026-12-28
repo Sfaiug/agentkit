@@ -179,6 +179,25 @@ class V5aa(unittest.TestCase):
         self.assertFalse(hasattr(gitcall._RUN_CONTEXT, "check"))
         self.assertIn("done-when passed again", "".join(lines))
 
+    def test_a_landing_fix_no_review_approved_keeps_its_runs_share(self):
+        _, owner, wt = make_repos(self.root)
+        lp, _, _ = make_loop(self.root, wt)
+        (wt / "work.txt").write_text("landing fix\n")
+        run.git(wt, "commit", "-am", "landing fix")
+        lp.state.update(review=None, verdict=None, review_pending={
+            "round": lp.rnd, "summary": "", "reason": "Re-review after the final check.",
+            "record": False})
+        move_owner(owner, "other.txt")
+        ahead, verify = [], roundloop.verify_work
+
+        def seen(*args, **kw):
+            ahead.append(hasattr(gitcall._RUN_CONTEXT, "check"))
+            return verify(*args, **kw)
+
+        with patch.object(roundloop, "verify_work", seen):
+            self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertEqual(ahead, [False])
+
     def test_v5aa_integration_keeps_its_pinned_tip_when_main_moves(self):
         _, owner, wt = make_repos(self.root)
         tip0 = run.git(wt, "rev-parse", "origin/main^{commit}")

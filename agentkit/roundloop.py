@@ -2958,7 +2958,8 @@ def integrate(lp, upstream, *, tip=None):
                     old_rnd = lp.rnd
                     lp.rnd = pending_round
                     lp.round_dir.mkdir(parents=True, exist_ok=True)
-                    with _ahead(lp):
+                    # A landing's fix waits for its review: nothing has approved it yet.
+                    with nullcontext() if landing_review else _ahead(lp):
                         ok, dw_log = verify_work(lp)
                     lp.log(f"done-when after the {how}: {'all passed' if ok else 'FAILED'}")
                     if ok:
