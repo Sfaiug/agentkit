@@ -46,7 +46,7 @@ class ModelsAscii(unittest.TestCase):
                     "missed asks: what you asked for that a finished job lacked, per check",
                     f"reviews and issues: per task, {TAKEN_BACK}",
                     BROKE_LATER, *COSTS,
-                    "no amount: no price in euros for OpenAI - pro (c, Money)"])
+                    "no amount: no price in euros for OpenAI - pro (c, Subscriptions)"])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -49,7 +50,10 @@ class RowsKeepTheirSize(Sandbox):
             # row `at` lit, its name where it was, and where there is room its meter
             stays = rest[0].index("new week") if width > 100 else 9
             for at, page in enumerate(lit, 1):
-                self.assertEqual(page[at][:stays].rstrip(), "› " + rest[at][2:stays].rstrip())
+                row = "› " + rest[at][2:stays].rstrip()
+                if width == 120:        # Claude's and Meta's price lit, in the blanks beside it
+                    row = re.sub(r" (\?|23\.02) ", r"[\1]", row)
+                self.assertEqual(page[at][:stays].rstrip(), row)
                 self.assertEqual([*page[:at], len(page), *page[at + 1:len(pages)]],
                                  [*rest[:at], len(rest), *rest[at + 1:len(pages)]])
             self.assertRegex(lit[1][2].rstrip(), "^› ChatGPT .*sign in.* reset  remove$")

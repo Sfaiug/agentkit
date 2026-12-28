@@ -631,7 +631,7 @@ class Matrix(unittest.TestCase):
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 7, lambda lines: highlighted(lines) == "› Models")
+        lines = screen.press(UP * 6, lambda lines: highlighted(lines) == "› Models")
         self.assertEqual(highlighted(lines), "› Models")
         self.assertLessEqual(len(lines), 23)
         screen.leave()

@@ -38,7 +38,6 @@ ROWS = ["Claude Code",
         "                               2 rounds",
         "  Continue after safety pause  ○ off",
         "    On, ak declines a safety pause's model switch and the seat continues; off, it waits for you.",
-        "  Money                        $ US dollars",
         "  Your runs",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark

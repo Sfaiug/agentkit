@@ -173,6 +173,11 @@ class ListTrees(unittest.TestCase):
         self.assertEqual(self.start(1), (None, "helper acme-mac could not prepare or run the "
                                          "container", ["probe", "keep", "known", "prepare",
                                                        "finish"]))
+        # The list's own tree still serves while no fresh one is tried there.
+        self.assertEqual(self.start(1)[::2], (second, ["probe", "keep"]))
+        self.codes["keep"] = helper.BROKEN
+        self.assertEqual(self.start(1), (None, "helper acme-mac could not prepare or run the "
+                                         "container", ["probe", "keep"]))
         self.assertEqual(self.trees, {"acme-mac": second})
 
     def test_replacing_an_expired_tree_excludes_old_finish_from_prepare_time(self):

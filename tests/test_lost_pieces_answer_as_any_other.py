@@ -20,6 +20,7 @@ from agentkit import gate, helper, worker
 class LostPiecesAnswerAsAnyOther(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
+        self.stack.enter_context(patch.object(helper, "_takers", return_value=["acme-mac", "acme-other"]))
 
     def turn(self, *_args, elsewhere=None, wait=True, **_kw):
         # none is free at once; waiting, the next machine answers first
@@ -32,7 +33,7 @@ class LostPiecesAnswerAsAnyOther(unittest.TestCase):
         self.with_turn, ran, keys, here_ran = with_turn, [], {}, threading.Event()
 
         def there(argv, *_args, env, **_kw):
-            machine = keys.setdefault(argv[0].key, len(keys))
+            machine = keys.setdefault(argv[0].alias, len(keys))
             if machine and with_turn:
                 here_ran.wait(10)
             ran.append((machine, env["AK_SHARD"], None))

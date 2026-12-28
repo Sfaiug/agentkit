@@ -1305,12 +1305,13 @@ class Harness:
         the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False, beside=False):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
         answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', or
-        `line` beside one they paused before the message whose turn was `refused`."""
+        `line` beside one they paused before the message whose turn was `refused`. With `beside`, only
+        that goal, in a running turn too: for one refused before that turn (`goal_refused`)."""
         return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
-                             refused=refused)
+                             refused=refused, beside=beside)
 
     def _to_main(self, hook, name, expected, line, message_id, allow, deadline, **how):
         def receipt():

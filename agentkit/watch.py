@@ -710,12 +710,16 @@ def cut_off(cfg, name, moved=None):
     relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
-    idle or done and held nothing.
+    idle or done and held nothing.  A turn a safety check refused owes `turn` as well, without a
+    line where no hook told of it and `health` goes on with it.
     """
     cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
            ) or marked_line(name)
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
+    with suppress(OSError):
+        # only the record tells of a goal's (`refusal_left`): its hooks read as the turn before, over
+        cut = cut or safety_refusal(orch.seat_plugin(config.session_record(name) or {}, cfg=cfg), name)
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
     # what it held, as a mid-turn seat is: background work is never lost silently, and some
     # harnesses say nothing of it themselves.  A watch is not work.
@@ -1704,10 +1708,8 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             previous = state["seen_at"].get(name, 0)
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
-            # the user is taking over the watcher's recovery, which they cannot do for a login
-            # that keeps refusing: its answer or its runs' ending takes that card down
-            theirs = (opening and last and last.get("watcher") is True
-                      and not login_refusing(name))
+            # the user is taking over the watcher's recovery, but from an alert that asks on
+            theirs = opening and last and last.get("watcher") is True and not asks_on(name)
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:
@@ -3771,8 +3773,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       notify needs` that nothing has answered, whatever turn runs and paused or not; so is a
       move to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
-    * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
-      runs and its usage do;
+    * a safety check refused its last turn and ak asked him to get it going (`safety_held`,
+      `health`), whatever its runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -4404,11 +4406,13 @@ def refusing_login(run_dir, state):
     return login_refusals.owed(run_dir) if state.get("state") in run_record.GOING else None
 
 
-def login_refusing(name):
-    """Whether a login keeps refusing a run of that seat's."""
+def asks_on(name):
+    """Whether an alert of ak's goes on asking that seat's owner though they open it or a turn
+    begins there, until a look finds its cause over: a safety check refused its last turn
+    (`heard`), or a login keeps refusing a run of its."""
     from . import menu as menu_mod    # the menu imports this module
-    return any(refusing_login(run_dir, state)
-               for run_dir, state in own_runs(name, menu_mod.run_records()))
+    return "heard" in (load_state()["stalls"].get(name) or {}) or any(
+        refusing_login(run_dir, state) for run_dir, state in own_runs(name, menu_mod.run_records()))
 
 
 def owed_login(run_dir, state):
@@ -4542,9 +4546,14 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
-    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
-    # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
-    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`, `health`)
+    # is over, and its last, until a hook is heard later than any was by then (`config.heard_at`
+    # only grows).  What they were told is then of no turn any more, until a look takes it back or
+    # finds that later turn refused too.
+    heard = (stalls.get(name) or {}).get("heard")
+    refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
+    if heard is not None and not refused and last and last.get("watcher"):
+        last = None
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -6956,7 +6965,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
 
 
 def revive(name, line, log, cfg=None, *, prepare, typed=None):
-    """Bring a gone seat back on its own conversation, and owe it one line.
+    """Bring a gone seat back on its own conversation, and owe it one line, or none.
 
     The way its number in the menu opens it: the saved conversation where the record holds
     one, and fresh where it does not -- then the line says so.  The line, once `prepare` fits it
@@ -6969,6 +6978,8 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
         back = orch.ensure(config.load() if cfg is None else cfg, name, log, saved=True)
     except (config.Error, OSError) as exc:
         return str(exc)
+    if not line:
+        return None
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
@@ -8372,16 +8383,16 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
 
 
 def safety_refusal(plugin, name, queues=False):
-    """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
-    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    """(conversation, when, False) of the safety refusal that seat's record ends on, or None; OSError
+    where it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and, True,
+    of one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
-        return main, plugin.error_at(record, cwd, main)[1]
+        return main, plugin.error_at(record, cwd, main)[1], False
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
-    return (main, at) if at else None
+    return (main, at, True) if at else None
 
 
 def refusal_left(cfg, name, harness):
@@ -8529,7 +8540,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     # and the switch last, as the refusal can wait on the seat's server
                                     lambda: refusal(held) == found
                                     and config.continue_safety_pause(config.load()),
-                                    deadline=time.monotonic() + SENT_WAIT, refused=True)
+                                    deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":
             return True
         seat_write(held, safety_pause={"since": since, "tried": now})
@@ -8660,8 +8671,19 @@ def health(cfg, state, dry_run, log, names=None):
             refused = alert["text"] if alert.get("watcher") and any(
                 words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
             stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
-            if ((stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL)
-                    and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+            error = None
+            if stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL:
+                # in this order, as in `safety_held`: its record has a line before its hook runs
+                heard = (last_look(name, harness) or {}).get("hooked_at") or 0
+                error = recorded_error(harness, name)
+            if (error == SAFETY_REFUSAL and not dry_run
+                    and stalls.get(name, {}).get("heard", heard) < heard):
+                with state_lock():      # a turn since they were asked was refused too: still asked
+                    if name in sync_seen(state, load_state()):
+                        continue
+                    stalls[name]["heard"] = heard
+                    _write_state(state)
+            if error not in (None, SAFETY_REFUSAL):
                 if stalled:
                     if dry_run:
                         stalls.pop(name, None)
@@ -8901,6 +8923,9 @@ def health(cfg, state, dry_run, log, names=None):
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
                         entry["told"] = now
+                        if mark == SAFETY_REFUSAL:      # the one told error a later look takes back
+                            entry["heard"] = _stamp(live.get("hooked_at")) or 0
+                        _write_state(state)     # its row is drawn before this pass has ended, too
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or
@@ -10446,7 +10471,7 @@ def revive_seats(cfg, log):
         seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
-        elif line:
+        elif cutoff:
             asking_again(name, line)
             why = revive(name, line, log, cfg, prepare=lambda line: line)
         else:
@@ -10456,7 +10481,7 @@ def revive_seats(cfg, log):
                              line, state, run_dir, f"run {run_id} is still going.",
                              "Pick up where you left off."))
         if why is None:
-            log(f"reopened {name} and asked it to {about}")
+            log(f"reopened {name}" + (f" and asked it to {about}" if line or not cutoff else ""))
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")
@@ -10822,11 +10847,11 @@ UP_TO_LAST_TEXT = re.compile(rb"(?s).*(?<!(?=%b).)(?<!(?=%b)..)(?!%b)[^\t-\r\x1c
 
 def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT):
     """A live probe bounded by `timeout` and its last output, without inherited pipes holding
-    the tick, leaving its row in history as `gate.run_done_when` does with `checked`: no exit
-    where it timed out."""
+    the tick, leaving a row in history with `checked` where its answer is new (`history.check`):
+    no exit where it timed out."""
     try:
         with tempfile.TemporaryFile() as output, \
-                history.check(checked, command, time.time()) as ended:
+                history.check(checked, command, time.time(), changes=True) as ended:
             proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
                                     env={**os.environ, "AK_MERGE_SHA": sha},
                                     stdin=subprocess.DEVNULL, stdout=output,

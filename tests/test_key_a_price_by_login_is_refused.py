@@ -13,10 +13,10 @@ class PriceByLogin(unittest.TestCase):
     def test_a_price_by_login_is_refused(self):
         with Home() as home:
             home.write(".agentkit/config.toml", BASE + "price = { default = 100 }\n")
-            for env, page in (({}, "config · money"),
-                              ({"PYTHONIOENCODING": "cp932"}, "config > money"),
-                              ({"PYTHONIOENCODING": "iso8859-5"}, "config > money"),
-                              ({"LC_ALL": "C", "PYTHONUTF8": "0"}, "config > money")):
+            for env, page in (({}, "config · subscriptions"),
+                              ({"PYTHONIOENCODING": "cp932"}, "config > subscriptions"),
+                              ({"PYTHONIOENCODING": "iso8859-5"}, "config > subscriptions"),
+                              ({"LC_ALL": "C", "PYTHONUTF8": "0"}, "config > subscriptions")):
                 done = home.ak("models", "--json", env=env)
                 self.assertEqual(done.code, 2, done.err)
                 self.assertIn("per plan", done.err)

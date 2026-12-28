@@ -1,6 +1,7 @@
 """Checks share the CPU where they run. Launch forecasts follow the placement of the next run.
 Offline: temporary HOME/RUNS/STATE, AK_CGROUP_ROOT, fake /proc, mocked cpu_count/affinity."""
 
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 import fcntl
 import json
@@ -63,7 +64,9 @@ class CpuPlacement(unittest.TestCase):
 
     def write(self, directory, name, text):
         path = directory / name
-        path.unlink(missing_ok=True) if text is None else path.write_text(text)
+        path.unlink(missing_ok=True)    # a file cut short and written again is flushed as it closes
+        if text is not None:
+            path.write_text(text)
 
     @contextmanager
     def clock(self, usage, change=lambda: None):
@@ -580,6 +583,28 @@ class InheritedCpuPlacement(CpuPlacement):
         group.mkdir(parents=True, exist_ok=True)
         self.membership.write_text(f"0::{Path('/') / group.relative_to(self.cgroups)}\n")
 
+    def ticking(self, busy):
+        """Each call moves every processor on by 100 ticks, `busy` for its share of them."""
+        now, spent = 0, Counter()
+
+        def stat():
+            nonlocal now
+            now += 100
+            spent.update({cpu: round(100 * share) for cpu, share in busy.items()})
+            self.write(self.proc, "stat", "".join(
+                f"cpu{c} {spent[c]} 0 0 {now - spent[c]} 0 0 0 0\n" for c in range(8)))
+
+        stat()
+        return stat
+
+    def confine(self, group, cpus, quota=None):
+        """Run in `group`, kept to `cpus` and to `quota` cores."""
+        self.join(group)
+        self.write(group, "cpuset.cpus.effective", f"{cpus}\n")
+        self.write(group, "cpu.max", quota and f"{round(quota * 100000)} 100000\n")
+        host._parse_cpuset_effective(cpus, ranges := [])
+        self.affinity.return_value = {cpu for span in ranges for cpu in span}
+
     def test_busy_caller_with_and_without_run_marker(self):
         self.set_host(1.5)
         for mode in ("quota", "cpuset", "affinity"):
@@ -593,6 +618,61 @@ class InheritedCpuPlacement(CpuPlacement):
                     self.assertFalse(gate.fits_whole(SUITE, self.repo))
                     self.assertEqual(held.more(held.slots, 1, COST)[0], [])
                     self.assertIn("heavy suites: 1 at once", gate.host_status_line())
+
+    def test_sampling_does_not_hide_a_free_turn(self):
+        self.write(self.work, "cpu.max", "50000 100000\n")
+        rates = {self.cgroups: 0, self.work: 0}
+        with self.clock(rates), self.hold() as held:
+            self.assertEqual(len(held.slots), 1)
+
+        flock, events = fcntl.flock, []
+
+        def probe(slot, flags):
+            flock(slot, flags)
+            if flags == fcntl.LOCK_SH | fcntl.LOCK_NB:
+                events.append(Path(slot.name))
+                # A grant must not reach its exclusive turn probe while ours looks like a holder.
+                with (config.RUNS / ".heavy-costs").open("a") as costs, self.assertRaises(BlockingIOError):
+                    flock(costs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def during_sample():
+            with gate._place_costs(wait=False):
+                events.append("sampling")
+
+        with self.clock(rates, during_sample), patch.object(fcntl, "flock", probe):
+            gate._run_readings()
+        self.assertEqual(events, [gate.gate_lock(None, 0), "sampling"])
+        with self.clock(rates), self.hold() as held:
+            self.assertEqual(len(held.slots), 1)
+
+    def test_sampling_needs_neither_a_pool_nor_the_costs_lock(self):
+        rates = {self.cgroups: 0.25, self.work: 0.25}
+        with patch.object(config, "RUNS", self.root / "empty"), self.clock(rates):
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+            self.assertFalse(config.RUNS.exists())
+            config.RUNS.mkdir()
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+            self.assertEqual(list(config.RUNS.iterdir()), [])
+            gate.gate_lock(None, 0).touch()
+            (config.RUNS / ".heavy-costs").mkdir()    # cannot open the lock file
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+
+        flock = fcntl.flock
+
+        def never_wait(slot, flags):
+            self.assertEqual(Path(slot.name), config.RUNS / ".heavy-costs")
+            self.assertTrue(flags & fcntl.LOCK_NB)
+            return flock(slot, flags)
+
+        self.join(self.other)
+        self.write(self.other, "cpu.max", "50000 100000\n")
+        with self.clock({**rates, self.other: 0.25}), self.hold():
+            self.join(self.work)
+            self.assertEqual(gate._run_readings()["holder_usage"][str(self.other)], 0.25)
+            with gate._place_costs(), patch.object(fcntl, "flock", never_wait):
+                readings = gate._run_readings()
+                self.assertEqual(readings["slice_cpu_used"], 0.25)
+                self.assertNotIn(str(self.other), readings["holder_usage"])
 
     def test_pending_turns_under_each_shared_quota(self):
         self.join(self.other)
@@ -647,18 +727,9 @@ class InheritedCpuPlacement(CpuPlacement):
 
     def test_affinity_counts_busy_cpus_and_pending_pieces(self):
         self.affinity.return_value = {0, 1}
-        ticks = 0
-
-        def stat():
-            nonlocal ticks
-            ticks += 100
-            self.write(self.proc, "stat", "".join(
-                f"cpu{c} {ticks if c in busy else 0} 0 0 {0 if c in busy else ticks} 0 0 0 0\n" for c in range(8)))
-
         for group, busy, want in ((self.cgroups, range(2, 8), 4), (self.work, range(2, 8), 4), (self.work, {0}, 2)):
             self.join(group)
-            stat()
-            with self.clock({group: 0, self.cgroups: len(busy)}, stat):
+            with self.clock({group: 0, self.cgroups: len(busy)}, self.ticking(dict.fromkeys(busy, 1))):
                 self.assertEqual((self.derived(unit=False), gate.places(*COST)), (want, want))
                 self.assertEqual(gate.fits_whole(SUITE, self.repo), want == 4)
                 with self.hold() as held:
@@ -669,6 +740,116 @@ class InheritedCpuPlacement(CpuPlacement):
                         for cpus, spare in (("2-3", want), ("0-1", 0)):
                             self.write(group.parent, "cpuset.cpus.effective", cpus)
                             self.assertEqual(gate.places(*COST), spare)
+
+    def fits(self, held, more):
+        """Beside `held` turns every reading here gives `more`, and a suite takes just those."""
+        self.assertEqual((gate.places(*COST), self.derived(running=None)), (more, max(1, held + more)))
+        if not more:
+            self.assertIsNone(gate._acquire_gate_turn(self.run_dir, None, None, SUITE, self.repo, wait=False))
+            return
+        with self.hold() as mine:
+            self.assertEqual((len(mine.slots), mine.more(mine.slots, 0, COST)[0]), (more, []))
+            self.assertEqual(gate.places(*COST), 0)
+        self.assertEqual(gate.places(*COST), more)
+
+    def test_pending_pieces_share_processors_across_scopes(self):
+        rates = {self.cgroups: 1, self.work: 0, self.other: 0}
+        for theirs, ours, quota, held, more in (
+                ("0-1", "0-1", None, 2, 0), ("2-3", "0-1", None, 4, 2), ("1", "0-2", None, 2, 2),
+                ("1-2", "0-1", None, 4, 0), ("0-2", "0-1", None, 4, 0),
+                ("0-2", "0-1", 0.5, 1, 2), ("0-1", "0-1", 0.5, 1, 1)):
+            with self.subTest(theirs=theirs, ours=ours, quota=quota):
+                self.confine(self.work, ours)
+                self.confine(self.other, theirs, quota)
+                with self.clock(rates, self.ticking({0: 1})):
+                    with self.hold() as other:
+                        self.assertEqual(len(other.slots), held)
+                        self.confine(self.work, ours)
+                        self.fits(held, more)
+                    self.fits(0, 2 * len(self.affinity.return_value - {0}))
+        # What a holder comes to use stands in for what it reserved; use no processor shows frees nothing.
+        for theirs, ours, quota, used, shown, held, more in (
+                ("0-1", "0-1", 0.5, 0.5, 0.5, 1, 1), ("1-2", "1", None, 2, 0, 4, 0)):
+            self.confine(self.other, theirs, quota)
+            with self.subTest(used=used), self.clock(rates, self.ticking({0: 1})), self.hold():
+                self.confine(self.work, ours)
+                with self.clock({**rates, self.cgroups: 1 + used, self.other: used},
+                                self.ticking({0: 1, 1: shown})):
+                    self.fits(held, more)
+
+    def test_three_scopes_fill_a_processor_no_two_of_them_do(self):
+        scopes = [self.other.with_name(f"peer{n}.scope") for n in range(3)]
+        rates = {self.cgroups: 1, self.work: 0, **dict.fromkeys(scopes, 0)}
+        for held in ((("1-2", 1.5), ("1,3", 1.5), ("1,4", 0.5)), (("1-2", 1.5), ("1,4", 0.5), ("1,3", 1.5)),
+                     (("1-2", 1.5), ("2-3", 1.5), ("1,4", 0.5))):
+            self.join(self.work)
+            for scope in scopes:
+                self.join(scope)
+            with self.subTest(held=held), self.clock(rates, self.ticking({0: 1})), ExitStack() as turns:
+                for scope, (cpus, quota) in zip(scopes, held):
+                    self.confine(scope, cpus, quota)
+                    self.assertEqual(len(turns.enter_context(self.hold()).slots), 2 * quota)
+                for cpus, more in (("1", 0), ("1,5", 2)):
+                    self.confine(self.work, cpus)
+                    self.fits(7, more)
+
+    def test_a_slice_keeps_the_scope_inside_it_to_its_processors(self):
+        first, second = self.cgroups / "a.slice/a.scope", self.cgroups / "b.slice/b.scope"
+        for theirs, held, more in (("0-1", 2, 0), ("2-3", 4, 2)):
+            for scope, cpus in ((second, "0-1"), (first, theirs)):    # only the slice lists them
+                self.confine(scope.parent, cpus)
+                self.join(scope)
+            rates = {self.cgroups: 1, **dict.fromkeys((first, second, first.parent, second.parent), 0)}
+            with self.subTest(theirs=theirs), self.clock(rates, self.ticking({0: 1})), self.hold() as other:
+                self.assertEqual(len(other.slots), held)
+                self.affinity.return_value = {0, 1}
+                self.join(second)
+                self.fits(held, more)
+
+    def test_a_scope_that_takes_turns_during_a_sample_is_counted_at_the_next_look(self):
+        rates = {self.cgroups: 1, self.work: 0, self.other: 0}
+        for theirs, held, more in (("0-1", 2, 0), ("2-3", 4, 2)):
+            tick, taken = self.ticking({0: 1}), []
+
+            def start():
+                tick()
+                if not taken:
+                    taken.append(None)    # its own sample comes back here
+                    self.confine(self.other, theirs)
+                    taken[0] = turns.enter_context(self.hold())
+                    self.confine(self.work, "0-1")
+
+            self.confine(self.other, theirs)
+            self.confine(self.work, "0-1")
+            with self.subTest(theirs=theirs), ExitStack() as turns, self.clock(rates, start):
+                self.assertIsNone(gate._acquire_gate_turn(self.run_dir, None, None, SUITE, self.repo, wait=False))
+                self.assertEqual(len(taken[0].slots), held)
+                self.fits(held, more)
+
+    def test_a_scope_whose_processors_cannot_be_read_is_not_charged_for_them(self):
+        def replace():
+            self.other.rename(self.root / "retired")
+            self.confine(self.other, "0-1")
+            self.join(self.work)
+
+        tick = self.ticking({0: 1})
+        for case, mask, change, more in (
+                ("read", "0-1", tick, 0), ("missing", None, tick, 2), ("malformed", "1-0", tick, 2),
+                ("longer than the host", "0-99999999999", tick, 2), ("no use read", "0-1", tick, 2),
+                ("no ticks for its processor", "1,9", tick, 2),
+                ("no ticks", "0-1", lambda: self.write(self.proc, "stat", None), 4),
+                ("made again", "0-1", lambda: (tick(), replace()), 2)):
+            self.confine(self.other, "0-1")
+            tick()
+            rates = {self.cgroups: 1, self.work: 0, self.other: 0}
+            with self.subTest(case), self.clock(rates, tick), self.hold():
+                self.confine(self.work, "0-1")
+                self.write(self.other, "cpuset.cpus.effective", mask)
+                if case == "no use read":
+                    self.write(self.other, "cpu.stat", None)
+                    del rates[self.other]
+                with self.clock(rates, change):
+                    self.assertEqual(gate.places(*COST), more)
 
     def test_managed_seat_forecast_and_local_check(self):
         self.join(self.seat)

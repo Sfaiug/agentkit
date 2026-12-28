@@ -83,8 +83,12 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual([row(60, 60), row(), row(-1), row(60, blank=True), row(60, on=True)],
                                  ["needs you", else_reads, "needs you", "needs you", else_reads])
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
-                if busy:    # a turn that ended since was no refused one, before a look says so
-                    self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+                told, first = row(60), notify.last(self.name)
+                watch.forget(self.name, acknowledge=False, opening=True)    # they look in, and leave
+                self.assertEqual([told, watch.session_state(self.name)["word"], self.look(60), self.look(60)],
+                                 ["needs you", "needs you", first, first])
+                # a turn that ended since was no refused one, before a look says so
+                self.assertEqual(row(event="Stop"), else_reads if busy else "idle")
 
     def closed(self, event):
         """A refused seat whose process is gone, that hook its last."""
@@ -122,8 +126,8 @@ class SafetyPauseSetting(unittest.TestCase):
         self.assertEqual([self.back(), self.back()], [0, 0])
         self.assertEqual(sum("asked the user" in line for line in self.lines), 1)
         self.assertEqual(watch.cut_off(self.cfg, self.name), ("turn", watch.MIDTURN_LINE))  # its number's
-        self.assertEqual(self.back(on=True), 2)     # the tick did, so no boot has to
-        self.assertEqual(watch.cut_off({**self.cfg, "continue_safety_pause": True}, self.name), (None, None))
+        self.assertEqual(self.back(on=True), 3)
+        self.assertEqual(watch.cut_off({**self.cfg, "continue_safety_pause": True}, self.name), ("turn", None))
 
     def test_its_model_off_the_list_since_it_stays_closed_too(self):
         was = self.cfg["models"]["astra"]
@@ -143,6 +147,17 @@ class SafetyPauseSetting(unittest.TestCase):
             self.look(60)       # passed over right after an open
             self.assertIn("safety check", self.look(60)["text"])
 
+    def test_a_goals_refused_turn_that_no_hook_told_of_brings_it_back_too(self):
+        for turn, owed in ((seats.answered("codex", "Fixed."), None),
+                           (seats.failed("codex", "cyber_policy", None, "Declined."), "turn")):
+            name, cfg = self.record("codex", turn, "› Ask Codex"), {**self.cfg, "continue_safety_pause": True}
+            self.assertEqual(watch.cut_off(cfg, name), (owed, None))
+            with (patch.object(orch, "listing", return_value=[{**self.seat, "exited": True}]),
+                  patch.object(orch, "ensure", return_value="resumed") as back):
+                watch.revive_seats(cfg, self.lines.append)
+            self.assertEqual((back.called, watch.seat_read(name).get("owed_lines")), (bool(owed), None))
+        self.assertEqual(self.lines, [f"reopened {name}"])
+
     def test_a_question_that_stands_beside_a_refused_line_is_in_no_turn(self):
         self.refused()
         notify.record(self.name, "needs", "Which port?")
@@ -151,6 +166,8 @@ class SafetyPauseSetting(unittest.TestCase):
             row = watch.announce_state(self.seat, look=True)
             self.assertEqual((row["reason"], row.get("in_turn")), ("Which port?", in_turn))
             self.look()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+        self.assertEqual(watch.announce_state(self.seat, look=True)["reason"], "Which port?")   # still
 
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()
