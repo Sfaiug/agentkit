@@ -15,7 +15,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentkit import browser, config, gc, gitcall, handback, orch, record, retention, run, stop, worktrees  # noqa: E402
+from agentkit import (browser, config, gate, gc, gitcall, handback, orch, record, retention, run, stop,  # noqa: E402
+                      watch, worktrees)
 
 AK = Path(__file__).resolve().parents[1] / "bin" / "ak"
 NAME = "20261219-0900-fix-api"
@@ -312,6 +313,38 @@ class CleanupExclusive(unittest.TestCase):
         self.stopped_in_line(then=f"sed -i s/2147483647/2147483646/ '{self.run_dir}/run.json'")
         self.assert_line_ran(tree=True)
         self.assertTrue(self.branch())
+
+    def end_in_error(self, during):
+        """`drive` ends a resume whose slot claim fails, holding its receipt; whether the checkout
+        was there each time it asked for its own scope's stop."""
+        self.state.update(state="queued", resume_from="pass", slot_waiting=True, merged=False,
+                          verdict="PASS", recovery_pending=False, finished_at=None, queued_at=1000.0,
+                          title="fix api", scope="agentkit-run-x", job_id="job-1",
+                          launched_session="acme", **record.process_owner())
+        self.write()
+        (self.run_dir / "task.md").write_text("# fix api\n")
+        (self.root / "during").write_text(during)
+        stops = []
+        with (patch.object(gate, "_save_queue", side_effect=config.Error("cannot write the queue")),
+              patch.object(orch, "stop_scope", lambda *_a, **_kw: stops.append(self.wt.exists())),
+              patch.object(orch, "watching", return_value=True),
+              patch.object(watch, "type_at_prompt", return_value=True),
+              patch.object(watch, "is_preexisting", return_value=False),
+              patch.object(browser, "close_owned"), patch.object(handback, "redress_seat"),
+              patch.object(run, "redress_seat"),
+              patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0"),
+              self.assertRaisesRegex(config.Error, "cannot write the queue")):
+            run.drive({}, self.run_dir, {}, self.told.append, prior=self.state, validate=lambda _state: None)
+        self.assertTrue((self.run_dir / "cleanup.log").exists(), self.told)
+        return stops
+
+    def test_an_error_ending_stops_its_scope_only_after_the_line_and_the_removal(self):
+        self.assertEqual(self.end_in_error("true"), [False])
+
+    def test_an_error_ending_never_stops_an_attempt_resumed_during_the_line(self):
+        self.assertEqual(self.end_in_error(
+            f"""sed -i 's/"finished_at": [0-9.]*/"finished_at": null/' '{self.run_dir}/run.json'"""), [])
+        self.assertTrue(self.wt.exists())
 
 
 if __name__ == "__main__":
