@@ -708,6 +708,13 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       fi
     fi
   fi
+  # Git leaves a new branch and its commits to the kernel to write out.  This server froze on
+  # 28 Dec 2026 as a run made its branch: the file came back empty, and every fetch in that
+  # repository failed until someone removed it.  With this git has both on the disk before a
+  # branch names them: 60 ms more for a commit of 12 files.
+  if have git && [ -z "$(git config --global --get core.fsync 2>/dev/null || true)" ]; then
+    git config --global core.fsync committed || true
+  fi
 fi
 if [ "$SANDBOX" = 0 ]; then
   if have tailscale && ! tailscale status >/dev/null 2>&1; then
