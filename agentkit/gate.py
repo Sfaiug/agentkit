@@ -15,6 +15,7 @@ import signal
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,7 +25,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
 
-from . import behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
+from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -2948,6 +2949,114 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "command": command, "text": text, "check": check, "cost": str(path)})
     except Exception as exc:    # the check it follows stands, whatever stopped the start
         log(f"WARN could not start the suite split: {exc}")
+
+
+def tidied(path):
+    """(the tidy runs of the suite costed at `path` in the last 90 days, each with the `files` it
+    had and when it started, the last day's run or None)."""
+    now = time.time()
+    had = [each for each in read_suite_cost(path).get("tidy_runs", [])
+           if now - each["at"] <= 90 * 86400]
+    return had, next((each["run"] for each in had if now - each["at"] < 86400), None)
+
+
+def tidy_suite_run(directory, state, command, cwd, path, log):
+    """Ask the session behind this green landing check, on the checkout `cwd`, to make a group of
+    like tests cheaper, where the suite is cut into pieces and at its ceiling: the costliest file
+    no such run had in 90 days and those most like it, one run a day."""
+    try:
+        if not names_shard(command) or not suite_times.at_ceiling(cwd, "HEAD"):
+            return
+        had, today = tidied(path)
+        times = suite_times.recorded(cwd, "HEAD")
+        fresh = times.keys() - {file for each in had for file in each["files"]}
+        if today or not fresh:
+            return
+        first = min(fresh, key=lambda file: (-times[file], file))
+        (_, alike), = alike_tests.nearest(cwd, "HEAD", "HEAD", sorted(times.keys() - {first}),
+                                          [first], most=29)
+        files = [first, *alike]
+        target = (state.get("target") or state["base"]).removeprefix("origin/")
+        default = gitcall.default_base(cwd, log).removeprefix("origin/")
+        check = shlex.join([str(config.REPO / "bin" / "ak"), "cheaper",
+                            *(["--target", target] if target != default else []), *files])
+        text = ("The test suite is at its ceiling, ten minutes of all this machine's processors. "
+                "These test files are alike, each with its last recorded seconds:\n\n"
+                + "".join(f"- `{file}`: {times[file]:g} s\n" for file in files) +
+                "\nTogether these files take half as long as today. Share one set-up, wait for the "
+                "event instead of for a time, and take a test out only where another one catches "
+                "the same fault: for each, put the fault it was written for back in and name the "
+                "test that fails.\n\n"
+                "Keep the check below. It runs these files and every other test file your commits "
+                "change, as the target's tip and as this branch holds them, at the same time: both "
+                "must pass, this branch in two thirds of the target's seconds at most.\n")
+        handback.start_followups(state, directory, log, tidy={
+            "command": command, "text": text, "check": check, "cost": path, "files": files})
+    except Exception as exc:    # the check it follows stands, whatever stopped the start
+        log(f"WARN could not start the run that makes tests cheaper: {exc}")
+
+
+def check_cheaper(argv):
+    """`ak cheaper [--target BRANCH] FILE…`, the tidy run's check (`tidy_suite_run`): those files
+    and every other test file the branch changes, as the target's tip (the default branch's)
+    holds them in a checkout of its own and as the branch does here, run at the same time, so a
+    busy machine slows both alike.  Each side runs as one piece by name and must pass, naming
+    and timing each file but those it names as holding no test (`AK_NOT_THERE`); the branch's
+    seconds are at most two thirds of the target's."""
+    from . import prompts, roundloop
+    here, given = Path.cwd(), argv[:1] == ["--target"]
+    upstream = f"origin/{argv[1]}" if given else gitcall.default_base(here, print)
+    argv = argv[2 * given:]
+    tip = gitcall.git(here, "rev-parse", "--verify", f"{upstream}^{{commit}}")
+    changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
+    files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
+    config.ensure_dirs()
+    sides, took = [], []
+    with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
+        checkout = Path(scratch, "checkout")
+        roundloop._check_checkout(here, checkout, tip)
+        for side, root in (("target", checkout), ("here", here)):
+            asked = [file for file in files if (root / file).is_file()]
+            only, *told = (Path(scratch, f"{side}-{key}") for key in (
+                "AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE"))
+            only.write_text("".join(f"{file}\n" for file in asked), errors="surrogateescape")
+            env = {**suite_env(), "AK_SHARD": "1/1",
+                   **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
+            # a branch that took each of its files out has nothing to run
+            command = (gitcall.declared(root, "tests") or "false") if asked else "true"
+            log = Path(scratch, f"{side}.log")
+            with log.open("wb") as output:
+                proc = subprocess.Popen(["bash", "-c", command], cwd=root, env=env, stdout=output,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            sides.append((side, asked, told, log, log.open(errors="replace"), proc))
+        # Shown as it comes, or its silence stops this check, and each line under its side's
+        # name, or the gate would keep the target's seconds as this branch's (`suite_times.keep`).
+        ended = False
+        while not ended:
+            time.sleep(0.1)
+            ended = all([proc.poll() is not None for *_, proc in sides])
+            for side, *_, shown, _ in sides:
+                sys.stdout.writelines(f"{side}: {line}" for line in shown)
+            sys.stdout.flush()
+        for side, asked, told, log, shown, proc in sides:
+            shown.close()
+            times = suite_times.by_file(suite_times.measured(log))
+            ran, failed, absent = (suite_times.by_file(dict.fromkeys(
+                path.read_text(errors="surrogateescape").split("\n")
+                if path.is_file() and not path.is_symlink() else (), 0)) for path in told)
+            # a set-up file or a snapshot can be named like a test: only the runner knows
+            missing = [file for file in asked
+                       if file not in (times if file in ran else absent)]
+            if missing or not passes_what_it_holds(proc.returncode, asked, ran, failed, absent):
+                raise SystemExit(f"{side}: exit {proc.returncode}; must pass, timing each file and "
+                                 "naming it in AK_RAN, or in AK_NOT_THERE where it holds no test; "
+                                 f"missing: {', '.join(missing) or 'none'}")
+            took.append(round(math.fsum(times.get(file, 0) for file in asked), 6))
+    before, after = took
+    print(f"{before:g} s on {upstream.removeprefix('origin/')}, {after:g} s here")
+    if not before or round(3 * after, 6) > round(2 * before, 6):
+        raise SystemExit("These tests must take at most two thirds of their time on the target")
+    return 0
 
 
 class _SuiteMeasure:

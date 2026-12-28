@@ -179,7 +179,7 @@ def tests_grown(wt, base_sha, head="HEAD", reverts=None):
         # If the last file of its kind is being split, keep it and extend it.
         kept = paths & here
         for path, alike in alike_tests.nearest(wt, base_sha, head, kept or paths, new) if new else ():
-            targets = " or ".join(map(shown, alike))
+            targets = " or ".join(map(shown, alike or [min(kept or paths)]))
             into.append(f"Put the cases from {shown(path)} into {targets}{'' if kept else ' from the base'}.")
     return ("The suite is at its ceiling. A change adds no more test files than it takes out. "
             f"This one adds {len(added)} and takes out {len(removed)}. "
