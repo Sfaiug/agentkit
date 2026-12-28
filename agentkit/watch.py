@@ -1272,10 +1272,10 @@ def screen(harness):
              # it keeps the terminal cursor in its composer's box while keys go there
              # (`off_composer`)
              "cursor": block.get("cursor") is True,
-             # the top row of a side chat's part of the pane, or of all of it (`_side_at`), and
-             # the key to one behind the session's own chat, in the last row
-             "side": _pattern(block.get("side"), path),
-             "hidden": _pattern(block.get("hidden"), path),
+             # a side chat open beside, over or behind its own, and what leaves that unsure
+             # (`side_chat`)
+             "side": _pattern(block.get("side"), path, re.M),
+             "side_unsure": _pattern(block.get("side_unsure"), path, re.M),
              # the keys that hand its composer to $VISUAL, ak's editor (`seat_editor`)
              "editor": tuple(key for key in block.get("editor") or ()
                              if isinstance(key, str) and key),
@@ -1789,22 +1789,12 @@ def pane_capture(session, *, timeout=None):
     return out if rc == 0 else None
 
 
-def _side_at(harness, captured):
-    """The column a side chat's part of that capture starts at, 0 where it covers it all, else None."""
-    side, top = screen(harness)["side"], strip_sgr(captured.split("\n", 1)[0])
-    return next((terminal_mod.cells(top[:bar.end()]) for bar in re.finditer("^|│", top)
-                 if side and side.fullmatch(top[bar.end():])), None)
-
-
-def side_chat(session, harness):
-    """How a side chat is open in that seat's pane: "shown", over its own chat or beside it, or
-    "hidden" behind it, else None."""
-    rc, rows = orch.tmux_out("capture-pane", "-p", "-t", _pane(session),
-                             socket=orch.seat_socket(session), rows=True)
-    hidden = screen(harness)["hidden"]
-    if rc == 0 and _side_at(harness, rows) is not None:
-        return "shown"
-    return "hidden" if rc == 0 and hidden and hidden.search(rows) else None
+def side_chat(harness, pane):
+    """Whether that capture shows a side chat open, None where it leaves that unsure."""
+    chrome, rows = screen(harness), strip_sgr(pane)
+    if chrome["side"] and chrome["side"].search(rows):
+        return True
+    return None if chrome["side_unsure"] and chrome["side_unsure"].search(rows) else False
 
 
 def strip_sgr(text):
@@ -6394,35 +6384,40 @@ def _line_left(session, text, log, cfg, stale, answered=None):
 
 
 def carry_draft(session, harness, pane, to, cfg=None):
-    """Whether the owner's unsent text in that seat's composer is kept from a switch ending its
-    harness, on any turn: its composer read empty, through `harness`, else the one its pane
-    runs (`orch.pane_harness`), as a seat whose model left the config does; or lifted whole by
-    ak's editor (its `line` step with no line) into its pane's kept buffer, which the respawn
-    keeps with the pane, or left there, set aside already for a line of ak's -- and either way
-    handed to the harness launched there next as soon as it shows its composer empty
-    (`start_carried_back`).  Not where the editor gives no answer, or finds text typed since
-    that set aside, which no step merges.  Only through ak's editor, which reads a composer
-    whole, and only to a harness (`to`) that opens it too: a screen draws a draft late, wrapped
-    and cropped, and elsewhere the text would go with the old harness.  Not where the editor may
-    not be asked a step now either (`_editor_read`): a question or picker drawn since, or input
-    unread, would take its keys.
+    """Why the owner's unsent text in that seat's composer is not kept from a switch ending its
+    harness, on any turn, or "" where it is: its composer read empty, through `harness`, else the
+    one its pane runs (`orch.pane_harness`), as a seat whose model left the config does; or lifted
+    whole by ak's editor (its `line` step with no line) into its pane's kept buffer, which the
+    respawn keeps with the pane, or left there, set aside already for a line of ak's -- and either
+    way handed to the harness launched there next as soon as it shows its composer empty
+    (`start_carried_back`).  Not where a side chat is or may be open (`side_chat`), which ends
+    with the harness, what is typed in it too.  Not where the editor gives no answer, or finds
+    text typed since that set aside, which no step merges.  Only through ak's editor, which reads
+    a composer whole, and only to a harness (`to`) that opens it too: a screen draws a draft late,
+    wrapped and cropped, and elsewhere the text would go with the old harness.  Not where the
+    editor may not be asked a step now either (`_editor_read`): a question or picker drawn since,
+    or input unread, would take its keys.
     Under the seat's lock its caller holds over the respawn too, so nothing hands the text back
     to the harness going; the pane is read again under it, as the caller's capture predates a
-    paste or picker taken since."""
+    paste, picker or side chat since."""
     pane = pane_text(session)
     if not harness:
         pid = pinned(session).get("pid")
         harness = pid and orch.pane_harness(pid)
+    side = side_chat(harness, pane) if harness else False
+    if side is not False:
+        return ("close its side chat first" if side
+                else "its screen does not show whether a side chat is open")
     # nothing to keep in a composer read empty, but a picker may draw it empty over the owner's text
     if harness and composer_draft(harness, pane) == "" and not (
             pane.strip() and _picker_up(harness, live_state(session, harness, pane=pane, cfg=cfg))):
-        return True
+        return ""
     where = screen(to).get("editor") and seat_editor(session, cfg)
     if not (where and _editor_read(session, where, cfg)
             and _edit(session, where, "line") in ("line", "unsent")):
-        return False
+        return "the text in its input field could not be kept"
     start_carried_back(session["name"])
-    return True
+    return ""
 
 
 def _mark(session, text):

@@ -29,7 +29,7 @@ class SwitchCarriesDraft(EditorSeat):
         lifted, the harness respawned and the line it is `owed` marked; what it started behind
         then ended."""
         with notify.session_lock(self.seat["name"]):
-            kept = watch.carry_draft(self.seat, harness, self.pane, to, self.cfg)
+            kept = not watch.carry_draft(self.seat, harness, self.pane, to, self.cfg)
             if kept:
                 self.show("")           # the respawned harness, its composer empty
                 watch.seat_write(self.seat["name"], midturn=owed and {"line": owed})
@@ -79,7 +79,7 @@ class SwitchCarriesDraft(EditorSeat):
         self.on_muse()
         captured = self.pane            # read before the seat's lock, its composer empty
         self.show("and add these posts [Pasted Content 1190 chars]")
-        self.assertFalse(watch.carry_draft(self.seat, "muse", captured, "muse", self.cfg))
+        self.assertTrue(watch.carry_draft(self.seat, "muse", captured, "muse", self.cfg))
         self.assertEqual((self.keys, self.buffers), ([], {}))
 
     def test_a_picker_opened_or_input_unread_after_the_capture_sends_no_key_and_refuses(self):
@@ -93,7 +93,7 @@ class SwitchCarriesDraft(EditorSeat):
                 if picker:              # Muse draws its composer empty above the picker
                     self.pane = (REPO / f"tests/fixtures/{harness}-model-picker-pane.txt").read_text()
                 self.unread = not picker
-                self.assertFalse(watch.carry_draft(self.seat, harness, captured, harness, self.cfg))
+                self.assertTrue(watch.carry_draft(self.seat, harness, captured, harness, self.cfg))
                 self.assertEqual((self.keys, self.buffers), ([], {}))
 
     def test_no_keys_go_to_a_question_or_for_a_harness_that_opens_no_editor_of_ak_s(self):

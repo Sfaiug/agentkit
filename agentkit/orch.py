@@ -5834,9 +5834,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             session = dict(session, pane=harness_pane(name, seat_socket(session)))
             if not session["pane"]:
                 return f"{name} stays on {old_model}: tmux named no pane of it"
-        if (session and not still and not any(session.get(key) for key in CLOSED)
-                and watch.side_chat(session, old_harness)):
-            return f"{name} stays on {old_model}: close its side chat first"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
@@ -5932,11 +5929,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             unhanded(handed, before)
             return _one_line(exc)
         # A tick's move leaves the field untouched for its frozen look (`still`).
-        if not still and pane != "" and not watch.carry_draft(
-                session, old_harness, pane, new_harness, cfg):
+        why = "" if still or pane == "" else watch.carry_draft(
+            session, old_harness, pane, new_harness, cfg)
+        if why:
             unhanded(handed, before)
-            why = ("answer its question first" if live.get("state") == "asking"   # it hides the field
-                   else "the text in its input field could not be kept")
+            if live.get("state") == "asking":       # it hides the field
+                why = "answer its question first"
             return f"{name} stays on {old_model}: {why}"
         # Under what every redress and look reads the record under, till the new harness is up: a
         # look before it would follow the old model's last answer back (watch.follow_model).

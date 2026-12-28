@@ -27,7 +27,7 @@ class SwitchGivesTheTextBackAtOnce(EditorSeat):
 
     def switched(self, owed=None):
         with notify.session_lock(self.seat["name"]):
-            self.assertTrue(watch.carry_draft(self.seat, "claude", self.pane, "claude", self.cfg))
+            self.assertEqual(watch.carry_draft(self.seat, "claude", self.pane, "claude", self.cfg), "")
             self.show("")
             self.pane = ""                      # the respawned harness, drawing nothing yet
             watch.time.sleep = lambda _seconds: self.show("")     # ... then its empty composer

@@ -406,11 +406,28 @@ class SeatMove(Sandbox):
         over = capture("codex-covered-pane.txt").rstrip()       # a real 0.180.0 one, paths invented
         beside = "\n".join("\x1b[2m  Worked for 3s • 00:42   │" + row for row in over.split("\n"))
         prompt = capture("codex-prompt-pane.txt")
-        for self.pane in over, beside, prompt + "  ? for shortcuts · ^/ for side":
+        hidden = prompt + "  ? for shortcuts · ^/ for side"
+        for self.pane in over, beside, hidden, prompt + "  alt+s for side  ⚠ 1 warning":
             self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: close its side chat first")
-        self.assertEqual(self.respawned, [])
-        self.pane = "  Name │ Status  ‹\n  api  │ a × +  ›\n" + prompt     # closed: its `‹` stays
-        self.assertEqual(self.move("opus"), "")
+        once = "  Name │ Status  ‹\n  api  │ a × +  ›\n" + prompt     # its `‹` stays once closed
+        for self.pane in (*(once + last for last in (       # last rows with no room for the key
+                "  ? / esc close", "  esc again to edit previous message", "─" * 80,
+                "  Shell mode · ⚠ 1 · f2")), prompt + "  reverse-i-search: "):
+            self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: its screen does not "
+                                                "show whether a side chat is open")
+        self.pane, handover = prompt, orch.handover
+
+        def opened(*args, **kwargs):        # while its handover is written
+            self.pane = hidden
+            return handover(*args, **kwargs)
+        with patch.object(orch, "handover", side_effect=opened):
+            self.assertIn("close its side chat first", self.move("opus"))
+        self.assertEqual((self.respawned, self.record()["orchestrator"]), ([], "astra"))
+        self.assertFalse(config.seat_file("handover", SEAT).exists())
+        for last in ("  ← for agents · ? for shortcuts", "       ⚠ 1 warning · f2 to view", ""):
+            config.update_session(SEAT, orchestrator="astra")
+            self.pane = once + last
+            self.assertEqual(self.move("opus"), "", last)
 
     def test_a_seat_with_a_draft_up_moves_and_carries_the_draft_on(self):
         watch.seat_write(SEAT, state="at_prompt")     # its last reading, from before the draft
@@ -420,7 +437,7 @@ class SeatMove(Sandbox):
         def carry(_seat, harness, pane, to, _cfg):
             # the seat's lock, held from here over the respawn: no tick hands the text back between
             carried.append((harness, pane, to, list(self.respawned), locked()))
-            return True
+            return ""
         with patch.object(watch, "carry_draft", side_effect=carry):
             self.assertEqual(self.move("astra"), "")
             self.assertEqual(carried, [("claude", self.pane, "codex", [], True)])   # before it
@@ -436,7 +453,7 @@ class SeatMove(Sandbox):
     def test_text_that_cannot_be_kept_refuses_the_move_and_leaves_it_as_it_was(self):
         self.pane = capture("claude-draft-pane.txt")
         before = self.record()
-        with patch.object(watch, "carry_draft", return_value=False):
+        with patch.object(watch, "carry_draft", return_value="not kept"):
             note = self.move("astra")
         self.assertIn(SEAT, note)
         self.assertNotIn("\n", note)
