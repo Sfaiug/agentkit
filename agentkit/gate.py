@@ -1530,7 +1530,8 @@ class _GateHold:
         (`_say_cost`), and those free now join the hold.  A hold taken for no pieces has no way
         to ask for them (`more`) and stays one place."""
         if self.more and cost != self.cost:
-            with _place_costs():
+            # The costs lock itself can take the last descriptor.
+            with host.pinned_cgroup(), _place_costs():
                 self.cost = cost
                 for slot in self.slots:
                     _say_cost(slot, cost)
