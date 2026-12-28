@@ -655,7 +655,8 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    tracked = _diff_paths(wt, "HEAD", check=check, env=env)
+    # Untracked build output inside a submodule must not mark the gitlink as a gate artifact.
+    tracked = _diff_paths(wt, "HEAD", check=check, env=env, ignore_submodules="untracked")
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
     return tracked + [p for p in untracked.split("\0") if p]
@@ -1250,12 +1251,12 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     return real, sandbox
 
 
-def _diff_paths(wt, *args, env=None, check=False):
+def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
     # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
     # advisories so a checked tracked listing fails only on real read errors.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
-                   "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
+                   "-c", f"diff.orderFile={os.devnull}", "diff", f"--ignore-submodules={ignore_submodules}",
                    "--no-renames", "--name-only", "-z", *args, "--",
                    check=check, env=env)
     return [p for p in out.split("\0") if p]
