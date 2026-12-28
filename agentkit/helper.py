@@ -164,11 +164,12 @@ def _known(alias, repo):
     return None if reply.returncode else reply.stdout.split()
 
 
-def _parcel(cwd, default, known, files, parcel, turn=None, commit=None):
+def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=False):
     """Writes to the file `parcel` `files`, {name: (mode, bytes)}, the recipe's and those each
     piece reads (`start`), the piece's script, `heads` (`commit` or HEAD, then the origin branch
     the suite compares against) and a bundle of their history the helper lacks: the whole history
-    the first time, which can outgrow memory; `turn(tar)` adds a turn's own."""
+    the first time, which can outgrow memory; `turn(tar)` adds a turn's own. With `warm` (`start`)
+    there is no bundle."""
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
     tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
     heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
@@ -184,6 +185,8 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None):
             tar.addfile(info, io.BytesIO(data))
         if turn:
             turn(tar)
+        if warm:
+            return
         # `git bundle` refuses bare commits and empty bundles: point a bare view at `commit` so
         # `cwd` stays untouched, and skip the bundle when the helper already has every commit.
         with tempfile.TemporaryDirectory() if commit else nullcontext(str(cwd)) as source:
@@ -206,7 +209,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None):
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
-          prepared=None, useful=None, trees=None, commit=None):
+          prepared=None, useful=None, trees=None, commit=None, warm=False):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
@@ -219,7 +222,12 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     `prepared` gets the seconds to send and prepare it, by the key all its pieces share.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
     tree one prepared on a machine serves the next there, each asking for room anew; the list
-    finishes them, those of a machine that had no room or role for a command too."""
+    finishes them, those of a machine that had no room or role for a command too.
+    `warm` is for an optional probe that must take seconds: `one` piece of `commit`, a full commit
+    ID, sent only where the image, that commit and origin's default branch's are already. It
+    declines rather than build an image or send any history."""
+    if warm and (not one or turn or trees is not None or set(files or ()) - {"AK_ONLY"}):
+        return None, "a warm probe is one fresh piece with no file but AK_ONLY"
     work, trees = "turns" if turn else "tests", {} if trees is None else trees
     try:
         aliases = _takers(work)
@@ -245,6 +253,12 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     fresh = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
                  "" if code else branch,
                  "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)))
+    # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
+    if warm and (gitcall.git_out(cwd, "rev-parse", f"{commit}^{{commit}}") != (0, commit)
+                 or gitcall.git_out(cwd, "for-each-ref", "--format=%(symref) %(objecttype)",
+                                    "refs/remotes/origin/HEAD")
+                 != (0, f"refs/remotes/origin/{fresh.default} commit")):
+        return None, "a warm probe needs a full commit ID and origin's default branch"
 
     def too_long(tree):
         """Why `tree`'s pieces cannot go, or ""."""
@@ -292,15 +306,17 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         elapsed = 0.0
         if not kept and alias in _takers(work):
             began = time.monotonic()
-            sent, known = LOST, _known(alias, repo)
+            sent, known = LOST, [] if warm else _known(alias, repo)
             holds = [piece_cpus] if turn else [away.cpus] if one else []
-            if not holds and away.count == 1:
+            if warm:
+                holds = [away.cpus, "warm"]
+            elif not holds and away.count == 1:
                 holds = [away.cpus, "quote"]
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
                         _parcel(cwd, away.default, known, {**recipe, **handed}, parcel, turn,
-                                commit=commit)
+                                commit=commit, warm=warm)
                         parcel.seek(0)
                         # a new recipe's build fetches packages, a first suite sends the whole history
                         sent = _remote(alias, "prepare", away.key, image, repo, *holds,
