@@ -208,12 +208,12 @@ class HomeRejoins(unittest.TestCase):
                 ("slice memory", {**busy, "slice_memory_used_mb": 0,
                                   "slice_memory_high_mb": 3 * MEM}, 1, long, 6),
                 ("five minutes a piece", busy, 1, (900, 2), 6),
-                ("under a second pair", busy, 1, (1199, 1), 2),
+                ("just under a second pair", busy, 1, (1199.9999999, 1), 2),
                 ("free at once and short", {**busy, "load": 0}, 1, (19, 1), 12),
                 ("nothing read", {}, 1, long, 2),
                 ("both negative", busy, 1, (-7200, -1), 2),
                 ("past a float", busy, 1, (10**400, 1), 2),
-                ("past a float together", busy, 1, (1e300, 1e300), 2)):
+                ("past a float at its price", busy, 0.7, (sys.float_info.max, 1), 2)):
             with self.subTest(name), self.host(readings, cpus=cpus):
                 self.cost(SUITE, cpus, green_seconds=green[0], green_cpus=green[1])
                 with self.turn():
@@ -249,6 +249,24 @@ class HomeRejoins(unittest.TestCase):
                 self.assertEqual(len(gate._GATE_HELD.hold.slots), 1)
                 self.assertEqual(self.split(), 12)
         self.assertEqual(over, [False] * 12)
+
+    def test_a_long_queue_holds_threads_and_open_files_by_its_turns(self):
+        used, red = [], set()
+
+        def piece(_place, shard):    # red on its first go, so the whole queue goes again too
+            used.append((threading.active_count(), len(os.listdir("/dev/fd"))))
+            passes = shard in red
+            red.add(shard)
+            return int(not passes)
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 32, "load": 31}):
+            self.cost(SUITE, 1, green_seconds=20000, green_cpus=1)
+            with self.turn():
+                self.assertEqual((self.split(), len(self.ran)), (64, 128))
+        for name, counts in zip(("threads", "open files"), zip(*used)):
+            self.assertLess(max(counts) - min(counts), 16, name)
 
     def test_the_first_look_reads_the_reserve_once_with_the_turns_locked(self):
         # The owner changes the reserve as the lock is taken: the claim and the split follow it.
