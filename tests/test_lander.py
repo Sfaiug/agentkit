@@ -165,11 +165,11 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assert_cleaned()
 
     def test_a_tree_checked_in_the_same_pass_still_runs_another_tasks_checks(self):
-        self.assert_a_shared_tree_runs_each_tasks_own_checks()
+        with patch.object(gate, "whole_checks_that_fit", return_value=2):
+            self.assert_a_shared_tree_runs_each_tasks_own_checks()
 
     def test_a_tree_green_from_an_earlier_pass_still_runs_another_tasks_checks(self):
-        with patch.object(gate, "derived_heavy_limit", return_value=1):
-            self.assert_a_shared_tree_runs_each_tasks_own_checks()
+        self.assert_a_shared_tree_runs_each_tasks_own_checks()
 
     def test_join_order_one_check_and_only_the_parked_verdict_changes(self):
         later = self.member("a-later", 20)

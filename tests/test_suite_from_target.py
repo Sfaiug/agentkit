@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_lander import LanderFixture, ONCE, SUITE
 from test_repo_suite import RepoSuiteFixture
-from agentkit import config, deliver, gitcall, handback, land, roundloop, run
+from agentkit import config, deliver, gitcall, handback, land, record, roundloop, run
 
 
 class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
@@ -121,10 +121,10 @@ class StackedSuiteFromTarget(LanderFixture, unittest.TestCase):
         self.assertEqual(self.checks[0][0], ["true", SUITE])
         self.assert_cleaned()
 
-    def test_stacks_and_rebuilds_use_the_pinned_targets_line(self):
+    def test_a_pass_uses_the_pinned_targets_line_and_the_next_the_moved_ones(self):
         first = self.member("api", **{"api.txt": "api\n"})
         red = self.member("client", joined=2, **{"broken.txt": "branch breakage\n"})
-        self.member("later", joined=3, **{"later.txt": "later\n"})
+        later = self.member("later", joined=3, **{"later.txt": "later\n"})
         self.advance()
         stack = land._stack_member
         moved = []
@@ -132,7 +132,7 @@ class StackedSuiteFromTarget(LanderFixture, unittest.TestCase):
         def another_runs_fetch(*args, **kwargs):
             result = stack(*args, **kwargs)
             if not moved:
-                (self.repo / "AGENTS.md").write_text("---\ntests: test -f later.txt\n---\n# acme\n")
+                (self.repo / "AGENTS.md").write_text("---\ntests: test -f base.txt\n---\n# acme\n")
                 self.commit("later line")
                 run.git(self.repo, "push", "origin", "main")
                 run.fetch(self.repo, "origin")
@@ -144,9 +144,38 @@ class StackedSuiteFromTarget(LanderFixture, unittest.TestCase):
         self.assertTrue(all(cmds == [ONCE, SUITE] for cmds, _, _ in self.checks), self.checks)
         self.assertIn("land", self.wait(first))
         self.assertIn("fix", self.wait(red))
-        self.assertTrue(any("later.txt" in run.git(self.repo, "ls-tree", "--name-only", tree)
-                            and "broken.txt" not in run.git(self.repo, "ls-tree", "--name-only", tree)
-                            for tree in land._trees(self.turn)[1]))
+        self.assertEqual(set(self.wait(later)), {"line", "joined"})
+        # the first's own delivery finds the target moved and rejoins the line
+        with record.record(first) as current:
+            current["waiting_on"] = {"line": self.turn.name, "joined": 1}
+        self.checks.clear()
+        land.check_line(self.turn)
+        self.assertTrue(all(cmds == [ONCE, "test -f base.txt"] for cmds, _, _ in self.checks), self.checks)
+        self.assertIn("land", self.wait(later))
+        self.assert_cleaned()
+
+    def test_a_rebuild_over_the_lines_own_merge_keeps_the_pinned_targets_line(self):
+        changed = {"AGENTS.md": "---\ntests: test -f api.txt\n---\n", "api.txt": "api\n"}
+        first = self.member("api", **changed)
+        red = self.member("client", joined=2, **{"broken.txt": "branch breakage\n"})
+        later = self.member("later", joined=3, **{"later.txt": "later\n"})
+        self.advance()
+        fetch_target = land._fetch_target
+
+        def merged_meanwhile(*args, **kwargs):
+            if "land" in self.wait(first):
+                self.advance(**{"work.txt": "work\n", **changed})
+                with record.record(first) as current:
+                    current.update(state="pass", merged=True)
+                    current["review"]["tree_sha"] = current["waiting_on"]["land"]
+            return fetch_target(*args, **kwargs)
+
+        with patch.object(land, "_fetch_target", side_effect=merged_meanwhile):
+            land.check_line(self.turn)
+        self.assertTrue(record.read_state(first)["merged"])
+        self.assertIn("fix", self.wait(red))
+        self.assertIn("land", self.wait(later))
+        self.assertTrue(all(cmds == [ONCE, SUITE, "test -f api.txt"] for cmds, _, _ in self.checks), self.checks)
         self.assert_cleaned()
 
 
