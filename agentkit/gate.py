@@ -54,6 +54,7 @@ GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each re
 CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
+LEAST_PIECE = 5 * 60  # least seconds of work in a piece cut for turns yet to free: each adds about 20
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
@@ -1527,7 +1528,7 @@ class _GateHold:
             self.slots += freed
             self.idle += freed
 
-    def take(self, stopped, wanted=lambda: 1, claim=lambda: True, claims=None):
+    def take(self, stopped, wanted=None, claim=lambda: True, claims=None):
         """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
         `give` it back.
 
@@ -1536,8 +1537,9 @@ class _GateHold:
         turn for it, holding one no piece ran on until it shed it.  While any piece waits, the
         suite is one waiter holding turns, at the place it was admitted at (`queued`), and the
         piece taking asks the host for the turns freed since (`more`), keeping one for each of
-        the `wanted()` pieces that wait for one, its own among them: the others go at once to
-        the next holder in rank.
+        the `wanted()` pieces that wait for one, its own among them until it has it: the others go
+        at once to the next holder in rank.  The place in line lasts from one piece to the next
+        while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
         one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
         joining the host's line, since it already holds a turn. The next piece looks once this one
@@ -1548,13 +1550,14 @@ class _GateHold:
         A turn tries `claims`, which a stop check may hold, then `.heavy-costs`, waiting for either
         holding no lock, line or descriptor a stop check needs; claimed, its mtime is its start.
         """
+        slot = None
+        wanted = wanted or (lambda: int(slot is None))
         with self.lock:
             self.waiting += 1
         try:
             while not self.taking.acquire(timeout=GATE_POLL):
                 if stopped():
                     return None
-            slot = None
             try:
                 fits = running_at_check = busy = since = None
                 while not stopped():
@@ -1634,7 +1637,7 @@ class _GateHold:
         finally:
             with self.lock:
                 self.waiting -= 1
-                if not self.waiting:
+                if not self.waiting and (slot is None or not wanted()):
                     self.queue.close()
                     self.shown = False
 
@@ -1648,7 +1651,8 @@ class _GateHold:
         """Unlock each turn no piece runs on, but one for each of `wanted` pieces waiting for one,
         so the first waiter in rank takes it, and the one the suite keeps until it ends, for its
         reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
-        filled the table a stop check reads its run in."""
+        filled the table a stop check reads its run in.  With none waiting it leaves the line, but
+        while a piece's place is in `take`: a machine may give back the last before that looks."""
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
@@ -1657,6 +1661,9 @@ class _GateHold:
                     self.give_back([slot])
                 else:
                     _unlock(slot)
+            if not wanted and not self.waiting:
+                self.queue.close()
+                self.shown = False
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -2650,7 +2657,21 @@ def suite_cost(command, cwd, run_dir):
 
 
 def _a_cost(value):
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+    return run_record.finite_number(value) and value > 0
+
+
+def _long_pairs(path, cpus):
+    """How many whole pairs of pieces, each at least LEAST_PIECE long at `cpus`, the work this host
+    did for the suite costed at `path` in its last green whole check fills, 0 where none was
+    measured."""
+    cost = read_suite_cost(path)
+    green = cost.get("green_seconds"), cost.get("green_cpus")
+    if not all(map(_a_cost, green)):
+        return 0
+    # Each as its decimal was kept: floats put 2700 s at 0.7 CPUs over 1.05 just under 1800 s.
+    seconds, used, price = (Fraction(str(value)) for value in (*green, cpus))
+    alone = int(seconds * used / price)    # the seconds as one piece
+    return alone // (2 * LEAST_PIECE) if _a_cost(alone) else 0
 
 
 def green_seconds(command, cwd):
@@ -3312,10 +3333,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         prepared = getattr(_GATE_HELD, "prepared", None)
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
-        if away and not hold and (look := getattr(_GATE_HELD, "seen", None)):
+        if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
             readings, memory, running, more = look
-            most = max(1, running + more(cpu, mem))
-            joining = 2 * min(most, _at_rest(readings, memory, cpu, mem, rejoining=True))
+            rest = _at_rest(readings, memory, cpu, mem, rejoining=True)
+            if away:
+                joining = 2 * min(max(1, running + more(cpu, mem)), rest)
+            else:    # a long suite has pieces for the turns that free as it runs
+                count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
 
         with ExitStack() as files, ThreadPoolExecutor(
                 max_workers=2 * (count + joining) + 1) as pool:
@@ -3341,14 +3365,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         helper_starts += 1
                     elif first and only is None and not speculative:
                         first_shards.add(shard)
-                piece = files.enter_context(tempfile.NamedTemporaryFile(
-                    dir=activity.parent, prefix=f"{activity.stem}-piece-", suffix=".log"))
+                handle, piece = tempfile.mkstemp(
+                    dir=activity.parent, prefix=f"{activity.stem}-piece-", suffix=".log")
+                os.close(handle)    # kept to the suite's end by name: open, each took a descriptor
+                piece = Path(piece)
+                files.callback(piece.unlink)
                 label = go_label(shard, only)
                 header = f"--- AK_SHARD={label} ---\n".encode()
 
                 class Output:
                     def __init__(self):
-                        self.pending = b""
+                        self.pending, self.log = b"", piece.open("wb")
 
                     def emit(self, data):
                         nonlocal last_shard
@@ -3358,8 +3385,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                     def write(self, data):
                         with writing:
-                            piece.write(data)
-                            piece.flush()
+                            self.log.write(data)
+                            self.log.flush()
                             # A sibling can take the live log only between whole lines.
                             self.pending += data
                             lines, newline, self.pending = self.pending.rpartition(b"\n")
@@ -3367,10 +3394,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 self.emit(lines + newline)
 
                     def flush(self):
-                        piece.flush()
+                        self.log.flush()
 
                     def finish(self):
-                        with writing:
+                        with writing, self.log:
                             if self.pending:
                                 self.emit(self.pending + b"\n")
                                 self.pending = b""
@@ -3427,7 +3454,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
                                 if there else ["bash", "-c", command],
-                                left, cwd=str(cwd), activity=Path(piece.name), output=stream,
+                                left, cwd=str(cwd), activity=piece, output=stream,
                                 env=own, abort=abort,
                                 on_timeout=stopped, silence=silence if first else later or silence,
                                 **here, **kwargs)
@@ -3444,7 +3471,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
                     if stops == ["silence"]:
-                        tests[:] = unfinished(only or ran, piece.name, tests)
+                        tests[:] = unfinished(only or ran, piece, tests)
                         if not first and not tests:
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.
@@ -3480,19 +3507,21 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
                 (`_Pieces`): once none waits to start, a turn one ends on goes back to the host."""
-                left = _Pieces(which)
+                left, futures = _Pieces(which), []
                 left.hold = hold
 
                 def place():
-                    while (taken := left.next(over, None)) is not None:
+                    if taken := left.next(over, None):
                         index, turn, _ = taken
                         try:
+                            futures.append(pool.submit(place))
                             results[index] = attempt(f"{index + 1}/{count}", turn=turn)
                         finally:    # one that raised too, or a sibling waits for it
                             left.done(index, False, turn, None)
 
                 try:
-                    for future in [pool.submit(place) for _ in which]:
+                    futures.append(pool.submit(place))
+                    for future in futures:
                         future.result()
                 except BaseException:
                     cancel.set()
@@ -3508,12 +3537,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 return pieces_left.useful(alias, *pace())   # read history with the queue free
 
             def pull(here):
-                """`here` places on this host and `away`'s VMs each take the next waiting piece
-                as they free; while one waits, the helper is asked again each GATE_POLL (`ask`),
+                """This host, where `here`, and `away`'s VMs each take the next waiting piece
+                as a place frees; while one waits, the helper is asked again each GATE_POLL (`ask`),
                 also while the suite runs VMs there, which its probe counts, and those it gives
-                take the waiting pieces.  With none here, while a piece has waited a poll for one,
-                the suite waits for a turn here too, as any suite does, a place here for each
-                piece."""
+                take the waiting pieces.  Without `here`, while a piece has waited a poll for a
+                place, the suite waits for a turn here too, as any suite does."""
                 nonlocal hold, env, early
                 pieces_left.hold, futures = hold, []
 
@@ -3547,16 +3575,21 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         pieces_left.give(turn)
 
                 @stops_all
-                def place(there=None):    # a VM there ends with the piece it gives back
+                def place(there=None):
+                    """A VM there takes piece after piece, to the one it gives back.  Here one place
+                    at a time waits for a piece and its turn, and once it has them the next waits:
+                    a thread for each waiting piece grew with the cut, not with the turns."""
                     nonlocal early
-                    back = False
-                    while not back and (taken := pieces_left.next(over, there)) is not None:
+                    stays = True
+                    while stays and (taken := pieces_left.next(over, there)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
                         if index == pieces_left.early:
                             early = pool.submit(repeat, shard, results[index][3], turn)
                             continue
-                        reserve = False
+                        back = reserve = False
                         try:
+                            if not there:
+                                futures.append(pool.submit(place))
                             result = attempt(shard, first=True, there=there, turn=turn,
                                              why=full and "every place on the suite helper is taken")
                             code, _, killed, tests, _ = result
@@ -3580,6 +3613,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             log(f"the suite helper {machines.label(there.alias)} lost AK_SHARD={shard}; " + (
                                 "it starts no more, the check being red" if pieces_left.stopped else
                                 "it runs again on the first machine with room, this one included"))
+                        stays = there and not back
 
                 def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
@@ -3649,7 +3683,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         pieces_left.there += vms
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
-                futures.extend(pool.submit(place) for _ in range(here))
+                if here:
+                    futures.append(pool.submit(place))
                 if away:
                     run_there(away)
                 # Also for a suite with a turn free here at once: until 25 Dec 2026 it never asked,
@@ -3664,9 +3699,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
                             files.callback(let_go)
                             hold.uneven, pieces_left.hold, env, here = (
-                                True, hold, suite_env(), count)
+                                True, hold, suite_env(), True)
                             pieces_left.spare()    # its last may have started there meanwhile
-                            futures.extend(pool.submit(place) for _ in range(here))
+                            futures.append(pool.submit(place))
                     for future in futures:
                         future.result()
                 except BaseException:
@@ -3687,8 +3722,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             count += joining if home else 0
             results, where, pieces_left = [None] * count, [None] * count, _Pieces(
                 range(count), defer=not home)
-            # a place here for each piece: the hold's turns decide how many run at once
-            pull(0 if away and not hold else count)
+            pull(hold or not away)    # the hold's turns decide how many run here at once
             # Those on the helper held none of this host's memory, nor needed its CPU.
             ran = [result for result, there in zip(results, where) if result and not there]
             if ran and not any(
@@ -3750,7 +3784,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             # whole here waits for this host's turns.
             while not cancel.is_set():
                 if pieces_left.waiting and (hold or turned):
-                    pull(len(pieces_left.waiting))
+                    pull(True)
                 for index, there in enumerate(where):
                     if index in again or not there or not results[index][0] or results[index][2]:
                         continue
@@ -3761,7 +3795,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                         prefix=f"{activity.stem}-helper-failed-",
                                                         suffix=".log")
                         os.close(handle)
-                        shutil.copyfile(results[index][1].name, kept)
+                        shutil.copyfile(results[index][1], kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
                     if ran_to_end(results[index][0]) and results[index][3]:
@@ -3790,7 +3824,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 turned = not joined[0]
                 if joined[0]:
                     away = joined[0]
-                    pull(len(pieces_left.waiting) if hold else 0)
+                    pull(hold)
             if not cancel.is_set() and (whole := [index for index in again if index not in named]):
                 attempts(whole)
             for index in pieces_left.waiting:    # stopped before it ran
@@ -3814,15 +3848,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 how, left = "failed", WHOLE_AGAIN
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
-                    piece.seek(0)
-                    failed, how = piece.read(), f"was stopped after {silence / 60:g} min of silence"
+                    failed = piece.read_bytes()
+                    how = f"was stopped after {silence / 60:g} min of silence"
                     code, piece, killed, tests, ran = yield None
                 elif shard in starved and not cancel.is_set():
                     code, piece, killed, tests, ran = yield None
                 if index in named:    # its tests the helper named, run alone here
                     there, only = named[index]
-                    there.seek(0)
-                    failed = there.read()
+                    failed = there.read_bytes()
                     how = f"failed on the suite helper {machines.label(where[index].alias)}"
                 # a go killed here with no cancel was stopped for silence (`attempt`)
                 while not cancel.is_set():
@@ -3857,9 +3890,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         ran_alone = [test for test in only if test in ran]
                         if ran_alone:
                             # passing alone, they failed, then passed, whatever the piece does next
-                            piece.seek(0)
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
-                                                       piece.read(), activity, run_dir, log, how))
+                                                       piece.read_bytes(), activity, run_dir, log,
+                                                       how))
                             if flaky is not None:
                                 flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
@@ -3875,8 +3908,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                             and not sure()):
                         if passed:
                             repeated[index] = code, piece, killed, tests, ran
-                        piece.seek(0)
-                        failed = piece.read()
+                        failed = piece.read_bytes()
                         # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
                         # named tests: an interrupted piece never reached what follows them.
                         only = tests if tests and ran_to_end(code) else None
@@ -3884,9 +3916,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         break
                     code, piece, killed, tests, ran = yield only
                 if failed is not None and code == 0 and not passed:
-                    piece.seek(0)
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
-                                               piece.read(), activity, run_dir, log, how))
+                                               piece.read_bytes(), activity, run_dir, log, how))
                 if alone is None and passed and code:
                     alone = _after_passed_alone(
                         passed, tests if not killed and ran_to_end(code) else ())
@@ -3981,9 +4012,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             red_share, share = shares(reds, len(started) - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
             for shard, (code, piece, killed, _, _) in started.items():
-                text = turns.cut_file(piece, 0, run_dir or activity.parent,
-                                      f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
-                                      red_share if code else share)
+                with piece.open("rb") as whole:
+                    text = turns.cut_file(whole, 0, run_dir or activity.parent,
+                                          f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
+                                          red_share if code else share)
                 if code and not killed and alones[shard]:
                     text = f"{alones[shard]}\n{text}"
                 ended = ("killed at the limit" if killed else OUT_OF_MEMORY
@@ -4020,7 +4052,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         run_record.stop_check(run_dir)
                         try:
                             sample = suite_times.inventory(
-                                [Path(result[1].name) for result in results])
+                                [result[1] for result in results])
                         except run_record.StopRequested:
                             raise
                         except Exception:

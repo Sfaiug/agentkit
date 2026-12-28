@@ -6,6 +6,7 @@ from itertools import count
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,8 +15,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentkit import browser, config, gc, gitcall, handback, orch, retention, run, stop, worktrees  # noqa: E402
+from agentkit import (browser, config, gate, gc, gitcall, handback, orch, record, retention, run, stop,  # noqa: E402
+                      watch, worktrees)
 
+AK = Path(__file__).resolve().parents[1] / "bin" / "ak"
 NAME = "20261219-0900-fix-api"
 SWITCH = "git switch -qc ak/acme-other && echo new > note"
 REPLACE = 'mv "$PWD" "$HOME/old" && cp -a "$HOME/old" "$PWD" && echo new > "$PWD/note"'
@@ -192,6 +195,156 @@ class CleanupExclusive(unittest.TestCase):
         self.assertTrue((self.root / "cleaned").exists())
         self.assertFalse(self.wt.exists())
         self.assertFalse(self.git("branch", "--list", self.state["branch"]))
+
+    def held_drop(self, during="true", held=lambda: None, **state):
+        """A hand-back's drop under the run's receipt. Its line needs that receipt free, asks for
+        the run's status and only then lets go of what the run's tests reserved."""
+        self.state.update(state)
+        self.write()
+        shutil.copy(AK.parents[1] / "config.default.toml", config.HOME / "config.toml")
+        self.reserved = self.root / "reserved"
+        self.reserved.touch()
+        (self.root / "during").write_text(
+            f'set -e\nflock -n "{self.run_dir / record.RECOVERY_LOCK}" true\n'
+            f'"{sys.executable}" "{AK}" run status {NAME}\n{during}\nrm "{self.reserved}"\n')
+        with record.recovery_lock(self.run_dir):
+            worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertTrue(self.wt.exists() and self.reserved.exists())
+            held()
+
+    def write(self, **changes):
+        (self.run_dir / "run.json").write_text(json.dumps({**self.state, **changes}))
+
+    def assert_line_ran(self, tree):
+        log = self.run_dir / "cleanup.log"
+        self.assertFalse(self.reserved.exists(), log.exists() and log.read_text())
+        self.assertEqual(self.wt.exists(), tree, self.told)
+
+    def branch(self):
+        return self.git("branch", "--list", self.state["branch"])
+
+    def test_cleanup_can_ask_for_its_status_after_release(self):
+        self.held_drop()
+        self.assert_line_ran(tree=False)
+        self.assertFalse(self.branch())
+
+    def test_nested_and_repeated_asks_drop_once_even_when_the_hold_ends_in_an_error(self):
+        def again():
+            with record.recovery_lock(self.run_dir):
+                worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertTrue(self.wt.exists())
+            raise KeyError("acme")
+
+        with patch.object(worktrees, "drop_checkout", wraps=worktrees.drop_checkout) as dropped:
+            with self.assertRaisesRegex(KeyError, "acme"):
+                self.held_drop(held=again)
+        dropped.assert_called_once()
+        self.assert_line_ran(tree=False)
+
+    def test_without_the_receipt_the_drop_is_immediate(self):
+        with (self.run_dir / record.RECOVERY_LOCK).open("a") as other:
+            record.fcntl.flock(other, record.fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError), record.recovery_lock(self.run_dir, wait=False):
+                self.fail("the receipt was held")
+        self.drop("true", lambda: worktrees._drop_told(self.state, self.told.append, self.run_dir))
+        self.assertFalse(self.wt.exists())
+
+    def test_an_ending_that_changed_before_the_release_keeps_the_tree(self):
+        receipt = self.run_dir / "run.json"
+        for name, change in (
+                ("resumed", lambda: self.write(state="running", finished_at=None)),
+                ("another process", lambda: self.write(process_identity={"boot": "b", "ticks": 1})),
+                ("another start", lambda: self.write(started_at=900.0)),
+                ("another branch", lambda: self.write(branch="ak/acme-other")),
+                ("kept", lambda: self.write(checkout_kept=True)),
+                # the drop decided on its own copy, not on the dict its caller goes on changing
+                ("the caller's dict", lambda: self.write(**(self.state.update(pid=2147483646) or {}))),
+                ("missing", receipt.unlink),
+                ("unreadable", lambda: receipt.write_text("{"))):
+            with self.subTest(name):
+                self.held_drop(held=change)
+                self.assertTrue(self.wt.exists() and self.reserved.exists() and self.branch())
+                self.assertFalse((self.run_dir / "cleanup.log").exists())
+
+    def test_an_ending_that_changed_during_the_line_keeps_the_tree(self):
+        receipt = self.run_dir / "run.json"
+        for name, during in (
+                ("another attempt", f"sed -i s/1000.0/2000.0/ '{receipt}'"),
+                ("another process", f"sed -i s/2147483647/2147483646/ '{receipt}'"),
+                ("unreadable", f"echo '{{' > '{receipt}'"),
+                ("missing", f"rm '{receipt}'")):
+            with self.subTest(name):
+                (self.run_dir / "cleanup.log").unlink(missing_ok=True)
+                self.held_drop(during)
+                self.assert_line_ran(tree=True)
+                self.assertTrue(self.branch())
+
+    def test_work_the_line_wrote_reaches_the_branch_of_a_failed_run(self):
+        self.held_drop("echo new > note", state="error", merged=False)
+        self.assert_line_ran(tree=False)
+        self.assertEqual(self.git("show", f"{self.state['branch']}:note"), "new")
+
+    def stopped_in_line(self, *flags, then=""):
+        self.held_drop(f'"{sys.executable}" "{AK}" run stop {NAME} {" ".join(flags)}\n'
+                       f'test -f AGENTS.md\necho new > note\n{then}', state="error", merged=False)
+        return record.read_state(self.run_dir)
+
+    def test_a_stop_during_the_line_is_finished_by_the_drop_that_has_the_tree(self):
+        state = self.stopped_in_line()
+        self.assert_line_ran(tree=False)
+        self.assertFalse(self.branch())
+        self.assertEqual((state["state"], state["stop_kept"], state["branch_removed"]),
+                         ("stopped", False, self.state["branch"]))
+
+    def test_a_stop_during_the_line_records_no_deletion_git_refused(self):
+        state = self.stopped_in_line(
+            then=f'git -C "{self.repo}" checkout -q --ignore-other-worktrees {self.state["branch"]}')
+        self.assert_line_ran(tree=False)
+        self.assertTrue(self.branch())
+        self.assertNotIn("branch_removed", state)
+
+    def test_a_keeping_stop_during_the_line_keeps_the_tree_and_the_branch(self):
+        state = self.stopped_in_line("--keep")
+        self.assert_line_ran(tree=True)
+        self.assertEqual((self.wt / "note").read_text(), "new\n")
+        self.assertTrue(self.branch() and state["stop_kept"])
+
+    def test_a_stop_of_another_attempt_during_the_line_decides_nothing_here(self):
+        self.stopped_in_line(then=f"sed -i s/2147483647/2147483646/ '{self.run_dir}/run.json'")
+        self.assert_line_ran(tree=True)
+        self.assertTrue(self.branch())
+
+    def end_in_error(self, during):
+        """`drive` ends a resume whose slot claim fails, holding its receipt; whether the checkout
+        was there each time it asked for its own scope's stop."""
+        self.state.update(state="queued", resume_from="pass", slot_waiting=True, merged=False,
+                          verdict="PASS", recovery_pending=False, finished_at=None, queued_at=1000.0,
+                          title="fix api", scope="agentkit-run-x", job_id="job-1",
+                          launched_session="acme", **record.process_owner())
+        self.write()
+        (self.run_dir / "task.md").write_text("# fix api\n")
+        (self.root / "during").write_text(during)
+        stops = []
+        with (patch.object(gate, "_save_queue", side_effect=config.Error("cannot write the queue")),
+              patch.object(orch, "stop_scope", lambda *_a, **_kw: stops.append(self.wt.exists())),
+              patch.object(orch, "watching", return_value=True),
+              patch.object(watch, "type_at_prompt", return_value=True),
+              patch.object(watch, "is_preexisting", return_value=False),
+              patch.object(browser, "close_owned"), patch.object(handback, "redress_seat"),
+              patch.object(run, "redress_seat"),
+              patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0"),
+              self.assertRaisesRegex(config.Error, "cannot write the queue")):
+            run.drive({}, self.run_dir, {}, self.told.append, prior=self.state, validate=lambda _state: None)
+        self.assertTrue((self.run_dir / "cleanup.log").exists(), self.told)
+        return stops
+
+    def test_an_error_ending_stops_its_scope_only_after_the_line_and_the_removal(self):
+        self.assertEqual(self.end_in_error("true"), [False])
+
+    def test_an_error_ending_never_stops_an_attempt_resumed_during_the_line(self):
+        self.assertEqual(self.end_in_error(
+            f"""sed -i 's/"finished_at": [0-9.]*/"finished_at": null/' '{self.run_dir}/run.json'"""), [])
+        self.assertTrue(self.wt.exists())
 
 
 if __name__ == "__main__":

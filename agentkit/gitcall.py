@@ -1051,6 +1051,9 @@ def go_build_cache(wt, path):
 EXACT_PATHS = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
                             "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"))
 
+# An inherited index is not the checkout's; the caller's other settings stay.
+OWN_INDEX = {"GIT_INDEX_FILE": None}
+
 
 def _edit_index(wt, *args, paths, env):
     """Keep one index update even when the literal pathspecs would overflow argv."""
@@ -1076,7 +1079,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
     deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                  "HEAD", "--", decode=probe_decode)
+                  "HEAD", "--", env=OWN_INDEX, decode=probe_decode)
     gone = sorted(set(sandbox) & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
@@ -1085,7 +1088,7 @@ def leftover_tree(wt, artifacts=(), directory=None):
         _edit_index(wt, "rm", "-q", "--cached", paths=gone, env=index)
         tree = git(wt, "write-tree", env=index)
         # The loop keeps other staged entries, which Git reads when attributes are absent on disk.
-        source = Path(wt) / git(wt, "rev-parse", "--git-path", "index")
+        source = Path(wt) / git(wt, "rev-parse", "--git-path", "index", env=OWN_INDEX)
         if source.is_file():
             shutil.copyfile(source, index["GIT_INDEX_FILE"])
         else:
@@ -1209,14 +1212,16 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read; `check`, for a checkout about to go, raises on any of them git could not finish,
-    as in `dirty_paths`, and on work such a commit would leave behind without a word.
-    A staged deletion such a commit would undo refuses first (`refuse_undone_deletions`)."""
+    git read, `OWN_INDEX` unless given; `check`, for a checkout about to go, raises on any
+    of them git could not finish, as in `dirty_paths`, and on work such a commit would leave
+    behind without a word.  A staged deletion such a commit would undo refuses first
+    (`refuse_undone_deletions`)."""
     refuse_undone_deletions(wt, artifacts, env)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
                               lambda path: os.path.lexists(Path(wt, path)))
+    env = OWN_INDEX if env is None else env     # only now: the refusal above pins more than the index
     for path in [*dirty_paths(wt, env, check), *sorted(hidden)]:
         if path in artifacts:
             continue
@@ -1231,7 +1236,7 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
         # `./` keeps a name like `:(draft)notes.md` a path: check-ignore refuses all pathspec
         # magic, `:(literal)` too, and would fail on it in a healthy repository.
         code, out = git_out(wt, "check-ignore", "-q", "--", f"./{path}",
-                            env={**(env or {}), **EXACT_PATHS})
+                            env={**env, **EXACT_PATHS})
         if check and code not in (0, 1):
             raise config.Error(shown(f"git check-ignore -q -- {path} failed in {wt}: {out}"))
         (sandbox if code == 0 else real).append(path)
