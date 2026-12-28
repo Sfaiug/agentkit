@@ -72,6 +72,7 @@ def fake(home):
     home.fake("muse", MUSE.format(root=shlex.quote(str(home.root)),
                                   python=shlex.quote(sys.executable),
                                   pane=shlex.quote(str(PANE))))
+    (home.bin / ".muse-version").write_text("1.4.7-R1\n")      # as Meta's launcher keeps it
     (home.root / "schema.json").write_text(SCHEMA)
 
 
