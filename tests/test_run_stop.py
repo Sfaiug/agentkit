@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
 from agentkit import config, deliver, gate, handback, job as jobs, land, menu, orch, run, staffing, status, stop, transitions, turns, watch, worker, worktrees
-from agentkit import host, record
+from agentkit import gitcall, host, record
 from agentkit import task as taskfile
 
 
@@ -997,6 +997,21 @@ class RunStop(Sandbox):
         left = subprocess.run(["git", "-C", str(repo), "branch", "--list", branch],
                               capture_output=True, text=True).stdout.strip()
         self.assertEqual(left, "", "the unrecorded branch survived its abort")
+
+    def test_a_start_cut_off_while_git_made_its_checkout_hinders_no_later_one(self):
+        repo, run_id = self.repo(), "20260101-0900-stop-cut"
+        for crashed in (False, True):
+            with self.subTest(crashed=crashed):
+                wt, _ = run.make_worktree(repo, run_id, "cut", "main")
+                (wt / "half").touch()
+                admin = repo / ".git/worktrees" / run_id
+                (admin / "locked").write_text(gitcall.MAKING)       # as git has it until it is done
+                if crashed:     # the machine went down: what was just written comes back empty
+                    for path in (*filter(Path.is_file, admin.iterdir()), wt / ".git"):
+                        path.write_text("")
+                again, branch = run.make_worktree(repo, run_id, "cut", "main")
+                self.assertEqual((again, run.git(wt, "status", "--short", "--branch")), (wt, f"## {branch}"))
+                self.assertEqual([path.name for path in admin.parent.iterdir()], [run_id])
 
     def test_settled_treats_a_stopped_review_as_done(self):
         from agentkit import watch as watch_mod

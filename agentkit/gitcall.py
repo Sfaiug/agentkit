@@ -1609,6 +1609,10 @@ def make_worktree(repo, run_id, slug, base):
     finally:
         os.close(refs)
     wt = config.WT / run_id
+    # Left where an earlier start of this run was cut off while git made its checkout: no record
+    # named it, so nobody worked in it, and git makes none where one is or is still registered.
+    for left in (wt, common_dir(repo, env=env) / "worktrees" / run_id):
+        shutil.rmtree(left, ignore_errors=True)
     code, out = add_worktree(repo, wt, branch)
     if code:
         raise config.Error(f"git worktree add {wt} failed in {repo}: {out}")
