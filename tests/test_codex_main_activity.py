@@ -228,6 +228,32 @@ class CodexMainActivity(LocalPeer, FreshStart):
         self.hook("Stop")
         self.assertEqual(self.observe(draft)[0]["state"], "draft")      # text left there is still marked
 
+    def test_beside_a_side_chat_a_question_it_queued_needs_its_owner(self):     # its hook kept it: no server or pane says so
+        works = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()
+        self.enterContext(patch.dict(os.environ, AGENTKIT_SESSION="acme"))
+        latch = lambda at, *turn: config.write_latch(config.stop_path("acme"), {"session": "acme", "turn": at, "native_turn": turn})
+        for event, at, turn, asks in (("", None, None, "t0"), ("UserPromptSubmit", 9990.0, "t1", "t1"),     # a goal's at launch
+                                      ("Stop", 9990.0, "t1", "t2"),     # no hook reports a goal's own next turn
+                                      ("UserPromptSubmit", 10001.0, "t2", None)):       # but an answer to another card of it
+            at and latch(at, "acme", turn)
+            if asks:
+                watch.seat_write("acme", unasked=None)
+                watch.keep_questions("acme", [("Which colour?", "q1")], watch.ask_origin("codex", ["acme", asks]))
+            for shown in works, works.split("\n")[0], " " * 50 + "│" + works.split("\n")[0]:     # at work, or quiet
+                self.hook(event) if event else config.hook_facts_path("acme").unlink(missing_ok=True)
+                watch.seat_write("acme", clipped_questions=None)
+                blank = watch.word_from(self.observe("")[0])        # a capture that failed as it asked
+                watch.seat_write("acme", word_from=blank, looked_from=blank)
+                self.serve_thread("notLoaded")      # nor does its server say
+                wakes = watch.unseen("acme", "codex", shown)
+                self.serve_thread("active")
+                decision = self.observe(shown)[1]
+                self.assertEqual((wakes, decision["word"], decision["reason"]), (True, "needs you", "Which colour?"), (event, turn))
+        for at, *turn in (9980.0, "acme", "t3"), (9990.0, "other", "t2"), (10001.0, "acme", "t2"):      # the next prompt's,
+            latch(at, *turn), at > 10000 and watch.turn_ended("acme")       # or one left open: it is asked on its own
+            self.serve_thread("active")
+            self.assertEqual(self.observe(works)[1]["word"], "working")
+
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")
         seen_deadline = []

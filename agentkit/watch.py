@@ -2904,14 +2904,15 @@ def _prompt_turn(name):
 
 
 def _turn_questions(name, data=None):
-    """Kept native questions owned by the current turn (native id when available, else
-    `prompted_at`), not yet replied to or explicitly skipped."""
+    """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
+    not yet replied to or explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
-            if isinstance(q.get("id"), str) and q["id"]
-            and q.get("native_turn", q.get("prompted_at")) == current]
+            if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
+            and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
+                 and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
@@ -2929,10 +2930,13 @@ def _turn_questions(name, data=None):
 
 def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
-    `frame` where the caller already has the launch's."""
+    `frame` where the caller already has the launch's.  With a side chat in the pane, whichever
+    of the two a queue drawn there belongs to, all of the seat's own live ones."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
+    if side_chat(harness, pane):
+        return [q["id"] for q in _turn_questions(name)]
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
     group = _question_ids(previous.get("queued_group"))
@@ -2972,14 +2976,14 @@ def _clipped_question(name, harness, found, record):
     to draw them (`AskOrigins`), still live on this same working turn."""
     held = list(dict.fromkeys([*_question_ids(found.get("clipped_questions")),
                                *AskOrigins.reading(name, record)[1]]))
-    if (not held or found.get("state") == "asking"
-            or found.get("hooked") != "working" or found.get("interrupted")):
+    if (not held or found.get("state") == "asking"      # no hook reports a goal's own next turn
+            or "working" not in (found.get("hooked"), found.get("state")) or found.get("interrupted")):
         return None
     try:
         hooked, event, _text, when = hook_state(harness, seat_fact(name, harness))
     except config.Error:
         return None
-    if hooked != "working" and (event, when) != (found.get("hooked_event"), found.get("hooked_at")):
+    if hooked != "working" and (event, when) != (found.get("hooked_event") or "", found.get("hooked_at")):
         return None
     by_id = {q["id"]: q["text"] for q in _turn_questions(name, record)}
     live = [qid for qid in held if qid in by_id]
@@ -3452,8 +3456,10 @@ def _kept(questions):
 def ask_origin(harness, native):
     """Sample the launch before the hook keeps any questions or takes a seat lock."""
     try:
-        if not native or not (name := config.current_session()) or _prompt_turn(name)[1] != native:
+        if not native or not (name := config.current_session()):
             return None
+        if _prompt_turn(name)[1] != native:     # a goal's own turn
+            return native, False
     except (OSError, config.Error):
         return None
     try:
@@ -3537,6 +3543,7 @@ def keep_questions(name, questions, ask_origin=None):
             if ask_origin and native == ask_origin[0]:
                 origins = AskOrigins(name, native)
                 fields.update(origins.observe(data, kept, questions, ask_origin[1]))
+            native = ask_origin[0] if ask_origin else native
             kept.extend({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
                          **({"native_turn": native} if native is not None else {})}
@@ -5267,7 +5274,7 @@ def unseen(launched, harness, pane):
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]
-        if _question_ids(previous.get("clipped_questions")):
+        if _question_ids(previous.get("clipped_questions")) or side_chat(harness, pane):
             found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
                                                         frame=frame)
     except (config.Error, OSError):
