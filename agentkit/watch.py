@@ -2802,19 +2802,17 @@ def _confirmed_ids(fact, seen):
 
 def _open_form(fact, seen, when):
     """(text, since, identity) of the first form `fact` still lists among `seen`, else None.
-    Only a complete list can prove that Discord already took every open form."""
+    Only a complete list can prove that Discord already took every open form.  A form's id is its
+    own for good: found again after a gap it is dated anew (`since`), and still the same one."""
     ids = _confirmed_ids(fact, seen)
     forms = fact.get("forms") or ()
     form = next((f for f in forms if isinstance(f, dict) and f.get("id") in ids), None)
     if form is None:
         return None
     since = when if (at := _stamp(form.get("at"))) is None else at
-    identity = {"question_ids": ids}
+    identity = {"question_ids": ids, "form_since": since}
     if ids == _question_ids(fact):
-        if len(ids) == 1:
-            identity["current_form"] = [ids[0], since]
-        elif len(forms) == len(ids) and all(_stamp(f.get("at")) is not None for f in forms):
-            identity["current_form"] = sorted([f["id"], f["at"]] for f in forms)
+        identity["current_form"] = ids
     return " ".join(str(form.get("text") or "").split()), since, identity
 
 
