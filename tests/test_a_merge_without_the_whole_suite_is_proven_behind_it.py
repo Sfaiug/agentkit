@@ -201,6 +201,22 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual(wait.call_args.args[2][0][0].name, "fix-a")
         self.assertEqual(self.owed(), ["fix-a"])
 
+    def test_a_saved_pass_gets_its_verdict_before_an_overdue_tip(self):
+        self.overdue()
+        waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
+        note = land.note
+
+        def interrupted(*args, **kw):
+            note(*args, **kw)
+            raise KeyboardInterrupt
+        with (patch.object(land.time, "time", return_value=land.time.time() - 1),
+              patch.object(land, "note", interrupted)):
+            self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
+        self.assertNotIn("land", self.wait(waiting))
+        land.check_line(self.turn)
+        self.assertIn("land", self.wait(waiting))
+        self.assertEqual((len(self.checks), self.owed()), (1, ["fix-a"]))
+
     def test_a_tip_killed_mid_pass_keeps_its_debt_and_the_displaced_members_turn(self):
         self.overdue()
         waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})

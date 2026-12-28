@@ -881,27 +881,6 @@ def _waiting_work(state):
     return [state["waiting_on"]["joined"], (state.get("review") or {}).get("head_sha")]
 
 
-def _cut_short(prefix):
-    # A cut-short batch must finish delivering before its target can be probed.
-    wait = prefix[-1][1]["waiting_on"] if prefix else {}
-    return wait.get("tested", wait.get("land")) != wait.get("land")
-
-
-def _tip_first(turn, held, members, candidates):
-    """Alternate an overdue whole suite with ordinary checks. Keep who gave way before
-    attempting the suite: even a killed pass costs them their turn."""
-    if "yielded" in held.start:
-        return False
-    owed = behind.owed(turn)
-    if (not owed or time.time() - owed[0]["at"] < BATCH
-            or any(state.get("first") or _class(state) < 2 for _, state in members
-                   if unchecked(state["waiting_on"]))):
-        return False
-    held.start["yielded"] = {member.name: _waiting_work(state) for member, state in candidates}
-    _keep_passes(turn, held.start)
-    return True
-
-
 def _took_turn(turn, held, members, tests=None, over=()):
     """One real check holding a displaced member, or its conflict verdict, gives the turn back."""
     yielded = held.start.get("yielded")
@@ -1033,10 +1012,10 @@ def check_line(turn, log=lambda _: None):
                         f"checked this line and moved nobody: this one checks the first {take} of "
                         f"the {len(candidates)} members waiting, as fewer change under a shorter pass")
                     candidates = candidates[:take]
-                if (not red and not tip_green and not _cut_short(prefix)
-                        and _tip_first(turn, held, members, candidates)):
-                    log(f"{upstream} is overdue its whole suite, which goes ahead of the line once")
-                    break
+                tip_first = (not red and not tip_green and "yielded" not in held.start
+                             and (owed := behind.owed(turn)) and time.time() - owed[0]["at"] >= BATCH
+                             and not any(s.get("first") or _class(s) < 2 for _, s in members
+                                         if unchecked(s["waiting_on"])))
             else:
                 candidates = [(directory, state)]
             sent, snapshots, offered, cut = set(), dict(candidates), {}, len(candidates)
@@ -1131,8 +1110,12 @@ def check_line(turn, log=lambda _: None):
                 log(f"{upstream} fails {' '.join(over['tests'])} of its own, which {over['run']} "
                     "repairs: this pass lands a stack red in nothing else over them, unproven")
             verdicts = (_check_members(turn, candidates, repo, tip, target_tree, log, prefix=prefix,
-                                      ready=publish, held=held, tip_green=tip_green, over=over)
+                                      ready=publish, held=held, tip_green=tip_green, over=over,
+                                      tip_first=tip_first)
                         if checked else {directory: verdict})
+            if verdicts is None:
+                log(f"{upstream} is overdue its whole suite, which goes ahead of the line once")
+                break
             if not verdicts:
                 return
             if publish(verdicts) and checked and not getattr(held, "keep_red", False):
@@ -1817,10 +1800,13 @@ def _idle_mean(held):
 
 
 def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, prefix=(),
-                   tip_green=None, over=None):
+                   tip_green=None, over=None, tip_first=False):
     from . import gate, run
-    if _cut_short(prefix):
-        return {}
+    if prefix:
+        wait = prefix[-1][1]["waiting_on"]
+        # A cut-short batch must finish delivering before its target can be probed.
+        if wait.get("tested", wait["land"]) != wait["land"]:
+            return {}
     directory, state = members[0]
     upstream = _upstream(state)
     pending, verdicts = list(members), {}
@@ -2180,6 +2166,15 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     while not rebuild and not target_red and not short and not stopped():
                         unchecked = [index for index, stack in enumerate(stacks)
                                      if stack[3:] not in answers]
+                        if tip_first and unchecked:
+                            # Saved answers have gone out. Keep who gave way even if the tip's
+                            # check dies, without counting its time against the members.
+                            held.start["yielded"] = {stacks[i][0].name: _waiting_work(stacks[i][1])
+                                                     for i in unchecked}
+                            _keep_passes(turn, held.start)
+                            if not held.moved:
+                                held.moved = None
+                            return None
                         narrowing, command, owner = None, None, 0
                         red_index, green_end = None, unchecked[0] if unchecked else 0
                         if batched and unchecked:
