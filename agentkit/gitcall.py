@@ -1140,9 +1140,9 @@ def commit_leftovers(wt, log, artifacts, state):
     a FAIL on junk the next round's commands recreate, so the fixer can never get out of it.
 
     Test sandboxes, run locks and dependency trees, symlinks included, and Go build caches
-    are left alone too, whatever the repository's .gitignore says.  Anything `git check-ignore`
-    would ignore stays out as well.  Ignored ones of that junk are listed back for the count
-    below, since `dirty_paths` never sees them.
+    are left alone too, whatever the repository's .gitignore says.  Ignored untracked files
+    stay out as well.  Ignored junk is listed separately for the count below, since
+    `dirty_paths` never sees it.
 
     The done-when only verifies a checkout clean at HEAD, so nothing left out may stay
     staged: a staged `venv` would fail every round as a changed checkout.  It is unstaged,
@@ -1221,8 +1221,8 @@ def commit_leftovers(wt, log, artifacts, state):
 def committable_paths(wt, artifacts=(), env=None, check=False):
     """(the dirty paths a commit of the checkout would take, the leftover junk it leaves): the
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
-    trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
-    names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
+    trees and Go build caches (`leftover_junk`), ignored untracked files and what the
+    done-when generated (`artifacts`) are left.  `env` goes to every
     git read, `OWN_INDEX` unless given; `check`, for a checkout about to go, raises on any
     of them git could not finish, as in `dirty_paths`, and on work such a commit would leave
     behind without a word.  Of a complete file/directory replacement only the new side is
@@ -1235,7 +1235,7 @@ def _sort_dirty(wt, artifacts=(), env=None, check=False):
     """`committable_paths`, and the old side it does not name (`_displaced`), which an index
     read from HEAD still holds."""
     dirty = dirty_paths(wt, OWN_INDEX if env is None else env, check)
-    displaced = refuse_undone_deletions(wt, artifacts, env, dirty)
+    deleted, displaced = refuse_undone_deletions(wt, artifacts, env, dirty)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
@@ -1263,7 +1263,8 @@ def _sort_dirty(wt, artifacts=(), env=None, check=False):
             raise config.Error(shown(f"git check-ignore -q -- {path} failed in {wt}: {out}"))
         if check and _taken(wt, path) and (code == 0 or os.path.isdir(Path(wt, path))):
             raise config.Error(f"something unstaged is in the place of {shown(path)}")
-        (sandbox if code == 0 else real).append(path)
+        # A staged deletion is gone from the index, so check-ignore sees it as untracked.
+        (sandbox if code == 0 and path not in deleted else real).append(path)
     return real, sandbox, displaced
 
 
@@ -1328,7 +1329,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     some names back (`_restaged`).  Junk's own deletions are committed as they are.
     `env` defaults to `project_env(wt)` to read the checkout's own index.  Git must list
     every addition and deletion, whatever a caller's `check`.  Returns the staged deletions
-    whose names complete replacements took; `dirty` is the caller's listing (`_displaced`)."""
+    and the subset displaced by complete replacements (`_displaced`, given the caller's `dirty`)."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
     env = project_env(wt) if env is None else env
@@ -1376,7 +1377,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
                                    "done-when output, junk, or not checked out at the staged commit")
     displaced = _displaced(wt, deleted, staged, dirty, artifacts, env)
     if not added or not deleted:
-        return displaced
+        return deleted, displaced
 
     def file_parents(files, children):
         for path in children:
@@ -1394,7 +1395,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
         new_parents.add(parent)
         replaced_oids.add(deleted[path])
     if not replaced_oids:
-        return displaced
+        return deleted, displaced
     # Moving over a tracked name modifies it or changes its type.
     exact = {path for path, oid in staged.items() if oid in replaced_oids}
     for path in artifacts:
@@ -1410,7 +1411,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     # Staging a former file by name also stages its children, unlike unrelated artifacts.
     if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
         _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
-    return displaced
+    return deleted, displaced
 
 
 def _displaced(wt, deleted, staged, dirty, artifacts, env):
