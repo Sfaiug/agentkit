@@ -148,7 +148,8 @@ class HomeRejoins(unittest.TestCase):
             self.assertEqual((len(rival.slots), self.split()), (2, 2 * (2 + VMS)))
 
     def test_a_home_free_at_once_or_taking_no_tests_counts_as_before(self):
-        with self.host({"cpus": 7, **ROOMY}), self.turn():
+        with self.host({"cpus": 7, **ROOMY}), self.turn(), \
+                patch.object(gate, "GATE_POLL", 60):    # no piece waits a poll for its turn
             self.assertEqual((self.split(), self.here()), (14, ["1"] * 14))
             self.room.assert_not_called()
         executor = gate.ThreadPoolExecutor
@@ -254,6 +255,7 @@ class HomeRejoins(unittest.TestCase):
         used, red = [], set()
 
         def piece(_place, shard):    # red on its first go, so the whole queue goes again too
+            os.environ["AK_HOST_READINGS"] = json.dumps({**ROOMY, "cpus": 32, "load": 32})
             used.append((threading.active_count(), len(os.listdir("/dev/fd"))))
             passes = shard in red
             red.add(shard)
