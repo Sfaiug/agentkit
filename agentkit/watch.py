@@ -8383,16 +8383,16 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
 
 
 def safety_refusal(plugin, name, queues=False):
-    """(conversation, when) of the safety refusal that seat's record ends on, or None; OSError where
-    it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and of
-    one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
+    """(conversation, when, False) of the safety refusal that seat's record ends on, or None; OSError
+    where it cannot be read.  With `queues`, of the one its server takes a line on (`queues_on`), and, True,
+    of one its goal still stands on after the turn of a line, ak's or its owner's (`goal_refused`)."""
     record = config.session_record(name) or {}
     cwd = record.get("cwd")
     main = plugin.queues_on(record) if queues else plugin.conversation(record, cwd)
     if main and plugin.safety_paused(record, cwd, main):
-        return main, plugin.error_at(record, cwd, main)[1]
+        return main, plugin.error_at(record, cwd, main)[1], False
     at = plugin.goal_refused(record, cwd, main) if main and queues else None
-    return (main, at) if at else None
+    return (main, at, True) if at else None
 
 
 def refusal_left(cfg, name, harness):
@@ -8540,7 +8540,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     # and the switch last, as the refusal can wait on the seat's server
                                     lambda: refusal(held) == found
                                     and config.continue_safety_pause(config.load()),
-                                    deadline=time.monotonic() + SENT_WAIT, refused=True)
+                                    deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":
             return True
         seat_write(held, safety_pause={"since": since, "tried": now})
