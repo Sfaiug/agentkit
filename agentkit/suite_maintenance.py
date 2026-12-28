@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import config, delivery_latency, gitcall, local_objects, record
+from . import config, gitcall, local_objects, record
 
 _REGULAR = ("100644", "100755")
 # What no log the inventory reads can name: a NUL, U+FFFD, or a surrogate UTF-8 cannot hold.
@@ -117,49 +117,6 @@ def _size(value, room):
 def _file(name):
     return (not re.search(r"::|[#\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffd]", name)
             and all(part not in ("", ".", "..") for part in name.split("/")))
-
-
-def earned(db, line, repository, command, tree, until, asked=()):
-    """Return (path, blob, count, score, key) for the next review, or None.
-    The score counts measured budgets after dropping the worst run, not potential savings.
-    """
-    from . import landing_history
-
-    files = landing_history.spend(db, line, repository, command, 0, until)
-    return _price(files, line, repository, command, tree, asked)
-
-
-def offer(db, line, repository, command, tree, until, member, asked=(), *, taken=None):
-    """The review earned at this line's latest clean close, for its last member only."""
-    from . import landing_history
-
-    files = landing_history.closed_spend(db, line, repository, command, until, member)
-    return _price(files, line, repository, command, tree, asked, taken)
-
-
-def _price(files, line, repository, command, tree, asked, taken=None):
-    deadline = Fraction(max(delivery_latency.TARGETS))
-    asked = set(asked)
-    ranked = []
-    for path, (blob, seen) in sorted(files.items()):
-        if seen[0][1] != tree:
-            continue
-        key = hashlib.sha256(json.dumps([line, repository, command, path, blob]).encode()).hexdigest()
-        if key in asked:
-            continue
-        shares, excesses = [], []
-        for _, _, seconds, total, _ in seen:
-            seconds = Fraction(seconds)
-            shares.append(seconds / Fraction(total))
-            excesses.append(seconds - deadline)
-        score = sum(shares) - max(shares)
-        if min(excesses) > 0:
-            score = max(score, (sum(excesses) - max(excesses)) / deadline)
-        if score >= 1:
-            ranked.append((path, blob, len(seen), score, key))
-    for choice in sorted(ranked, key=lambda item: -item[3]):
-        if not (taken and taken(choice[4])):
-            return choice
 
 
 def expensive(cwd, tree, report):

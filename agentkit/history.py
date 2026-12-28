@@ -863,7 +863,7 @@ def gate_holds():
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None, narrow=False):
+def check(checked, command, requested_at, place=None, narrow=False, changes=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
@@ -872,6 +872,9 @@ def check(checked, command, requested_at, place=None, narrow=False):
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
+    With `changes`, a live probe's, the row comes as it ends, and only where its answer is new
+    (`_changed`): a merge is asked every 15 seconds until it is live and well, which was 47,506
+    of a day's 56,703 rows, 432 of them with something new to say (28 Dec 2026).
     A run with no row keeps no checks. After the write, `check` identifies the recorded row
     for measurements that arrive later (`helper_costs`)."""
     ended, row = {}, None
@@ -882,10 +885,13 @@ def check(checked, command, requested_at, place=None, narrow=False):
         identity = Path(run_dir).name, *rest[:3], command, place or socket.gethostname()
         started = time.time()
         values = (*identity, requested_at, started, int(bool(narrow)), split_id)
-        row = _write(lambda connection: _started(connection, values))
+        if not changes:
+            row = _write(lambda connection: _started(connection, values))
     try:
         yield ended
     finally:
+        if checked is not None and changes:
+            row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
         if row:
             def finish(connection):
                 finished = time.time()
@@ -927,6 +933,19 @@ def _started(connection, values):
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
     return cursor.lastrowid if cursor.rowcount else None
+
+
+def _changed(connection, values, exit):
+    """The new row's id, or None where the run's last such probe ended in `exit` too. One that can
+    prove no merge live (`delivery_latency.PROVEN`: begun once its run had finished, its times in
+    order) hides none that can."""
+    run, _, kind, tree, command, *_ = values
+    last = connection.execute(
+        "SELECT exit FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND kind IS ?2 "
+        "AND tree IS ?3 AND command IS ?4 AND started_at<=finished_at "
+        "AND started_at>=(SELECT finished_at FROM runs WHERE run_id=?1) ORDER BY rowid DESC LIMIT 1",
+        (run, kind, tree, command)).fetchone()
+    return None if last == (exit,) else _started(connection, values)
 
 
 def check_passed(run_id, kind, tree):
