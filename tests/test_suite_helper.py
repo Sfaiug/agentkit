@@ -22,7 +22,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import config, gate, helper, machines, verification_delta, worker
+from agentkit import (config, delivery_latency, gate, gitcall, helper, machines, record,
+                      verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
@@ -685,6 +686,149 @@ class HelperMac(unittest.TestCase):
             with self.subTest(change=change):
                 self.git(*repo, *change)
                 self.assertEqual(send(head), (None, []))
+
+    def test_a_sealed_selection_is_measured_once_on_a_warm_helper(self):
+        self.startable(3)
+        self.enterContext(patch.object(config, "TMP", self.fake))
+        repo, suite, only = ("-C", str(self.repo)), 'sh suite.sh "$AK_SHARD"', ["tests/a.py", "b c"]
+
+        def commit(**files):
+            for name, text in files.items():
+                (self.repo / name.replace("_", ".")).write_text(text)
+            self.git(*repo, "add", ".")
+            self.git(*repo, "commit", "-qm", "acme")
+            return self.git(*repo, "rev-parse", "HEAD")
+
+        other = commit(AGENTS_md="---\ntests: true\n---\n")
+        base = commit(AGENTS_md=f"---\ntests: {suite}\n---\n", suite_sh="exit 1\n")
+        self.git(*repo, "update-ref", "refs/remotes/origin/main", base)
+        # each case's own lines, after a suite that ran just what it was asked
+        odd = "o'd $(d)\nS x"
+        head = commit(suite_sh='echo "$1" >>"$FAKE/shares"; cp "$AK_ONLY" "$AK_RAN"; . "$FAKE/does"\n',
+                      **{odd: ""})
+        gate.suite_cost(suite, self.repo, None)[0].write_text('{"cpus": 3, "mem_mb": 900}')
+        role, does, shares = (self.fake / name for name in (config.CONFIG_NAME, "does", "shares"))
+        takes, send, line = role.read_text(), helper.start, helper.piece
+        # piece.sh as the box runs it, but for the container's places and its sandbox, in an image
+        # exporting errexit
+        opening = (helper.TOOLS / "piece.sh").read_text().split("# A new network namespace")[0]
+
+        def piece(away, shard, command, heads=None):
+            if shard != "1/1":    # `start` weighs the line
+                return line(away, shard, command)
+            there = self.root / away.key
+            if heads:
+                (there / "heads").write_text(heads)
+            (out := there / f"ak-{away.key}-1-1.out").mkdir()
+            (out / "cost").write_text(f"1500000 {3 << 20} {away.memory_mb << 20}\n")
+            places = {"in": there, "out": out, "mirror": self.root / "mirrors" / away.repo,
+                      "home/ak": there / "home"}
+            script = re.sub(r"(?<![\w.-])/(in|out|mirror|home/ak)(?=/)",
+                            lambda found: str(places[found[1]]), opening)
+            script += '\nexport SHELLOPTS; set -e; bash -c "$command"'
+            return ["bash", "-c", script, "piece.sh", shard, away.branch, away.default,
+                    away.programs, command]
+
+        def measure(lines="", *, ends=1, start=send, piece=piece, **asked):
+            """What it gives, once a helper prepared for it has finished `ends` times."""
+            does.write_text(lines)
+            role.write_text(takes)
+            shares.unlink(missing_ok=True)
+            asked = {"base": base, "head": head, "target": "origin/main", "only": only, **asked}
+            with patch.object(helper, "start", side_effect=start) as sent, \
+                    patch.object(helper, "piece", side_effect=piece), \
+                    patch.object(helper, "finish", wraps=helper.finish) as finish:
+                try:
+                    return verification_worker.selected_away(self.repo, **asked)
+                finally:
+                    self.assertEqual(finish.call_count, ends)
+                    self.assertEqual([*self.root.glob("*/image")], [])
+                    self.sent = sent.call_count
+
+        def outcome(*args, **kwargs):
+            return (measure(*args, **kwargs) or {}).get("outcome")
+
+        self.assertIsNone(measure())    # cold: `start` itself finishes what it could not prepare
+        helper.finish(send(1, 512, self.repo, lambda _: None, "true", one=True, commit=head)[0])
+
+        before = {*self.fake.iterdir()}
+        got = measure("touch made")
+        self.assertEqual(helper.room.call_args.args[1:3], (3, 900))    # as this host measured it
+        self.assertEqual(shares.read_text(), "1/1\n")
+        self.assertGreater(got.pop("seconds"), 0)
+        self.assertEqual(got, {
+            **verification_worker.selected_reports(only, (b"tests/a.py\nb c\n", b"", b"", b""), 0, False),
+            "rules": self.git(*repo, "rev-parse", f"{head}:AGENTS.md"), "commit": head,
+            "tree": self.git(*repo, "rev-parse", f"{head}^{{tree}}"), "place": "helper",
+            "command_sha256": got["command_sha256"], "box_cpu_seconds": 1.5, "peak_mb": 3})
+        self.assertEqual(got["outcome"], "pass")
+        self.assertEqual({*self.fake.iterdir()} - before, {shares, self.fake / ".gitconfig"})    # no state
+
+        red = 'echo tests/a.py | tee "$AK_FAILED" >/dev/null; '
+        self.assertEqual(outcome(red + "exit 1"), "fail")
+        hidden = (*(f"git update-index --{flag} {shlex.quote(odd)}"
+                    for flag in ("assume-unchanged", "skip-worktree")),
+                  "git config core.fileMode false; chmod +x suite.sh")
+
+        def after(lines):
+            return lambda away, shard, command: piece(away, shard, f"{lines}\n{command}")
+
+        for change in ("echo '# x' >>suite.sh", "git rm -q --cached suite.sh",
+                       "git commit -q --allow-empty -m x",
+                       "git update-ref refs/remotes/origin/main HEAD",
+                       "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/x",
+                       "echo x >.git/index", *hidden):
+            with self.subTest(change=change):
+                self.assertEqual(outcome(f"{red}{change}; exit 1"), "unknown")
+                self.assertEqual(outcome(change), "unknown")
+        for change in hidden:    # before the suite
+            with self.subTest(before=change):
+                self.assertEqual(outcome(piece=after(change)), "unknown")
+                self.assertFalse(shares.exists())
+        for read in ("status", "symbolic-ref", "rev-parse", "ls-files"):    # answers, then fails
+            for when, ran in (("!", False), ("", True)):    # before the suite, or only after it
+                with self.subTest(read=read, ran=ran):
+                    fails = (f'git() {{ command git "$@" || return; case " $* " in *" {read} "*)'
+                             f' [ {when} -e "$FAKE/shares" ] && return 75;; esac; return 0; }}')
+                    self.assertEqual(outcome(piece=after(fails)), "unknown")
+                    self.assertEqual(shares.exists(), ran)
+        for heads in (f"{base} {base}\n", f"{head} {head}\n"):    # a box at another revision
+            with self.subTest(heads=heads):
+                self.assertEqual(outcome(piece=lambda *args: piece(*args, heads)), "unknown")
+                self.assertFalse(shares.exists())    # spent nothing on it
+        for lines, said in (('echo tests/a.py >"$AK_RAN"', "unknown"),
+                            ('echo tests/a.py >"$AK_FLAKY"', "unknown"),
+                            ("printf '\\377' >\"$AK_RAN\"", None),
+                            (f': >"$FAKE/{role.name}"', None)):    # it takes no tests any more
+            with self.subTest(lines=lines):
+                self.assertEqual(outcome(lines), said)
+        with patch.object(delivery_latency, "TARGETS", (300, 0.5)):
+            self.assertEqual(outcome("exec sleep 59"), "unknown")    # late
+
+        def lost(away, shard, command):
+            return ["sh", "-c", f"exit {helper.LOST}"] if shard == "1/1" else line(away, shard, command)
+
+        def leaves(*args, **kwargs):
+            away = send(*args, **kwargs)
+            role.write_text("")
+            return away
+
+        self.assertIsNone(measure(piece=lost))
+        self.assertIsNone(measure(start=leaves))
+        self.assertFalse(shares.exists())
+        with patch.object(helper, "reports", side_effect=OSError):
+            self.assertIsNone(measure())
+        for stop in (gitcall.Stopped, record.StopRequested, KeyboardInterrupt):
+            with self.subTest(stop=stop), patch.object(worker, "limited", side_effect=stop), \
+                    self.assertRaises(stop):
+                measure()
+
+        for asked in ({"only": []}, {"only": ["tests/a.py::case"]}, {"head": "HEAD"},
+                      {"head": other, "base": other}, {"base": other}, {"base": None},
+                      {"target": "main"}):
+            with self.subTest(**asked):
+                self.assertIsNone(measure(ends=0, **asked))
+                self.assertEqual(self.sent, 0)
 
     def test_shadow_verification_gets_four_original_reports_in_one_connection(self):
         away = helper.Away("acme-mac", "key", *[None] * 9)

@@ -229,6 +229,55 @@ class SuitePlacement(unittest.TestCase):
         self.assertEqual(splits, (2, 4))
         self.assertEqual(rows, [(MAC, 3, 5)] + [(MAC, None, 5)] * 3)
 
+    def test_a_red_piece_keeps_its_cost_and_a_lost_piece_gets_only_the_retry_cost(self):
+        history.start_run("fix-api", repo=self.repo)
+        first = helper.Away(MAC, "first", "acme", "img", 1, 2, 820, 1, "", "main", "")
+        parcels = [(first, ""), (first._replace(key="second"), "")]
+        results = [(1, "", False), (helper.LOST, "", False), (0, "", False)]
+        replies = {"first": {"1/2": (1.5, 77), "2/2": (99, 99)},
+                   "second": {"1/2": (99, 99), "2/2": (2.5, 80)}}
+
+        def turn(*_args, elsewhere=None, **_kw):
+            if elsewhere:
+                elsewhere()    # a fresh parcel on the same machine takes the lost piece
+
+        with patch.object(gate, "_acquire_gate_turn", turn), \
+                patch.object(helper, "start", side_effect=parcels), \
+                patch.object(helper, "finish", side_effect=lambda tree: replies[tree.key]), \
+                patch.object(worker, "limited", side_effect=results), \
+                patch.object(worker, "boxed", return_value=(0, "", False)):
+            code, text, killed = gate.run_suite(
+                SUITE, 30, cwd=self.repo, activity=self.root / "live.log", output=io.BytesIO(),
+                checked=(config.RUNS / "fix-api", None, "landing", "tree"))
+        self.assertEqual((code, killed), (0, False), text)
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT place, exit, helper_cpu_seconds, helper_peak_mb FROM checks "
+                              "WHERE run_id='fix-api' ORDER BY rowid").fetchall()
+        self.assertEqual(rows, [(MAC, 1, 1.5, 77), (MAC, helper.LOST, None, None),
+                                (MAC, 0, 2.5, 80), (history.machine_name(), 0, None, None)])
+
+    def test_even_an_unrecorded_command_makes_a_reused_shard_ambiguous(self):
+        history.start_run("fix-api", repo=self.repo)
+        log = self.root / "live.log"
+        checked = config.RUNS / "fix-api", None, "landing", "tree"
+
+        def run(command, check):
+            code, text, killed = gate.run_suite(command, 30, cwd=self.repo, activity=log,
+                                                output=io.BytesIO(), checked=check)
+            self.assertEqual((code, killed), (0, False), text)
+
+        with patch.object(helper, "room", return_value=((1, 2, 820, 1), "")), \
+                patch.object(worker, "limited", return_value=(0, "", False)), \
+                patch.object(helper, "finish", return_value={"1/2": (3.125, 77), "2/2": (5.625, 80)}):
+            with gate.gate_turn(None, log, None, SUITE, self.repo):
+                run(SUITE, checked)
+                run(SUITE + " # other", None)
+            run(SUITE, checked)    # same commit and helper, fresh parcel
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT helper_cpu_seconds, helper_peak_mb FROM checks "
+                              "WHERE run_id='fix-api' ORDER BY rowid").fetchall()
+        self.assertEqual(rows, [(None, None), (None, None), (3.125, 77), (5.625, 80)])
+
 
 if __name__ == "__main__":
     unittest.main()

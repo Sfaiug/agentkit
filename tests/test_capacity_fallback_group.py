@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import test_capacity_sibling_claims as claims
+from test_capacity_shared_reserve import age_turns
 from test_capacity_sibling_claims import COST, SUITE
 from agentkit import gate, host
 
@@ -188,8 +189,9 @@ class FallbackGroup(unittest.TestCase):
     def test_root_scope_and_global_constraints(self):
         with self.holding("outside", tree=self.other, caller=None):
             self.room(4, True, unit_limits=[[0, 2000, 0, "/"]])
-        with self.holding("outside"):
+        with self.holding("outside") as held:
             self.room(0, False, unit_limits=[[0, 2000, 0, "/"]])
+            age_turns(held)
             for total, free, pressure, places in ((4000, 3800, 0, 2), (10000, 3100, 0, 2),
                                                    (10000, 9500, 11, 0)):
                 self.room(places, False, mem_total_mb=total, free_mb=free,

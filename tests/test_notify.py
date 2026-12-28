@@ -178,7 +178,7 @@ class Notifications(unittest.TestCase):
         self.assertNotIn("Merge", json.dumps(payload))
         before = config.notify_path("seat").read_bytes()
         result = self.cli("needs", "  MERGE\nPR   #7? YES/NO ")
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, notify.AGAIN + "\n")
         self.assertEqual(len(self.requests), 1)   # same episode: recorded again, posted once
         self.assertNotIn(self.url, before.decode())
 
@@ -305,7 +305,7 @@ sys.exit(p.returncode)
     def test_an_answered_question_is_never_edited(self):
         for job in range(3):
             result = self.cli("needs", f"Question {job}?")   # a question apiece
-            self.assertEqual((result.stdout, result.stderr), ("", ""))
+            self.assertEqual((result.stdout, result.stderr), (notify.AGAIN + "\n", ""))
             self.answer()
         self.assertEqual({r[0] for r in self.requests}, {"POST"})
         self.cli("needs", "A changed webhook?")

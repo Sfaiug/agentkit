@@ -157,15 +157,17 @@ def _trial(forecast_raw, trial_raw, head, tree, digest, began, ended):
     if not (decoded_trial := _json_object(trial_raw)):
         return None
     trial, _ = decoded_trial
-    if (trial.keys() != _TRIAL_KEYS or type(trial["v"]) is not int or trial["v"] != 1
+    if (trial.keys() != _TRIAL_KEYS or type(trial["v"]) is not int or trial["v"] not in (1, 2)
             or type(trial["forecast"]) is not str
             or trial["forecast"] != hashlib.sha256(forecast_bytes).hexdigest()
             or type(trial["late"]) is not bool):
         return None
     started, finished, reply = trial["started_at"], trial["finished_at"], trial["result"]
+    # Version 2 is version 1 plus the result's `place`, so neither can pass for the other.
+    keys = _RESULT_KEYS | {"place"} if trial["v"] == 2 else _RESULT_KEYS
     if not (all(_moment(t) and record.finite_number(t) for t in (started, finished))
             and began <= started <= finished
-            and type(reply) is dict and reply.keys() == _RESULT_KEYS):
+            and type(reply) is dict and reply.keys() == keys):
         return None
     # The trial reports its own AGENTS.md blob id; this read runs no Git to verify its contents.
     rules = reply["rules"]

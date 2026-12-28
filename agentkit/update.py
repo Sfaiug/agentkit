@@ -83,8 +83,11 @@ FRESH_FAULTS = "fresh-gate-faults"  # under config.STATE: the fresh-install gate
 # take its repository away. The shell's fd 3 outlives the Python that takes the lock,
 # but git gets no fd 3, so nothing it leaves running keeps it.
 # This script is the only writer of both files; the tick only creates the directory and reads it.
-LIVE_RUN = r'''import os, signal, subprocess, sys, time
-check, repo, commit, cap, grace, versions = sys.argv[1:]
+# A pass whose group and tree are gone then becomes the install's `ak watch --go-live`, by exec, as
+# one started beside it would find this process's marker and count the check as running. That only
+# saves the wait for the next tick, which decides the same wherever this stops short.
+LIVE_RUN = r'''import os, signal, stat, subprocess, sys, time
+check, repo, commit, cap, grace, versions, log, marker = sys.argv[1:]
 os.makedirs(versions, exist_ok=True)
 os.chdir(check)
 os.environ["AK_LIVE_FAILED"] = f"{check}/failed"
@@ -120,21 +123,43 @@ if code is None:
 end(signal.SIGKILL)
 script.wait()
 holder.wait()
-gone = time.monotonic() + float(grace)
+gone, clean = time.monotonic() + float(grace), False
 while time.monotonic() < gone:  # a busy host runs what KILL reached only later
     try:
         os.killpg(holder.pid, 0)
-    except OSError:
+    except OSError as error:
+        clean = isinstance(error, ProcessLookupError)   # a refused signal found somebody
         break
     time.sleep(0.01)
-subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", f"{check}/tree"],
-               capture_output=True)
+clean &= not subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", f"{check}/tree"],
+                            capture_output=True).returncode
 with open("output.tmp", "a") as out:
     out.write(f"[exit {code}]\n")
 os.replace("output.tmp", "output")
 with open("exit.tmp", "w") as out:
     out.write(f"{code}\n")
 os.replace("exit.tmp", "exit")
+ak = f"{repo}/bin/ak"
+if code or not clean or not os.path.isfile(ak):
+    sys.exit()
+try:
+    # go-live says a failed install only once, so it needs the log. Look at what was opened, not at
+    # the path before: a pipe put there meanwhile would hold up the open, or its reader each line.
+    out = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o666)
+    if not stat.S_ISREG(os.fstat(out).st_mode):
+        sys.exit()
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    os.chdir(os.path.expanduser("~"))   # go-live may delete the check's directory
+    for name in (marker, "AGENTKIT_ACCEPTANCE_REQUIRED", "AGENTKIT_SMOKE_LIVE",
+                 "AK_LIVE_FAILED", "AK_LIVE_FAILED_FINAL", "AK_LIVE_NO_MODEL_CALLS"):
+        os.environ.pop(name, None)
+    # as `_exit` reads it, and last: all above can take until the cap, where the tick stops a check
+    if (os.stat(f"{check}/exit").st_mtime < float(cap) and not os.path.exists(f"{check}/stopped")
+            and time.time() < float(cap)):
+        os.execv(sys.executable, [sys.executable, ak, "watch", "--go-live"])
+except OSError:
+    pass
 '''
 
 
@@ -1530,7 +1555,8 @@ def live_tick(log, now, fetched, pushes=None):
         (check / "local").touch()
     orch.start_in_slice(
         [sys.executable, "-c", LIVE_RUN, str(check), str(agentkit_dir()), tip,
-         str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS)],
+         str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS),
+         str(watch.log_path()), worker.RUN_MARKER],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
          # set either way: a caller's export must leave no check out of a pass origin's `live` gets

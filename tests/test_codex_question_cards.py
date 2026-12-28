@@ -3,6 +3,7 @@
 The item shapes were captured from the 0.163 TUI: selecting a card submits a UserMessage
 with questionItemId; accepted, turn completion and the disappearing card are not answers.
 """
+import io
 import json
 import os
 import unittest
@@ -19,6 +20,9 @@ ASKS = [{'title': 'Which colour should acme use?', 'options': ['Blue', 'Green']}
 TEXTS = [codex.question_line(q) for q in ASKS]
 CALL = {'hook_event_name': 'PreToolUse', 'tool_name': 'request_user_input_async',
         'tool_use_id': 'call-acme', 'tool_input': {'questions': ASKS}}
+AGAIN = ('Any message the owner types counts as the answer to every open question: '
+         'ask again at once any it leaves open.')
+ALLOWED = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': AGAIN}}
 
 
 class CodexQuestionCards(Sandbox):
@@ -42,7 +46,7 @@ class CodexQuestionCards(Sandbox):
             stream.write(json.dumps({'timestamp': at, 'type': kind, 'payload': payload}) + '\n')
 
     def ask(self):
-        self.assertIsNone(codex.ask(CALL), 'the native question cards must be allowed')
+        self.assertEqual(codex.ask(CALL), ALLOWED, 'the native question cards must be allowed')
         self.assertEqual(questions.pending(SEAT), TEXTS)
 
     def reply(self, index, at=10001, call='call-acme', answer='Blue'):
@@ -61,9 +65,24 @@ class CodexQuestionCards(Sandbox):
     def repeat(self):
         repeated = dict(CALL, tool_use_id='call-new', tool_input={'questions': ASKS[:1]})
         with patch.object(notify.time, 'time', return_value=10003):
-            self.assertIsNone(codex.ask(repeated))
+            self.assertEqual(codex.ask(repeated), ALLOWED)
         self.add('response_item', {'type': 'function_call', 'name': 'request_user_input_async',
                  'call_id': 'call-new', 'arguments': json.dumps(repeated['tool_input'])}, 10003)
+
+    def test_a_seat_is_told_as_it_asks_to_ask_again_what_a_message_leaves_open(self):
+        """By command or on a card, so it knows whichever way that message then reaches it."""
+        def said(main, *argv):
+            with patch('sys.stdout', io.StringIO()) as out:
+                self.assertEqual(main([*argv]), 0)
+            return out.getvalue()
+        self.assertEqual(said(notify.main, 'needs', 'Which port?', '--session', SEAT), AGAIN + '\n')
+        config.save_session(self.cfg, 'acme-docs', 'astra', ['astra'], {'cwd': str(self.root)})
+        self.assertEqual(said(notify.main, 'needs', 'Which host?', '--session', 'acme-docs'), '')
+        self.assertNotIn(AGAIN, said(notify.main, 'needs', 'Which key?', '--dry-run'))
+        for call, allowed in ((CALL, True), (dict(CALL, tool_input={'questions': [{'title': 'Tell me.'}]}), False)):
+            with patch('sys.stdin', io.StringIO(json.dumps(call))), patch.object(codex.subprocess, 'run') as goes_up:
+                self.assertEqual(json.loads(said(codex.main, 'ask')) == ALLOWED, allowed)
+            self.assertEqual(goes_up.called, allowed)
 
     # Every harness keeps its native question cards. [21 Oct 2026]
     def test_native_cards_are_allowed_and_each_question_survives_acceptance_and_stop(self):
@@ -79,8 +98,8 @@ class CodexQuestionCards(Sandbox):
 
     def test_a_failed_write_blocks_the_whole_batch_until_retry(self):
         earlier = 'Which port?'
-        self.assertIsNone(codex.ask(dict(CALL, tool_use_id='call-first',
-                                        tool_input={'questions': [{'title': earlier}]})))
+        self.assertEqual(codex.ask(dict(CALL, tool_use_id='call-first',
+                                        tool_input={'questions': [{'title': earlier}]})), ALLOWED)
         put = watch._seat_put
 
         def disk_full(name, data, fields):
@@ -94,7 +113,7 @@ class CodexQuestionCards(Sandbox):
         self.assertIn('Ask again', result['reason'])
         self.stopped()
         self.assertEqual(notify.questions(notify.last(SEAT)), [earlier])
-        self.assertIsNone(codex.ask(CALL))
+        self.assertEqual(codex.ask(CALL), ALLOWED)
         self.assertEqual(questions.pending(SEAT), [earlier, *TEXTS])
 
     # Independent work remains `working`; an actual answer resolves its question,
@@ -125,7 +144,7 @@ class CodexQuestionCards(Sandbox):
         self.reply(0)
         self.assertTrue(notify.answer_written(SEAT))
         with patch.object(notify.time, 'time', return_value=10003):
-            self.assertIsNone(codex.ask(CALL))
+            self.assertEqual(codex.ask(CALL), ALLOWED)
         self.assertFalse(notify.answer_written(SEAT))
         self.assertEqual(set(questions.pending(SEAT)), set(TEXTS))
 
@@ -160,7 +179,7 @@ class CodexQuestionCards(Sandbox):
         self.repeat()
         latest = dict(CALL, tool_use_id='call-last', tool_input={'questions': ASKS[:1]})
         with patch.object(notify.time, 'time', return_value=10004):
-            self.assertIsNone(codex.ask(latest))
+            self.assertEqual(codex.ask(latest), ALLOWED)
         self.add('response_item', {'type': 'function_call', 'name': 'request_user_input_async',
                  'call_id': 'call-last', 'arguments': json.dumps(latest['tool_input'])}, 10004)
         self.reply(0, at=10005, call='call-last')

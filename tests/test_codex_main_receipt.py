@@ -21,6 +21,7 @@ NEWER = {"id": "turn-2", "status": "inProgress", "items": [OTHER]}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
 LIST = {"id": 3, "method": "thread/turns/list",
         "params": {"threadId": "main", "limit": 2, "deferImages": True}}
+WHOLE = {"id": 4, "method": "thread/turns/list", "params": LIST["params"] | {"limit": 1, "itemsView": "full"}}
 
 
 def turns(data, serial=3, **extra):
@@ -38,7 +39,7 @@ class MainReceipt(LocalPeer, FreshStart):
         codex.time.time.return_value = 100 + codex.LOST_AFTER       # no offer here is older yet
 
     def check(self, expected, *replies, packets=None, status="active", deadline=112, at=None,
-              tick=0, **changes):
+              tick=0, whole=False, **changes):
         sock = self.serve(self.listener)
         self.now, self.tick = 100, tick
         thread = {"id": "main", "ephemeral": False, "path": str(self.path),
@@ -47,7 +48,8 @@ class MainReceipt(LocalPeer, FreshStart):
         self.assertIs(self.seen("acme", "main", LINE, MESSAGE, deadline=deadline, offered_at=at),
                       expected)
         self.assertEqual(sock.fileno(), -1)
-        got = [unframe(packet) for packet in self.sent[3:]]
+        # what the summary does not show is asked for whole: said here only where that is the point
+        got = [packet for packet in map(unframe, self.sent[3:]) if whole or "itemsView" not in packet["params"]]
         self.assertEqual(got, [READ, LIST] if packets is None else packets)
 
     def test_no_connection(self):
@@ -72,6 +74,13 @@ class MainReceipt(LocalPeer, FreshStart):
         self.check(True, notice, turns([idle_turn], nextCursor="older"), status="idle")
         for order, deadline in (([TURN, NEWER], 112), ([NEWER, TURN], None)):
             self.check(True, turns(order, nextCursor="older"), status="active", deadline=deadline)
+
+    def test_behind_its_owner_s_message(self):
+        """A turn's summary has its first message alone, the owner's where the line went in after."""
+        joined = {"id": "turn-3", "items": [OTHER, USER], "startedAt": 100}
+        for items, seen in ([OTHER, USER], True), ([OTHER], None):
+            self.check(seen, turns([joined | {"items": [OTHER]}, NEWER]), turns([joined | {"items": items}], 4),
+                       packets=[READ, LIST, WHOLE], whole=True, at=100.5)
 
     def test_earlier_turn(self):
         """Offered at `at`, the result's turn started in that whole second or later: older pages
@@ -126,13 +135,13 @@ class MainReceipt(LocalPeer, FreshStart):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
 
-    def _look_never(self, expected, *queued, moved=100, page=None, **extra):
+    def _look_never(self, expected, *queued, moved=100, page=None, full=None, **extra):
         qlist = {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main"}}
         entries = [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued]
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
         self.check(expected, frame({"id": 3, "result": {"data": entries, **extra}}),
                    frame({"id": 4, "result": {"thread": {"id": "main", "updatedAt": moved}}}),
-                   turns(before if page is None else page, 5), at=100.5,
+                   turns(before if page is None else page, 5), full or turns(before if page is None else page, 6), at=100.5,
                    packets=[READ, qlist, READ | {"id": 4}, LIST | {"id": 5}], status="idle")
 
     def test_never_arrived(self):
@@ -141,7 +150,11 @@ class MainReceipt(LocalPeer, FreshStart):
         codex.time.time.return_value += 1
         os.utime(codex.path_for(config.session_record("acme")), (100, 100))
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
+        too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads: the summary's word stands
+        closed, refused = b"\x88\x00", frame({"id": 6, "error": {"message": "failed to load rollout"}})
         for exp, queued, kw in ((False, (), dict(nextCursor=None)), (False, ("other",), dict(page=[])),
+                                (False, (), dict(full=too_large)), (None, (MESSAGE,), dict(full=too_large)),
+                                (None, (), dict(full=closed)), (None, (), dict(full=refused)),
                                 (True, (), dict(page=[TURN | {"startedAt": 101}])),
                                 (None, ("other", MESSAGE), {}), (None, (), dict(nextCursor="more")),
                                 *( (None, (), dict(moved=m)) for m in (101, 0, None) ),
