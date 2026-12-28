@@ -167,7 +167,9 @@ def _load(value):
 def _run_readings(**modes):
     if not modes.get("shared_memory"):
         modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
-        modes["cpu_peers"] = lambda: {cost[2] for cost in _heavy_held() if cost and cost[2]}
+        # Only hints for sampling. Admission reads the actual reservations under _place_costs.
+        modes["cpu_peers"] = lambda: {c[2] for c in _held_prices(_heavy_max_existing() + 1).values()
+                                      if c and c[2]}
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items() if on})
 
@@ -1129,7 +1131,7 @@ def _held_cost(slot):
         said = None
     said = said if isinstance(said, dict) else {}
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
-    return (*cost, Path(group) if isinstance(group, str) and group else None) if all(
+    return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None) if all(
         map(_a_cost, cost)) else None
 
 

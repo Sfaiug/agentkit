@@ -1965,8 +1965,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         readings["holder_usage"] = {os.path.realpath(path): rate for path, rate in used.items()}
         if list(groups) != [sampled[group] or group for group in walked]:
             readings["cpu_moved"] = True
-        readings["slice_cpu_used"] = used.get(whole)
-        readings["slice_cpu_quota"] = None
+        readings.update(slice_cpu_used=used.get(whole), slice_cpu_quota=None)
         readings["inherited_cpu"] = limits = []
         for group in reversed(walked):
             caps = groups.get(sampled[group] or group, (None, ()))[1]

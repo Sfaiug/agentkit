@@ -66,7 +66,7 @@ class CpuPlacement(unittest.TestCase):
         path.unlink(missing_ok=True) if text is None else path.write_text(text)
 
     @contextmanager
-    def clock(self, usage, change=None):
+    def clock(self, usage, change=lambda: None):
         now = 0
         for group in usage:
             self.write(group, "cpu.stat", "usage_usec 1000000\n")
@@ -76,8 +76,7 @@ class CpuPlacement(unittest.TestCase):
             now += 1_000_000_000
             for group, cores in usage.items():
                 self.write(group, "cpu.stat", f"usage_usec {1000000 + round(cores * now / 1000)}\n")
-            if change:
-                change()
+            change()
 
         with patch.object(host.time, "sleep", side_effect=advance) as sleep, \
                 patch.object(host.time, "monotonic_ns", lambda: now), \
