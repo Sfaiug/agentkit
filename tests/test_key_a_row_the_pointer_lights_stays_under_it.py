@@ -35,7 +35,7 @@ class ARowThePointerLightsStaysUnderIt(unittest.TestCase):
         self.term.open("Machines")
         steady(self.term, "+ add a machine")
         self.term.resize(27, 13)
-        self.term.keys("Down", "Down", "Down")
+        self.term.keys(*["Down"] * 4, "Up")     # the last row on the page, the keys above it
         shown = steady(self.term, lambda screen: len(screen.splitlines()[1]) == 27
                        and "› acme-mini" in screen).splitlines()
         row = next(number for number, line in enumerate(shown, 1) if "+ add a machine" in line)

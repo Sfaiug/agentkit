@@ -1,6 +1,6 @@
-"""A field typed and saved with Enter on a `c` page blinks where it stands where the save changed
-its setting (the owner, 28 Nov 2026: "Build it per screen"; "A press that changes nothing blinks
-nothing"): a subscription's price, its cell alone, once the page is drawn again with the value
+"""A field typed and saved with Enter on a `c` page blinks its row where the save changed its
+setting (the owner, 28 Nov 2026: "Build it per screen"; "A press that changes nothing blinks
+nothing"), a subscription's price its cell alone, once the page is drawn again with the value
 saved, while the clock stands; past motion.FADE, the page as opened afresh with the new value.
 Black-box: `AK_BIN` in tmux (tests/fixtures/akterm.py), the clock in AK_MOTION_CLOCK, reusing
 tests/test_key_a_press_that_changes_a_value_flashes.py's helpers."""

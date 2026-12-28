@@ -1818,9 +1818,8 @@ def pointer_spot(spots=None):
 
 def came(here, places):
     """The cell a page about to be drawn, `places` as `frame` takes them, brings up under the
-    pointer still on its row `here` itself, as one lit gains its words: the pointer is on that
-    from here on.  None where it is on anything else, and after a resize, which moves what is
-    under the pointer without telling the screen (`pointer_spot`)."""
+    pointer still on its row `here` itself, now on that cell; else None, as after a resize, which
+    moves what is under the pointer without telling the screen (`pointer_spot`)."""
     global _POINTED
     if _STALE or here is None or pointer_spot()[:2] != (here, None):
         return None

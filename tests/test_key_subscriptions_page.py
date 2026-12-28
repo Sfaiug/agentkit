@@ -176,9 +176,8 @@ class SubscriptionsPage(unittest.TestCase):
         self.term.type(f"\x1b[<35;80;{row}M")     # one a resize moves under it is not
         self.term.wait(lambda screen: "[?]" in lines(screen)[row - 1])
         self.term.resize(90, 40)
-        self.term.wait(lambda screen: "[?]" in lines(screen)[row - 1]
-                       and lines(screen)[row - 1].endswith("reset  remove")
-                       and len(lines(screen)[row - 1]) == 89)
+        self.term.wait(lambda screen: re.fullmatch(
+            r"(?=.{89}$).*\[\?\].* reset  remove", lines(screen)[row - 1]))
 
     def test_a_currency_typed_with_a_price_becomes_the_one_of_every_price(self):
         for typed, says in ("180€", ""), ("$", "a price is a number like 180 or 180.50"):
