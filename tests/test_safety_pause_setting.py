@@ -83,8 +83,12 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual([row(60, 60), row(), row(-1), row(60, blank=True), row(60, on=True)],
                                  ["needs you", else_reads, "needs you", "needs you", else_reads])
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
-                if busy:    # a turn that ended since was no refused one, before a look says so
-                    self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+                told, first = row(60), notify.last(self.name)
+                watch.forget(self.name, acknowledge=False, opening=True)    # they look in, and leave
+                self.assertEqual([told, watch.session_state(self.name)["word"], self.look(60), self.look(60)],
+                                 ["needs you", "needs you", first, first])
+                # a turn that ended since was no refused one, before a look says so
+                self.assertEqual(row(event="Stop"), else_reads if busy else "idle")
 
     def closed(self, event):
         """A refused seat whose process is gone, that hook its last."""
@@ -162,6 +166,8 @@ class SafetyPauseSetting(unittest.TestCase):
             row = watch.announce_state(self.seat, look=True)
             self.assertEqual((row["reason"], row.get("in_turn")), ("Which port?", in_turn))
             self.look()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+        self.assertEqual(watch.announce_state(self.seat, look=True)["reason"], "Which port?")   # still
 
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()
