@@ -1372,7 +1372,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     sharded = None if shard else next((cmd for cmd in cmds if gate.names_shard(cmd)), None)
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
-    timings, lengths, inventory_seconds = {}, {}, []
+    timings, lengths, excluded = {}, {}, []
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
@@ -1398,9 +1398,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
-            clean_timings=clean_timings, inventory_seconds=inventory_seconds,
-            before_replay=before_replay)
-        took = time.monotonic() - started - sum(inventory_seconds)
+            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay)
+        took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
             ok = False
