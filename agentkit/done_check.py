@@ -99,8 +99,9 @@ RECORD = """\
 - the finished code of each project its runs merged into, as it is now, in a checkout of yours:
 {code}
   Read there what was built and run what the owner would use, on test data, start to finish
-  where several runs built it. `git show MERGE_SHA` is what one run changed. Every merge
-  passed its project's own suite, so never run that whole again.
+  where several runs built it. `git show MERGE_SHA` is what one run changed. Never run a project's
+  whole suite: ak does, before a merge, or after one whose message says `Suite-Follows-Tree`. What
+  it fails in that checkout is named beside it, and is a gap where the seat's work broke it.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -130,7 +131,7 @@ and look at each in the finished code: run or open it as the owner would. Where 
 than their words, the words count, and they reach every place there is: each screen and width, each
 message, mail and state. Find all of a line's places first, look at each, and name them in your
 answer: the one that comes to mind first is mostly right, what is missing is in the others. A test
-of the project's that passes shows nothing, as all of them passed before you came.
+of the project's that passes shows nothing.
 - It holds: add `N | what you ran or saw` to {holds}, N its line number in asks.md.
 - It does not: `ak hand-in finding asks.md:N "what is missing" "why it matters"`, each difference
   they did not agree to, the small ones too. One cause behind several lines is one gap: hand it
@@ -505,15 +506,25 @@ def finished_code(merged, checkouts, turns):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
             own = [checkouts.enter_context(checkout()) for _ in given]
+            red = failing(own[0]) or ""
         except (config.Error, OSError, ValueError) as exc:
             for shown, _ in given:
                 shown.append(f"  - {run_field(f'{project}: {exc}')}")
             continue
         commits[project] = commit
         for (shown, trees), tree in zip(given, own):
-            shown.append(f"  - {tree}: {_at(project, commit)}")
+            shown.append(f"  - {tree}: {_at(project, commit)}{red}")
             trees.append(tree)
     return commits, [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
+
+
+def failing(tree):
+    """The tests the landing line knows the whole suite to fail at the default branch's commit in `tree`."""
+    from . import deliver, gitcall, land    # here, not at the top: they reach run
+    base = gitcall.git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    line = deliver.merge_lock_path(gitcall.git(tree, "remote", "get-url", "origin"), base)
+    red = land.red_tests(line, gitcall.git(tree, "rev-parse", "HEAD^{tree}"))
+    return red and "; its whole suite fails there: " + run_field(", ".join(red))
 
 
 def at_once(turns, stop):

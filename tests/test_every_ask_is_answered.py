@@ -2,6 +2,7 @@
 a gap, asks a model of each of two labs, and shares more than 40 lines between turns at once.
 Black-box: AK_BIN."""
 
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -199,11 +200,17 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.home.write(f".agentkit/runs/{rig.name}/run.json", {
                 "run_id": rig.name, "launched_session": "acme", "merged": True,
                 "merge_sha": rig.head(), "project": str(rig.path)})
-        first = app.head()
+        first, line = app.head(), hashlib.sha256(f"{app.bare}\norigin/main".encode()).hexdigest()
+        self.home.write(f".agentkit/runs/.merge-{line}.green", {"red": {
+            app.git("rev-parse", "HEAD^{tree}"): {"tests": ["test_a.py", "test_b.py"]}}})
         gap = f"{HAND_IN} finding asks.md:2 'no email' 'asked for'"
         done = self.check("Retry. Email me.", [("Retry.", "a button"), ("Email me.", "an email")],
-                          f"""echo '1 | pressed it' > "$holds"; {gap}; {HAND_IN} done""")
+                          f"""cp $1 {self.dir}/told
+                              echo '1 | pressed it' > "$holds"; {gap}; {HAND_IN} done""")
         self.assertEqual(done.code, 1, done.out + done.err)
+        told = (self.dir / "told").read_text()
+        self.assertIn(f"{app.path} at {first[:12]} init; its whole suite fails there: test_a.py, test_b.py\n", told)
+        self.assertIn(f"{mail.path} at {mail.head()[:12]} init\n", told)
 
         app.git("remote", "set-url", "origin", str(app.bare) + "-away")
         second = mail.commit({"mail.txt": "changed\n"})
@@ -375,8 +382,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.fake.behave(
             {"sh": f"""cp {listed} asks.md; echo '{{"auth":["signed out",1]}}' > {self.dir}/claude.answers""",
              "events": usage, "hand_in": [["done"]]},
-            {"sh": f"""{TOLD}echo '1 | sent' > "$holds" """, "events": usage, "hand_in": [["done"]],
-             "stderr": "Your access token could not be refreshed. Please log out and sign in again."},
+            {"sh": f"""{TOLD}echo '1 | sent' > "$holds"; {HAND_IN} done; echo 'Your access token could not be \
+refreshed. Please log out and sign in again.' >> "$(dirname "$AK_HAND_IN")/stderr.log" """, "events": usage},
             asks=True)
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 0, done.out + done.err)
