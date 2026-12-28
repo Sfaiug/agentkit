@@ -77,6 +77,26 @@ def _blob_sizes(git, oids):
     return sizes
 
 
+def _empty_tree(tree):
+    return (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
+
+
+def _available(checkout, tree, names):
+    """Prove every alert file in the integrated tree without reading its contents."""
+    digest = _empty_tree(tree)
+    try:
+        with local_objects.reader(checkout, digest.name) as (git, matches_format):
+            if not matches_format():
+                return False
+            files = _lookup(git, digest.hexdigest(), tree, names)
+            return (files.keys() == set(names)
+                    and _blob_sizes(git, dict.fromkeys(files.values())) is not None)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def _read_blobs(git, batch, sizes):
     res = git("cat-file", "--batch", input="".join(f"{o}\n" for o in batch).encode("ascii"))
     if res.returncode or res.stderr:
@@ -222,7 +242,7 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
     raw_changed = list(islice(changed_paths, MAX_CHANGED + 1))
     if len(raw_changed) > MAX_CHANGED:
         return None
-    digest = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(b"tree 0\0")
+    digest = _empty_tree(tree)
     empty = digest.hexdigest()
     if base_tree is not None:
         if len(base_tree) != len(tree) or empty in (tree, base_tree):
