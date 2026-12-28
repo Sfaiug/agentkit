@@ -1220,15 +1220,16 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
     git read, `OWN_INDEX` unless given; `check`, for a checkout about to go, raises on any
     of them git could not finish, as in `dirty_paths`, and on work such a commit would leave
-    behind without a word.  A staged deletion such a commit would undo refuses first
-    (`refuse_undone_deletions`)."""
-    refuse_undone_deletions(wt, artifacts, env)
+    behind without a word.  A staged deletion such a commit would undo refuses first, and that
+    guard names both sides of a staged submodule move, which `diff.ignoreSubmodules` can keep
+    out of `dirty_paths` (`refuse_undone_deletions`)."""
+    moved = refuse_undone_deletions(wt, artifacts, env)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
                               lambda path: os.path.lexists(Path(wt, path)))
     env = OWN_INDEX if env is None else env     # only now: the refusal above pins more than the index
-    for path in [*dirty_paths(wt, env, check), *sorted(hidden)]:
+    for path in dict.fromkeys([*dirty_paths(wt, env, check), *moved, *sorted(hidden)]):
         if path in artifacts:
             continue
         if leftover_junk(wt, path):
@@ -1303,8 +1304,8 @@ def _refuse_mixed(wt, staged, artifacts, env):
 
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
-    """Refuse a staged deletion a cleanup would undo or a file/directory replacement it would
-    split.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
+    """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
+    submodule move it would split; the paths of such a move, both sides, are the answer.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
     Junk's own deletions are committed as they are.  `env` is `wt`'s own unless given
     (`project_env`), as an inherited index is not the checkout's, and git must list every
     addition and deletion, whatever a caller's `check`."""
@@ -1316,13 +1317,18 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMT", "--raw",
                    "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
     added, deleted, staged = set(), {}, {}
+    old_links, new_links = {}, {}
     fields = iter(out.split("\0"))
     for info, path in zip(fields, fields):
-        _, _, old, new, status = info.split()
+        old_mode, new_mode, old, new, status = info.split()
         if status == "D":
             deleted[path] = old
+            if old_mode == ":160000":
+                old_links[path] = old
         else:
             staged[path] = new
+            if new_mode == "160000":
+                new_links[path] = new
             if status == "A":
                 added.add(path)
     undone = []
@@ -1333,8 +1339,24 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
         raise config.Error("a cleanup would undo the staged deletion of "
                            f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
                            "commit the deletion")
+    # A submodule may move and change its commit, so any added one can be the other side; one
+    # staged over a tracked name is only where it holds a removed one's commit.
+    moved = {path: oid for path, oid in new_links.items()
+             if (path in added or oid in old_links.values())
+             and (path in artifacts or not leftover_junk(wt, path))} if old_links else {}
+    for path, oid in moved.items():
+        if path in artifacts or not _checked_out(wt, path, oid):
+            raise config.Error(f"a cleanup would split the staged submodule move to {shown(path)}: "
+                               "done-when output, or not checked out there at the staged commit")
+    for path, oid in old_links.items():
+        # Git reads any directory at a submodule's name as that submodule, unchanged.
+        if oid in moved.values() and _real_directory(wt, path):
+            raise config.Error(f"a cleanup would undo the staged submodule move from {shown(path)}: "
+                               "a directory is still there")
+    if moved:
+        moved = [*old_links, *moved]
     if not added or not deleted:
-        return
+        return moved
 
     def file_parents(files, children):
         for path in children:
@@ -1352,7 +1374,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
         new_parents.add(parent)
         replaced_oids.add(deleted[path])
     if not replaced_oids:
-        return
+        return moved
     # Moving over a tracked name modifies it or changes its type.
     exact = {path for path, oid in staged.items() if oid in replaced_oids}
     for path in artifacts:
@@ -1363,6 +1385,32 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     # Staging a former file by name also stages its children, unlike unrelated artifacts.
     if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
         _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
+    return moved
+
+
+def _real_directory(wt, path):
+    """Whether `path` in `wt` is a directory reached through directories alone, never a link."""
+    try:
+        return all(stat.S_ISDIR(os.lstat(Path(wt, part)).st_mode)
+                   for part in (path, *Path(path).parents[:-1]))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _checked_out(wt, path, oid):
+    """Whether the submodule at `path` in `wt` has `oid` checked out, as its own `.git` says: an
+    empty directory there would have git answer for the repository around it."""
+    if not _real_directory(wt, path):
+        return False
+    place = Path(wt, path).absolute()
+    env = project_env(place)
+    try:
+        own_git_dir(place, env)
+        return git(place, "rev-parse", "--verify", "HEAD", env=env) == oid
+    except Stopped:
+        raise       # a read that never answered is no evidence either way
+    except config.Error:
+        return False
 
 
 def _restaged(wt, path):

@@ -448,6 +448,80 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 else:
                     self.assertFalse(wt.exists(), self.logs)
 
+    def test_a_hidden_submodule_move_keeps_both_sides(self):
+        source = self.repo()
+        run.git(source, "commit", "--allow-empty", "-m", "later")
+        lib = run.git(source, "rev-parse", "HEAD")
+        clean = (None, "changed")
+        # a plain `mv` leaves the submodule's core.worktree stale, so git cannot read it there
+        cases = (*clean, "plain mv", "deinitialized", "empty", "missing", "link", "parent link",
+                 "second version", "artifact", "old directory")
+        for case, ignore in ((case, ignore) for case in cases for ignore in (None, "all")):
+            with self.subTest(case=case, ignore=ignore):
+                repo = self.repo()
+                (repo / "guide").mkdir()
+                (repo / "guide/doc").write_text("doc\n")
+                run.git(repo, "add", ".")
+                run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                        str(source), "guide/lib")
+                run.git(repo, "commit", "-m", "track guide")
+                wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                run.git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+                if ignore:
+                    run.git(wt, "config", "diff.ignoreSubmodules", ignore)
+                new, target = wt / "manual/lib", lib
+                if case == "plain mv":
+                    (wt / "guide").rename(wt / "manual")
+                    run.git(wt, "rm", "-rq", "--cached", "guide")
+                    run.git(wt, "add", "manual")
+                else:
+                    run.git(wt, "mv", "guide", "manual")
+                if case in ("changed", "second version"):
+                    run.git(new, "checkout", "-q", "HEAD~1")
+                if case == "changed":
+                    target = run.git(new, "rev-parse", "HEAD")
+                    run.git(wt, "update-index", "--cacheinfo", f"160000,{target},manual/lib")
+                elif case == "deinitialized":
+                    run.git(wt, "submodule", "deinit", "-q", "-f", "manual/lib")
+                elif case in ("empty", "missing", "link"):
+                    new.rename(self.root / f"{wt.parent.name}-lib")
+                    if case == "empty":
+                        new.mkdir()
+                    elif case == "link":
+                        new.symlink_to(source)
+                elif case == "parent link":
+                    (wt / "manual").rename(wt / "handbook")
+                    (wt / "manual").symlink_to("handbook")
+                elif case == "old directory":
+                    (wt / "guide/lib").mkdir(parents=True)
+                artifacts = ["manual/lib"] if case == "artifact" else []
+                state = {"state": "pass", "merged": True, "repo": str(repo), "worktree": str(wt),
+                         "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
+                before = (run.git(repo, "rev-parse", "ak/save"),
+                          gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
+                if case in clean:
+                    staged = run.git(wt, "write-tree")
+                    with gitcall.leftover_tree(wt) as (tree, _index):
+                        self.assertEqual(tree, staged)
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+                    self.assertEqual(self.committed(wt), [
+                        ".gitmodules", "guide/doc", "guide/lib", "manual/doc", "manual/lib"])
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD:manual/lib"), target)
+                    self.assertEqual(run.git(wt, "diff", "--cached", "--ignore-submodules=none",
+                                             "--name-only", "HEAD", "--"), "")
+                    continue
+                with self.assertRaises(config.Error):
+                    with gitcall.leftover_tree(wt, artifacts):
+                        pass
+                gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                with patch("agentkit.browser.close_owned"):
+                    worktrees.settle_run(state, self.root, self.logs.append)
+                self.assertTrue(wt.exists(), self.logs)
+                self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
+                                  gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
+
     def test_replacements_leave_unrelated_staging_alone(self):
         for junk in (False, True):
             with self.subTest(junk=junk):
