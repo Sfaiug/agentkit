@@ -23,7 +23,7 @@ def load_tests(loader, tests, pattern):
 
 
 class OverTheServer(wire.MainResult):
-    def offer(self, outcome, goal, *writes, again=None, reply=None, status="systemError"):
+    def offer(self, outcome, goal, *writes, again=None, reply=None, status="systemError", **how):
         """That goal's thread, its last turn refused, takes those writes and answers `reply`."""
         self.serve(self.listener)
         self.chunks += [frame({"id": i, **(r if "error" in r else {"result": r})}) for i, r in (
@@ -33,8 +33,8 @@ class OverTheServer(wire.MainResult):
         self.allow.reset_mock()
         self.inputs.unlink(missing_ok=True)
         self.assertEqual(harness.load("codex").continue_main(
-            "acme", "main", wire.LINE, wire.MESSAGE, self.allow, deadline=112), outcome)
-        self.assertEqual([unframe(packet) for packet in self.sent[3:]], [wire.READ, GET, *writes])
+            "acme", "main", wire.LINE, wire.MESSAGE, self.allow, deadline=112, **how), outcome)
+        self.assertEqual([unframe(packet) for packet in self.sent[3:]], [wire.READ, *[GET] * (goal is not None), *writes])
         return [sent["message_id"] for sent in harness.entries(self.inputs)]
 
     def test_an_unfinished_goal_is_set_active(self):
@@ -47,14 +47,21 @@ class OverTheServer(wire.MainResult):
         self.offer("unsent", goal, RECHECK, again=goal)
         self.allow.assert_called_once_with()
 
-    def test_in_another_lines_turn_only_an_unfinished_goal_is_set_going(self):
-        blocked = {"goal": {"status": "blocked"}}
-        self.assertEqual(self.offer("accepted", blocked, RECHECK, SET, again=blocked, reply=blocked,
-                                    status="active"), [])
+    def test_in_another_lines_turn_only_a_goal_a_safety_check_stopped_is_set_going(self):
+        with self.path.open("a") as out:
+            out.write(json.dumps({"timestamp": 9900.5, "type": "event_msg", "payload": {
+                "type": "task_complete", "error": {"codex_error_info": "cyber_policy", "message": "Declined."}}})
+                + '\n{"timestamp": 9901, "type": "ev')     # that turn's start, half written
+        goal = lambda status, at=9900: {"goal": {"status": status, "updatedAt": at}}
+        blocked, turn = goal("blocked"), {"status": "active", "refused": True}
+        self.assertEqual(self.offer("accepted", blocked, RECHECK, SET, again=blocked, reply=blocked, **turn), [])
         self.allow.assert_called_once_with()
-        for goal in {"goal": {"status": "paused"}}, {"goal": None}:
-            self.assertEqual(self.offer("unsent", goal, status="active"), [])
+        self.offer("unsent", blocked, RECHECK, again=goal("blocked", 9950), **turn)     # by that turn, meanwhile
+        self.allow.assert_not_called()
+        for other in goal("blocked", 9800), goal("paused"), goal("active"), {"goal": None}:
+            self.assertEqual(self.offer("unsent", other, **turn), [])
             self.allow.assert_not_called()
+        self.offer("unsent", None, status="active")     # the retry of another error
 
     def test_without_an_unfinished_goal_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}

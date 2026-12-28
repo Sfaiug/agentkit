@@ -783,8 +783,8 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 def error_at(record, cwd, conversation, field="message", ended=None):
     """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
     error stamped in the whole second `ended` or the next, whatever turns ended since, but none where
-    the model blocked its goal then; the moment is the entry's own `timestamp`, or None where there is
-    no such error or that entry names none."""
+    its goal was last told then as anything but `active`; the moment is the entry's own `timestamp`, or
+    None where there is no such error or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -807,8 +807,8 @@ def error_at(record, cwd, conversation, field="message", ended=None):
             if ended <= at < ended + 2 and event == "task_complete" and payload.get("error"):
                 errors.append(entry)
             told = ended <= at < ended + 2 and event == "thread_goal_updated"
-            if told and payload["goal"]["status"] == "blocked":
-                errors.clear()      # a later turn's, which found the goal blocked
+            if told and not (isinstance(goal := payload.get("goal"), dict) and goal.get("status") == "active"):
+                errors.clear()      # a later turn's, which found the goal blocked, or nobody can tell
             return told or at < ended
         return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
     path = transcript(record, cwd, conversation)
@@ -1808,15 +1808,16 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
-    `allow`, gives instead (method and params, False for nothing, or None for `line`), in a turn too."""
+    `allow`, gives instead (method and params, False for nothing, or None for `line`).  `goal` is
+    asked in a running turn too, told whether the thread is idle, and gives no None there."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
     def offer(client, target, idle=True):
         nonlocal outcome
-        instead = goal(client, target) if goal else None
-        if instead is False or not (idle or instead):
+        instead = goal(client, target, idle) if goal else None
+        if instead is False:
             return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
@@ -1831,7 +1832,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             # What `allow` reads can change while the server answers, and the goal while `allow` runs:
             # Codex writes a pause to the rollout before it answers it (0.179.0, 26 Dec 2026).
             written = target.rollout.stat().st_size
-            return (goal(client, target) == instead and allow() is True
+            return (goal(client, target, idle) == instead and allow() is True
                     and target.rollout.stat().st_size == written)
 
         @contextlib.contextmanager
@@ -1868,8 +1869,6 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    # Codex 0.180.0, 28 Dec 2026: a goal set `active` in another line's turn starts none beside it and
-    # goes on as that ends; left `blocked`, its screen says "Goal stalled" for as long as that runs.
     _with_main(name, expected, deadline, offer, goal and (lambda *at: offer(*at, idle=False)))
     return outcome
 
@@ -1891,6 +1890,10 @@ def _asked_beside(rollout):
     return bool(last) and last["payload"]["type"] != "thread_goal_updated"
 
 
+def _go_on(thread):
+    return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
+
+
 def _goal_on(client, thread, refused=None):
     """What sets that thread's goal going again (method and params): None where it has none
     unfinished, False where its owner stopped it, but None where they paused it before the message
@@ -1907,14 +1910,22 @@ def _goal_on(client, thread, refused=None):
         return None
     status = "complete" if found is None else found["status"]
     if status in ("blocked", "usageLimited", "active"):    # its owner stopped none of these
-        return "thread/goal/set", {"threadId": thread, "status": "active", "origin": "automatic"}
+        return _go_on(thread)
     return None if status == "complete" or (
         status == "paused" and refused and _asked_beside(refused)) else False
 
 
 def continue_submission(name, expected, *args, refused=False, **kwargs):
-    return queue_submission(name, expected, *args, goal=lambda client, target: _goal_on(
-        client, expected, refused and target.rollout), **kwargs)
+    def goal(client, target, idle):
+        if idle:
+            return _goal_on(client, expected, refused and target.rollout)
+        # Codex 0.180.0, 28 Dec 2026: a goal set `active` in another line's turn starts none beside it and
+        # goes on as that ends; left `blocked`, its screen says "Goal stalled" for as long as that runs.
+        # That turn may have blocked it itself: only a goal a safety check stopped is set going there.
+        from . import load
+        return bool(refused and _goal_error(client, config.session_record(name), expected)[0]
+                    in load("codex").safety_kinds) and _go_on(expected)
+    return queue_submission(name, expected, *args, goal=goal, **kwargs)
 
 
 def goal_stopped(record):
@@ -2055,15 +2066,18 @@ def goal(record):
         and f"{found['status']}: {found['objective']}")
 
 
-def goal_error(record, cwd, conversation):
+def _goal_error(client, record, thread):
     """`error_at`'s kind and moment for the turn whose error left that thread's goal `blocked`, which
     a line's turn since leaves so, else ("", None).  Measured on Codex 0.179.0 and 0.180.0, 25 Dec
     2026: the goal's `updatedAt`, in whole seconds, is that turn's end, or no turn's: its model's."""
-    status, since = _asked(record, lambda client, _: (
-        (found := client.call("thread/goal/get", {"threadId": conversation})["goal"])["status"],
-        found["updatedAt"])) or ("", None)
-    return (error_at(record, cwd, conversation, "codex_error_info", since)
-            if status == "blocked" else ("", None))
+    found = client.call("thread/goal/get", {"threadId": thread})["goal"]
+    return (error_at(record, None, thread, "codex_error_info", found["updatedAt"])
+            if found["status"] == "blocked" else ("", None))
+
+
+def goal_error(record, cwd, conversation):
+    """`_goal_error` as that seat's server and rollout say, ("", None) where either cannot be read."""
+    return _asked(record, lambda client, _: _goal_error(client, record, conversation)) or ("", None)
 
 
 def trust(hooks, matchers=None):

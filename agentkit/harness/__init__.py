@@ -1213,7 +1213,7 @@ class Harness:
 
     def goal_refused(self, record, cwd, conversation):
         """When its provider's safety check refused the turn that left that conversation's goal
-        stopped, whatever turns ended since, or None (`goal_error`); OSError as `error`."""
+        stopped, whatever turns ended since, or None, also where that cannot be read (`goal_error`)."""
         hook = self._hook("goal_error")
         kind, at = hook(record, cwd, conversation) if hook else (None, None)
         return at if kind in self.safety_kinds else None
@@ -1307,8 +1307,9 @@ class Harness:
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False):
         """Start the main conversation again, as `queue_result` offers a result and with its
-        answers: its unfinished goal, in a turn too, else `line`. A goal its owner stopped stays:
-        'unsent', or `line` beside one they paused before the message whose turn was `refused`."""
+        answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', or
+        `line` beside one they paused before the message whose turn was `refused`. With `refused`,
+        a goal a safety check stopped (`goal_refused`) is set going in a running turn too."""
         return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
                              refused=refused)
 
