@@ -2439,13 +2439,13 @@ def main(argv, launch=None):
     receipt = os.environ.pop(RECEIPT_ENV, None)
     os.environ.pop(CAPTURE_ENV, None)
     if receipt:
-        # Only its answer tells an older Codex: on a busy host it can come late, or be killed.
+        # Only its help tells an older Codex: on a busy host, or amid an update, none may come.
         try:
             asked = subprocess.run([cmd[0], "--help"], capture_output=True, text=True, timeout=5)
-            older = asked.returncode >= 0 and "--dangerously-bypass-hook-trust" not in asked.stdout
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            # none to start either; a host out of processes says something else
-            older = isinstance(exc, (FileNotFoundError, PermissionError))
+            older = (asked.returncode == 0 and asked.stdout.strip()
+                     and "--dangerously-bypass-hook-trust" not in asked.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            older = False
         if not older:
             # CLI overrides form their own hook layer; existing configured hooks still run.
             # The help flag is a capability check only: never bypass trust for other hooks.
@@ -2482,8 +2482,13 @@ def main(argv, launch=None):
             cmd += ["-c", trust(hooks, matchers)]
         else:
             # Nor does it get a server: only its keyboard takes a line (`result_thread`).
-            if name := config.current_session():
-                config.update_session(name, codex_queues=None)
+            # The record may be the next launch's by now, or be renamed before the write.
+            def keyboard(record):
+                return {"codex_queues": None} if path_for(record) == Path(receipt) else {}
+            while ((name := config.current_session())
+                   and config.update_session(name, keyboard) is None
+                   and config.session_record(config.current_session())):
+                pass
             print("orch: Codex cannot capture seat ownership on this version; "
                   "an unbound seat starts fresh next time", file=sys.stderr)
     cmd += prompt

@@ -401,6 +401,29 @@ Path.write_text = paused_write
         # only its keyboard takes a line of ak's (`result_thread`)
         self.assertIsNone(config.session_records()['acme-seat'].get('codex_queues'))
 
+    def test_legacy_mark_reaches_only_its_own_launch_under_any_name(self):
+        current = config.current_session
+
+        def open_legacy(receipt, name=current):
+            with patch.dict(os.environ, {codex.RECEIPT_ENV: str(receipt),
+                                         'AGENTKIT_SESSION': 'acme-seat'}), \
+                 patch.object(config, 'current_session', name), patch.object(os, 'execvp') as local:
+                codex.main(['--', 'echo'])
+            local.assert_called_once()
+
+        def renamed_after_lookup():
+            name = current()
+            if name == 'acme-seat':
+                config.rename_session(name, 'fix-api')
+            return name
+
+        old = codex.prepare('acme-seat', self.cwd, None)
+        new = codex.prepare('acme-seat', self.cwd, None)
+        open_legacy(old)    # its answer came once the next launch was prepared
+        self.assertTrue(config.session_record('acme-seat')['codex_queues'])
+        open_legacy(new, renamed_after_lookup)
+        self.assertNotIn('codex_queues', config.session_record('fix-api'))
+
     def test_forget_removes_enrollment_only_after_server_stops(self):
         with patch.dict(os.environ, {'FAKE_PAIRING': '1', 'FAKE_DELETE_BUSY': '1'}):
             proc, home, receipt = self.start()

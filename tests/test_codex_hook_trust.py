@@ -102,11 +102,14 @@ class HookTrust(unittest.TestCase):
                     raise BlockingIOError("no process left on the host")
                 return run(cmd, **how | {"timeout": limit})
 
-            for says, limit, started in (("echo old CLI", 5, opened), ("exit 1", 5, opened),
-                                         ("kill -9 $$", 5, launched), ("exit 1", 0, launched),
-                                         ("exit 1", None, launched)):
-                fake.write_text(f"#!/bin/sh\n{says}\n")
-                fake.chmod(0o755)
+            for says, limit, started in (("echo old CLI", 5, opened), ("exit 1", 5, launched),
+                                         ("echo old; exit 137", 5, launched), ("exit 0", 5, launched),
+                                         ("kill -9 $$", 5, launched), ("echo old", 0, launched),
+                                         ("echo old", None, launched), (None, 5, launched)):
+                fake.unlink(missing_ok=True)
+                if says is not None:    # an update can take the program away for a moment
+                    fake.write_text(f"#!/bin/sh\n{says}\n")
+                    fake.chmod(0o755)
                 with self.subTest(says=says, limit=limit), patch.dict(os.environ, env), \
                      patch.object(codex.subprocess, "run", ask), \
                      patch.object(codex.os, "execvp", lambda _program, cmd: opened.append(cmd)):

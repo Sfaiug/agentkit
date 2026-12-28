@@ -22,7 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akseat import PANE, Seat, older_codex
+from fixtures.akseat import PANE, Seat
 from test_key_a_limit_menu_is_dismissed import CONVERSATION, REFUSED
 
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
@@ -89,8 +89,7 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
                             "import os, pathlib, sys; pathlib.Path(sys.argv[2]).write_text("
                             "'Resuming thread...\\n'); os.execv(sys.executable, "
                             "[sys.executable, *sys.argv[1:]])", *pane_cmd[1:]]
-            command = shlex.join(pane_cmd)
-            fake.answer("interactive", older_codex(command) if harness == "codex" else command)
+            fake.answer("interactive", shlex.join(pane_cmd))
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
             account = json.loads(
