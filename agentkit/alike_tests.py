@@ -59,8 +59,26 @@ def _changed_words(wt, base, keep):
     return changed
 
 
+def _batch_blobs(wt, base, files):
+    # A full batch in one directory can walk the same large tree hundreds of times.
+    if len(files) != _BATCH or not isinstance(base, str) or len(base) not in (40, 64):
+        return {}
+    if not re.fullmatch(r"[0-9a-f]+", base):
+        return {}
+    out = _run(wt, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", base, "--", *files)
+    blobs = {}
+    for entry in (out or b"").split(b"\0")[:-1]:
+        meta, tab, name = entry.partition(b"\t")
+        fields = meta.split()
+        if (tab and len(fields) == 3 and fields[1] == b"blob"
+                and len(fields[2]) == len(base) and re.fullmatch(rb"[0-9a-f]+", fields[2])):
+            blobs[os.fsdecode(name)] = fields[2] + b"\0"
+    return blobs
+
+
 def _file_words(wt, base, files):
-    req = b"".join(os.fsencode(f"{base}:{path}\0") for path in files)
+    blobs = _batch_blobs(wt, base, files)
+    req = b"".join(blobs.get(p) or os.fsencode(f"{base}:{p}\0") for p in files)
     out = _run(wt, "cat-file", "--batch", "-z", data=req)
     if out is None:
         return None
