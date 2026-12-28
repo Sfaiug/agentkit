@@ -45,12 +45,16 @@ program muse || PATH="$HOME/.local/bin${PATH:+:$PATH}"   # its installer puts it
 # installer request: the launcher handles it before it checks MUSE_NO_AUTO_UPDATE.
 export MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
 # A muse no adapter starts lacks both where its tmux server or session is older than ak's switches.
-# Its launcher looks for a release an hour after the date it keeps of its last look, so that date
-# goes where no hour has passed since.  The install `ak update` asks it for reads no date.
+# Its launcher looks for a release an hour after the date it keeps of its last look, beside its
+# build and past any link to it, so that date goes where no hour has passed since.  The install
+# `ak update` asks it for reads no date.
 never_due() {
-  local date="$HOME/.local/bin/.muse-update-checked-at"
-  [ ! -e "${date%/*}/.muse-version" ] || grep -qsx 9999999999 "$date" ||
-    { echo 9999999999 >"$date.ak-tmp" && mv -f -- "$date.ak-tmp" "$date"; } ||
+  local date
+  program muse || return 0
+  date=$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' \
+    "$(type -P muse)")/.muse-update-checked-at
+  grep -qsx 9999999999 "$date" ||
+    { [ -e "${date%/*}/.muse-version" ] && echo 9999999999 >"$date.ak-tmp" && mv -f -- "$date.ak-tmp" "$date"; } ||
     echo "muse: $date was not written; a muse without ak's switches may update itself" >&2
 }
 # A seat's rulebook is named in this variable (see `interactive`), and every process that seat

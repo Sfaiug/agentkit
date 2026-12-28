@@ -85,7 +85,7 @@ class InstallFindsBinary(unittest.TestCase):
         # no real harness binary on this box can leak into a "not on PATH" assertion.
         self.tools = self.root / "tools"
         self.tools.mkdir()
-        for tool in ("bash", "head", "grep", "cat", "dirname", "mv", "python3"):
+        for tool in ("bash", "chmod", "head", "grep", "cat", "dirname", "mv", "python3"):
             target = shutil.which(tool)
             self.assertIsNotNone(target, f"{tool} is required to drive the adapters")
             (self.tools / tool).symlink_to(target)
@@ -228,7 +228,8 @@ class InstallFindsBinary(unittest.TestCase):
         (self.tools / "curl").write_text(
             "#!/usr/bin/env bash\n"
             f"printf 'curl %s\\n' \"$*\" >>'{log}'\n"
-            "echo ': >~/.local/bin/.muse-version'\n")
+            "[[ $* != *meta* ]] ||\n"
+            "  echo 'cd ~/.local/bin && : >.muse-version && : >muse && chmod 755 muse'\n")
         (self.tools / "curl").chmod(0o755)
         (self.tools / "npm").write_text(
             "#!/usr/bin/env bash\n"

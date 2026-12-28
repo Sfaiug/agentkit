@@ -177,14 +177,19 @@ class HarnessUpdatePins(PinnedHome):
     def test_what_a_seat_starts_in_tmux_updates_nothing(self):
         with Home() as home:
             installer.prepare(home)
-            home.write(".local/bin/muse", """#!/usr/bin/env bash
-# the rule of Meta's launcher: unless told not to, it updates an hour after its last check
-[ "$MUSE_NO_AUTO_UPDATE" = 1 ] || (($(date +%s) - $(<"${0%/*}/.muse-update-checked-at") < 3600)) ||
+            launcher = home.write("opt/muse/muse", """#!/usr/bin/env bash
+# the rule of Meta's launcher: unless told not to, it updates an hour after its last check, whose
+# date is beside the file any link to it leads to
+date=$(dirname "$(readlink -f "$0")")/.muse-update-checked-at
+[ "$MUSE_NO_AUTO_UPDATE" = 1 ] || (($(date +%s) - $(<"$date") < 3600)) ||
   echo "$1" >>"$HOME/updated"
 echo "$1" >>"$HOME/ran"
-""").chmod(0o755)
-            home.write(".local/bin/.muse-version", "1.1.1-R2514.1\n")
-            home.write(".local/bin/.muse-update-checked-at", "1798346895\n")
+""")
+            launcher.chmod(0o755)
+            (home.path / ".local/bin").mkdir(parents=True)
+            (home.path / ".local/bin/muse").symlink_to(launcher)
+            home.write("opt/muse/.muse-version", "1.1.1-R2514.1\n")
+            home.write("opt/muse/.muse-update-checked-at", "1798346895\n")
             def tmux(*words):       # a server from a shell in which Muse updates itself
                 done = home.run("tmux", "-L", "acme", *words, env={"MUSE_NO_AUTO_UPDATE": "0"})
                 self.assertEqual(done.code, 0, done.err)
