@@ -47,14 +47,19 @@ export MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
 # A muse no adapter starts lacks both where its tmux server or session is older than ak's switches.
 # Its launcher looks for a release an hour after the date it keeps of its last look, beside its
 # build and past any link to it, so that date goes where no hour has passed since.  The install
-# `ak update` asks it for reads no date.
+# `ak update` asks it for reads no date.  Under a HOME that is not the account's own, as install.sh
+# tells one, a muse outside it is left as it is.
 never_due() {
-  local date
+  local dir date
   program muse || return 0
-  date=$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' \
-    "$(type -P muse)")/.muse-update-checked-at
+  dir=$(python3 -I -c 'import os, sys
+muse, home, own = (os.path.realpath(os.path.expanduser(path)) for path in sys.argv[1:])
+if home in (own, os.path.commonpath((home, muse))): print(os.path.dirname(muse))' \
+    "$(type -P muse)" "$HOME" "~$(id -un 2>/dev/null)")
+  [ -n "$dir" ] || return 0
+  date=$dir/.muse-update-checked-at
   grep -qsx 9999999999 "$date" ||
-    { [ -e "${date%/*}/.muse-version" ] && echo 9999999999 >"$date.ak-tmp" && mv -f -- "$date.ak-tmp" "$date"; } ||
+    { [ -e "$dir/.muse-version" ] && echo 9999999999 >"$date.ak-tmp" && mv -f -- "$date.ak-tmp" "$date"; } ||
     echo "muse: $date was not written; a muse without ak's switches may update itself" >&2
 }
 # A seat's rulebook is named in this variable (see `interactive`), and every process that seat

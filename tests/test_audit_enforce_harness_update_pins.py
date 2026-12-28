@@ -205,6 +205,20 @@ echo "$1" >>"$HOME/ran"
                 time.sleep(.02)
             self.assertFalse((home.path / "updated").exists())
 
+    def test_a_muse_outside_home_is_changed_from_the_accounts_own_home_alone(self):
+        with Home() as home:
+            home.fake("muse", "#!/bin/sh\nexit 1\n")        # on PATH, beside this HOME
+            (home.bin / ".muse-version").write_text("1.1.1-R2514.1\n")
+            date = home.bin / ".muse-update-checked-at"
+            date.write_text("1798346895\n")
+            def hooks():
+                done = home.run("bash", str(REPO / "adapters/muse.sh"), "hooks")
+                self.assertEqual((done.code, done.err), (0, ""))
+                return date.read_text()
+            self.assertEqual(hooks(), "1798346895\n")
+            installer.own_home(home)
+            self.assertEqual(hooks(), "9999999999\n")
+
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing
         # packages, logins, cron and the live acceptance gates is deliberately outside this test.
