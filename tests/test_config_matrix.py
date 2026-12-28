@@ -665,6 +665,9 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 1, "› Opus"),
                 (15, 40, None, noted, 1, "› Opus"),
+                (8, 40, "fix-api", CHILD, 1, "› Opus"),         # no line for a mark
+                (7, 40, "fix-api", CHILD, 1, "› Opus"),         # nor for the counts alone
+                (7, 80, "fix-api", CHILD, 1, "› Opus"),
                 (12, 46, None, CHILD, 12, "› Limits"),          # a value taller than the page
                 (15, 44, None, CHILD, 12, "› Limits")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
@@ -672,10 +675,24 @@ with closing(""", 1)
                                 child=child)
                 lines = screen.frame()
                 lines = screen.through(DOWN * presses) if presses else lines
-                self.assertLessEqual(len(lines), rows, lines)
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
                 self.assertTrue(highlighted(lines).startswith(lit), lines)
                 self.assertRegex("\n".join(lines), "↑ [0-9]+ more")
                 self.assertEqual("worker token expires" in "\n".join(lines), child is noted)
+                screen.leave()
+
+    def test_a_card_over_a_short_page_is_clicked_where_the_terminal_shows_it(self):
+        child = CHILD.replace("with closing(", """orch.switch_orchestrator = (
+    lambda cfg, name, model, asked=None, **_kw: print(f"<restart {asked(False)}>", flush=True) or "")
+with closing(""", 1)
+        for rows, cols in ((13, 80), (12, 80), (13, 40), (14, 40)):
+            with self.subTest(rows=rows, cols=cols):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols, child=child)
+                screen.frame()
+                lines = screen.press(SPACE, lambda lines: any("Restart fix-api" in line for line in lines))
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
+                screen.click(5, next(n for n, line in enumerate(lines, 1) if line.strip() == "× Restart"))
+                screen.until(lambda text: "<restart True>" in text, "the restart clicked")
                 screen.leave()
 
     def test_a_short_screen_s_page_holds_the_meter_the_highlight_is_on(self):

@@ -45,6 +45,9 @@ class ApplyDraftGrid(Sessions):
         shown = self.asked()
         astra = next(i for i, line in enumerate(shown) if "6 Astra" in line)
         self.assertIn("−", shown[astra + (2 if mouse else 0)])
+        if mouse:       # its first model stands above the page
+            self.term.type("\x1b[<64;5;5M" * 7)
+            self.term.wait("› Fable 5.1")
         self.click("builds ", "■") if mouse else self.term.keys(*["Up"] * 7, "Right", "Right", "Space")
         screen = self.term.wait(lambda s: "□ orchestrates" in s and "■ builds" in s and "□ reviews" in s
                                 and "2 of 3 sessions will change" in s)

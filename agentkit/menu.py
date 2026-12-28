@@ -4526,10 +4526,8 @@ def _model_keyed(places, here, column):
         return None
     mine = [line for line, (row, _) in places.items() if row == here]
     folded = _model_folded(places, mine)
-    at = 1 + column % 3
-    if len(mine) > (4 if folded else 1):
-        return (at if folded else 0, len(mine) - 1)
-    return at
+    at = 1 + column % 3 if folded else 0
+    return (at, len(mine) - 1) if len(mine) > (4 if folded else 1) else at
 
 
 def _model_status(line, last, status, room):
@@ -5125,15 +5123,16 @@ def page_least(body, places):
 def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
-    under them; that one has two at the least, a name and a mark, in lines page_room leaves
-    spare.  `top` stays where it was while the
+    under them; that one has two, a name and a mark, while a line page_room leaves spare holds
+    the counts, then the name alone, then none, the name on the counts' line, as a line more
+    would scroll the screen from under what a click is read on.  `top` stays where it was while the
     page holds every line of `here`, or for a row taller than the page its `keyed`th line (from
     0), or with none any of its lines, clear of page_said where the page has room for both, else
     moves the least that makes it so, never past the last page; where page_said covers the page,
     the pointer lighting a row on it, or leaving rows, never turns it."""
-    room = max(1, page_room(under, keys, over, lead))
-    if short := room < page_least(body, places):
-        room = max(2, room - 1)
+    room = page_room(under, keys, over, lead)
+    short = room < page_least(body, places)
+    room = max(0, min(max(2, room - 1), room)) if short else max(1, room)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5145,7 +5144,9 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
             and page_said(body, places, top, room)):
         return top, room
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
-    if lo > hi:                                   # taller than the page: keep line `keyed` shown
+    if short and room < 2:
+        lo = hi = drawn[0]
+    elif lo > hi:                                 # taller than the page: keep line `keyed` shown
         want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
         held = [drawn[i] for i in want if i is not None and 0 <= i < len(drawn)] or drawn
         # a short page's top line is the row's first once that is past, never the one kept shown
@@ -5175,7 +5176,7 @@ def page_said(body, places, top, room):
     row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
-    short, last, end = room < least, top + room - 1, len(body)
+    short, last, end = room < least, top + max(1, room) - 1, len(body)
 
     def rows(first, end):
         return {row for line in range(first, end) for row in rows_on(places, line)
@@ -5204,7 +5205,8 @@ def page_shown(body, places, here, top, room, over=0):
     shown, spots = body[top:top + room], page_places(places, top, room, over)
     for at, line in page_said(body, places, top, room).items():
         if at == room:
-            shown.append(line)
+            name = body[top] if not room else ""        # the lit row's (matrix_page)
+            shown.append(terminal.cut(name, terminal.layout_width() - terminal.cells(line), True) + line)
         elif at < len(shown) and here not in rows_on(places, top + at):
             shown[at] = line
             spots.pop(over + at, None)
@@ -5560,11 +5562,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
-        if on_model and isinstance(keyed, tuple):
+        if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
                                       over, keyed=keyed)
             _, visible = page_shown(body, places, here, first, room)
-            if not (on_page := any(row == here and part == keyed[0]
+            if not (on_page := any(row == here and part == (keyed[0] if isinstance(keyed, tuple) else keyed)
                                    for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
