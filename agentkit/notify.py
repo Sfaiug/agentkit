@@ -1910,7 +1910,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
                         "sent": False, **_carry_card(name, card)}
             if answer.get("form_since") and not card.get("sent"):
                 # its list was unread meanwhile, whether or not a look saw it: its minute starts again
-                card["since"] = max(card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at))
+                card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)

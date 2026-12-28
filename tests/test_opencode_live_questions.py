@@ -634,6 +634,8 @@ class OpencodeLiveQuestions(Sandbox):
                  (123, [0], "look", 1), (182, [0], "retry", 1), (183, [0], "retry", 2)),
                 ("pending", (0, [0], "look card", 0), (60, [0], "look card", 1), (178, [119], "retry", 1), (179, [119], "retry", 2),
                  (360, [900], "retry", 3)),
+                ("delivered", (-9, [], "look card", 0), (0, [0], "look", 0), (-2, [0], "card", 0), (59, [0], "look card", 0),
+                 (60, [0], "look card", 1)),
                 ("delivered", (0, [900], "look card", 0), (50, [900], "chat", 0), (60, [900], "look card", 1)))):
             self.posts.clear()
             for at, dated, does, sent in steps:
