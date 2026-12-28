@@ -1287,28 +1287,31 @@ RISK_LINE = re.compile(
     r"pass[-_. ]?key|oauth|credential|secret|2fa|two[-_ ]?factor", re.I)
 
 
+def _landing_rules(wt, ref):
+    front = gitcall.FRONT.match(gitcall.agents_text(wt, ref))
+    return [line for line in (front[1].splitlines() if front else ())
+            if re.match(r"\s*(tests|users)\s*:", line)]
+
+
 def _risk(lp):
     paths = prompts.changed_paths(lp, "HEAD")
+    if "AGENTS.md" in paths:
+        before = _landing_rules(lp.wt, lp.base_sha)
+        if not before or before != _landing_rules(lp.wt, "HEAD"):
+            return "tests or users (AGENTS.md)"
     tests = set(prompts.changed_test_paths(lp, named=False, changed=paths))
     for path in paths:
-        if path == "AGENTS.md":
-            def rules(ref):
-                front = gitcall.FRONT.match(gitcall.git(lp.wt, "show", f"{ref}:AGENTS.md"))
-                return [line for line in front[1].splitlines() if re.match(r"\s*(tests|users)\s*:", line)] if front else []
-            if rules(lp.base_sha) != rules("HEAD"):
-                return "tests or users (AGENTS.md)"
-            continue
         if path in tests or path.lower().endswith(change_rules.PROSE):
             continue
         if change_rules.schema(path):
             return f"a database change ({path})"
         if RISK_PATH.search(path):
             return f"payments or access ({path})"
+        # Mark both sides alike so neither file headers nor hunk context count as edits.
         diff = gitcall.git_bytes(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                                 "--no-renames", "--text", "-U0", lp.base_sha, "HEAD", "--", f":(literal){path}")
-        # Skip the file headers and hunk context, even when they name a secret.
-        if any(RISK_LINE.search(line) for line in diff.partition("\n@@ ")[2].split("\n")
-               if line.startswith(("+", "-"))):
+                                 "--no-renames", "--text", "-U0", "--output-indicator-new=!",
+                                 "--output-indicator-old=!", lp.base_sha, "HEAD", "--", f":(literal){path}")
+        if any(RISK_LINE.search(line) for line in diff.split("\n") if line.startswith("!")):
             return f"payments or a secret ({path})"
     return ""
 
@@ -1641,8 +1644,8 @@ def land_from_line(lp, upstream, deliver):
                     ahead, reason = _merges_ahead(lp, tip, wait.get("passed"))
                     if not ahead:
                         wait.pop("behind")
-                        return rejoin_line(lp, upstream, reason or "the target now requires the suite before merging",
-                                           checked_turn=turn)
+                        reason = reason or "the target now requires the suite before merging"
+                        return rejoin_line(lp, upstream, reason, checked_turn=turn)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],
