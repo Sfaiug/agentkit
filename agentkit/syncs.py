@@ -6,6 +6,10 @@ commit, and while it is full every writer on the host waits for room: on 12 Nov 
 asked 50 to 110 a second, and a check of half an hour took over two hours.  A seccomp program
 bubblewrap loads answers those calls for every program in the box, one calling the kernel itself
 (a Go binary) too, which preloading libeatmydata would miss.
+
+sync_file_range passes: it writes one file's data out and makes no journal commit.  By it git, as
+install.sh sets it, writes a commit's objects out before a branch names them: a machine that
+stops soon after a turn's commit would otherwise break every fetch in the repository.
 """
 
 import os
@@ -13,13 +17,13 @@ import struct
 from contextlib import contextmanager
 
 # For each machine ak runs on: its audit architecture, and the numbers there of fsync,
-# fdatasync, sync, syncfs, msync and sync_file_range (on ppc64le, which has none, its second).
-SHARED = (82, 83, 81, 267, 227, 84)     # the kernel's one table, which newer machines take
-CALLS = {"x86_64": (0xC000003E, (74, 75, 162, 306, 26, 277)),
+# fdatasync, sync, syncfs and msync.
+SHARED = (82, 83, 81, 267, 227)     # the kernel's one table, which newer machines take
+CALLS = {"x86_64": (0xC000003E, (74, 75, 162, 306, 26)),
          "aarch64": (0xC00000B7, SHARED), "riscv64": (0xC00000F3, SHARED),
          "loongarch64": (0xC0000102, SHARED),
-         "ppc64le": (0xC0000015, (118, 148, 36, 348, 144, 308)),
-         "s390x": (0x80000016, (118, 148, 36, 338, 144, 307))}
+         "ppc64le": (0xC0000015, (118, 148, 36, 348, 144)),
+         "s390x": (0x80000016, (118, 148, 36, 338, 144))}
 
 
 def _program(arch, calls):

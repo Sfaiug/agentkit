@@ -91,10 +91,11 @@ class InstallGithubLogin(unittest.TestCase):
         git.chmod(0o755)
         settings = self.home / ".gitconfig"
         self.harnesses(tty=0)
-        self.assertEqual(settings.read_text(), "[core]\n\tfsync = committed\n")
-        settings.write_text("[core]\n\tfsync = none\n")
-        self.harnesses(tty=0)
-        self.assertEqual(settings.read_text(), "[core]\n\tfsync = none\n")
+        self.assertEqual(settings.read_text(), "[core]\n\tfsync = committed\n\tfsyncMethod = writeout-only\n")
+        for own in ("fsync = none", "fsyncMethod = fsync"):
+            settings.write_text(f"[core]\n\t{own}\n")
+            self.harnesses(tty=0)
+            self.assertEqual(settings.read_text(), f"[core]\n\t{own}\n")
 
 
 if __name__ == "__main__":

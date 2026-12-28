@@ -710,10 +710,12 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   fi
   # Git leaves a new branch and its commits to the kernel to write out.  This server froze on
   # 28 Dec 2026 as a run made its branch: the file came back empty, and every fetch in that
-  # repository failed until someone removed it.  With this git has both on the disk before a
-  # branch names them: 60 ms more for a commit of 12 files.
-  if have git && [ -z "$(git config --global --get core.fsync 2>/dev/null || true)" ]; then
-    git config --global core.fsync committed || true
+  # repository failed until someone removed it.  With this git writes both out before a branch
+  # names them, and the filesystem's journal keeps that order.  By sync_file_range, not fsync,
+  # which a turn's box answers without a disk (agentkit/syncs.py).
+  if have git && ! git config --global --get-regexp '^core.fsync' >/dev/null 2>&1; then
+    { git config --global core.fsync committed &&
+      git config --global core.fsyncMethod writeout-only; } || true
   fi
 fi
 if [ "$SANDBOX" = 0 ]; then
