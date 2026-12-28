@@ -358,49 +358,69 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
         cases = (("link", "guide", None), ("link", "manual/doc", None),
                  ("file", "guide", None), ("directory", "guide/README.md", None),
+                 ("file", "manual/doc", "overwrite"), ("directory", "README.md", "overwrite"),
                  ("directory", None, "edited"), ("file", None, "edited"), ("file", None, "missing"),
                  ("file", None, "assume-unchanged"), ("file", None, "skip-worktree"),
                  ("link", None, None), ("file", None, None), ("directory", None, None))
-        for replacement, excluded, edit in cases:
-            with self.subTest(replacement=replacement, excluded=excluded, edit=edit):
+        for replacement, excluded, change in cases:
+            with self.subTest(replacement=replacement, excluded=excluded, change=change):
                 repo = self.repo()
                 old = "guide" if replacement == "directory" else "guide/doc"
                 (repo / old).parent.mkdir(exist_ok=True)
                 (repo / old).write_text("original\n")
-                run.git(repo, "add", old)
+                if change == "overwrite":
+                    # A tracked destination gives Git an M or T instead of an A.
+                    if replacement == "directory":
+                        (repo / excluded).symlink_to("old")
+                    else:
+                        (repo / "manual").mkdir()
+                        (repo / excluded).write_text("old output\n")
+                elif change == "edited" and replacement == "file":
+                    # An exact match for another document cannot account for this one.
+                    (repo / "guide/copy").write_text("original\n")
+                run.git(repo, "add", ".")
                 run.git(repo, "commit", "-m", "track guide")
                 wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
                 run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
-                if replacement == "directory":
+                if change == "overwrite":
+                    dest = excluded
+                    run.git(wt, "mv", "-f", old, dest)
+                    if replacement == "directory":
+                        (wt / "guide").mkdir()
+                    else:
+                        (wt / "guide").rmdir()
+                elif replacement == "directory":
                     dest = "guide/README.md"
                     run.git(wt, "mv", "guide", "draft")
                     (wt / "guide").mkdir()
                     run.git(wt, "mv", "draft", dest)
-                    (wt / "guide/other").write_text("another file\n")
                 else:
                     dest = "manual/doc"
                     run.git(wt, "mv", "guide", "manual")
-                    if replacement == "link":
-                        (wt / "guide").symlink_to("manual")
-                    else:
-                        (wt / "guide").write_text("replacement\n")
-                if edit:
+                if replacement == "directory":
+                    (wt / "guide/other").write_text("another file\n")
+                elif replacement == "link":
+                    (wt / "guide").symlink_to("manual")
+                else:
+                    (wt / "guide").write_text("replacement\n")
+                mixed = change and change != "overwrite"
+                if mixed:
                     (wt / dest).write_text("only in the index\n")
                 artifacts = [excluded] if excluded else []
-                if not (excluded or edit):
+                if not (excluded or change):
                     (wt / "report.csv").write_text("generated\n")
                     artifacts.append("report.csv")
                 (wt / "app.py").write_text("value = 2\n")
                 run.git(wt, "add", ".")
-                if edit in ("assume-unchanged", "skip-worktree"):
-                    run.git(wt, "update-index", f"--{edit}", dest)
-                if edit == "missing":
+                if change in ("assume-unchanged", "skip-worktree"):
+                    run.git(wt, "update-index", f"--{change}", dest)
+                if change == "missing":
                     (wt / dest).unlink()
-                elif edit:
+                elif mixed:
                     (wt / dest).write_text("on disk\n")
                 state = {"state": "pass", "merged": True, "repo": str(repo), "worktree": str(wt),
                          "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
-                if excluded or edit:
+                if excluded or change:
                     before = snapshot()
                     # A later add can fail below a link even when the guard missed the loss.
                     with self.assertRaises(config.Error):
@@ -423,10 +443,49 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     self.assertEqual(run.git(wt, "status", "--porcelain"), "A  report.csv")
                 with patch("agentkit.browser.close_owned"):
                     worktrees.settle_run(state, self.root, self.logs.append)
-                if excluded or edit:
+                if excluded or change:
                     self.assertEqual(snapshot(), before)
                 else:
                     self.assertFalse(wt.exists(), self.logs)
+
+    def test_replacements_leave_unrelated_staging_alone(self):
+        for junk in (False, True):
+            with self.subTest(junk=junk):
+                repo = self.repo()
+                old = "node_modules/foo" if junk else "guide/doc"
+                (repo / old).parent.mkdir()
+                (repo / old).write_text("original\n")
+                run.git(repo, "add", old)
+                run.git(repo, "commit", "-m", "track")
+                if junk:
+                    (repo / old).unlink()
+                    (repo / old).mkdir()
+                    (repo / old / "index.js").write_text("dependency\n")
+                    (repo / "new.py").write_text("value = 1\n")
+                else:
+                    run.git(repo, "mv", "guide", "manual")
+                    (repo / "guide").write_text("replacement\n")
+                    (repo / "app.py").write_text("staged\n")
+                (repo / "report.csv").write_text("first\n")
+                run.git(repo, "add", ".")
+                if junk:
+                    (repo / "new.py").write_text("value = 2\n")
+                else:
+                    (repo / "app.py").write_text("value = 1\n")
+                (repo / "report.csv").write_text("second\n")
+                artifacts = {"report.csv"}
+                with gitcall.leftover_tree(repo, artifacts) as (tree, _index):
+                    gitcall.commit_leftovers(repo, self.logs.append, artifacts, {"title": "fix api"})
+                self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), tree)
+                if junk:
+                    self.assertEqual(run.git(repo, "show", "HEAD:new.py"), "value = 2")
+                else:
+                    self.assertEqual(run.git(repo, "show", ":app.py"), "staged")
+                self.assertEqual(run.git(repo, "show", ":report.csv"), "first")
+                self.assertEqual((repo / "report.csv").read_text(), "second\n")
+                moved = ["new.py"] if junk else ["guide", "manual/doc"]
+                self.assertEqual(run.git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                                 ["app.py", *moved])
 
     def test_the_callers_pathspec_settings_commit_exactly_the_work(self):
         (self.root / "fold").touch()

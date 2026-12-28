@@ -1313,16 +1313,18 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     env = project_env(wt) if env is None else env
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
-                   "--ignore-submodules=none", "--no-renames", "--diff-filter=AD", "--raw",
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMT", "--raw",
                    "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
-    added, deleted = {}, {}
+    added, deleted, staged = set(), {}, {}
     fields = iter(out.split("\0"))
     for info, path in zip(fields, fields):
         _, _, old, new, status = info.split()
-        if status == "A":
-            added[path] = new
-        else:
+        if status == "D":
             deleted[path] = old
+        else:
+            staged[path] = new
+            if status == "A":
+                added.add(path)
     undone = []
     for path in deleted:
         if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
@@ -1340,20 +1342,27 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                 if parent in files:
                     yield parent, path
 
-    # The index proves which names replaced directories and which additions carry an
-    # identical object. With changed content any addition could hold the moved work.
-    replaced_oids = {deleted[parent] for parent, _ in file_parents(deleted, added)}
+    old_parents, children = set(), set()
+    for parent, path in file_parents(deleted, added):
+        old_parents.add(parent)
+        children.add(path)
+    replaced_oids = {deleted[path] for path in old_parents}
     new_parents = set()
     for parent, path in file_parents(added, deleted):
         new_parents.add(parent)
         replaced_oids.add(deleted[path])
     if not replaced_oids:
         return
+    # Moving over a tracked name modifies it or changes its type.
+    exact = {path for path, oid in staged.items() if oid in replaced_oids}
     for path in artifacts:
-        if path in new_parents or added.get(path) in replaced_oids:
+        if path in new_parents or path in exact:
             raise config.Error(f"a cleanup would omit staged {shown(path)} as done-when output "
                                "during a file/directory replacement")
-    _refuse_mixed(wt, added, artifacts, env)
+    # Even an exact match can be a copy. Any selected addition could be a changed move.
+    # Staging a former file by name also stages its children, unlike unrelated artifacts.
+    if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
+        _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
 
 
 def _restaged(wt, path):
