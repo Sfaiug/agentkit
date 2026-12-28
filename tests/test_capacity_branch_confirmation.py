@@ -70,7 +70,7 @@ class BranchConfirmation(Sandbox):
     def test_a_stop_during_the_cleanup_waits_for_gits_deletion_that_every_stop_then_reports(self):
         directory = self.running("fix", launched_session="acme-api")
 
-        def cleanup(wt, run_dir):
+        def cleanup(*_args):
             self.assertEqual(self.stop("fix"), UNCONFIRMED)
             with record.record(directory) as current:
                 current["note"] = "written meanwhile"
@@ -88,7 +88,7 @@ class BranchConfirmation(Sandbox):
         self.running("fix", job_id="batch")
         self.job("batch", "fix")
 
-        def cleanup(wt, run_dir):
+        def cleanup(*_args):
             self.assertEqual(self.stop("fix"), UNCONFIRMED)
 
         with patch.object(worktrees, "run_repo_cleanup", side_effect=cleanup) as during:

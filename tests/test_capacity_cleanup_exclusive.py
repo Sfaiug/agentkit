@@ -173,6 +173,25 @@ class CleanupExclusive(unittest.TestCase):
         self.assertIn(f"branch {self.state['branch']} removal unconfirmed", out.getvalue())
         self.assertFalse(json.loads((self.run_dir / "run.json").read_text())["stop_kept"])
 
+    def test_seat_release_takes_a_failed_run_unless_it_was_resumed_during_the_line(self):
+        self.state.update(state="fail", verdict="FAIL", merged=False, launched_session="acme")
+        resumed = self.root / "resumed.json"
+        resumed.write_text(json.dumps({**self.state, "state": "queued", "pid": None,
+                                       "finished_at": None, "slot_waiting": True}))
+        for during, stays in ((f'cp "{resumed}" "{self.run_dir}/run.json"\necho new > note', True),
+                              ("true", False)):
+            with self.subTest(stays=stays):
+                self.write()
+                (self.run_dir / "cleanup.log").unlink(missing_ok=True)
+                self.status_line(during)
+                with (patch.object(stop, "marker_pids", return_value=[]),
+                      patch.object(handback, "redress_seat"), patch.object(browser, "close_owned"),
+                      redirect_stdout(io.StringIO())):
+                    stop.release_session("acme")
+                self.assert_line_ran(tree=stays)
+                self.assertEqual(bool(self.branch()), stays)
+                self.assertEqual("branch_removed" in record.read_state(self.run_dir), not stays)
+
     def test_a_run_ending_cannot_retry_its_own_refusal(self):
         self.state.update(state="not_needed", merged=False, not_needed="already delivered",
                           repair=True, launched_session="acme")

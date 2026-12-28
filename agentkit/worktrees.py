@@ -560,8 +560,9 @@ def stop_checkout(state, log, keep_branch=False, told=None, run_dir=None):
     replacement during cleanup, even to a fallback removal.
     A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
     stop reports, where a seat's release marks only True (`stop.release_session`).
-    `told` is a drop's that waited for the run's receipt (`_drop_told`): once the line is over
-    the receipt is held again, and decides whether the checkout and its branch still go.
+    Once the line is over the run's receipt is held, and decides whether the checkout and its
+    branch still go. `told` is the ending a drop that waited for that receipt was asked about
+    (`_drop_told`).
     """
     if not checkout_removable(state):
         return True
@@ -622,14 +623,13 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             nonlocal current
             current = _claim(receipt, run_dir, wait=not keep_branch)
 
-        guarded = told or keep_branch
-        cleaned = run_repo_cleanup(wt, run_dir, settle) if guarded else run_repo_cleanup(wt, run_dir)
+        cleaned = run_repo_cleanup(wt, run_dir, settle)
         if cleaned is False:
             return _refuse(state, wt, log,
                            "could not confirm the same checkout and branch after cleanup")
-        if guarded and current is None:     # no cleanup line to call settle
+        if current is None:     # no cleanup line to call settle
             settle()
-        if told or (keep_branch and state.get("state") != current.get("state")):
+        if told or not _same_ending(state, current):
             keep_branch = _branch_stays(told or state, current, run_dir)
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
