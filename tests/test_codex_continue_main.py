@@ -23,12 +23,12 @@ def load_tests(loader, tests, pattern):
 
 
 class OverTheServer(wire.MainResult):
-    def offer(self, outcome, goal, *writes, again=None, reply=None):
+    def offer(self, outcome, goal, *writes, again=None, reply=None, status="systemError"):
         """That goal's thread, its last turn refused, takes those writes and answers `reply`."""
         self.serve(self.listener)
         self.chunks += [frame({"id": i, **(r if "error" in r else {"result": r})}) for i, r in (
             (2, {"thread": {"id": "main", "ephemeral": False, "path": str(self.path),
-                            "status": {"type": "systemError"}}}), (3, goal), (5, again), (4, reply))
+                            "status": {"type": status}}}), (3, goal), (5, again), (4, reply))
             if r is not None]
         self.allow.reset_mock()
         self.inputs.unlink(missing_ok=True)
@@ -46,6 +46,15 @@ class OverTheServer(wire.MainResult):
         self.allow.return_value = False
         self.offer("unsent", goal, RECHECK, again=goal)
         self.allow.assert_called_once_with()
+
+    def test_in_another_lines_turn_only_an_unfinished_goal_is_set_going(self):
+        blocked = {"goal": {"status": "blocked"}}
+        self.assertEqual(self.offer("accepted", blocked, RECHECK, SET, again=blocked, reply=blocked,
+                                    status="active"), [])
+        self.allow.assert_called_once_with()
+        for goal in {"goal": {"status": "paused"}}, {"goal": None}:
+            self.assertEqual(self.offer("unsent", goal, status="active"), [])
+            self.allow.assert_not_called()
 
     def test_without_an_unfinished_goal_the_line_is_queued(self):
         reply = {"queuedSubmission": wire.SUBMISSION}

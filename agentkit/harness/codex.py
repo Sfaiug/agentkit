@@ -1803,15 +1803,15 @@ def _result_content(line):
 
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
-    `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
+    `allow`, gives instead (method and params, False for nothing, or None for `line`), in a turn too."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
-    def offer(client, target):
+    def offer(client, target, idle=True):
         nonlocal outcome
         instead = goal(client, target) if goal else None
-        if instead is False:
+        if instead is False or not (idle or instead):
             return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
@@ -1863,7 +1863,9 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    _with_main(name, expected, deadline, offer)
+    # Codex 0.180.0, 28 Dec 2026: a goal set `active` in another line's turn starts none beside it and
+    # goes on as that ends; left `blocked`, its screen says "Goal stalled" for as long as that runs.
+    _with_main(name, expected, deadline, offer, goal and (lambda *at: offer(*at, idle=False)))
     return outcome
 
 
