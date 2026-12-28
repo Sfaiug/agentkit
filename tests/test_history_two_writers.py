@@ -3,7 +3,7 @@
 Runs, the tick and the menu are separate processes; a write that met another's longer than
 sqlite's own wait used to be dropped.  Here a second process holds a write open until told to
 let go, and this process's sqlite wait is cut to nothing, so only the writers' shared lock can
-keep its write.
+keep its write.  A completed automatic rollback is kept on the one run it reversed.
 """
 
 import os
@@ -14,11 +14,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history  # noqa: E402
+from agentkit import back, config, history, update, versions  # noqa: E402
 
 # The other writer: inserts its own row, says so, and holds the write until its stdin closes.
 HOLDER = """
@@ -66,6 +66,62 @@ class TwoWriters(unittest.TestCase):
             rows = sorted(row[0] for row in db.execute("SELECT run_id FROM runs"))
         self.assertEqual(rows, ["mine", "other"])
         self.assertFalse((config.HOME / "history.log").exists())
+
+    def merge(self, run_id, sha, repo="acme", started=10, observed=20, live=25, finished=23):
+        history.start_run(run_id, repo=repo, started_at=started)
+        history.update_run(run_id, merge_sha=sha, live_at=live, finished_at=finished,
+                           broke_after_merge="tip")
+        history.observed_merge(run_id, observed)
+
+    def rollbacks(self):
+        with sqlite3.connect(history.path()) as db:
+            return db.execute("SELECT run_id, rolled_back_at, restored_sha, live_at, broke_after_merge "
+                              "FROM runs WHERE rolled_back_at IS NOT NULL OR restored_sha IS NOT NULL "
+                              "ORDER BY run_id").fetchall()
+
+    def test_a_rollback_is_kept_once_on_the_one_run_observed_merging_it(self):
+        bad, good = "a" * 40, "b" * 40
+        self.merge("mine", bad)
+        self.merge("elsewhere", bad, repo="other")
+        self.merge("unmerged", bad, observed=None)
+        for sha, restored, at in ((bad, bad, 30), (bad, "b" * 7, 30), (bad, None, 30), (bad, "0" * 40, 30),
+                                  (bad, "b" * 64, 30), (bad, 10**39, 30), (10**39, good, 30),
+                                  ("c" * 40, good, 30), (bad, good, 24), (bad, good, "19"),
+                                  (bad, good, 2**63), (bad, good, float("inf")), (bad, good, float("nan"))):
+            history.rolled_back("acme", sha, restored, at)
+        for n, times in enumerate(({"started": 21}, {"live": 19}, {"observed": 31, "live": None},
+                                   {"finished": 27}, {"finished": 9}, {"finished": 35, "live": None})):
+            self.merge(f"disordered{n}", str(n + 1) * 40, **times)
+            history.rolled_back("acme", str(n + 1) * 40, good, 30)
+        for run_id in ("twin", "twin2"):
+            self.merge(run_id, "d" * 40)
+        history.rolled_back("acme", "d" * 40, good, 30)
+        self.assertEqual(self.rollbacks(), [])
+        history.rolled_back("acme", bad, good, 30)
+        history.rolled_back("acme", bad, "e" * 40, 40)
+        self.assertEqual(self.rollbacks(), [("mine", 30, good, 25, "tip")])
+
+    def test_only_a_completed_automatic_rollback_is_kept(self):
+        bad, good = "a" * 40, "b" * 40
+        self.merge("mine", bad)
+        (self.home / "acme").mkdir()
+        (self.home / "agentkit").symlink_to("acme")
+        for module, name, answer in ((update, "agentkit_dir", self.home / "agentkit"),
+                                     (update, "left_as_is", False), (update, "upgrading", False),
+                                     (update, "_published", good), (update, "_git", (0, "")),
+                                     (versions, "git", (0, ""))):
+            patch.object(module, name, return_value=answer).start()
+        for refused, install, kept in (("refused", 0, 0), ("", 1, 0), ("", 0, 1)):
+            with patch.object(versions, "switch", return_value=refused), \
+                    patch.object(back, "_restored", return_value=install):
+                self.assertEqual(back.regression(bad, good, [], "", lambda _line: None),
+                                 None if refused else True)
+            self.assertEqual(len(self.rollbacks()), kept)
+        for error in (sqlite3.OperationalError("locked"), RecursionError("a deeply nested saved event")):
+            with patch.object(versions, "switch", return_value=""), \
+                    patch.object(back, "_restored", return_value=0), \
+                    patch.object(history, "_connect", side_effect=error):
+                self.assertTrue(back.regression(bad, good, [], "", Mock(side_effect=BrokenPipeError)))
 
 
 if __name__ == "__main__":
