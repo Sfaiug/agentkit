@@ -1637,7 +1637,7 @@ class _GateHold:
         finally:
             with self.lock:
                 self.waiting -= 1
-                if not self.waiting and not wanted():
+                if not self.waiting and (slot is None or not wanted()):
                     self.queue.close()
                     self.shown = False
 
@@ -1651,7 +1651,8 @@ class _GateHold:
         """Unlock each turn no piece runs on, but one for each of `wanted` pieces waiting for one,
         so the first waiter in rank takes it, and the one the suite keeps until it ends, for its
         reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
-        filled the table a stop check reads its run in.  With none waiting it leaves the line."""
+        filled the table a stop check reads its run in.  With none waiting it leaves the line, but
+        while a piece's place is in `take`: a machine may give back the last before that looks."""
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
@@ -1660,7 +1661,7 @@ class _GateHold:
                     self.give_back([slot])
                 else:
                     _unlock(slot)
-            if not wanted:
+            if not wanted and not self.waiting:
                 self.queue.close()
                 self.shown = False
 

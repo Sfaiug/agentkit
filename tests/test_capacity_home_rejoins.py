@@ -60,13 +60,13 @@ class HomeRejoins(unittest.TestCase):
                 stack.callback(held.release)
             yield held
 
-    def turn(self):
+    def turn(self, **context):
         for thread in threading.enumerate():    # a question the last suite left unanswered
             if thread.name == gate.ASKING:
                 thread.join()
         self.room.reset_mock()
         return gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo,
-                              context={"repo": str(self.repo)})
+                              context={"repo": str(self.repo), **context})
 
     def split(self, command=SUITE):
         self.ran.clear()
@@ -259,8 +259,8 @@ class HomeRejoins(unittest.TestCase):
         full, red, taken = json.dumps({**ROOMY, "cpus": 3, "load": 3}), set(), []
         real = gate._GateHold.take
 
-        def take(hold, stopped, wanted, **kw):
-            turn = real(hold, stopped, wanted, **kw)
+        def take(hold, stopped, wanted, claim, claims):    # a claim finding a lock busy leaves it
+            turn = real(hold, stopped, wanted, claim)
             if turn:
                 taken.append((wanted() > 0, len(gate._landing_waiters())))
             return turn
@@ -275,14 +275,33 @@ class HomeRejoins(unittest.TestCase):
 
         self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
         self.piece = piece
-        with self.host({**ROOMY, "cpus": 3, "load": 2}), patch.object(gate._GateHold, "take", take):
+        with self.host({**ROOMY, "cpus": 3, "load": 2}), patch.object(gate, "GATE_POLL", 60), \
+                patch.object(gate._GateHold, "take", take):
             self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
-            with gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo, context={
-                    "repo": str(self.repo), "landing": True, "run_id": "acme"}), \
+            with self.turn(landing=True, run_id="acme"), \
                     patch.dict(os.environ, AK_HOST_READINGS=full):
                 self.assertEqual(self.split(), 6)
         # The first turn was free at once; the last piece leaves the line as it takes its own.
         self.assertEqual(taken, [(True, 0), *[(True, 1)] * 4, (False, 0)] * 2)
+
+    def test_a_piece_given_back_finds_its_suite_in_line(self):
+        full, there = json.dumps({**ROOMY, "cpus": 2, "load": 2}), object()
+        for returned in (helper.FULL, helper.LOST):
+            with self.subTest(returned), self.host({**ROOMY, "cpus": 2, "load": 1}), \
+                    patch.object(gate, "GATE_POLL", 60), gate.ThreadPoolExecutor(1) as pool, \
+                    self.turn(landing=True, run_id="acme"):
+                (pieces := gate._Pieces(range(2))).hold, pieces.there = gate._GATE_HELD.hold, 1
+                asleep, wait = threading.Event(), pieces.hold.lock.wait
+                first, turn, _ = pieces.next(lambda: False, None)
+                with patch.dict(os.environ, AK_HOST_READINGS=full), patch.object(
+                        pieces.hold.lock, "wait", lambda poll: asleep.set() or wait(poll)):
+                    here = pool.submit(pieces.next, lambda: False, None)
+                    self.assertTrue(asleep.wait(10))
+                    last, _, _ = pieces.next(lambda: False, there)
+                    pieces.done(last, returned, True, there)
+                    lined = len(gate._landing_waiters())    # before the place here looks again
+                    pieces.done(first, False, turn, None)
+                    self.assertEqual((lined, here.result()[0]), (1, last))
 
     def test_a_long_queue_holds_threads_and_open_files_by_its_turns(self):
         used, red = [], set()
