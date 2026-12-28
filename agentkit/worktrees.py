@@ -433,6 +433,8 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
 
 def _owner(state, wt, run_dir):
     """The receipt we read and any run named by the checkout must agree, even through a link."""
+    if run_dir is not None:
+        run_dir = Path(run_dir)
     run_id = state.get("run_id")
     if run_id not in (None, ""):
         if (not isinstance(run_id, str) or Path(run_id).name != run_id or run_id == ".."
@@ -449,43 +451,52 @@ def _owner(state, wt, run_dir):
             mode = directory.lstat().st_mode
         except FileNotFoundError:
             continue
-        if (not stat.S_ISDIR(mode) or run_id and name != run_id
-                or run_dir is not None and directory != run_dir):
+        if (not stat.S_ISDIR(mode) or (run_id and name != run_id)
+                or (run_dir is not None and directory != run_dir)):
             raise ValueError(f"conflicting run directory {directory}")
         run_dir = directory
     return run_dir
 
 
-def _can_preserve(state, current, wt):
-    return (current and _same_ending(state, current)
+def _check_preservation(state, current, wt):
+    if not (current and _same_ending(state, current)
             and current.get("state") in (*run_record.ENDED, *run_record.GOING, "interrupted")
             and current["state"] not in run_record.ACTIVE and pid_gone(current)
             and all(current.get(key) is None or current.get(key) is False
                     for key in ("launch_pending", "slot_waiting"))
             and all(run_record.text(current, key) for key in ("worktree", "branch", "repo"))
-            and Path(current["worktree"]) == wt)
+            and Path(current["worktree"]) == wt):
+        raise ValueError("its run changed or cannot be verified")
+
+
+def _claim(held, run_dir):
+    # A stop can hold the receipt while asking for the checkout we already hold.
+    if run_dir.is_symlink():
+        raise ValueError(f"linked run directory {run_dir}")
+    held.enter_context(run_record.recovery_lock(run_dir, wait=False))
+    return held.enter_context(run_record.record(run_dir))
 
 
 def _preserving(held, state, wt, run_dir=None):
     run_dir = _owner(state, wt, run_dir)
     if run_dir is not None:
-        held.enter_context(run_record.recovery_lock(run_dir, wait=False))
-        if not _can_preserve(state, run_record.read_state(run_dir), wt):
-            raise ValueError(f"run {run_dir.name} changed or cannot be verified")
-    return run_dir
+        current = _claim(held, run_dir)
+        _check_preservation(state, current, wt)
+        return current
 
 
 def preserve_checkout(state, wt, log):
     """Put the checkout's work on its branch, or hold it for the seven-day clock."""
-    with ExitStack() as held:
-        try:
-            run_dir = _preserving(held, state, Path(wt))
-        except (OSError, RuntimeError, ValueError) as exc:
-            return _refuse(state, wt, log, exc)
-        return _save_checkout(state, wt, log, run_dir)
+    wt = Path(wt)
+    try:
+        with ExitStack() as held:
+            current = _preserving(held, state, wt)
+            return _save_checkout(state, wt, log, current)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _refuse(state, wt, log, exc)
 
 
-def _save_checkout(state, wt, log, run_dir):
+def _save_checkout(state, wt, log, current):
     from . import gc
     branch, artifacts = state.get("branch"), state.get("artifacts", ())
     try:
@@ -493,8 +504,8 @@ def _save_checkout(state, wt, log, run_dir):
         if (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD") != f"refs/heads/{branch}"
                 or gitcall.in_progress(wt, *gitcall.STOPS)):
             raise config.Error(f"the checkout is off {branch} or a git operation is unfinished")
-        if run_dir:
-            _restore_cleaned(wt, run_dir, artifacts, env)
+        if current is not None:
+            _restore_cleaned(wt, current.run_dir, artifacts, env)
         if inner := gc.inner_repository(wt, gitcall.git_dir(wt, env)):
             raise config.Error(inner)
         # A listing git could not finish is not an empty one: what it missed would go with the checkout.
@@ -517,11 +528,9 @@ def _save_checkout(state, wt, log, run_dir):
                 != gitcall.git(wt, "rev-parse", "HEAD")):
             raise config.Error(f"the branch in {state['repo']} does not hold the checkout's commit")
     except (config.Error, OSError) as exc:
-        if run_dir:
-            with suppress(OSError):
-                with run_record.record(run_dir) as current:
-                    if _can_preserve(state, current, wt):
-                        current["checkout_kept"] = True
+        if current is not None:
+            _check_preservation(state, run_record.read_state(current.run_dir), wt)
+            current["checkout_kept"] = True
         state["checkout_kept"] = True
         log(gitcall.shown(f"WARN left worktree {wt}: could not save its work on {branch}: {exc}"))
         return False
@@ -587,43 +596,46 @@ def _refuse(state, wt, log, why):
         log(f"WARN left worktree {wt}: {why}")
 
 
-def _remove_checkout(state, wt, log, keep_branch, told, run_dir):
+def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
     """Hold the checkout throughout, but let the project's command ask for its run's status."""
     with ExitStack() as held:
         if keep_branch:
-            run_dir = _preserving(held, state, wt, run_dir)
-        elif run_id := state.get("run_id"):
-            run_dir = config.RUNS / run_id
+            current = _preserving(held, state, wt, run_dir)
+            run_dir = current.run_dir if current is not None else None
+        else:
+            run_id = state.get("run_id")
+            run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
         if run_dir and (run_dir / "cleanup.log").exists():
             worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
-        if keep_branch and wt.exists() and not _save_checkout(state, wt, log, run_dir):
+        if keep_branch and wt.exists() and not _save_checkout(state, wt, log, current):
             return False
     if not run_dir:
         return _take_checkout(state, wt, log, keep_branch)
 
     with ExitStack() as receipt:
+        current = None
+
         def settle():
-            receipt.enter_context(run_record.recovery_lock(run_dir, wait=False))
+            nonlocal current
+            current = _claim(receipt, run_dir)
 
         guarded = told or keep_branch
         cleaned = run_repo_cleanup(wt, run_dir, settle) if guarded else run_repo_cleanup(wt, run_dir)
         if cleaned is False:
             return _refuse(state, wt, log,
                            "could not confirm the same checkout and branch after cleanup")
-        if guarded:
-            if not cleaned:      # no cleanup line to call settle
-                settle()
-            if told:
-                current = receipt.enter_context(run_record.record(run_dir))
-                keep_branch = _branch_stays(told, current, run_dir)
-                if keep_branch is None:
-                    return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
-                if not keep_branch:
-                    state = current
-            if keep_branch:
-                _preserving(receipt, state, wt, run_dir)
-                if cleaned and wt.exists() and not _save_checkout(state, wt, log, run_dir):
-                    return False
+        if guarded and current is None:     # no cleanup line to call settle
+            settle()
+        if told:
+            keep_branch = _branch_stays(told, current, run_dir)
+            if keep_branch is None:
+                return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
+            if not keep_branch:
+                state = current
+        if keep_branch:
+            _check_preservation(state, current, wt)
+            if cleaned and wt.exists() and not _save_checkout(state, wt, log, current):
+                return False
         return _take_checkout(state, wt, log, keep_branch)
 
 
