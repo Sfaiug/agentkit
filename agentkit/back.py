@@ -89,8 +89,10 @@ def regression(commit, target, titles, output, log):
         return
     said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
     if not _restored(live, commit, said, titles, output):
-        # runs are kept under the name of the checkout a link at ~/agentkit names
-        history.rolled_back(live.resolve(), commit, target, time.time(), log=log)
+        try:    # runs are kept under the name of the checkout a link at ~/agentkit names
+            history.rolled_back(live.resolve(), commit, target, time.time(), log=log)
+        except Exception as exc:    # a lost measurement must not prevent the caller's hand-back
+            log(f"WARN ak back: could not keep the rollback: {exc}")
     return True
 
 

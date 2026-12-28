@@ -87,10 +87,10 @@ class TwoWriters(unittest.TestCase):
         for sha, restored, at in ((bad, bad, 30), (bad, "b" * 7, 30), (bad, None, 30), (bad, "0" * 40, 30),
                                   (bad, "b" * 64, 30), (bad, 10**39, 30), (10**39, good, 30),
                                   ("c" * 40, good, 30), (bad, good, 24), (bad, good, "19"),
-                                  (bad, good, float("inf")), (bad, good, float("nan"))):
+                                  (bad, good, 2**63), (bad, good, float("inf")), (bad, good, float("nan"))):
             history.rolled_back("acme", sha, restored, at)
         for n, times in enumerate(({"started": 21}, {"live": 19}, {"observed": 31, "live": None},
-                                   {"finished": 35}, {"finished": 9})):
+                                   {"finished": 27}, {"finished": 9}, {"finished": 35, "live": None})):
             self.merge(f"disordered{n}", str(n + 1) * 40, **times)
             history.rolled_back("acme", str(n + 1) * 40, good, 30)
         for run_id in ("twin", "twin2"):
