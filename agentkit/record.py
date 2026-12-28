@@ -236,17 +236,10 @@ def review_off(state):
                  or (not state.get("review_pr") and state.get("own_pr") is not False)))
 
 
-def care_followup(state):
-    """Whether `state` is a test-maintenance follow-up carrying `followup.care`."""
-    followup = state.get("followup")
-    care = followup.get("care") if isinstance(followup, dict) else None
-    return isinstance(care, str) and bool(care.strip())
-
-
 def no_review(state):
     """Whether the run delivers without reviewer evidence: under `review_off`, or with a change
     its last round found touching only paths its target marks checks-only (`roundloop.review`)."""
-    return review_off(state) or (state.get("checks_only") is True and not care_followup(state))
+    return review_off(state) or state.get("checks_only") is True
 
 
 def round_shown(state):
@@ -1057,22 +1050,3 @@ def stop_check(run_dir):
 def writing(run_dir):
     """A pending write, including a dangling link the collector must leave alone."""
     return any(os.path.lexists(Path(run_dir) / name) for name in (_RUN_TEMP, DELIVERY_TEMP))
-
-
-def unwritten(directory):
-    """The names in a run's directory, open as `directory`, before any record: None once run.json
-    is there.  Raises `BlockingIOError`, never waiting, while a writer holds the directory
-    (`_write_lock`), as it does from before it starts its temporary to the replace that makes the
-    record.  A temporary left with the directory free stopped before that replace: no record, and
-    not among the names.  One that is no readable file of one name no writer left: None."""
-    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    try:
-        names = set(os.listdir(directory))
-        temp = _RUN_TEMP in names and os.stat(_RUN_TEMP, dir_fd=directory, follow_symlinks=False)
-        if "run.json" in names or temp and not (
-                stat.S_ISREG(temp.st_mode) and temp.st_nlink == 1
-                and os.access(_RUN_TEMP, os.R_OK, dir_fd=directory, follow_symlinks=False)):
-            return None
-        return names - {_RUN_TEMP}
-    finally:
-        fcntl.flock(directory, fcntl.LOCK_UN)
