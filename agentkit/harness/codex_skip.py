@@ -5,7 +5,7 @@ pane, match one single-line blue title against kept questions, and store its id 
 """
 import contextlib, json, os, re
 from pathlib import Path
-from .. import config, watch
+from .. import config, notify, watch
 from . import codex
 
 KEY = "skipped_questions"
@@ -106,6 +106,13 @@ def _position(lines, k):
     return POS.fullmatch(watch.strip_sgr(lines[k - 1]).rstrip(" ")) if k > 0 and watch.dim_rows(lines)[k - 1] else None
 
 
+def _behind(pane, lines, k):
+    """How many cards Codex has queued behind the one titled on row `k`, or None where it does not say."""
+    if at := _position(lines, k):
+        return int(at[2]) - int(at[1])
+    return 0 if notify._visible_queued(pane, "enter") == 1 else None
+
+
 def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
     # Complete 2-question async call with identical kept lines: resolve by visible ordinal and footer.
     if not (isinstance(unasked, dict) and isinstance(unasked.get("questions"), list)
@@ -163,7 +170,7 @@ def observer(seat, capture, receipt=None):
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
         back = watch.questions_kept(state.get("taken_back"))     # drawn still, before those asked since
-        title, clipped, detail = _visible_title(capture()) if kept or back else (None, False, None)
+        title, clipped, detail = _visible_title(pane := capture()) if kept or back else (None, False, None)
         if not title:
             return None
         drawn = [*back, *kept]
@@ -171,9 +178,12 @@ def observer(seat, capture, receipt=None):
             done = skipped(record, {"questions": drawn}, blocking=False)
             drawn = [q for q in drawn if q["id"] not in done]
         matched = [q for q in drawn if _matches_title(q["text"], title)]
-        if (back and not clipped and (at := _position(detail[0], detail[1][detail[2]]))
-                and int(at[2]) == len(drawn) and (exact := drawn[int(at[1]) - 1]) in matched):
+        sure = {q["id"] for q in back}
+        # Counted from the end, where those asked since are: one taken back can be gone with no skip recorded.
+        if (back and not clipped and (behind := _behind(pane, detail[0], detail[1][detail[2]])) is not None
+                and behind < len(drawn) and (exact := drawn[-1 - behind]) in matched):
             matched = [exact]
+            sure.add(exact["id"])
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and detail:
             matches = _match_option(matched, title, detail)
@@ -183,7 +193,7 @@ def observer(seat, capture, receipt=None):
         qid = _numbered_pair(unasked, all_kept, kept, title, detail, state, record) if fallback else (matches.pop() if len(matches) == 1 else None)
         if not qid:
             return None
-        allowed = {q["id"] for q in back} | {x for key in ("queued_questions", "clipped_questions", "queued_group")
+        allowed = sure | {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         if not fallback and qid not in allowed:

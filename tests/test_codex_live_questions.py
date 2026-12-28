@@ -276,11 +276,17 @@ class CodexLiveQuestions(Sandbox):
         turn(), ask(size, clipped=True), notify.settled(), ask(size, clipped=True)
         skip(size, 1, 0, size), skip(size, 1, 0)
         # the one taken back is gone already: skipped, answered or of an earlier turn
-        turn(), ask(size), notify.settled(), look(1), skip(size, 1, 1)
-        ask(size, shape), look(2), skip(size, 1, 2, shape), notify.settled()
-        turn(), (old := ask(size)), notify.settled(), ask(size, shape), notify.answered(SEAT, self.now, replies=[old])
-        look(2), skip(size, 1, 2, shape), notify.settled()
-        turn(), ask(size), notify.settled(), turn(), ask(size, shape), look(2), skip(size, 1, 2, shape)
+        turn(), ask(size, clipped=True), notify.settled(), skip(size, 1, 0)
+        ask(size, clipped=True), skip(size, 1, 0)
+        turn(), (old := ask(size)), notify.settled(), ask(size, clipped=True)
+        notify.answered(SEAT, self.now, replies=[old]), skip(size, 1, 0)
+        turn(), ask(size), notify.settled(), turn(), ask(size, clipped=True), skip(size, 1, 0)
+        # or gone with nothing on record, as after a skip before ak's first look
+        turn(), ask(size), notify.settled(), ask(size), look(1), skip(size, 1, 1)
+        turn(), ask(size), notify.settled(), ask(size, shape), look(2), skip(size, 1, 2, shape), skip(shape, 1, 1)
+        # another skipped since is kept until the turn ends, but drawn no more
+        turn(), ask(size), notify.settled(), ask(shape), look(2), skip(shape, 2, 2)
+        ask(size), look(2), skip(size, 2, 2)
 
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
