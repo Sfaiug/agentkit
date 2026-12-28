@@ -113,7 +113,7 @@ class ContinueWith(unittest.TestCase):
 
     def test_w_marks_a_reviewer_whose_harness_loads_the_checkouts_own_files(self):
         self.opened(["fable"], ["fable"], workspace='["AGENTS.md"]')
-        self.term.keys("Down", "Down", "Right", "Right", "w")       # 6 Astra's reviews cell
+        self.term.keys("Down", "Down", "Down", "Right", "Right", "w")   # 6 Astra's reviews cell
         self.term.wait(lambda screen: "[▒]" in row(screen, "6 Astra")[2:])
         self.saved(lambda defaults: defaults.get("continue_with") == {"reviewers": ["astra"]})
 

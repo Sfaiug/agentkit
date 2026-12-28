@@ -68,8 +68,8 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
         for _ in range(20):
             shown = lines(self.term.wait(lambda screen: any(
                 line.startswith(f"{mark} {row}") for line in lines(screen) for mark in "› ")
-                and any(line.startswith("› ") for line in lines(screen))))
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+                and any(line[:2] == "› " or line[-2:] == " ›" for line in lines(screen))))
+            now = next(n for n, line in enumerate(shown) if line[:2] == "› " or line[-2:] == " ›")
             if shown[now].startswith(f"› {row}"):
                 return self.at(row, keys)
             there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
@@ -84,7 +84,7 @@ class ListsSpaceMarksEnterPicks(unittest.TestCase):
         return akconfig.read(self.home)["audit"]
 
     def test_on_models_space_takes_a_model_in_and_out_and_enter_closes_the_list(self):
-        self.term.keys("Down", "Space")       # Astra orchestrates before Fable goes
+        self.term.keys("Down", "Down", "Space")   # past Codex: Astra orchestrates before Fable goes
         self.at("6 Astra             [■]")             # saved: ak lets go keys typed while a save waits
         self.to("Models", "  ↑↓←→ move   ⏎ open   a apply to current sessions"
                           "   esc back")

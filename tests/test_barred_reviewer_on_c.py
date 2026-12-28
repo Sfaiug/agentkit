@@ -81,9 +81,10 @@ class BarredReviewerOnC(Sandbox):
                 _, screens = run(self._screen(selected, born, session, config.load()), *keys, ESC)
                 return screens[-1], (selected if born else config.load_session(self.cfg, session)
                                      if session else config.load()["defaults"])["reviewers"]
-            grid, _ = marked_by(DOWN + RIGHT * 2)
+            down = DOWN * (1 + (not born and not session))      # new seats' `c`: past its harness
+            grid, _ = marked_by(down + RIGHT * 2)
             row = at(grid, "Beta Two")[1]
-            for keys in ((DOWN + RIGHT * 2, SPACE), (DOWN, click(lit_col(grid, row), row))):
+            for keys in ((down + RIGHT * 2, SPACE), (down, click(lit_col(grid, row), row))):
                 with self.subTest(born=born, session=session, keys=keys):
                     grid, reviewers = marked_by(*keys)
                     self.assertIn("■", texts(grid)[row - 1].split()[-3:])

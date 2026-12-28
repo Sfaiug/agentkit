@@ -68,7 +68,7 @@ def models_page(screen):
         if highlighted(lines).startswith("› Models"):
             return screen.press(ENTER,
                                 lambda lines: lines[0].startswith("agentkit · config · models"))
-        lines = screen.press(DOWN)
+        lines = screen.through(DOWN)        # not a late draw's screen, a row behind
     screen.case.fail(f"no `Models` row: {lines}")
 
 

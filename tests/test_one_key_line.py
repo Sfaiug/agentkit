@@ -45,9 +45,9 @@ class OneKeyLine(unittest.TestCase):
     def test_c_its_pages_and_lists_draw_one_key_line(self):
         screen = Screen(self, session=None)
         stops = {"a model's mark": screen.frame(lambda lines: on_mark(lines, "fable"))}
-        stops["a meter"] = screen.press(UP, lambda lines: not any(line.startswith("›")
-                                                                  for line in lines))
-        stops["an effort"] = screen.press(DOWN * 2 + RIGHT,
+        stops["a meter"] = screen.press(UP * 2, lambda lines: not any(  # past its harness
+            line.startswith("›") or line.endswith(" ›") for line in lines))
+        stops["an effort"] = screen.press(DOWN * 3 + RIGHT,
                                           lambda lines: on_effort(lines, "opus"))
         lines = stops["an effort"]
         while highlighted(lines).split()[1:2] != ["Subscriptions"]:   # each row under the models
@@ -62,6 +62,8 @@ class OneKeyLine(unittest.TestCase):
         self.assertEqual({where: lines[-1] for where, lines in stops.items()},
                          {**dict.fromkeys(stops, NEW_KEYS),
                           **dict.fromkeys(opens, NEW_KEYS.replace(marks, "⏎ open")),
+                          **{where: NEW_KEYS.replace(marks, "⏎ models")    # a harness's name
+                             for where in stops if where.endswith(" ›")},
                           "a meter": NEW_KEYS.replace(marks, "⏎ open"),
                           "an effort": NEW_KEYS.replace(marks, "␣ step   ⏎ efforts"),
                           # Enter's word there is its lit act's: none, no login of it ending

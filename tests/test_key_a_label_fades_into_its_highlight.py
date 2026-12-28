@@ -67,7 +67,7 @@ class ALabelFadesIntoItsHighlight(unittest.TestCase):
 
     def test_a_label_comes_up_out_of_its_highlight(self):
         self.term.wait("esc leave")
-        self.term.keys("c", "j", "j")
+        self.term.keys("c", "j", "j", "j")
         self.term.wait("› Models")
         self.term.keys("Enter")
         first = self.label(lambda cells: True)

@@ -119,8 +119,9 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
             return at is not None and len(lit) == 1 and lit[0] <= at
         screen = self.term.wait(over)
         passed = lines(screen)[marks(screen)[0] + 1:row_at(screen, row) + 1]
-        # the rows the keys stop on are two cells in: a company's name is in none, an action more
-        self.term.keys(*["Down" for line in passed if line[:2] == "  " and line[2] != " "])
+        # the keys stop on rows two cells in, no more, and on `c`'s harness names at 0
+        self.term.keys(*["Down" for line in passed if line[:2] == "  " and line[2] != " "
+                         or line[:1].strip()])
         self.term.wait(lambda screen: marks(screen) == [row_at(screen, row, "›")])
 
     def quit_sign_in(self, row):

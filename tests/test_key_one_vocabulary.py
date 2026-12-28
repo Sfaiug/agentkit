@@ -62,14 +62,14 @@ class OneVocabulary(unittest.TestCase):
 
     def test_c_draws_a_mark_that_is_on_in_the_accent_and_one_that_is_off_dim(self):
         # the highlight on Bolt 3, so no mark looked at is bold or the keys' lit one
-        shown = settled(self.walk(("Your runs", "Down")), "› Bolt 3")
+        shown = settled(self.walk(("Your runs", "Down", "Down")), "› Bolt 3")    # past Codex
         self.assertEqual(look(shown, "■", on="Acme Mid 5"), self.accent)       # it orchestrates
         self.assertEqual(look(shown, "■", on="Crux Flash 1"), self.accent)     # it builds
         self.assertEqual(look(shown, "□", on="Crux Flash 1"), self.dim)
 
     def test_c_draws_the_build_mark_of_an_orchestrator_building_everything_off_dim(self):
         # Space on Crux Flash 1's builds mark lets the last executor go
-        term = self.walk(("Your runs", "Down"), ("› Bolt 3", "Down"),
+        term = self.walk(("Your runs", "Down", "Down"), ("› Bolt 3", "Down"),
                          ("› Crux Flash 1", "Right"), ("› Crux Flash 1", "Space"))
         shown = settled(term, lambda text: any(
             "Crux Flash 1" in line and "□" in line for line in text.split("\n")))

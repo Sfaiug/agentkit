@@ -149,7 +149,7 @@ class AHoveredMeterNamesItsAccount(unittest.TestCase):
         self.open()
         Seat(self.home, "acme", model="fable")
         self.term.wait("1   acme")
-        for opens in (("Up",), ("c", "Up"), ("a", "Up", "Up")):    # the ak screen, `c`, its Apply
+        for opens in (("Up",), ("c", "Up", "Up"), ("a", "Up", "Up")):   # the ak screen, `c`, Apply
             self.term.keys(*opens)
             for label, key in zip("IV I II V VI III II I IV".split(),
                                   "Up Right Down Right Up Left Left Down Enter".split()):
