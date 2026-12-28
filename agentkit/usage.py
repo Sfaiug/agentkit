@@ -539,8 +539,9 @@ def _probe_gently(cfg, provider, account=None, turn=False, since=None):
     mark, under the provider: the provider's own fields are then the account a worker turn
     runs on next (`_gate_flags`).  What comes back is the record as the cache holds it, with
     the mark in force on it; with `turn`, inside the cadence, as a turn read it (`_read_by_turn`).
-    With `since`, when a sign-in to that login ended, only an ask that read it since holds this
-    one back: any other's cadence and Retry-After are the login's before it.
+    With `since`, when a sign-in to that login ended, only an ask since that measured it since
+    holds this one back: any other's cadence and Retry-After, and what the harness kept, are the
+    login's before it.
     """
     names = config.accounts(cfg, provider) if account is None else []
     if names:
@@ -566,11 +567,15 @@ def _probe_gently(cfg, provider, account=None, turn=False, since=None):
         fcntl.flock(handle, fcntl.LOCK_EX)
         # Whoever we waited for has written their answer by now, and it is this one.
         cached, now = _cached_provider(provider, account), time.time()
-        anew = since is not None and (cached.get("probe_error") or not _within(lock, now - since, now))
+        measured = _number(cached.get("measured_at", _taken(cached)))
+        anew = since is not None and (cached.get("probe_error") or not _within(lock, now - since, now)
+                                      or measured is None or measured <= since)
         if anew or not _cooling(provider, account, _probe_every(cfg, provider)):
             lock.write_text(repr(now))
             if anew:
                 _retry_file(provider, account).unlink(missing_ok=True)
+                harness_plugin(config.provider_harness(cfg, provider)[0]).signed_in(
+                    config.STATE, config.account_env(account)[config.ACCOUNT_ENV])
             fresh = _ask_probe(cfg, provider, now, account)
             done = time.time()
             _note_retry(provider, fresh, done, account)

@@ -1382,6 +1382,12 @@ class Harness:
         """
         return self._hook("snapshot")(harness, identity, version)
 
+    def signed_in(self, state_dir, account):
+        """A sign-in to `account` ended: drop what this harness kept of the login before it."""
+        hook = self._hook("signed_in")
+        if hook:
+            hook(state_dir, account)
+
     def usage_extra(self, out, data, state_dir):
         """After a usage probe: whatever else this harness knows about what it just said."""
         hook = self._hook("usage_extra")
