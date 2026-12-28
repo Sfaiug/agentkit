@@ -1549,7 +1549,6 @@ class _GateHold:
     A sharded suite has `pieces` places here, the derived limit it was admitted at by `cost`,
     one piece's, which cut it; each piece takes a turn of its own (`take`), so its pieces at once
     are its turns, and turns the host frees join the hold while a piece waits for one (`more`).
-    A later suite of its check is admitted here by its own (`suite`).
     """
 
     def __init__(self, files, slots, context=None, pieces=None, more=None, queued=None,
@@ -1562,11 +1561,9 @@ class _GateHold:
         self.lock, self.taking, self.queue = threading.Condition(), threading.Lock(), ExitStack()
 
     def suite(self, cost):
-        """A suite's pieces start here, and its red ones going again whole.  One the hold was not
-        admitted for, a later suite of its check or a hold kept `alone`, is admitted now as the
-        first was: its own piece's `cost` decides its places and its turns, which say it
-        (`_say_cost`), and those free now join the hold.  A hold taken for no pieces has no way
-        to ask for them (`more`) and stays one place."""
+        """Admit pieces again after `alone` or a change in their cost. Each held turn says
+        that cost (`_say_cost`), and those free now join the hold. A hold taken for no pieces
+        has no way to ask for them (`more`) and stays one place."""
         if self.more and (cost != self.cost or _measured(cost) != _measured(self.cost)):
             # The costs lock itself can take the last descriptor.
             with host.pinned_cgroup(), _place_costs():
@@ -2573,11 +2570,16 @@ def spare_turn(repo, log_path, command=None):
         release_turn()
 
 
+def _in_gate():
+    # Between sharded commands the list still owns its records and trees, but no turn.
+    return any(getattr(_GATE_HELD, name, None) is not None
+               for name in ("hold", "away", "here", "first"))
+
+
 def _spare_hold(repo, log_path, command):
     """`spare_turn`'s hold, or None.  All that runs Git, samples the CPU or reads every run comes
     before the lock ordinary checks wait for."""
-    if (any(getattr(_GATE_HELD, name, None) is not None for name in ("hold", "away", "here"))
-            or os.environ.get("AK_HEAVY_TURN") or not gitcall.registered_checkout(repo)
+    if (_in_gate() or os.environ.get("AK_HEAVY_TURN") or not gitcall.registered_checkout(repo)
             or _gate_waiter_before(repo, None, math.inf, holds=False)):
         return None
     cost = suite_cost(command, repo, None)[1:] if command else (HEAVY_CPUS, HEAVY_MEM_MB)
@@ -2607,9 +2609,16 @@ def _finish_suite(away, parcels):
                              if ended and ran_to_end(ended.get("exit")) and shard in costs)
 
 
+def _first_turn(command):
+    """Keep this command's first look for its split, even if it starts on a helper."""
+    _GATE_HELD.seen = []
+    if _home_tests():
+        return _GATE_HELD.home(command, wait=False, seen=_GATE_HELD.seen, keep_log=True)
+
+
 @contextmanager
 def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None):
-    """One host-wide heavy-suite turn for a list, or a helper placement per sharded command.
+    """One host-wide heavy-suite turn for a list, or a placement per sharded command.
 
     Only the heavy suite -- the `# once` line, the repository's `tests:` suite --
     takes one at landing; every other done-when command
@@ -2650,8 +2659,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
     the helper has room for (`helper.start`) takes no turn here; one that waits asks it again
     each poll, and goes there once it has room.
     """
-    if (getattr(_GATE_HELD, "hold", None) is not None or getattr(_GATE_HELD, "away", None)
-            or getattr(_GATE_HELD, "here", None)):
+    if _in_gate():
         yield
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
@@ -2659,19 +2667,17 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
     _GATE_HELD.retired = retired = []
     _GATE_HELD.prepared = {}
     _GATE_HELD.parcels = parcels = {}
-    _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
     record = ExitStack()
     try:
         _GATE_HELD.home = lambda command, path=log_path, **kw: _acquire_gate_turn(
             run_dir, path, log, command, cwd, context=context, **kw)
         sharded = command and cwd and names_shard(command)
-        _GATE_HELD.hold = (_GATE_HELD.home(command, wait=False, seen=_GATE_HELD.seen)
-                           if sharded and _home_tests() else None)
+        hold = _GATE_HELD.hold = _first_turn(command) if sharded else None
         if sharded:    # even a helper joining later shares the list's AK_TIMES
             _, times = record.enter_context(_record(cwd))
-        if sharded and not _GATE_HELD.hold:
-            cost = suite_cost(command, cwd, run_dir)[1:]
+            cost = hold.cost if hold else suite_cost(command, cwd, run_dir)[1:]
             _GATE_HELD.first = command, cost
+        if sharded and not hold:
             line, files = pinned(command, times)
             def ask(say):
                 _GATE_HELD.away, _GATE_HELD.here = helper.start(
@@ -3635,6 +3641,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         def turn_here(waiting, probe=False):
             """Only queueing for a turn stops the clock. A later command probes first."""
             nonlocal hold, reason, deadline, env
+            if probe:
+                hold = _GATE_HELD.hold = _first_turn(command)
+                if hold:
+                    reason = None
+                    return None
             joined, began, probed = None, time.monotonic(), 0.0
 
             def elsewhere():
@@ -3662,7 +3673,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
         first = getattr(_GATE_HELD, "first", None)
         if away or first is not None:
-            files.callback(release_turn)    # a fallback belongs to this command alone
+            files.callback(release_turn)    # each command gives back its own turns
         if first is not None:
             _GATE_HELD.first = ()
             # An unused preparation reserves CPUs against the next probe.
@@ -3671,7 +3682,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 if first and trees:
                     helper.finish(trees.pop(away.alias))
                 release_turn()
-                hold = None
                 away = turn_here(True, probe=True)
         if hold:
             hold.suite((cpu, mem))
@@ -3701,7 +3711,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         parcels = getattr(_GATE_HELD, "parcels", None)
         if parcels is None:
             parcels = {}
-        # Reprice the first look for this command. Sampling again spends the helper's deadline.
+        # Sampling again for the split spends the helper's deadline.
         joining = 0
         if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
             readings, memory, running, more = look
@@ -4741,6 +4751,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             placement = getattr(_GATE_HELD, "first", None)
             if placement and not split(cmd):
                 _GATE_HELD.first = ()
+                release_turn()
                 if _GATE_HELD.trees:
                     helper.finish(_GATE_HELD.trees.pop(_GATE_HELD.away.alias))
             local = heavy and not split(cmd) and placement is not None and not _GATE_HELD.hold

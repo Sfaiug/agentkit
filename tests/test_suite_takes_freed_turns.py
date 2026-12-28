@@ -156,11 +156,8 @@ class SuiteTakesFreedTurns(unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
 
     def test_each_suite_of_one_check_takes_the_places_and_turns_its_own_pieces_fit(self):
-        # One piece of 1 GB fits where four of the first suite's do: the check's hold gives its
-        # second suite one place on one turn, and its third four on four again.  The slice's
-        # free room alone bounds them, the rest of it in use: the one turn kept between suites
-        # runs no piece, and counts as room.  The slice holds what the hold's busy turns'
-        # pieces do, as a host's would: a piece waiting for a turn finds no room beside them.
+        # One piece of 1 GB fits where four of the first suite's do. Only running pieces use
+        # the slice's free memory, so a piece waiting for a turn finds no room beside them.
         costly = f"{SUITE} costly"
         holds, made = [], gate._GateHold.__init__
 
