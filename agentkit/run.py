@@ -30,7 +30,7 @@ from . import (box, command_help, config, gate, gc, gitcall, history, host, job 
                transitions, turns, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
-    mark_merged, push_pr_branch, release_line)
+    mark_merged, push_pr_branch, release_line, restore_weight)
 from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
     push, require_review_pass, rights, wait_checks)
 from .roundloop import execute, final_check, integrate, review, rounds
@@ -1166,8 +1166,9 @@ def yield_cpu(unit, log):
 
 
 def weighs_first(state):
-    """Whether a run has a line check's weight: a green delivery, or one of a seat marked first."""
-    return landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state)
+    """A seat marked first, an approved change in this process, or a green delivery."""
+    return (state.get("priority_pid") == (state.get("pid") or 0)
+            or landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state))
 
 
 def weigh(unit, state, log):
@@ -3801,6 +3802,8 @@ def settle_pr_round(lp, url, info):
         restore_review_checkout(lp, "reviewer")
     off = run_record.review_off(state)
     posted = off or state.get("review_posted") or post_review(lp, url, verdict)
+    if not posted:
+        restore_weight(lp)
     if not posted and not (is_own and state.get("review_stale")):
         # the job was a review on GitHub; a verdict nobody can read there is not one, so the
         # run is an error -- no merge offer -- and `ak watch` launches it again next tick
