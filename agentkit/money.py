@@ -28,7 +28,7 @@ def vat(cfg):
     One rate for every subscription, set in config.toml and asked nowhere.  The owner,
     24 Nov 2026, wanted adding a subscription to ask "has a business or not, busienss means no
     vat" and which plan; asked on 11 Dec 2026 whether to keep the plan read from the login and
-    VAT as this one row: "Keep as is"; 25 Dec 2026, of its page: "We don't need the section"."""
+    VAT as this one row: "Keep as is"; 25 Dec: "we definitely don't need a whole money section"."""
     return cfg.get("money", {}).get("vat")
 
 
