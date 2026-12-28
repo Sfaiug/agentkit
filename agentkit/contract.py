@@ -69,7 +69,10 @@ def unavailable(harness, seat=False, provider=None, account=None):
     binary = manifest.get("update", {}).get("version", [harness])[0]
     if not config.harness_binary(binary):
         return f"{binary} is not installed", False
-    authenticated, why = worker.auth_ok(harness, seat=seat, provider=provider, account=account)
+    # Without an answer the turn runs, and fails where there is no login.  A turn's cap is short
+    # to keep a run from waiting; this check has to be right, so a busy host gets longer.
+    with patch.object(worker, "AUTH_CAP", 120):
+        authenticated, why = worker.auth_ok(harness, seat=seat, provider=provider, account=account)
     if authenticated is not False:
         return "", False
     missing = re.match(r"^\S+: no (OAuth credentials in |provider key in )?(.+?)"
