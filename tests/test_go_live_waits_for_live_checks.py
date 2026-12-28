@@ -12,6 +12,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 import fcntl
 import io
+import json
 import os
 import signal
 import subprocess
@@ -50,6 +51,26 @@ hop='sleep 0.05; sh -c "$0" "$0" &'
 sh -c "$hop" "$hop" &
 echo "live: check 3 green"
 """
+# The install's bin/ak: it notes what it was handed, then is this checkout's own go-live there.
+AK = f"""import json, os, sys
+from pathlib import Path
+home = Path.home()
+check = max((home / ".agentkit/state/live-checks").glob("*-*/exit"), key=os.path.getmtime).parent
+with open(home / "wakes", "a") as out:
+    print(json.dumps([sys.argv[1:], (check / "output").exists(), (check / "tree").exists(),
+                      os.getcwd() == str(home), *(os.path.samestat(os.fstat(stream), os.stat(
+                          home / ".agentkit/tmp/watch.log")) for stream in (1, 2)),
+                      sorted(set(os.environ) & {{
+                          "AGENTKIT_RUN", "AGENTKIT_ACCEPTANCE_REQUIRED", "AGENTKIT_SMOKE_LIVE",
+                          "AK_LIVE_FAILED", "AK_LIVE_FAILED_FINAL", "AK_LIVE_NO_MODEL_CALLS"}})]),
+          file=out)
+sys.path.insert(0, {str(REPO)!r})
+from agentkit import config, orch, update, watch
+config.REPO = home / "agentkit"
+orch.user_manager, update.may_push = lambda: False, lambda: True
+sys.exit(watch.main(sys.argv[2:]))
+"""
+WOKEN = [["watch", "--go-live"], True, False, True, True, True, []]
 
 
 def git(where, *args):
@@ -171,6 +192,34 @@ class LiveInstall:
 
 
 class LiveChecks(LiveInstall, unittest.TestCase):
+    def wakeable(self):
+        """An install whose go-live can publish what passed."""
+        git(self.clone, "remote", "set-url", "--push", "origin", str(self.origin))
+        (self.seed / "bin").mkdir()
+        (self.seed / "bin" / "ak").write_text(AK)
+
+    def published(self):
+        return git(self.origin, "for-each-ref", "--format=%(objectname)", "refs/heads/live")
+
+    def wakes(self):
+        path = self.root / "wakes"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def ran(self, text, live=LIVE, before="", after=""):
+        """The check of a new main, run to its end and to that of the go-live it becomes, with
+        `before` put before its runner's text and `after` behind its writing of `exit`: the
+        commit and the check."""
+        new, wrote = self.merge(text, live=live), 'os.replace("exit.tmp", "exit")\n'
+        self.assertIn(wrote, update.LIVE_RUN)
+        with patch.object(update, "LIVE_RUN",
+                          before + update.LIVE_RUN.replace(wrote, wrote + after)), \
+                patch.object(orch, "start_in_slice") as start:
+            self.tick()
+        cmd, _, env, output = start.call_args.args[:4]
+        self.assertEqual(output, os.devnull)                      # no log can hold up its start
+        subprocess.run(cmd, env=env, check=True, timeout=60)
+        return new, next(check for commit, check in self.checks() if commit == new)
+
     def test_the_check_runs_on_the_new_install(self):
         new = self.merge("second")
         self.assertEqual(self.tick(), [f"agentkit is live at {new[:12]}",
@@ -185,6 +234,61 @@ class LiveChecks(LiveInstall, unittest.TestCase):
         self.assertFalse(Path(where).exists())                    # the throwaway tree is gone
         self.assertNotIn(where, git(self.clone, "worktree", "list"))
         self.assertEqual(self.tick(), [])     # a refused push does not cost another check
+
+    def test_a_pass_wakes_go_live_which_waits_for_what_the_check_left_running(self):
+        self.wakeable()
+        self.enterContext(patch.dict(os.environ, AGENTKIT_SMOKE_LIVE="1", AK_LIVE_FAILED_FINAL="x"))
+        new, _ = self.ran("second")
+        self.assertEqual((self.wakes(), self.published()), ([WOKEN], new))
+        self.assertIn(f"origin's live is at {new[:12]}", watch.log_path().read_text())
+        third, check = self.ran("third", AWAY)
+        self.assertTrue(worker.marked_pids(str(check)))
+        self.assertEqual((self.wakes(), self.published()), ([WOKEN] * 2, new))
+        self.assertEqual(self.tick(), [])                         # as an ordinary tick finds it
+        (self.root / "release").touch()
+        self.finish(third)
+        self.assertEqual(self.tick(), [f"origin's live is at {third[:12]}"])
+
+    def test_only_a_clean_pass_within_its_cap_wakes_go_live(self):
+        self.wakeable()
+        kill = "import os\nkill = os.killpg\nos.killpg = lambda group, sig: kill(group, sig) if sig else "
+        for case, live, before, after in (
+                ("red", "exit 1\n", "", ""),
+                ("stopped", LIVE, "", 'print(0, file=open("stopped", "w"))\n'),
+                ("dated at its cap", LIVE, "", 'os.utime("exit", (int(cap), int(cap)))\n'),
+                ("clock at its cap", LIVE, "", "time.time = lambda: float(cap)\n"),
+                ("tree left", "git worktree lock .\n", "", ""),
+                ("group still there", LIVE, kill + "None\n", ""),
+                ("group refused", LIVE, kill + "os.listdir('/dev/null')\n", "")):
+            with self.subTest(case), patch.object(worker, "MARK_KILL_GRACE", .2):
+                _, check = self.ran(case, live, before, after)
+                self.assertEqual((check / "exit").read_text(), "1\n" if case == "red" else "0\n")
+                self.assertTrue((check / "output").exists())
+                self.assertEqual((check / "tree").exists(), case == "tree left")
+                self.assertEqual(self.wakes(), [])
+
+    def test_a_pass_with_no_log_to_say_it_in_waits_for_the_tick(self):
+        self.wakeable()
+        log = watch.log_path()
+
+        def full():
+            os.mkfifo(log)
+            reader = os.open(log, os.O_RDWR | os.O_NONBLOCK)
+            self.addCleanup(os.close, reader)
+            with self.assertRaises(BlockingIOError):
+                while True:
+                    os.write(reader, b"x" * 4096)
+
+        for case, put in (("directory", log.mkdir), ("pipe nobody reads", lambda: os.mkfifo(log)),
+                          ("full pipe", full), ("link", lambda: log.symlink_to(self.root / "elsewhere"))):
+            with self.subTest(case):
+                put()
+                new, check = self.ran(case)
+                self.assertEqual((check / "exit").read_text(), "0\n")
+                self.assertEqual(self.wakes(), [])
+                self.assertFalse((self.root / "elsewhere").exists())
+                self.assertEqual(self.tick(), [f"origin's live is at {new[:12]}"])
+                log.rmdir() if log.is_dir() else log.unlink()
 
     def test_a_broken_put_back_ref_still_blocks_a_passed_commit(self):
         new = self.merge("second")
