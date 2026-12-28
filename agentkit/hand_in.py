@@ -57,6 +57,12 @@ def fails_as(proof, proven):
     return proof_failed(proof) and proof["returncode"] == proven["returncode"]
 
 
+def fails_alike(proof, proven):
+    """`fails_as`, its last line the same too, paths and numbers aside: equal exits show no equal cause."""
+    return fails_as(proof, proven) and 1 == len({re.sub(r"(/[\w.@+-]+)+|\w*\d\w*", "#", each["output"].rstrip()
+                                                        .rpartition("\n")[2]) for each in (proof, proven)})
+
+
 def plan_check(command, root=None):
     """Whether `command` can check a follow-up: its fix run's done-when runs it on a fresh
     checkout of the default branch, as one shell command on one line, without backticks or this
@@ -140,7 +146,10 @@ def item_text(row):
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
-    if row["kind"] == "finding" and row.get("handed") == "follow-up":
+    if row.get("passed_on"):
+        text += (f"\nBlocking: its proof passes on {row['passed_on']}, which an earlier review judged, so a "
+                 "fix since broke it")
+    elif row["kind"] == "finding" and row.get("handed") == "follow-up":
         text += "\nBlocking: its proof passes on base and fails on this commit, so this change caused it"
     if row.get("before"):
         text += "\nBefore the task: " + row["before"]

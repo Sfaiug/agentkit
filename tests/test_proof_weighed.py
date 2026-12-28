@@ -107,7 +107,7 @@ out = pathlib.Path(sys.argv[6])
                            "# Fixture", ["true"], "context")
         self.lp.rnd = 1
         self.lp.validation = run.commit_identity(self.wt)
-        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode); exit(7)')
+        self.fails = "python3 -c " + shlex.quote('import api; print("proof on", api.mode, "\\nfailed"); exit(7)')
         self.regression = "PYTHONPATH=. python3 'tests/proof [1].py'"
 
     def commit(self, message):
@@ -146,7 +146,7 @@ out = pathlib.Path(sys.argv[6])
     def test_replays_do_not_share_bytecode_across_commits_or_findings(self):
         # Same-size sources and equal whole-second mtimes make stale bytecode look valid.
         python = 'import os; os.utime("same.py", (1700000000, 1700000000)); import same; '
-        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value); exit(9)')
+        old = "python3 -c " + shlex.quote(python + 'print("saw", same.value, "\\nfailed"); exit(9)')
         new = "python3 -c " + shlex.quote(
             python + 'print("saw", same.value); exit(7 if same.value == "head" else 0)')
         self.assertEqual(self.review(finding("legacy.py:1", "old defect", old),

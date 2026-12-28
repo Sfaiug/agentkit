@@ -220,6 +220,19 @@ out = pathlib.Path(sys.argv[6])
                                              probe('getattr(api, "extra", None) == 1'))), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, ""), ("api.py", 3, "")])
 
+    def test_a_line_the_fix_put_back_to_its_old_fault_blocks(self):
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode")
+        self.assertEqual(self.review(finding("api.py:2", "flag is as it was", probe('api.flag == "branch"'))), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
+        self.assertIn("which an earlier review judged, so a fix since broke it", self.lp.findings)
+
+    def test_a_proof_failing_otherwise_on_base_shows_no_old_defect(self):
+        said = 'python3 -c "import api, time; raise SystemExit({})"'.format
+        self.review(finding("api.py:3", "extra is odd", said("api.mode")),
+                    finding("api.py:3", "extra is old", said("f'{api.__file__}: 1 failed in {time.time()}s'")))
+        self.assertEqual([len(self.records(kind)) for kind in ("finding", "follow-up")], [1, 1])
+
     def test_what_the_change_broke_blocks_in_the_round_that_finds_it(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")

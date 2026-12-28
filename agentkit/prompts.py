@@ -828,9 +828,9 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 kind = "note"
             elif not lp.scratch and not changed_line(lp, row, head):
                 base = evidence["base"]
-                if hand_in.proof_failed(base):
+                if hand_in.fails_alike(base, evidence):
                     kind = "follow-up"
-                elif base["returncode"] != 0 or base["killed"]:
+                elif not hand_in.proof_failed(base) and (base["returncode"] != 0 or base["killed"]):
                     kind = "note"
         # a defect from before the task is a follow-up above, whichever round finds it: only
         # what would still block is held to the fix delta, and a proof passing on base or on the
@@ -840,11 +840,15 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         outside = (kind == "finding" and since and not broke
                    and (row["path"], row["line"]) not in earlier
                    and not changed_line(lp, row, head, since))
-        if outside:
+        # one the base has too may be back: a fix that undid what the change had mended
+        back = since and kind == "follow-up" and "before" not in row and not deferred
+        if outside or back:
             # a proof that cannot run or finish there shows no break, as on base above
             on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
                                 since, head)
-            outside = on_since["returncode"] != 0 or on_since["killed"]
+            if on_since["returncode"] == 0 and not on_since["killed"]:
+                kind, outside = "finding", False
+                row = {**row, "passed_on": since[:12]} if back else row
         if outside:
             # too late to hold the change up, yet proven: a fix run of its own mends it once merged
             # (`handback.start_followups`).  As a note it was lost, 5 times in 6,055 runs (Dec 2026)

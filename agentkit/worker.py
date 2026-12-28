@@ -51,7 +51,7 @@ GATE = ("[worker judgement] Hand in a **blocking** finding only for what a comma
         "finding and `--quote 'lines from that file'` for a note: a quote never blocks.\n"
         "[checked by ak: tests/test_proof_weighed.py] ak replays each finding's command on a clean "
         "checkout of the commit and on the base with changed tests overlaid (scratch: workspace "
-        "only): one that passes, hangs or cannot run is a note, and one failing on base too blocks "
+        "only): one that passes, hangs or cannot run is a note, and one failing alike on base blocks "
         "only at a changed line and is a follow-up elsewhere.\n"
         "[worker judgement] A **follow-up** is fixed after the merge: a defect of a kind that would "
         "fail a round, with that same evidence, that existed before this task (prove that with "
