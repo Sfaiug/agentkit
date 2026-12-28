@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 from fixtures.sandbox import REPO
 import sys
 sys.path.insert(0, str(REPO))
-from agentkit import config, handback, host, job as jobs, orch, run, watch
+from agentkit import config, handback, host, job as jobs, orch, run, watch, worker
 from agentkit import record
 
 
@@ -246,6 +246,26 @@ class RunScope(unittest.TestCase):
         directory = self.run_dir("20260922-0900-handback")
         with patch.object(config, "current_session", return_value="restarted-session"):
             self.assertEqual(run.launch_session(directory), "old-session")
+
+    def test_only_scope_cleanup_drops_the_run_marker(self):
+        marker = worker.RUN_MARKER
+        stop = self.root / "systemctl"
+        stop.write_text("#!/bin/sh\n"
+                        f'printf "%s\\n" "$*" "${{{marker}-absent}}" >"$HOME/stopped"\n')
+        stop.chmod(0o700)
+        helper = ("import os, subprocess, sys\n"
+                  "from pathlib import Path\n"
+                  "assert os.getppid() == int(sys.argv[1])\n"
+                  "env = Path('/proc/self/environ').read_bytes().split(b'\\0')\n"
+                  f"assert not any(item.startswith(b'{marker}=') for item in env)\n"
+                  "subprocess.run(sys.argv[2:], check=True)\n")
+        with patch.object(orch, "SCOPE_ENDS", helper):
+            cmd = orch.scope_ends("acme", str(stop))
+        env = {"HOME": str(self.root), "PATH": str(self.root), marker: "work"}
+        subprocess.run(["/bin/sh", "-c", f'{cmd} wait "$!" && test "${marker}" = work'],
+                       env=env, check=True, timeout=10)
+        self.assertEqual((self.root / "stopped").read_text().splitlines(),
+                         ["--user stop --no-block acme.scope", "absent"])
 
     def test_stop_scope_stops_the_scope_or_the_service(self):
         with patch.object(orch, "user_manager", return_value=True), \
