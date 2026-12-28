@@ -1066,8 +1066,10 @@ def check_line(turn, log=lambda _: None):
                         return cut if answers or cut == len(candidates) or any(
                             member not in sent for member, _ in candidates[:cut]) else 0
                     for member, answer in sorted(fresh.items(), key=lambda item: "land" in item[1]):
-                        if owed and "land" in answer and not {"tested", "over"} & answer.keys():
+                        if (checked and owed and "land" in answer
+                                and not {"tested", "over"} & answer.keys()):
                             # Its tree passed holding them: its merge settles them (`owe_suite`).
+                            # A verdict an earlier pass saved proves only what that pass gave it.
                             answer = {**answer, "proves": owed}
                         with record.record(member) as current:
                             current["waiting_on"] = {**current["waiting_on"], **answer}

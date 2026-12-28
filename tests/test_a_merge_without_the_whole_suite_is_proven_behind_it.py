@@ -55,6 +55,18 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.base = run.git(self.repo, "rev-parse", "HEAD")
         return directory
 
+    def mending(self, name, joined):
+        """A member whose change removes what broke main."""
+        directory = self.member(name, joined=joined, **{f"{name}.txt": "b\n"})
+        run.git(self.repo, "checkout", f"ak/{name}")
+        run.git(self.repo, "rm", "broken.txt")
+        self.commit("mends main")
+        head = run.commit_identity(self.repo)
+        run.git(self.repo, "checkout", "main")
+        with record.record(directory) as state:
+            state["review"].update(head, passed_head_sha=head["head_sha"])
+        return directory
+
     def owed(self):
         return [merge["run"] for merge in behind.owed(self.turn)]
 
@@ -190,14 +202,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             with self.subTest(during=during):
                 name = f"{during}".lower()
                 broke = self.merge(f"breaks-{name}", **{"broken.txt": "broken\n"})
-                mends = self.member(f"mends-{name}", joined=2, **{f"mends-{name}.txt": "b\n"})
-                run.git(self.repo, "checkout", f"ak/mends-{name}")
-                run.git(self.repo, "rm", "broken.txt")
-                self.commit("mends main")
-                head = run.commit_identity(self.repo)
-                run.git(self.repo, "checkout", "main")
-                with record.record(mends) as state:
-                    state["review"].update(head, passed_head_sha=head["head_sha"])
+                mends = self.mending(f"mends-{name}", joined=2)
                 check = self.gate_run
 
                 def stop():
@@ -229,6 +234,23 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 self.base = run.git(self.repo, "rev-parse", "HEAD")
                 land.check_line(self.turn)
                 self.assertEqual(self.owed(), [])
+
+    def test_a_member_a_later_stacks_check_covered_settles_nothing_as_it_lands(self):
+        self.merge("fix-a", **{"broken.txt": "broken\n"})
+        first, second = (self.member(name, joined=joined, **{f"{name}.txt": "b\n"})
+                         for joined, name in enumerate(("fix-b", "fix-c"), 2))
+        mends = self.mending("fix-d", joined=4)
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):
+            land.check_line(self.turn)
+            self.assertIn("tested", self.wait(second))
+            self.land(first)
+            land.check_line(self.turn)      # as that delivery's end starts it, the others parked
+            self.land(second)
+            with record.record(mends) as state:
+                state["state"] = "stopped"
+            self.assertEqual(self.owed(), ["fix-a"])
+            land.check_line(self.turn)
+        self.assertTrue(land._trees(self.turn, "red")[1])
 
     def test_the_newest_run_left_carries_the_tips_check(self):
         self.merge("fix-a")
