@@ -121,7 +121,7 @@ class StackedSuiteFromTarget(LanderFixture, unittest.TestCase):
         self.assertEqual(self.checks[0][0], ["true", SUITE])
         self.assert_cleaned()
 
-    def test_a_pass_uses_the_pinned_targets_line_and_the_next_the_moved_ones(self):
+    def test_stacks_and_rebuilds_use_the_pinned_targets_line(self):
         first = self.member("api", **{"api.txt": "api\n"})
         red = self.member("client", joined=2, **{"broken.txt": "branch breakage\n"})
         later = self.member("later", joined=3, **{"later.txt": "later\n"})
