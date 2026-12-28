@@ -26,7 +26,7 @@ import tarfile
 import tempfile
 import time
 
-from . import config, gitcall, machines, orch, verification_delta
+from . import config, gitcall, machines, orch, turns, verification_delta
 
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
@@ -219,7 +219,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     When only one piece fits, prepare holds its CPU quote. With `one` (land._probe), the
     piece needs all its CPUs free so the other probes of its round can share the machine.
     A running suite asks `useful(alias)` after probing, just before sending its tree.
-    `prepared` gets the seconds to send and prepare it, by the key all its pieces share.
+    `prepared`, a list's, gets the seconds to send and prepare it, by the key all its pieces
+    share, and by (alias, image) what broke there: until when no suite of the list is prepared
+    there again, and how many times in a row it broke.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
     tree one prepared on a machine serves the next there, each asking for room anew; the list
     finishes them, those of a machine that had no room or role for a command too.
@@ -230,6 +232,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     if warm and (not one or turn or trees is not None or set(files or ()) - {"AK_ONLY"}):
         return None, "a warm probe is one fresh piece with no file but AK_ONLY"
     work, trees = "turns" if turn else "tests", {} if trees is None else trees
+    broke = {} if prepared is None or turn or warm else prepared
     try:
         aliases = _takers(work)
     except config.Error:  # a config.toml mid-edit fails no run's suite: it runs here
@@ -307,6 +310,10 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         elapsed = 0.0
         if not kept and alias in _takers(work):
             began = time.monotonic()
+            until, times = broke.get((alias, image), (began, 0))
+            if began < until:
+                rooms[alias] = None, failure(BROKEN)
+                continue
             sent, known = LOST, [] if warm else _known(alias, repo)
             holds = [piece_cpus] if turn else [away.cpus] if one else []
             if warm:
@@ -327,6 +334,11 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             except (OSError, subprocess.SubprocessError):
                 sent = LOST
             elapsed = time.monotonic() - began
+            if sent == BROKEN:
+                until = began + elapsed + turns.transient_delay(times + 1)
+                broke[alias, image] = until, times + 1
+            elif sent == 0:
+                broke.pop((alias, image), None)
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
             (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
