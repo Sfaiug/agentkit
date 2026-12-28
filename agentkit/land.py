@@ -1256,9 +1256,13 @@ def _prove_tip(turn, held, log):
                 _put_back(scratch, tip)
             identity = gitcall.commit_identity(scratch)
             batch = [merge["run"] for merge in owed], len(owed)
-            with landing_history.check(directory, state, identity, "behind", batch) as attempt:
+            # After a red first step the suite runs over known failures: no fresh observation.
+            shadow = None if first_red else (tree, tree, (suite,))
+            with landing_history.check(directory, state, identity, "behind", batch,
+                                       shadow=shadow) as attempt:
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                       log, suite=suite, kind="tip", over=known, attempt=attempt)
+                                       log, suite=suite, kind="tip", exits=[], parts=[], over=known,
+                                       attempt=attempt)
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
@@ -1347,15 +1351,16 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            attempt=None, clean_timings=None, checked_target=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
-    pieces that confirmed tests where those cost less together than the commands took); with
-    `shard` every command runs as that one piece alone, on one turn, and with `only` just those
-    tests, on none, `absent` getting those not there where it passed the rest
-    (`gate.passes_what_it_holds`).
+    pieces that confirmed tests, a landing check's where those cost less together than the
+    commands took); with `shard` every command runs as that one piece alone, on one turn, and
+    with `only` just those tests, on none, `absent` getting those not there where it passed the
+    rest (`gate.passes_what_it_holds`).
     Each command, or piece of one, leaves its `kind` row in history under the member's run, on
     the commit checked: `landing`, its reds kept by the verdict that blames them on a change
     (`check_line`), or `tip` for a probe of the target's. `exits` keeps each
     piece's attempt exits and `flaky` the tests that failed, then passed; a moved checkout
-    clears the exits and `absent`.  `over`, the target's own red tests, is `red_part`'s and
+    clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
+    the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
     `run_suite`'s `known`."""
     from . import gate, run
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
@@ -1432,10 +1437,13 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # Parts run alone one after another, at what the record holds for their tests, where the
     # check runs its pieces at once: a change that broke every piece left 22 parts, close to two
     # hours, ahead of a whole check that took one (14 Nov 2026).
-    if parts:
+    # A tip's parts are only recorded.
+    if parts and kind == "landing":
         times = suite_times.read(suite_times.handed(scratch))
         if sum(times.get(test, 0) for part in parts for test in part["tests"]) > took:
             parts.clear()
+    if attempt and not any(map(red.get, ("short", "interrupted", "excused"))):
+        attempt.evidence = parts, flaky, exits
     return ok, text, red and {**red, "commit": identity["head_sha"]}
 
 
@@ -1691,8 +1699,6 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                 "alone: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
-        if not red.get("interrupted") and not red.get("excused"):
-            attempt.evidence = parts, flaky, exits
         if ok and clean_timings:
             attempt.maintenance = suite_maintenance.observation(
                 scratch, identity["tree_sha"], clean_timings)

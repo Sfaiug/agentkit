@@ -7,7 +7,8 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 A `behind` decision uses the same bounds for the whole default branch suite's
 `tip` pieces. It lists the merges owed a check before the fetch. The result
-applies only to the commit checked.
+applies only to the commit checked. Its seal and alert keep what that run saw,
+with the tip as both base and subject. No reader of a `check` counts them.
 """
 
 from collections.abc import Mapping, Set
@@ -94,8 +95,8 @@ def _checks_mark():
 
 
 _CHECK_ROW = ("WHERE rowid=? AND line IS ?{0} AND run_id IS ?{0} AND tree_sha IS ?{0} AND members IS ?{0} "
-              "AND batch_size IS ? AND head_sha IS ?{0} AND decision='check'{0} AND started_at=? ")
-_CHECK = _CHECK_ROW.format("")
+              "AND batch_size IS ? AND head_sha IS ?{0} AND decision='{1}'{0} AND started_at=? ")
+_CHECK = _CHECK_ROW.format("", "check")
 _OPEN = _CHECK_ROW + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
@@ -300,7 +301,7 @@ def _shadow_identity(line, tree, head, base, candidate):
 
 
 def _shadow_payload(line, tree, head, shadow):
-    """Compact JSON {v:1,base,tree,commands} for an ordinary whole check, or None on invalid input."""
+    """Compact JSON {v:1,base,tree,commands} for a whole check, or None on invalid input."""
     if type(shadow) is not tuple or len(shadow) != 3:
         return None
     base, candidate, checks = shadow
@@ -331,9 +332,9 @@ def shadow_digest(raw, line, tree, head):
         return data["commands"]
 
 
-def _record_verification_shadow(db, row, stack, head, started, payload):
+def _record_verification_shadow(db, row, stack, head, started, payload, decision):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
-    where = _OPEN.format("") + "AND after_check IS NOT NULL"
+    where = _OPEN.format("", decision) + "AND after_check IS NOT NULL"
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
@@ -614,7 +615,7 @@ def _record_comparison(db, forecast, alert, labels, flaky, where, args):
 
 
 def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through,
-                               forecast):
+                               forecast, decision):
     """Only the runner's returned names and attempt counts, before any isolation."""
     from . import gate
     outcome = result.outcome
@@ -652,7 +653,8 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
             projected = json.dumps({**base, "v": 2, "files": files}, separators=(",", ":"))
             if len(projected) <= _PAYLOAD_BYTES:
                 payload = projected
-    where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
+    where = (_CHECK_ROW.format("", decision)
+             + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS)
     args = row, *stack, head, started, finished, outcome, seal, after, through
     alert = _attach(db, "verification_alert", payload, where, args)
     if alert and forecast and (labels or flaky):
@@ -698,15 +700,17 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
         rowid = row.lastrowid
         seal = stored = sample = None
         if shadow is not None:
-            seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow)
+            seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow,
+                             decision)
         if seal and forecast:
             where = _OPEN + "AND verification_shadow=?{0} AND after_check=?"
             args = rowid, *stack, head, now, seal, after
-            stored = _optional(db, _attach, "verification_forecast", forecast, where.format(""), args)
+            stored = _optional(db, _attach, "verification_forecast", forecast,
+                               where.format("", "check"), args)
 
             def confirm(db):
                 # Only confirmation needs byte equality. Decoding can hide a trigger's UTF-16 rewrite.
-                exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY")
+                exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY", "check")
                 if db.execute(f"SELECT 1 FROM landing_decisions {exact}", (*args, forecast)).fetchone():
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
 
@@ -737,10 +741,10 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     line, tree, head = state["waiting_on"]["line"], identity["tree_sha"], identity["head_sha"]
     batch = batch or ([directory.name], 1)
     payload = forecast = names = None
-    if type(decision) is str and decision == "check" and shadow is not None:
+    if type(decision) is str and decision in ("check", "behind") and shadow is not None:
         try:
             payload = _shadow_payload(line, tree, head, shadow)
-            if payload and scratch is not None:
+            if payload and decision == "check" and scratch is not None:
                 forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True,
                                             stack=(line, batch))
         except (gitcall.Stopped, record.StopRequested):
@@ -785,7 +789,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     (finished, result.outcome, upper, row)).rowcount
                 if updated == 1 and normal and seal:
                     _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, lower, upper, forecast)
+                              started_at, finished, seal, lower, upper, forecast, decision)
                 return updated
 
             updated = history._write(finish)

@@ -17,8 +17,8 @@ import test_lander as fixture
 import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (behind, deliver, gate, gitcall, handback, history, land, orch, record, run,
-                      status, turns, watch)
+from agentkit import (behind, deliver, gate, gitcall, handback, history, land, landing_history, orch,
+                      record, round_tests, run, status, suite_times, turns, verification_result, watch)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -53,6 +53,21 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def owed(self):
         return [merge["run"] for merge in behind.owed(self.turn)]
+
+    def observed(self):
+        """The newest tip check's outcome, whether its seal is the tip's own suite, and its alert."""
+        with closing(history._connect(readonly=True)) as db:
+            cursor = db.execute("SELECT rowid AS id, * FROM landing_decisions WHERE decision='behind' "
+                                "ORDER BY rowid DESC LIMIT 1")
+            row = dict(zip([column[0] for column in cursor.description], cursor.fetchone()))
+        self.assertIsNone(verification_result.reference(row["id"]))
+        for column in ("verification_forecast", "verification_trial", "maintenance"):
+            self.assertIsNone(row.get(column))
+        line, tree, head = row["line"], row["tree_sha"], row["head_sha"]
+        suite = gitcall.declared_at(self.repo, head, "tests")
+        seal = landing_history._shadow_payload(line, tree, head, (tree, tree, (suite,)))
+        alert = row.get("verification_alert")
+        return row["outcome"], row.get("verification_shadow") == seal, alert and json.loads(alert)
 
     def starts(self):
         with patch.object(orch, "start_in_slice", return_value=True):
@@ -161,7 +176,48 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with closing(history._connect(readonly=True)) as db:
             self.assertEqual(db.execute("SELECT decision, outcome, run_id FROM landing_decisions").fetchall(),
                              [("behind", "fail", "fix-b")])
+        self.assertEqual(self.observed(), ("fail", True, {
+            "v": 1, "labels": landing_history._digests(["test_tax.sh"]), "flaky": [],
+            "attempts": [1, 2]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
+
+    def test_a_tips_whole_check_keeps_only_what_its_own_run_showed(self):
+        history.start_run("fix-a", started_at=1)
+        self.merge("fix-a", **{"test_tax.sh": "true\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        times = self.root / "times.log"
+        times.write_text("PASS  test_tax.sh (999s)\n")     # dearer alone than the whole check took
+        suite_times.keep(self.repo, times)
+        tax, check = landing_history._digests(["test_tax.sh"]), self.gate_run
+
+        def ends(*, code=1, named=(), flaky=(), moved=False):
+            def ran(cmds, cwd, *args, **kw):
+                kw["marks"].append(code)
+                kw["pieces"][NAMING] = {"1/2": 0, "2/2": code}
+                kw["confirmed"][NAMING] = {"2/2": list(named)} if named else {}
+                kw["flaky"].extend(flaky)
+                kw["exits"].extend([[0], [1, code]])
+                if moved:
+                    (cwd / "test_tax.sh").write_text("false\n")
+                return code == 0, "acme"
+            return ran
+        alert = {"v": 1, "labels": [], "flaky": [], "attempts": [1, 2]}
+        for name, ran, expected in (
+                ("costly", ends(named=["test_tax.sh"]), ("fail", True, {**alert, "labels": tax})),
+                ("unlabelled", ends(), ("fail", True, alert)),
+                ("flaky", ends(code=0, flaky=["test_tax.sh"]), ("pass", True, {**alert, "flaky": tax})),
+                ("moved", ends(code=0, moved=True), ("fail", True, None)),
+                ("memory", ends(code=gate.OUT_OF_MEMORY), ("short", True, None)),
+                ("killed", ends(code=None), (None, True, None)),
+                ("pass", check, ("pass", True, {**alert, "attempts": [1, 1]}))):
+            with (self.subTest(name), patch.object(self, "gate_run", ran),
+                  patch.object(gate, "derived_heavy_limit", return_value=2),
+                  patch.object(round_tests, "behind", return_value=()),
+                  patch.object(land, "_answering", return_value={}),
+                  patch.object(land, "_red", return_value=(None, None)),
+                  patch.object(land, "_red_tip"), patch.object(land, "_flaked"),
+                  patch.object(behind, "settle")):
+                land.check_line(self.turn)
+                self.assertEqual(self.observed(), expected)
 
     def test_it_waits_for_company_from_the_oldest_merge_owed(self):
         self.merge("fix-a")
