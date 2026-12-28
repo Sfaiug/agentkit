@@ -846,7 +846,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     cost = cpus, mem
     away = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    room = host.cpu_count if quick else lambda: gate.places(*cost) + away
+    room = (lambda: gate.places(*cost) + away) if heavy else host.cpu_count
     groups = _deal_chosen(tests, suite_times.read(times), room)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   **({"heavy": True} if heavy else {}), **({"blamed": True} if blamed else {}))

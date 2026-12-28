@@ -164,19 +164,29 @@ class OnceApproved(Approving):
         top = host.CPU_WEIGHT_MAX
         self.assertCountEqual(starts, [(["a", "d"], top), (["b"], top), (["c"], top)])
         self.assertEqual(self.weights, ["idle", top])
-        def integrate(*args, **_kw):
+        lp = self.lp
+        lp.state.update(branch="main", base_sha=lp.base_sha, delivery_origin_digest="saved")
+        gitcall.git(lp.wt, "checkout", "-b", "target", lp.base_sha)
+        gitcall.git(lp.wt, "commit", "--allow-empty", "-m", "advance target")
+        tip = gitcall.git(lp.wt, "rev-parse", "HEAD")
+        gitcall.git(lp.wt, "update-ref", "refs/remotes/origin/main", tip)
+        gitcall.git(lp.wt, "checkout", "main")
+        def verify(loop):
             self.assertEqual(self.weights[-1], top)
-            return True
+            self.assertEqual(gitcall.git(loop.wt, "rev-parse", "HEAD^"), tip)
+            return True, ""
         with patch.object(deliver, "_origin_ready", return_value=True), \
-                patch.object(roundloop, "integrate", side_effect=integrate), \
+                patch.object(gitcall, "fetch", return_value=(0, "")), \
+                patch.object(roundloop, "verify_work", side_effect=verify) as checked, \
                 patch.object(deliver, "_merges_ahead", return_value=(False, "")):
-            self.lp.state["delivery_origin_digest"] = "saved"
-            self.assertFalse(deliver.join_line(self.lp, self.lp.upstream, self.fail))
-        self.assertEqual((self.lp.state["state"], self.weights[-1]), ("waiting", "idle"))
-        self.assertFalse(run.weighs_first(record.read_state(self.lp.run_dir)))
+            self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
+        checked.assert_called_once()
+        self.assertEqual((lp.state["state"], self.weights[-1]), ("waiting", "idle"))
+        self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
 
     def test_one_idle_group_then_only_memory_holds_back_a_sibling_and_red_yields(self):
-        self.memory.return_value = {"free_mb": 1002}
+        gate.write_suite_cost(self.path, {"chosen_mb": [81, 60]})
+        self.memory.return_value = {"free_mb": 162}
         first, second, third, finished = (threading.Event() for _ in range(4))
         def group(*args, only, **_kw):
             if only == ["a"]:
