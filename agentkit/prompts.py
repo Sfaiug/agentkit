@@ -632,13 +632,6 @@ def before_at_base(lp, row):
     return code == 0 and before in content
 
 
-def reviewed_before(lp, before, head):
-    """The commit the last review of this run judged (`before`), when `head` is a later one:
-    the delta from it is what a later round reviews.  None in round 1, in a scratch run, and
-    for a review of that same commit again."""
-    return before if before and not lp.scratch and before != head else None
-
-
 def earlier_findings(lp):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
@@ -779,7 +772,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     In a later round (`since` names the commit the last review judged) a new finding blocks
     only inside the fix delta, or with a proof that passes on `since` or on base, and is a
     follow-up elsewhere; one handed in again at an earlier finding's site upholds it (a dispute
-    the reviewer rejects) and is weighed as ever.  ak's own replay of the earlier findings
+    the reviewer rejects) and blocks while its proof fails.  ak's own replay of the earlier findings
     (`replayed`) is weighed with the reviewer's, each where the fix left its line (`placed`): one
     still failing as proven blocks whether or not the reviewer handed it in again; one fixed,
     failing otherwise or unable to run is a note.
@@ -791,7 +784,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     head = None if lp.scratch else head or gitcall.git(lp.wt, "rev-parse", "HEAD")
     earlier = earlier_sites(lp, head, since)
     records = []
-    for index, row in enumerate(submitted.records, 1):
+    for index, row in enumerate(cite(lp, submitted.records), 1):
         if row["kind"] not in ("finding", "follow-up"):
             records.append(row)
             continue
@@ -826,7 +819,10 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                     cited=row["path"])}
             if not hand_in.fails_as(evidence, row["evidence"]):
                 kind = "note"
-            elif not lp.scratch and not changed_line(lp, row, head):
+            # Base lacks what the task asks for as well: where that is missing, it is no old defect.
+            # One handed in again where an earlier one blocked was weighed against base then.
+            elif not (lp.scratch or row.get("cited") == "present" or (row["path"], row["line"]) in earlier
+                      or changed_line(lp, row, head)):
                 base = evidence["base"]
                 if hand_in.proof_failed(base):
                     kind = "follow-up"
@@ -897,15 +893,14 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         records.extend(extra)
         if closing is not None:
             records.append(closing)
-    return hand_in.Review(cite(lp, records))
+    return hand_in.Review(records)
 
 
 def cite(lp, records):
     """Each record's `requirement` marked `cited`: present only where those exact characters
     stand on one line of the task the loop saved, whatever that file's line endings, and never
-    in the reviewer's checkout, which the reviewer can write.  The mark confirms wording alone,
-    so it changes no kind, and a record is marked by its own words, whatever an earlier record
-    of its finding cited."""
+    in the reviewer's checkout, which the reviewer can write.  A record is marked by its own
+    words, whatever an earlier record of its finding cited."""
     if not any("requirement" in row for row in records):
         return records
     try:

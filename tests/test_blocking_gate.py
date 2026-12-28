@@ -6,7 +6,7 @@ whatever the reviewer hands in, one fixed, failing otherwise or unable to run or
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
 would block outside that delta is a follow-up, unless its proof passes on that commit or on
-base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
+base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) never judges the
 whole change.  A replayed proof still failing blocks where the fix left its line, even on one
 put back as base has it.  Offline: a real git repository, a reviewer scripted to hand in.
 """
@@ -294,13 +294,14 @@ out = pathlib.Path(sys.argv[6])
         self.assertNotIn("## Fix delta", prompt)
         self.assertEqual(prompt.count("## Diff ("), 1)
 
-    def test_a_review_of_the_same_commit_again_still_replays_the_earlier_findings(self):
+    def test_a_review_of_the_same_commit_again_only_replays_the_earlier_findings(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
-        self.assertEqual(self.review(), "FAIL")           # nothing fixed, nothing handed in: it blocks
+        # nothing fixed: what was found blocks, and nothing it could have found then
+        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
+        self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
         prompt = self.prompt()
-        self.assertNotIn("## Fix delta", prompt)
         self.assertIn("## Earlier findings, re-proven by ak on this commit\n- api.py:1 - mode is wrong - still fails", prompt)
-        self.assertIn("A new finding blocks wherever it is in the change.", prompt)
+        self.assertIn("A new finding blocks only inside the fix delta", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
 
     def disputed(self, *others):

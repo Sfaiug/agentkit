@@ -4,8 +4,8 @@
 nonblank line or nothing.  `prompts.weigh_review` marks them present only where those exact
 characters stand on one line of the task the loop saved (`run_dir/task.md`, as
 `task.parse_task` reads it, whatever its line endings), and unverified otherwise, for the fixer
-and any dispute to challenge.  The mark confirms wording alone: what blocks, a proof's identity
-and the verdict are the same with any citation or none.
+and any dispute to challenge.  One marked present blocks though its proof fails on base too: what
+the task asks for is missing there as well.  Nothing else depends on the mark.
 Offline: a real repository; proofs run in a clean checkout of the reviewed commit and of base.
 """
 
@@ -103,6 +103,19 @@ class Cited(unittest.TestCase):
                     self.assertEqual((row["requirement"], row["cited"]), (passage, "present"))
                     self.assertIn(f"\nTask requirement (present in the task): {passage}\n",
                                   hand_in.item_text(row))
+
+    def test_what_the_task_asks_for_and_is_missing_blocks_though_base_lacks_it_too(self):
+        self.task(TASK)
+        for passage, kind in ((ASKED, "finding"), ("Rename the mode.", "follow-up")):
+            self.lp.state.pop("review_records", None)
+            row = {**hand_in.checked(finding("--requirement", passage, proof="exit 7"), self.wt), "path": ".gitignore"}
+            submitted = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head)
+            self.assertEqual(submitted.records[0]["kind"], kind, passage)
+            # upheld after a dispute, in a later round and without the citation, it blocks as it did
+            self.lp.state["review_records"], again = submitted.records, {**row}
+            del again["requirement"]
+            submitted = prompts.weigh_review(self.lp, hand_in.Review([again]), self.head, self.head)
+            self.assertEqual(submitted.records[0]["kind"], kind, passage)
 
     def test_words_on_no_line_of_the_task_are_flagged_and_weigh_as_none(self):
         self.task(TASK)

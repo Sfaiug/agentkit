@@ -33,7 +33,7 @@ COMMANDS = {
                 "--run executes in the checkout and records bounded output excerpts and the exit status.\n"
                 "A finding's command must fail while the defect exists; ak re-runs it on commit and base.\n"
                 "A task review's --run finding may cite one line of the task with --requirement TEXT;\n"
-                "ak marks it present or unverified there, and the mark never changes what blocks.\n"
+                "ak marks it present or unverified there; one present blocks though base fails too.\n"
                 "A follow-up is a defect from before the task; --before names the base or an ancestor commit, or verbatim lines in its file at base, and its command must fail on base.\n"
                 "Without --before, its --run must fail now and on the reviewed commit, and one\n"
                 "passing on base is weighed as a finding, since this change caused it.\n"

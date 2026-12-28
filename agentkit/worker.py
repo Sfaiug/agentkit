@@ -284,8 +284,8 @@ PREAMBLES = {
         # only a task review has a task to cite (`hand_in.checked`)
         "[checked by ak: tests/test_delivery_claim_text.py] ak marks a `--run` finding's "
         "`--requirement 'one line of the task'` present only where those exact characters stand "
-        "on a line of the task, and unverified for the fixer to challenge otherwise; the mark "
-        "never changes what blocks.\n"
+        "on a line of the task, and unverified for the fixer to challenge otherwise; in a first "
+        "review one present blocks at any line, though base fails too.\n"
         "[worker judgement] Cite the task's words with `--requirement` for a finding that rests "
         "on them, and hand in a command alone only for a concrete correctness, safety, security "
         "or data-loss risk, because no check can tell which one a finding rests on.\n"
