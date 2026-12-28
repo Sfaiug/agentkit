@@ -3375,7 +3375,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               confirmed, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
-              inventory_seconds=None, commit=None, clashed=None, **kwargs):
+              inventory_seconds=None, commit=None, clashed=None, before_replay=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3436,6 +3436,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     again alone on the turn here a waiting piece would take, its runner ending them, settle the
     suite red: no waiting piece starts after, those started end as they would, and the output
     names those never started, which leave no exit, row or pace.
+    `before_replay` is called before each wave of whole pieces going again (`go_again`), with
+    nothing running and no turn asked for it: what it raises ends the suite there.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -4229,6 +4231,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             answer(index, repeated[index])
                     if not going:
                         break
+                    if before_replay is not None:
+                        before_replay()
                     if hold is None and not over():
                         turn_here()
                     if hold is not None:
@@ -4455,7 +4459,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
-                  clean_timings=None, inventory_seconds=None, fill=(), deciding=None):
+                  clean_timings=None, inventory_seconds=None, fill=(), deciding=None,
+                  before_replay=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4544,7 +4549,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `clean_timings`, a dict cleared on every use, gets after the whole list passes each
     unique, clean local full-landing split's `suite_times.inventory` tuple by command.
     `inventory_seconds` gets the time spent collecting each sample even if the list fails,
-    so the lander can exclude it from the cost of retrying the check.
+    so the lander can exclude it from the cost of retrying the check.  `before_replay` is
+    `_run_suite`'s.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -4650,7 +4656,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         absent=held, lacked=lacked, seen=seen, missing=missing,
                         failures=failures, replayed=replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
-                        inventory_seconds=inventory_seconds, clashed=clashed)
+                        inventory_seconds=inventory_seconds, clashed=clashed,
+                        before_replay=before_replay)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - clock())
