@@ -1745,6 +1745,16 @@ def lineage_cap(state, run_dir):
     return change_budget(state, run_dir, run_record.policy_of(state)["review_rounds"])[0]
 
 
+def change_spent(state):
+    """Whether a launch `from:` that run's branch would be refused, every review of its change
+    spent.  A budget that cannot be read may have one left."""
+    try:
+        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1,
+                             rounds_spent(state, reserved=False))[1] is not None
+    except config.Error:
+        return False
+
+
 def allowed_rounds(lp):
     """The rounds this run may spend in all, read again as each is spent: its own budget, and
     never past what its change has left across its runs (`lineage_cap`), which another run of

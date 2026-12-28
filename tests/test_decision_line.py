@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, deliver, gitcall, handback, prompts, record, run, transitions, turns, watch
+from agentkit import config, deliver, gitcall, handback, prompts, record, run, status, stop, transitions, turns, watch
 
 LINE = re.compile(r"run (\S+) ([A-Z ]+) \((\d) of 3\): (.+[.!?]) Next: ([^.]+)\. Result: (\S+)")
 FINDING = "- parse.py:12 - " + "The parser drops the last row of every acme table. " * 40   # past 2,000
@@ -54,6 +54,27 @@ class DecisionLine(Sandbox):
         expected = "Next: split or redesign the task (original branch `ak/parser`)"
         self.assertEqual((directory / "result.md").read_text().splitlines()[2], expected)
         self.assertIn(expected + ". Result:", handback.handback_line(state, directory, self.cfg))
+
+    def test_a_failed_build_is_never_sent_on_from_a_branch_with_no_review_left(self):
+        directory, state = self.ending("late", spent=1, state="fail", verdict="FAIL", recovery_pending=True,
+                                       merge_note="done-when or review after the final check did not pass",
+                                       landing_reds=1)
+        self.assertIn("\nfinal check: failed at landing\n", (directory / "result.md").read_text())
+
+        def told():
+            return (handback.handback_line(state, directory, self.cfg),
+                    stop.stop_line("late", {**state, "stop_kept": True}))
+        line, stopped = told()
+        self.assertIn("Next: rewrite the task and relaunch it with `from: ak/late`. Result:", line)
+        self.assertEqual(stopped, "stopped late: branch ak/late kept; relaunch with from: ak/late")
+        self.ending("again", spent=2, state="fail", verdict="FAIL", change="late")
+        line, stopped = told()
+        self.assertIn("Next: split or redesign the task (original branch `ak/late`). Result:", line)
+        self.assertEqual(stopped, "stopped late: branch ak/late kept; its reviews are spent: split or redesign the task")
+        # a resume is named only while there is a checkout to go on in
+        for place in (directory, directory / "gone"):
+            named = "ak run resume late" in status._recovery_line({**state, "worktree": str(place)}, "late")
+            self.assertEqual(named, place.is_dir())
 
     def test_each_ending_is_one_line_cut_at_a_sentence_with_its_next_step(self):
         for name, spent, extra, word, starts, ends, move in ENDINGS:

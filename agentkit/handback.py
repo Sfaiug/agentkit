@@ -182,6 +182,8 @@ def final_check_line(state, cmds):
             return f"final check: {record['outcome']} at landing{sha}"
         if record.get("sha"):
             return f"final check: {record['outcome']} on {record['sha']}"
+    if state.get("landing_reds") and state.get("state") == "fail":     # the line's, its repair failed too
+        return "final check: failed at landing"
     if not taskfile.group_commands(cmds)[1]:
         return "final check: none (no once-commands)"
     return "final check: not run"
@@ -1731,8 +1733,8 @@ def _at_budget(state):
 
 def next_move(state, way):
     """The seat's next step from the ending and its detail, from `way`, what `_way_on` said.
-    Spent reviews say split: the task was too big, not the worker; a block or
-    a failing check, rewrite: more rounds would not pass.  A budget unread may have rounds left: only a
+    Spent reviews say split: the task was too big, not the worker; a FAIL with some left, rewrite:
+    more rounds of the same would not pass.  A budget unread may have rounds left: only a
     rescoped task is known spent."""
     if transitions.exhausted_wait(state):
         return "wait for the provider", ""
@@ -1743,12 +1745,12 @@ def next_move(state, way):
         return RESULT_NAMES, f", `{named}`"
     if _at_budget(state) and review_failed(state):
         return "split the task", ""
-    if state.get("state") == "blocked":
+    branch, failed = state.get("branch"), state.get("state") == "fail"
+    if state.get("state") == "blocked" or failed and branch and transitions.change_spent(state):
         # A sibling can spend the last round while this notice waits for its seat.
-        branch = state.get("branch")
         return "split or redesign the task", f" (original branch `{branch}`)" if branch else ""
-    if failed_check(state):
-        return "rewrite the task and relaunch it", f" with `from: {state['branch']}`" if state.get("branch") else ""
+    if failed and not state.get("own_pr") and (branch or failed_check(state)):     # its PR has no task
+        return "rewrite the task and relaunch it", f" with `from: {branch}`" if branch else ""
     return "read the result", ""
 
 
