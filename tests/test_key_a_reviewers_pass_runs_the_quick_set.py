@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
+from fixtures.akline import READINGS
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.notes import Notes
@@ -57,6 +58,7 @@ class ThreeRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
+        cls.home.env["AK_HOST_READINGS"] = READINGS    # room to start before a FAIL cancels the group
         cls.addClassCleanup(cls.home.close)
         said = Notes()
         cls.addClassCleanup(said.close)

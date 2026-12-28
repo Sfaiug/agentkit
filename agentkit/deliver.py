@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1361,6 +1361,11 @@ class _Reintegrate(Exception):
 
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
+    with landing_weight(lp):
+        return _join_line(lp, upstream, deliver)
+
+
+def _join_line(lp, upstream, deliver):
     tip, target, again = None, None, 0
     while True:
         if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
@@ -1594,7 +1599,8 @@ def land_from_line(lp, upstream, deliver):
             return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
                                   failed=True)
         try:
-            with landing_weight(lp), merge_lock(lp, upstream):
+            weight = nullcontext() if lp.state.get("priority_pid") == os.getpid() else landing_weight(lp)
+            with weight, merge_lock(lp, upstream):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
@@ -1728,7 +1734,7 @@ def land(lp, upstream, verify, deliver):
     """
     if (lp.state.get("waiting_on") or {}).get("line"):
         return join_line(lp, upstream, deliver)
-    with landing_mark(lp):
+    with landing_weight(lp), landing_mark(lp):
         if not verify():
             return False
         with merge_lock(lp, upstream):
@@ -1790,22 +1796,35 @@ def merge_lock(lp, upstream):
         yield
 
 
+def prioritize(lp):
+    """Keep the check's CPU weight from approval through integration and delivery."""
+    from . import host, run  # here, not at the top: run imports this module
+    if lp.state.get("priority_pid") != os.getpid() and (unit := run.own_unit(lp.state)):
+        # Publish before raising the weight: front.once also weighs running units.
+        lp.state["priority_pid"] = os.getpid()
+        lp.write()
+        run.set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, lp.log)
+
+
+def restore_weight(lp):
+    from . import run
+    if lp.state.pop("priority_pid", None) == os.getpid():
+        lp.write()
+        if (not lp.state.get("merged") and not transitions.launched_first(lp.state)
+                and (unit := run.own_unit(lp.state))):
+            run.yield_cpu(unit, lp.log)
+
+
 @contextmanager
 def landing_weight(lp):
-    """Deliver a green verdict at its check's CPU weight (`land.start_line`): it is the same
-    landing, and at a run's weight beside a line's check each delivery crawled while every member
-    behind it waited (one merge every 55 s in a line of 53 on 11 Nov 2026; 25 at the check's).
-    A delivery that ends unmerged goes back to what a run has for the wait or repair ahead.
-    A resume takes the weight at its first step (`run.drive`); `ak run merge` takes it here."""
-    from . import host, run  # here, not at the top: run imports this module
-    unit = run.own_unit(lp.state)
-    if unit:
-        run.set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, lp.log)
+    """A resume or manual merge may start here. A red line member has a repair ahead."""
+    wait = lp.state.get("waiting_on") or {}
+    if not wait.get("line") or landing.green_delivery(wait):
+        prioritize(lp)
     try:
         yield
     finally:
-        if unit and not lp.state.get("merged") and not transitions.launched_first(lp.state):
-            run.yield_cpu(unit, lp.log)
+        restore_weight(lp)
 
 
 def members_ahead(lp, turn):
