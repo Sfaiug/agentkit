@@ -1816,6 +1816,20 @@ def pointer_spot(spots=None):
     return spot if spot[:2] == _POINTED[:2] else Spot()
 
 
+def came(here, places):
+    """The cell a page about to be drawn, `places` as `frame` takes them, brings up under the
+    pointer still on its row `here` itself, now on that cell; else None, as after a resize, which
+    moves what is under the pointer without telling the screen (`pointer_spot`)."""
+    global _POINTED
+    if _STALE or here is None or pointer_spot()[:2] != (here, None):
+        return None
+    now = under(_POINTER, {3 + line: place for line, place in places.items()})
+    if now.what != here or now.cell is None or isinstance(now.cell, tuple):
+        return None
+    _POINTED = now
+    return now.cell
+
+
 def lit(lines, spots):
     """`lines`, a screen from its first row, with the cell under the pointer -- a key-line item, a
     cell of a row -- lit as the keys light one (`selected`), so the pointer and the keys never
@@ -2189,7 +2203,7 @@ def pressed(key):
 
 
 @clicks_its_own
-def field(prompt, placeholder="", around=None, tabs=False, text=""):
+def field(prompt, placeholder="", around=None, tabs=False, text="", most=None):
     """One answer typed a key at a time on a taken keyboard: `readline`'s while the menu has it.
 
     What was typed on Enter; ESC the moment Esc is pressed, which every question reads as going
@@ -2197,15 +2211,17 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
     character back, and a key that types nothing is let go; with `tabs`, Tab keeps `\\t` (drawn
     as a space) so a caller that refuses whitespace sees pasted tabs too.  `placeholder` is the
     answer Enter takes with nothing typed, shown dim where the answer goes until a key replaces
-    it, and `text` one already typed as it opens.  An answer wider than the screen shows its
+    it, and `text` one typed before, which a first character typed replaces.  One too wide shows its
     end, so the line is drawn over in place and never wraps.  `around` draws the screen with the
     field's line and returns its row, counted from 1; a resize draws that frame again too,
-    keeping its keys below the field.
+    keeping its keys below the field.  In a cell, `most` wide, it returns the (row, column) of the
+    cursor, told whether the line is the placeholder.
     """
     sys.stdout.write("\033[?25h")        # the cursor, where the answer goes
+    fresh = True
     try:
         while True:
-            room = max(1, (layout_width() if around else width()) - cells(prompt) - 1)
+            room = most or max(1, (layout_width() if around else width()) - cells(prompt) - 1)
             # clipped by cells, as a wide character that wraps is drawn over wrong, and found from
             # the end through what fits alone, as a paste is long and every key draws it again
             end, used = len(text), 0
@@ -2216,8 +2232,9 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
             typed = text[end:].replace("\t", " ")
             line = f"{prompt}{typed}{styled(shown, 'dim')}"
             if around:
-                row = around(line)
-                sys.stdout.write(f"\033[{row};{cells(prompt) + cells(typed) + 1}H")
+                row, column = around(line, bool(shown)) if most else (
+                    around(line), cells(prompt + typed) + 1)
+                sys.stdout.write(f"\033[{row};{column}H")
             else:
                 sys.stdout.write(f"\r{line}\033[K"
                                  + (f"\033[{cells(shown)}D" if shown else ""))
@@ -2233,9 +2250,10 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
             if key.name in ("esc", "eof"):
                 return None if key.name == "eof" else ESC
             if key.name == "backspace":
-                text = text[:-1]
+                fresh, text = False, text[:-1]
             elif key.name in ("char", "space") or (tabs and key.name == "tab"):
-                text += key.char or ("\t" if key.name == "tab" else " ")
+                typed = key.char or ("\t" if key.name == "tab" else " ")
+                fresh, text = False, typed if fresh else text + typed
     finally:
         sys.stdout.write("\r\n\033[?25l")
         sys.stdout.flush()

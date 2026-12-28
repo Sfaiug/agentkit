@@ -779,7 +779,7 @@ def _load(check_defaults=True):
             except UnicodeEncodeError:
                 sep = ">"
             raise Error(f"{path}: remove price from [providers.{_toml_key(name)}]. "
-                        f"A price is kept per plan on config {sep} money.")
+                        f"A price is kept per plan on config {sep} subscriptions.")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break
