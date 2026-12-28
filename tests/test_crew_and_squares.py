@@ -113,7 +113,12 @@ class CrewAndSquares(Sandbox):
             self.assertEqual(menu.crew(info, room=33), "build: astra, opus   review:…")
             # and a phone's longest name leaves the lists nine cells of its lines at the top
             self.assertEqual(menu.crew_lines(info, {"names": 7, "left": 33}, 40)[0],
-                             "  acme-api             build   astra,…")
+                             "  acme-api             build   astra  +1")
+            # which name models whole and count the rest, but for a first that has no room
+            crew = "opus", "astra", "fable"
+            self.assertEqual([menu.listed(crew, room) for room in (18, 17, 10, 9, 8, 5)], [
+                "opus, astra, fable", "opus, astra  +1", "opus  +2", "opus  +2", "opus  +2",
+                "…  +2"])
 
     def test_an_orchestrator_building_alone_is_no_builder_on_the_line(self):
         """The owner's word of 21 Oct 2026: with no executor marked, no `build` names the

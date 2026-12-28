@@ -141,9 +141,9 @@ class UsageLeft(Sandbox):
                 patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True), \
                 patch("curses.setupterm"), patch("curses.tigetnum", return_value=8):
             lines = menu.usage_lines(self.cfg, 100)
-            # eight colours or more: the empty cells dim and no other colour
+            # eight colours or more: the empty cells dim, and only a used-up week has another colour
             self.assertIn("━" * 6 + "\033[2m" + "─" * 22 + "\033[0m", lines[0])
-            self.assertNotIn("\033[31m", "\n".join(lines))
+            self.assertNotIn("\033[31m", "\n".join(lines).replace("\033[31mempty until ", ""))
             plain = [terminal.plain(line) for line in lines]
             for env in ({"TERM": "dumb"}, {"TERM": "xterm-256color", "NO_COLOR": ""}, {}):
                 with patch.dict(os.environ, env, clear=True):
@@ -215,7 +215,7 @@ class UsageLeft(Sandbox):
                     patch("curses.setupterm"), patch("curses.tigetnum", return_value=8):
                 grid = "\n".join(menu.usage_lines(self.cfg, 100))
                 self.assertIn("1% left" if shown else
-                              terminal.styled("empty until Thu 22:00", "dim"), grid)
+                              terminal.styled("empty until Thu 22:00", "spent"), grid)
 
     def test_cache_age_is_never_shown_and_drawing_changes_no_allowance(self):
         path = self.cache()

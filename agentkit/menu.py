@@ -29,7 +29,7 @@ turn in flight, a seat nobody is in any more, what it last said with `ak notify`
 screen here reads that one answer: the row, the top line, `ak orch list`, `ak orch why`, the
 seat's own status bar and its window title.  `ak orch why <seat>` says what decided it.
 
-A row is one line, each cell of it in a column of its own (`seat_cells`): number, name,
+A row is one line or two, each cell in a column of its own (`seat_cells`): number, name,
 orchestrator, state, its progress (`progress`, from `~/.agentkit/state/plan-<session>.md`, under
 any name a rename led from, else from its unfinished jobs) while it is not at rest, its work
 waiting to land too, whatever its word how many tasks it has in flight (`own_tasks`), `2 tasks`,
@@ -1578,9 +1578,19 @@ def top_names(widths, layout):
     return at, min(widths["left"], max(0, layout - at - 19))
 
 
+def listed(models, room):
+    """`models` in `room` cells, each whole and those not named counted, `Opus 5.5 max, 4 Neon  +2`;
+    the first alone is cut."""
+    fit, rest = len(models), ""
+    while fit > 1 and terminal.cells(", ".join(models[:fit]) + rest) > room:
+        fit -= 1
+        rest = f"  +{len(models) - fit}"
+    return terminal.cut(", ".join(models[:fit]), max(0, room - len(rest))) + rest
+
+
 def crew_lines(info, widths, layout):
     """The lit row's two lines under the usage (two blank lines for none): name bold, `build`
-    dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, cut at
+    dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, in
     `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
     if not info:
         return ["", ""]
@@ -1592,8 +1602,8 @@ def crew_lines(info, widths, layout):
             (_styled_cell(_orchestrator(info, left), left, "muted"), "review", reviews)]
     return [(indent + head + (
         "  " + _styled_cell(role, 6, "dim") + "  "
-        + terminal.styled(terminal.cut(", ".join(map(terminal.plain, models)), rest - left),
-                          "muted") if models and rest > left else "")).rstrip()
+        + terminal.styled(listed([*map(terminal.plain, models)], rest - left), "muted")
+        if models and rest > left else "")).rstrip()
         for head, role, models in rows]
 
 
@@ -2107,7 +2117,7 @@ def detail(info, room):
             for line in terminal.wrap(unsent_mark(info["unsent"]), room)]
 
 
-TASKS, LINE = 8, 8      # the cells of a row's tasks going, `12 tasks`, and of its shortest line
+TASKS, LINE = 8, 7      # the cells of a row's tasks going, `12 tasks`, and of its shortest line
 
 
 def v5o_column_widths(infos, term_width):
@@ -2115,62 +2125,49 @@ def v5o_column_widths(infos, term_width):
     steps sideways between projects: how wide each is, and where it starts, from 0 (`seat_cells`).
 
     The owner, 25 Dec 2026: "Everything should have its place".  The state has the longest state's
-    room, and the model the options' (`seat_options`), which stand in it on the lit row, so nothing
-    moves as a seat's state changes, or as a row is pointed at or pressed.  Short of room the lit
-    row's options stand over its state too, then the line takes the tasks' place, then it goes; then
-    what follows the state goes under every row, and last the name and the model are cut.
+    room, a draft's `¶` the middle of the three cells after the count, and the model the options'
+    (`seat_options`), which stand in it on the lit row, so nothing moves or goes as a seat's state
+    changes, or as a row is pointed at or pressed.  A row is one line where that holds it all, the
+    options by their signs if need be; else every row is two, never some one way and some the
+    other (the owner, 29 Oct 2026): its state and what follows on the second, which short of room
+    loses the tasks, then the line; on the first the name is cut, then the model.
     """
-    room, narrow = terminal.layout_width(term_width), term_width < 60
-    size = sum(seat_options.rooms(room).values())
+    room = terminal.layout_width(term_width)
     num_w = min(max([terminal.cells(info["number"]) for info in infos] + [2]), 4)
     names = 2 + num_w + 3       # `■` is in the middle of the three cells before it
     longest = max([born_cells(info["born"]) if "born" in info else terminal.cells(info["name"])
                    for info in infos] + [1])
-    # Beside it the options fit; under the 40 columns ak is drawn for it keeps 8 cells.
-    name_w = min(longest, max(8, min(24, room - names - 1 - size)))
-    words = [info["count"] for info in infos] + [*terminal.STATES] * (not narrow)
-    state_w = max([terminal.cells(terminal.state_text(word, beside=True)) for word in words] + [1])
-    # of every seat's count, shown or not, so none moves as a seat comes to rest
+    name_w = min(longest, 24)
+    state_w = max(terminal.cells(terminal.state_text(word)) for word in (
+        *terminal.STATES, *(info["count"] for info in infos)))
+    # of every seat's count, shown or not, so none moves as a seat comes to rest; in 12 a return,
+    # `back Sat 22:59`, ends before the tasks
     said = [terminal.plan_progress(*(info.get("bar") or (0, 0)))[0] for info in infos]
-    count_w = max(map(terminal.cells, [terminal.NO_PLAN, *said]))
-    fits = room - (names + name_w + 2 + 2 + state_w)
+    count_w = max([12, *map(terminal.cells, said)])
+    state_w = min(state_w, max(1, room - 4 - count_w))      # never in its count's place
+    after = state_w + 2 + count_w + 3 + TASKS + 2 + LINE
     runs = max([terminal.cells(_orchestrator(dict(info, main=None), room)) for info in infos] + [0])
-    # What follows the state stands beside it, or -- on a phone, or where that room would not hold
-    # a count or a return, whichever is longer, and a draft's `¶` -- under every row: never some
-    # rows one way and some the other (the owner, 29 Oct 2026).
-    sign = 3     # `¶` and its gap
-    least = 2 + max(count_w, len("back Sat 22:59")) + sign
-    under = narrow or runs + least > fits
-
-    def beside(more):   # the model's cells where a row has its count and `more` after its state
-        return fits - (0 if under else max(least, 2 + count_w + more))
-
-    orch_w, left = 0, min(longest, 24)
-    cutting = False
-    for info in infos:
-        width = terminal.cells(_orchestrator(info, fits))
-        # The two lines at the top keep the running model whole.
-        left = max(left, width, terminal.cells(info.get("orchestrator") or info.get("worker") or ""))
-        # A cut main takes the tasks' place but leaves even a row with a draft its line.
-        if not under and width > beside(2 + LINE):
-            cutting = True
-            width = terminal.cells(_orchestrator(info, max(runs, beside(2 + sign + LINE))))
-        orch_w = max(orch_w, width)
-    whole = size - 1 <= beside(2 + TASKS + 2 + LINE)
-    slot = max(orch_w, min(size - 1 if whole else size - 4 - state_w, beside(0)))
-    while names + name_w + 2 + slot + 2 + state_w > room and max(name_w, slot) > 1:
-        if name_w >= slot:
+    slot = room - (names + name_w + 2) - 2 - after      # the model's, where a row is one line
+    size = sum(seat_options.rooms(slot + 1).values()) - 1
+    under = slot < max(size, runs)
+    if under:       # under 40 columns, which ak is drawn for, a name keeps 8 cells
+        size = sum(seat_options.rooms(0).values()) - 1
+        name_w = min(name_w, max(8, room - names - 2 - size))
+        while names + name_w + 2 >= room and name_w > 1:
             name_w -= 1
-        else:
-            slot -= 1
+        slot = max(1, room - names - name_w - 2)
+    else:
+        slot = max(size, runs)
     models = names + name_w + 2
-    states = models + slot + 2
-    counts = 4 if under else states + state_w + 2
-    tasks = lines = counts + count_w + 2
-    if not cutting and lines + TASKS + 2 + LINE <= room:
+    states = max(2, min(names, room - after)) if under else models + slot + 2
+    counts = states + state_w + 2
+    tasks = lines = counts + count_w + 3
+    if lines + TASKS + 2 + LINE <= room:
         lines += TASKS + 2
-    return {"room": room, "num": num_w, "name": name_w, "orch": min(orch_w, slot),
-            "state": state_w, "names": names, "models": models, "states": states, "under": under,
+    # the two lines at the top have the model whole, a stand-in's main too, where they have room
+    left = max([min(longest, 24)] + [terminal.cells(_orchestrator(info, room)) for info in infos])
+    return {"room": room, "num": num_w, "name": name_w, "orch": slot, "state": state_w,
+            "names": names, "models": models, "states": states, "under": under,
             "counts": counts, "tasks": tasks, "lines": lines, "left": left}
 
 
@@ -2182,11 +2179,11 @@ def _orchestrator(info, room):
     return running_for(said, info.get("main"), room)
 
 
-def seat_cells(info, widths, over=None):
+def seat_cells(info, widths, options=None):
     """A seat's row as `placed` draws it: for each of its lines -- one, or two where `under` puts
-    what follows the state on its own -- its cells, (column, text) each in `widths`' columns.
-    `over`, a cell too, the lit row's options, stands on the first in place of each one whole it
-    reaches: no word moves and none is cut for it."""
+    its state and what follows on its own -- its cells, (column, text) each in `widths`' columns.
+    `options`, the lit row's, stand in its model's place, one cell before it, which their light
+    covers."""
     # The owner, 21 Dec 2026, of a seat put first: "some kind of visual indication int he menu so
     # the user understands what is priority", that "just subtly idicates" it.  Its cell is kept on
     # every row, so none moves as one is put first (25 Dec 2026: "sometimes everything moves a bit
@@ -2196,36 +2193,34 @@ def seat_cells(info, widths, over=None):
             (widths["names"] - 2, info.get("first") and terminal.styled(first, "accent")),
             (widths["names"], born_name(info["born"], widths["name"]) if "born" in info else
              terminal.cut(info["name"], widths["name"])),
-            (widths["models"], terminal.styled(terminal.cut(
-                _orchestrator(info, widths["orch"]), widths["orch"]), "muted")),
-            (widths["states"], terminal.styled(terminal.cut(
-                terminal.state_text(info["count"]), widths["state"]),
-                terminal.state_colour(info["count"])))]
+            (widths["models"] - 1, options) if options else (widths["models"], terminal.styled(
+                terminal.cut(_orchestrator(info, widths["orch"]), widths["orch"]), "muted"))]
     said, share = progress(info.get("word"), *(info.get("bar") or (0, 0)), back=info.get("back"))
+    room, tasks, line = widths["room"], widths["tasks"], widths["lines"]
     # The owner, 17 Nov 2026: "on the menu screen, we never show the task status but just have the
     # 'x task' indicator, and then when we open the seat it shows the actual task status"
-    tasks = len(info.get("tasks") or ()) if widths["lines"] > widths["tasks"] else 0
-    going = f"{tasks} task{'s' * (tasks != 1)}" if tasks else ""
-    own = max(widths["tasks"], widths["counts"] + terminal.cells(said) + 2)     # past a longer count
-    line, room = widths["lines"], widths["room"]
-    kind = info.get("word") if share is None else "muted"
-    last = [(widths["counts"], terminal.styled(said, kind)), (own, terminal.styled(going, "muted"))]
-    if info.get("unsent"):      # in the place of its row's tasks, else after them
-        at, mark = max(line, own + terminal.cells(going) + 2) if going else own, unsent_mark()
-        if at + terminal.cells(mark) + (2 + LINE) * (share is not None) > room:
-            mark = mark[0]      # its word gives way to the row's line, its sign to nothing
-        last.append((at, terminal.styled(mark, "needs you")))
-        line = max(line, at + terminal.cells(mark) + 2)
-    if share is not None and line + LINE <= room:
+    count = len(info.get("tasks") or ()) if line > tasks else 0
+    going = f"{count} task{'s' * (count != 1)}" if count else ""
+    state = terminal.styled(terminal.cut(terminal.state_text(info["count"]), widths["state"]),
+                            terminal.state_colour(info["count"]))
+    if info.get("paused") and info["count"] == "needs you":     # paused or not, so it says both
+        state += terminal.styled(f" {terminal.state_glyph('paused')}", "dim")
+    last = [(widths["states"], state),
+            (widths["counts"], terminal.styled(said, info.get("word") if share is None else "muted")),
+            # they end in one column, whatever stands before them
+            (tasks + TASKS - len(going), terminal.styled(going, "muted"))]
+    if share is None or line + LINE > room:
+        line = room + 2     # none, and nothing after it
+    else:
         last.append((line, terminal.share_line(share, room - line, info["word"])))
-    lines = [[cell for cell in cells if cell[1]]
-             for cells in ((head, last) if widths["under"] else (head + last,))]
-    lines = [cells for cells in lines if cells]
-    if over:
-        first, end = over[0], over[0] + terminal.cells(over[1])
-        lines[0] = sorted([over] + [(at, text) for at, text in lines[0]
-                                    if at + terminal.cells(text) <= first or at >= end])
-    return lines
+    if info.get("unsent"):      # its word gives way to what is right after it
+        at, end = tasks - 2, widths["counts"] + terminal.cells(said) + 2
+        at, after = (at, tasks if going else line) if end <= tasks else (max(widths["lines"], end), line)
+        mark = unsent_mark()
+        last.append((at, terminal.styled(
+            mark if at + terminal.cells(mark) + 2 <= after else mark[0], "needs you")))
+    return [sorted(cell for cell in cells if cell[1])
+            for cells in ((head, last) if widths["under"] else (head + last,))]
 
 
 def placed(cells):
@@ -2296,9 +2291,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     the pointer last was).  They close once the pointer is on no row (`terminal.away`) or the
     row moves from under it (`terminal.pointer`), and stay closed
     until the pointer or ↑/↓ moves onto a row (`drawn["pointing"]`).  Its options (`seat_options`)
-    show as long in its model's place (`seat_cells`); one that needs its owner keeps saying so, and
-    where they would stand over that they wait for ← and →, or the pointer in their place.
-    `option` is the one ← and → have lit,
+    show as long in its model's place (`seat_cells`): `option` is the one ← and → have lit,
     `drawn["option"]` the one lit as drawn, and `drawn["offers"]` the row that has them, if any.
 
     `p past` is on the key line while a seat the owner stopped is
@@ -2454,7 +2447,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # readings, each whole (`usage_summary`); a screen too short for those drops the frame and
     # the blank lines too (compact), and only one with no room for a seat under its heading
     # even then cuts the readings.
-    least = LEAST * (2 if width < 60 else 1)
+    least = LEAST * (2 if width < 104 else 1)     # a row may be two lines (v5o_column_widths)
     summary = usage_summary(cfg, layout, rows=rows, cells=cells)
     block = meters_full or summary     # a width with no grid says the readings
     # the blank under a release's news is one of OPENS; a pipe has no lines at the top, and keeps
@@ -2579,16 +2572,14 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # the options of the seat the owner points at, in its model's place beside its name; none from
     # a pipe, nor where the window ends before they do
     beside = widths["models"] - 1
-    reached = beside + sum(seat_options.rooms(layout).values())
+    reached = beside + sum(seat_options.rooms(widths["orch"] + 1).values())
     offers = (selected if owned and own_rows and selected and not newborn and reached <= layout
               else None)
     stand = own_rows[0] if offers and (pointing or option) and not terminal.away() else None
     # where on that line the pointer is, None while the keys have the highlight
     col = pointer and (pointer.col if pointer.row == stand else 0)
-    waits = (stand and selected["word"] == "needs you" and widths["states"] < reached
-             and not (option if col is None else beside < col <= reached))
     options, places, option = seat_options.drawn(
-        offers, layout, beside + 1, option, col) if stand and not waits else ("", {}, None)
+        offers, widths["orch"] + 1, beside + 1, option, col) if stand else ("", {}, None)
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
     if strip:
@@ -2598,7 +2589,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     for line, name in body:
         lit = lights(name)
         if len(out) + 1 == stand:
-            line = placed(seat_cells(offers, widths, over=(beside, options))[0])
+            line = placed(seat_cells(offers, widths, options)[0])
         text, word = terminal.ANSI.sub("", line), words.get(name)
         if word == "working":
             for tip in tips(line):
@@ -2610,7 +2601,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             out[-1] = terminal.selected(out[-1], *places[option])
         above = name
         info = seats.get(name)
-        if info and name not in bars and (span := line_at(line)):
+        # in its column: a model not known yet, `-`, ends a row's first line of two
+        if info and (span := line_at(line)) and span.start == widths["lines"]:
             bars[name] = len(out), span
             if info.get("bar"):       # a line that glides to its new length as its plan moves
                 moves.append((("bar", name), info["bar"], (len(out), span), lit))
@@ -2619,11 +2611,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             moves.append((("word", name), word, (len(out), first), lit))
             explains[len(out)] = [(first, first + terminal.cells(terminal.state_text(word)) - 1,
                                    ("state", word))]
-        elif word and len(out) == stand:    # its options stand over its state: the rest moves on
-            moves.append((("word", name), word, (len(out), None), lit))
         if len(out) == stand:     # a click anywhere else on it opens the seat, as on every row
             explains[len(out)] = [*((*place, cell) for cell, place in places.items()),
-                                  *([(beside + 1, reached, ("options", name))] if waits else []),
                                   *explains.get(len(out), []), (1, layout, None)]
     if owned:
         # The reserved lines end just above the keys.  Unused lines stay blank and none
@@ -2718,8 +2707,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         for key, shown, cell, lit in sorted(moves, key=lambda move: news.get(move[0], (0,))[0]):
             since, before = news.get(key, (None, None))
             if shown == "working":
-                if cell[1]:
-                    clock.start([cell], motion.breathing(terminal.state_glyph(shown), shown, lit))
+                clock.start([cell], motion.breathing(terminal.state_glyph(shown), shown, lit))
                 if key[1] in bars and not seats[key[1]].get("bar"):     # no plan yet
                     line(key[1], motion.circling)
             elif since is None:
@@ -2745,9 +2733,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 # by one light
                 row = cell[0]
                 motion.glowing(out[row - 1], shown, motion.NEWS)(clock, row, since, None)
-                if cell[1]:
-                    clock.start([cell], *(motion.pulsing if shown == "needs you" else motion.settling)(
-                        terminal.state_glyph(shown), shown, since, lit))
+                clock.start([cell], *(motion.pulsing if shown == "needs you" else motion.settling)(
+                    terminal.state_glyph(shown), shown, since, lit))
                 if shown == "done" and key[1] in bars:
                     clock.grows.pop(key[1], None)
                     line(key[1], lambda cells: motion.sweeping(cells, since))
@@ -3876,8 +3863,8 @@ def usage_lines(cfg, width, lit=None, rows=None, ending=None, cells=None):
             shown = terminal.cut(terminal.plain(label), labels[number - 1])
             text = shown + " " * (labels[number - 1] - terminal.cells(shown) + 2)
             if not barred(left, said):  # no meter: `empty until`, or why there is none, or credits
-                text += (terminal.styled(said, "amber") if warn
-                         else terminal.styled(said, "dim") if left is None else said)
+                text += said if left == 0 and not warn else terminal.styled(
+                    said, "amber" if warn else "spent" if said.startswith("empty") else "dim")
             else:
                 full, rest = terminal.share_parts(left / 100, meter)
                 text += ((terminal.styled(full, "amber") if warn else full)

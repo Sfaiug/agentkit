@@ -388,12 +388,14 @@ class NewSessionScreen(unittest.TestCase):
             screen = Screen(self, providers=SPENT, dry_run=True, cols=40)
         screen.menu()
         screen.send(b"n")
-        self.assertRegex(highlighted(screen.born()), full("opus") + ".*  ○ out of usage *$")
-        for used, state in ((40, "  new"), (100, "  ○ out of usage")):
+        def said(lines):        # on a phone under its row
+            return lines[lines.index(highlighted(lines)) + 1].strip()
+        self.assertEqual(said(screen.born()), "○ out of usage")
+        for used, state in ((40, "new"), (100, "○ out of usage")):
             mark = len(screen.text())
             screen.meters({"anthropic": {"meters": [{"name": "weekly_all", "used": used}]}})
             screen.send(b"x")             # typed into its name, so it is drawn again
-            screen.drawn("tab models", lambda lines: highlighted(lines).rstrip().endswith(state), mark)
+            screen.drawn("tab models", lambda lines: said(lines) == state, mark)
         screen.start()
         screen.saw("would start xx: opus")
         screen.leave()

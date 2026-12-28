@@ -90,7 +90,7 @@ class EnterNamedEverywhere(unittest.TestCase):
                 "created": NOW - 90000, "session_title": name})
             self.home.write(f".agentkit/state/seat-{name}.json",
                             {"stopped_at": NOW - 9000 - number, "closed_by_owner": True})
-        for number in range(10):
+        for number in range(14):
             Seat(self.home, f"acme-{number:02d}", screen="claude-working-pane.txt")
         self.menu.keys("Escape")
         menu = Terminal(self.home, size=(100, 16))

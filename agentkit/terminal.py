@@ -496,9 +496,9 @@ def state_colour(word):
 
 
 def state_text(word, beside=False):
-    """`glyph word` for any state; `beside` another word `paused` has `working`'s cells, so pausing moves none."""
+    """`glyph word` for any state; `beside` another word no fewer cells than `working`'s, so pausing moves none."""
     if word in STATES:
-        return f"{state_glyph(word)} {word}" + " " * (beside and word == "paused")
+        return f"{state_glyph(word)} {word}" + " " * (beside and len("working") - len(word))
     return state_label(word)
 
 
@@ -547,7 +547,7 @@ def content_width(term_width=None):
 
 
 def header_line(screen, clock, term_width=None):
-    """`agentkit` at the left, the screen name after it, the clock at the right, both muted.
+    """`agentkit` at the left, bold, the screen name after it, the clock at the right, both muted.
 
     The title gives way, never the clock: a name too wide has its first parts cut, or shed where
     under 8 cells would be left, then what is left is cut, to leave the clock and one space whole.
@@ -567,8 +567,8 @@ def header_line(screen, clock, term_width=None):
         parts[1:2] = [cut(parts[1], left)] if left >= 8 else []
     title = cut(sep.join(parts), room - cells(clock) - 1)
     at = len(parts[0])
-    return (title[:at] + styled(title[at:], "muted") + " " * (room - cells(title) - cells(clock))
-            + styled(clock, "muted"))
+    return (styled(title[:at], "bold") + styled(title[at:], "muted")
+            + " " * (room - cells(title) - cells(clock)) + styled(clock, "muted"))
 
 
 def rule_line(term_width=None, filled=0):

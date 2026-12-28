@@ -178,7 +178,7 @@ class Pages(Menu):
         self.assertEqual(shown[first.index(PROJECT)], PROJECT, "\n".join(shown))
         self.assertEqual(last(shown), last(first), "\n".join(shown))
         for name in SUBSCRIPTIONS:
-            self.assertIn(name, "\n".join(shown[1:first.index(PROJECT)]))
+            self.assertIn(name, "\n".join(shown[:first.index(PROJECT)]))
         rows = body(shown)
         self.assertEqual([row[:2] for row in rows], ["› "] + ["  "] * (len(rows) - 1))
         return [row[2:] for row in rows]

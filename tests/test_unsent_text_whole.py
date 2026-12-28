@@ -101,13 +101,13 @@ class UnsentTextWhole(Sandbox):
                     self.assertEqual(f"¶ {TEXT}" in screen, not keyboard)
 
     def test_on_a_small_terminal_text_past_its_page_is_cut_to_it(self):
-        screen, _, _ = self.draw("fix-api", 62, 19)
+        screen, _, _ = self.draw("fix-api", 90, 19)
         self.assertNotIn(TEXT, screen)
         # its lines above the keys are half the screen at most, the last ending in `…`,
         # and the rows after it stay on the page
-        self.assertIn("the legacy fields the… ←", screen)
+        self.assertIn("the parser reads both, and v2 drops… ←", screen)
         self.assertIn("2 acme-web opus ! needs you", screen)
-        self.assertTrue(screen.endswith("← 1 / 3 → n new c config esc leave"), screen)
+        self.assertTrue(screen.endswith("← 1 / 2 → n new c config esc leave"), screen)
 
     def test_the_usage_keeps_its_form_however_long_the_text(self):
         # the usage's form is the screen's size alone: a seat's long text takes its lines from

@@ -50,8 +50,7 @@ class Breathes(Sandbox):
                 patch.object(terminal, "height", return_value=30), \
                 redirect_stdout(io.StringIO()) as out:
             menu.draw(self.cfg, self.seats, menu.KEYS, 0, cursor, {}, look=False,
-                      records=self.records, clock=clock,
-                      pointing=width > 59)    # narrower, its options leave a line little room
+                      records=self.records, clock=clock)
         lines = terminal.ANSI.sub("", out.getvalue().split("\033[J")[0]).split("\n")
         # the highlighted row's band runs on to the layout's edge in blanks
         return [line.replace("\033[K", "").rstrip() for line in lines], clock
@@ -74,12 +73,12 @@ class Breathes(Sandbox):
         self.assertNotIn(still, clock.cells)
 
     def test_a_tip_on_the_line_under_a_narrow_row_breathes(self):
-        for width, tip in ((59, "━"), (40, "╸")):
+        for width, tasks in ((59, " +2 tasks"), (40, "")):
             lines, clock = self.drawn("acme-api", width)
-            row = self.cell(lines, lambda line: " acme-api " in line, "●")[0] + 1
-            line = lines[row - 1]
-            self.assertRegex(line, f"^ +2 of 4 +2 tasks +━*{tip}─+$")
-            self.assertIn((row, terminal.cells(line[:line.rfind(tip)]) + 1), clock.cells)
+            row = self.cell(lines, bool, "●")[0]
+            self.assertIn(" acme-api ", lines[row - 2])
+            self.assertRegex(lines[row - 1], f"^ +● working +2 of 4{tasks} +━*╸─+$")
+            self.assertIn(self.cell(lines, bool, "╸", last=False), clock.cells)
 
     def test_draft_glyphs_stay_still(self):
         self.seats = self.seats[:1]
@@ -91,7 +90,7 @@ class Breathes(Sandbox):
                         menu, "seat_row_state", return_value={"word": "working", "reason": "",
                                                              "unsent": draft, "since": None}):
                     lines, clock = self.drawn("acme-api", width)
-                    dot = self.cell(lines, lambda line: " acme-api " in line, "●")
+                    dot = self.cell(lines, bool, "●")
                     # the row keeps its own progress line beside the mark, its tip breathing
                     bar = next(n for n, line in enumerate(lines, 1) if "2 of 4" in line)
                     self.assertIn(dot, clock.cells)
@@ -104,8 +103,8 @@ class Breathes(Sandbox):
                         patch.object(terminal, "colour_depth", return_value=24), \
                         patch.object(terminal, "THEME", terminal.WHITE if light else terminal.BLACK):
                     lines, clock = self.drawn("acme-docs", width)
-                    dot = self.cell(lines, lambda line: " acme-api " in line, "●")
-                    row = dot[0] + (width < 60)
+                    dot = self.cell(lines, bool, "●")
+                    row = dot[0]
                     line = lines[row - 1]
                     tip = max(line.rfind("━"), line.rfind("╸"))
                     self.assertEqual(set(clock.cells),

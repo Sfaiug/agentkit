@@ -300,7 +300,7 @@ class UsageStaysOnTop(Sandbox):
     def test_a_pipe_folds_the_usage_before_it_turns_a_page(self):
         for news in ("", "Opus 5.5  newer: Opus 5.6"):
             with self.subTest(news=news), patch.object(menu, "release_notice", return_value=news):
-                lines, _ = self.draw(80, 16 + 2 * bool(news), seats=3, keys=menu.KEYS, piped=True)
+                lines, _ = self.draw(80, 19 + 2 * bool(news), seats=3, keys=menu.KEYS, piped=True)
                 self.assertEqual(sum("build and review:" in line for line in lines), 3, lines)
 
     def test_unsent_text_takes_all_the_room_of_its_page_not_only_what_each_keeps(self):

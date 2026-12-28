@@ -50,7 +50,7 @@ class UnsentMark(Sandbox):
         lines = block(seat("working", bar=(3, 7)))
         self.assertEqual(len(lines), 1, lines)
         row = bare(lines[0])
-        self.assertRegex(row, r"● working +3 of 7 +¶ unsent  [━╸]+─*$")
+        self.assertRegex(row, r"● working +3 of 7 +¶ unsent    [━╸]+─*$")
         self.assertIn(f"{AMBER}¶ unsent\033[0m", lines[0])
 
     def test_the_pointed_row_opens_the_whole_text_first(self):
@@ -106,7 +106,7 @@ class UnsentMark(Sandbox):
 
     def test_without_utf8_the_mark_is_an_asterisk(self):
         with patch.dict(os.environ, {"LANG": "C", "LC_ALL": ""}):
-            self.assertRegex(bare(block(seat("working", bar=(3, 7)))[0]), r"3 of 7 +\* unsent  =+-+$")
+            self.assertRegex(bare(block(seat("working", bar=(3, 7)))[0]), r"3 of 7 +\* unsent    =+-+$")
 
 
 if __name__ == "__main__":

@@ -81,7 +81,7 @@ class PageComesUp(Sandbox):
             self.time.now = OPENED + at * motion.FADE
             written = rows(clock.frame())
             # `agentkit` and the rule stay as drawn; the name writes itself out after it
-            self.assertTrue(written[1].startswith("agentkit"))
+            self.assertTrue(written[1].startswith(terminal.styled("agentkit", "bold")))
             self.assertEqual(terminal.cells(written[1]), terminal.cells(header))
             self.assertEqual(written[2], lines[1])
             if x is not None:

@@ -42,8 +42,8 @@ class FirstMark(Sandbox):
         info = self.info("acme-integration-api checklist", True, bar=(1, 8))
         with patch.object(terminal, "utf8", return_value=True):
             row, under = (terminal.plain(line, True) for line in menu.v5o_seat_blocks([info], 70)[0])
-        self.assertEqual(row, "   1 ■ acme-integration-api…     Opus 5.5 xhigh   ● working")
-        self.assertRegex(under, "^    1 of 8 +━+╸?─+$")
+        self.assertEqual(row, "   1 ■ acme-integration-api…     Opus 5.5 xhigh")
+        self.assertRegex(under, "^       ● working +1 of 8 +━+╸?─+$")
 
 
 if __name__ == "__main__":
