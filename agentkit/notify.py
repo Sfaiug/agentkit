@@ -874,10 +874,12 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        taken, cards = questions.pending(name), _pending_question_ids(name)
-        for question in taken:
+        taken, kept = questions.pending(name), watch.questions_kept(watch.seat_read(name).get("unasked"))
+        cards = [q for q in questions.unskipped(name, kept) if q["id"]]
+        # those the owner skipped go too: kept, they would hold back the next one's alert
+        for question in dict.fromkeys([*taken, *(q["text"] for q in kept)]):
             clear(name, prefix=question)
-        if cards != _pending_question_ids(name):
+        if cards:
             watch.seat_write(name, taken_back=[watch.turn_key(name)])
         if taken:
             plan._redress(name)     # its word and its bar with it, as asking showed them
@@ -1468,7 +1470,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
         state, rule, evidence = watch.screen_state(seat_harness, captured)
     except config.Error:
         return unconfirmed
-    if (state, rule) != ("asking", QUEUED_RULE):
+    if (state, rule) != ("asking", QUEUED_RULE) or (left := watch.cards_left(session)) == 0:
         return unconfirmed
     if not pane or not before:
         return [], [], 0
@@ -1478,8 +1480,8 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence)
-    if visible and watch.took_back(session):
-        visible = min(visible, len(before))     # any more are ones it took back
+    if visible and left is not None:
+        visible = min(visible, left)    # any more are ones it took back
     if not visible or visible > len(before):
         return [], [], 0
     if recheck and visible < len(before):

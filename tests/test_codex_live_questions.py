@@ -215,6 +215,28 @@ class CodexLiveQuestions(Sandbox):
         prompt("two")                   # what Codex draws from here on it asked since
         self.assertEqual((self.looked("queued")[0], len(self.posts)), ("needs you", 2))
 
+    def test_one_skipped_does_not_ask_for_one_taken_back(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status, launch = "delivered", codex.prepare(SEAT, self.root, None)
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "one"]})
+        size, shape, color = (codex.question_id("call", i) for i in range(3))
+
+        def skip(*ids):
+            with codex._locked_receipt(launch) as receipt:
+                receipt["skipped_questions"] = list(ids)
+
+        watch.keep_questions(SEAT, [("Which size?", size), ("Which shape?", shape)])
+        self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+        skip(size)
+        self.assertEqual((notify.settled(), questions.pending(SEAT)), (0, []))
+        # the one skipped before gives way to one asked since: drawn beside the one taken back
+        watch.keep(SEAT, "Which color?", question_id=color)
+        self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+        self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (2, [color]))
+        skip(size, color)               # one skipped since leaves only the one taken back
+        self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["working"] * 2)
+        self.assertEqual(len(self.posts), 2)
+
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
 

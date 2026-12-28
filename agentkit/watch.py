@@ -2893,10 +2893,11 @@ def turn_key(name):
     return native if native is not None else turn
 
 
-def took_back(name):
-    """Whether that seat took back a card of its harness's in its current turn
-    (`notify.settled`): one stays drawn until the turn ends."""
-    return seat_read(name).get("taken_back") == [turn_key(name)]
+def cards_left(name):
+    """How many of its harness's cards that seat still asks, where it took one back in its
+    current turn (`notify.settled`), else None: one taken back stays drawn until the turn ends."""
+    return (len(_turn_questions(name))
+            if seat_read(name).get("taken_back") == [turn_key(name)] else None)
 
 
 def _turn_questions(name, data=None):
@@ -4535,8 +4536,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = (None if found.get("rule") == notify.QUEUED_RULE and took_back(name)
-                  and not notify._pending_question_ids(name)
+        source = (None if found.get("rule") == notify.QUEUED_RULE and cards_left(name) == 0
                   else screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
