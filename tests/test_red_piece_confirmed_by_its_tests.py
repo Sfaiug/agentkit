@@ -56,7 +56,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
             calls.append((env["AK_SHARD"], only))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
             code = piece(env["AK_SHARD"], only, failed)
-            if only is not None and not code and ran is not None:
+            if only is not None and ran is not None:
                 ran.extend(only if ran_on_only is None else ran_on_only)
             return code, "", False
 
@@ -74,7 +74,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
 
         code, text, killed, retries = self.suite(piece)
         self.assertEqual((code, killed), (1, False))
-        self.assertEqual(retries, [("1/1", NAMED)])
+        self.assertEqual(retries, [("1/1", NAMED)] * 2)
         self.assertIn("--- AK_SHARD=1/2 ---\n[exit 1]\n"
                       "its failed tests failed again, run alone\nnamed tests", text)
 
@@ -153,17 +153,46 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                                            ("1/1", second), ("1/2", None)])
                 self.assertEqual(flaky, NAMED[:1])
 
-    def test_a_red_confirmed_beside_it_ends_a_pieces_repeats(self):
+    def test_a_test_that_passed_alone_once_is_a_flake_whatever_it_does_later(self):
         total, tax = NAMED
+        # by whole go, what it names as failed; then by go alone, what that ran and failed
+        cases = [
+            ([[total], [total], [total]], [([total], []), *[([total], [total])] * 2], []),
+            ([NAMED], [(NAMED, [total]), (NAMED, [tax])], []),
+            # stopped at its first failure, it told nothing of the other, which then failed once
+            ([NAMED], [([total], [total]), (NAMED, [tax]), (NAMED, [tax])], [tax]),
+        ]
+        for wholes, alone, blamed in cases:
+            with self.subTest(wholes=wholes, alone=alone):
+                left, goes, ran, flaky, confirmed = iter(wholes), iter(alone), [], [], {}
+
+                def piece(shard, only, failed):
+                    if only is None:
+                        failed.extend(next(left, []) if shard == "1/2" else [])
+                    else:
+                        ran[:], failed[:] = next(goes)
+                    return int(bool(failed))
+
+                code, _, killed, retries = self.suite(piece, ran_on_only=ran, flaky=flaky,
+                                                      confirmed=confirmed)
+                self.assertEqual((code, killed), (int(bool(blamed)), False))
+                self.assertEqual(confirmed, {"1/2": blamed} if blamed else {})
+                self.assertEqual(sorted(flaky), sorted(set(sum(wholes, [])) - set(blamed)))
+                self.assertEqual(Counter(share for share, _ in retries),
+                                 Counter({"1/1": len(alone), "1/2": 0 if blamed else len(wholes)}))
+
+    def test_a_red_confirmed_beside_it_ends_a_pieces_repeats(self):
+        (total, tax), other = NAMED, "tests/test_acme.py::test_other"
         # a red the target has too (`known`) leaves the check able to pass: the repeats go on
         for known, confirmed, goes in ((), {}, 2), ((), None, 2), ((total,), {}, 4):
             with self.subTest(known=known, confirmed=confirmed):
                 calls = Counter()
 
                 def piece(shard, only, failed):
-                    test = only[0] if only else total if shard == "1/2" else tax
                     calls[only[0] if only else shard] += 1
-                    if only and (test == tax or calls[total] == 1):
+                    test = (only[0] if only else tax if shard == "2/2" else
+                            other if calls[shard] == 1 else total)
+                    if only and test != total:
                         return 0
                     failed.append(test)
                     return 1
@@ -172,7 +201,8 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual((code, killed), (1, False))
                 if confirmed is not None:    # who asks for none gets the same goes
                     self.assertEqual(confirmed, {"1/2": [total]})
-                self.assertEqual(calls, {"1/2": 2, total: 2, "2/2": goes, tax: min(goes, 3)})
+                self.assertEqual(calls, {"1/2": 2, other: 1, total: 1 if known else 2,
+                                         "2/2": goes, tax: min(goes, 3)})
 
     def test_interrupted_whole_retry_keeps_passed_alone_note(self):
         needs_before = ("its failed tests passed run alone: "

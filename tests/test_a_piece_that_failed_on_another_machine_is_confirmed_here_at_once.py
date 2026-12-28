@@ -1,7 +1,9 @@
 """The first piece red on another machine has its named tests run alone here on the next free turn,
-before any waiting piece: failing again they end a landing check's allocation, passing they do not.
+before any waiting piece: failing there, and again once the pieces started have ended, they end a
+landing check's allocation, passing either time they do not.
 Offline, on test_suite_helper's sandbox: a suite in four pieces starts on a machine's VMs, the
-first piece run there is red, and the others there hold their VM until its repeat here has decided.
+first piece run there is red, and the others there hold their VM until its repeat here passed or
+holds back the piece waiting.
 """
 
 from contextlib import ExitStack
@@ -27,13 +29,13 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.01))
 
     def check(self, repeat=1, *, red=1, names=("a",), held=False, turn=True, home=True, waits=True,
-              blamed=True, known=(), then=0, reds=1, runs=("a",)):
+              blamed=True, known=(), then=0, reds=1, runs=("a",), later=None):
         """The suite's exit and text, `red` the exit of the first `reds` pieces there, the last of
         them ending first and naming `names`, `then` the later ones', and `repeat` the named
         tests' here, where the runner runs `runs`.  It has a turn here from the start (`held`),
         beside one VM, or gets one while a piece waits (`turn`), beside two; `home`, whether this
         host's work marks hold `tests`; `waits`, whether the other pieces there wait for the
-        repeat."""
+        repeat; `later`, where given, the exit of the named tests' second go here."""
         self.calls, self.confirmed, self.flaky = [], {}, []
         lock, decided, ended = threading.Lock(), threading.Event(), threading.Event()
         # The red waits for a second piece to have started, a turn here to come free for a third.
@@ -41,12 +43,12 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         hold = gate._GateHold(ExitStack(), [
             self.stack.enter_context((self.root / "turn").open("a"))])
         away = helper.Away("vm", "key", "acme", "img", 2 - held, 2, 820, 2 - held, "", "", "")
-        stop, done = gate._Pieces.stop, gate._Pieces.done
+        hold_back, done = gate._Pieces.hold_back, gate._Pieces.done
         if not waits:
             decided.set()
 
-        def stopped(pieces):
-            stop(pieces)
+        def held_back(pieces, *args):
+            hold_back(pieces, *args)
             decided.set()
 
         def over(pieces, *args):
@@ -76,11 +78,12 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 self.assertTrue(begun[3].wait(10), self.calls)
                 return 0, "", False
             self.assertEqual(only, ["a"])
+            code = repeat if self.calls.count(("here", "alone")) == 1 or later is None else later
             ran.extend(runs)
-            failed.extend(runs if repeat else ())
-            if not (repeat and blamed):
+            failed.extend(runs if code else ())
+            if not (code and blamed):
                 decided.set()
-            return repeat, "", False
+            return code, "", False
 
         def take(_command, until=None, **_kw):
             while until and not turn:
@@ -92,7 +95,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         with patch.multiple(gate._GATE_HELD, create=True, hold=hold if held else None, away=away,
                             home=take, here=None, prepared={}, seen=[]), \
                 patch.object(gate, "_home_tests", return_value=home), \
-                patch.object(gate._Pieces, "stop", stopped), \
+                patch.object(gate._Pieces, "hold_back", held_back), \
                 patch.object(gate._Pieces, "done", over), \
                 patch.object(host, "cpu_room", return_value=0), \
                 patch.object(helper, "start", return_value=(None, "no room")), \
@@ -114,7 +117,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                         {"known": ["other"]}):
             with self.subTest(**options):
                 code, text = self.check(**options)
-                self.assertEqual((code, self.calls[3:]), (1, [("here", "alone")]), text)
+                self.assertEqual((code, self.calls[3:]), (1, [("here", "alone")] * 2), text)
                 self.assertEqual(self.confirmed, {self.first: ["a"]})
                 unrun, = set(SHARDS) - set(self.whole)
                 self.assertIn(f"not finished, AK_SHARD={self.first}'s failed tests having failed "
@@ -132,15 +135,22 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 if options == {"home": False}:    # only the repeat, not the waiting piece
                     self.assertEqual(self.calls[4][0], "there")
 
+    def test_passing_the_second_time_the_piece_held_back_starts_on_the_machine_too(self):
+        code, text = self.check(later=0, home=False)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.calls[3:5], [("here", "alone")] * 2)
+        self.assertEqual((self.calls[5][0], self.calls[6:]), ("there", [("here", self.first)]))
+        self.assertEqual((self.confirmed, self.flaky), ({}, ["a"]))
+
     def test_a_rounds_own_check_runs_every_piece(self):
         code, text = self.check(blamed=False)
         self.assertEqual((code, self.calls[3]), (1, ("here", "alone")), text)
-        self.assertEqual((sorted(self.whole), len(self.calls)), (SHARDS, 5))
+        self.assertEqual((sorted(self.whole), len(self.calls)), (SHARDS, 6))
         self.assertNotIn("not finished", text)
 
     def test_with_no_turn_free_the_repeat_runs_once_the_others_ended(self):
         code, text = self.check(turn=False, waits=False)
-        self.assertEqual((code, self.calls[4:]), (1, [("here", "alone")]), text)
+        self.assertEqual((code, self.calls[4:]), (1, [("here", "alone")] * 2), text)
         self.assertEqual((sorted(self.whole), self.confirmed), (SHARDS, {self.first: ["a"]}))
 
     def test_with_no_place_left_there_either_its_repeat_still_starts_no_waiting_piece(self):
@@ -148,7 +158,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
             with self.subTest(reds=reds):
                 code, text = self.check(turn=False, waits=False, then=helper.FULL, reds=reds)
                 self.assertEqual((code, self.calls[-1], self.calls.count(("here", "alone"))),
-                                 (1, ("here", "alone"), 1), text)
+                                 (1, ("here", "alone"), 2), text)
                 self.assertEqual(self.confirmed, {self.first: ["a"]})
                 unrun = [f"AK_SHARD={shard}" for shard in SHARDS if shard not in self.whole[:reds]]
                 self.assertIn(f"not finished, AK_SHARD={self.first}'s failed tests having failed "
@@ -161,8 +171,8 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 code, text = self.check(turn=False, waits=False, then=helper.FULL, **options)
                 self.assertEqual(code, exit_, text)
                 here = [shard for place, shard in self.calls if place == "here"]
-                self.assertEqual((here[0], here[-1]), ("alone", "alone"))
-                self.assertEqual(sorted(here[1:-1]),
+                self.assertEqual((here[0], here[4]), ("alone", "alone"))
+                self.assertEqual(sorted(here[1:4]),
                                  [shard for shard in SHARDS if shard != self.first])
 
     def test_a_machine_that_lost_it_or_had_no_room_or_memory_gave_no_red(self):

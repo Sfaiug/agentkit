@@ -1,6 +1,6 @@
-"""A landing check whose red piece's named tests fail again alone starts no piece still waiting:
-those already running end as they would, the target's tip answers for the red, and a later
-member, on fresh inputs, runs every piece.
+"""A landing check whose red piece's named tests fail alone holds back the pieces still waiting
+until those running have ended.  The tests failing alone then too, none starts, the target's tip
+answers for the red, and a later member, on fresh inputs, runs every piece; passing, all start.
 
 Black-box: `AK_BIN` checks a landing line through tests/fixtures/akline.py on a host whose
 readings (AK_HOST_READINGS) fit two pieces, so the suite holds two heavy-suite turns and is cut
@@ -29,12 +29,6 @@ TESTS = {"t/1": RAN + 'until [ -e "$storage/ran-2" ]; do sleep 0.1; done\ntest !
 
 
 class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
-    def setUp(self):
-        self.line = Line(TESTS)
-        self.addCleanup(self.line.close)
-        self.home = self.line.home
-        self.home.env.pop("AK_MAX_RUNS")     # heavy suite turns, which it turns off
-
     def started(self):
         return [run[1] for run in self.line.runs() if run[0] == "piece"]
 
@@ -56,7 +50,12 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"never {what}")
             time.sleep(0.1)
 
-    def test_a_red_confirmed_alone_ends_the_pieces_started_and_starts_none_waiting(self):
+    def red_beside_a_piece(self, tests):
+        """A member checked, test 2 released once test 1, failing alone too, held back 3 and 4."""
+        self.line = Line(tests)
+        self.addCleanup(self.line.close)
+        self.home = self.line.home
+        self.home.env.pop("AK_MAX_RUNS")     # heavy suite turns, which it turns off
         self.line.member({"api.txt": "x\n"})
         lander = self.home.spawn("run", "--lander", self.line.line,
                                  env={"AK_HOST_READINGS": READINGS})
@@ -66,10 +65,13 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(sorted(self.started()), ["1/4", "2/4"])
         (self.line.rig.path / ".git" / "release").touch()
         self.assertEqual(lander.wait(timeout=300), 0, self.home.log("spawn-1.err").read_text())
+
+    def test_a_red_confirmed_alone_ends_the_pieces_started_and_starts_none_waiting(self):
+        self.red_beside_a_piece(TESTS)
         fix = self.line.verdict(1)["fix"]
         self.assertEqual((fix["piece"], fix["tests"]), ("1/4", ["1"]), fix)
-        # the member's go of test 1 alone, then the target tip's, which passes it
-        self.assertEqual(self.line.runs()[2:], [("alone", ""), ("alone", "")])
+        # the member's two goes of test 1 alone, then the target tip's, which passes it
+        self.assertEqual(self.line.runs()[2:], [("alone", "")] * 3)
         self.assertTrue((self.line.members[0] / "target-probe.log").exists())
         self.assertEqual(sorted(self.started()), ["1/4", "2/4"])
         text = Path(fix["log"]).read_text()
@@ -84,6 +86,14 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertIn("land", self.line.verdict(2))
         self.assertEqual(sorted(self.started()[2:]), ["1/4", "2/4", "3/4", "4/4"])
+
+    def test_a_red_gone_once_the_started_pieces_ended_starts_those_held_back_and_lands(self):
+        self.red_beside_a_piece({
+            **TESTS, "t/1": TESTS["t/1"].replace("test !", '[ -e "$storage/ended-2" ] || test !'),
+            "t/2": TESTS["t/2"] + 'touch "$storage/ended-2"\n'})
+        self.assertIn("land", self.line.verdict(1))
+        self.assertEqual(self.line.runs().count(("alone", "")), 2)
+        self.assertEqual(sorted(self.started()), ["1/4", "1/4", "2/4", "3/4", "4/4"])
 
 
 if __name__ == "__main__":

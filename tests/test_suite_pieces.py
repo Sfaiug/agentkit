@@ -307,7 +307,7 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual((shard, only), ("1/1", ["a"]))
                 self.calls.append("alone")
                 release.set()
-                answer = repeat if self.calls.count("alone") == 1 else 0
+                answer = repeat if repeat == 1 or self.calls.count("alone") == 1 else 0
                 if isinstance(answer, Exception):
                     raise answer
                 if answer == "silence":
@@ -368,7 +368,7 @@ class SuitePieces(unittest.TestCase):
             with self.subTest(asks=asks, first=first, known=known):
                 code, text = self.local_split(asks=asks, first=first, known=known)
                 self.assertEqual(self.calls[2], "alone")
-                self.assertEqual(self.raw["1/4"], [first, 1])
+                self.assertEqual(self.raw["1/4"], [first, 1, 1])
                 self.assertEqual(code, 1)
                 self.assertEqual(self.confirmed, {"1/4": ["a"]})
                 self.assertEqual(self.flaky, [])
@@ -452,24 +452,24 @@ class SuitePieces(unittest.TestCase):
                                  (1, {"1/4": ["a"]}, "alone"), text)
 
     def test_a_landing_check_keeps_the_red_that_started_no_more_pieces_past_a_later_stop(self):
-        # 2/4 hits the ceiling once 1/4's early go, failing again alone, started no more pieces:
-        # the red stays confirmed, though the ceiling ends the goes that would have kept it
+        # 2/4, stopped for silence, hits the ceiling on its second go, once 1/4's tests, failing
+        # again alone as its first had ended, started no more pieces: the red stays confirmed
         slots = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
-        hold, stop = gate._GateHold(ExitStack(), slots), gate._Pieces.stop
-        sibling, closed = threading.Event(), threading.Event()
+        hold, hold_back = gate._GateHold(ExitStack(), slots), gate._Pieces.hold_back
+        sibling, held = threading.Event(), threading.Event()
         started, pieces, confirmed = [], {}, {}
 
-        def close(queue):
-            stop(queue)
-            closed.set()
+        def held_back(queue, on):
+            hold_back(queue, on)
+            held.set()
 
         def boxed(*_args, env, only, ran, failed, on_timeout, **_kw):
             shard = "alone" if only else env["AK_SHARD"]
             started.append(shard)
             if shard == "2/4":
                 sibling.set()
-                self.assertTrue(closed.wait(10))
-                on_timeout("ceiling", 101)
+                self.assertTrue(held.wait(10))
+                on_timeout("silence" if started.count("2/4") == 1 else "ceiling", 101)
                 return worker.TIMEOUT, "", True
             if shard == "1/4":
                 self.assertTrue(sibling.wait(10))
@@ -480,13 +480,14 @@ class SuitePieces(unittest.TestCase):
             return 1, "", False
 
         with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
-                patch.object(gate._Pieces, "stop", close), \
+                patch.object(gate._Pieces, "hold_back", held_back), \
                 patch.object(host, "cpu_room", return_value=0), \
                 patch.object(worker, "boxed", boxed):
             code, text, killed = gate.run_suite(
                 SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
-                pieces=pieces, confirmed=confirmed, blamed=True)
-        self.assertEqual((code, killed, sorted(started)), (1, True, ["1/4", "2/4", "alone"]))
+                pieces=pieces, confirmed=confirmed, blamed=True, silence=60)
+        self.assertEqual((code, killed, sorted(started)),
+                         (1, True, ["1/4", "2/4", "2/4", "alone", "alone"]))
         self.assertEqual((pieces, confirmed), ({"1/4": 1, "2/4": None}, {"1/4": ["a"]}))
         # cut off beside it, that red still hands the target's tip its test
         self.assertEqual(land.red_part([SUITE], [code], {SUITE: pieces}, {SUITE: confirmed}, SUITE,
@@ -513,7 +514,8 @@ class SuitePieces(unittest.TestCase):
                 patch.object(worker, "boxed", boxed):
             gate.run_suite(SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
                            output=BytesIO(), confirmed=confirmed)
-        self.assertEqual(calls, ["1", "alone 1", "2", "3", "4", "alone 2"])
+        self.assertEqual(calls, ["1", "alone 1", "2", "3", "4",
+                                 "alone 1", "alone 2", "alone 2"])
         self.assertEqual(confirmed, {"1/4": ["1"], "2/4": ["2"]})
 
     def test_only_a_new_named_red_its_runner_ended_with_work_waiting(self):

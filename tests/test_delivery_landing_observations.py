@@ -130,7 +130,7 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         offer.assert_not_called()  # Multiple commands, then only parts of the stack.
         (failed, raw), *isolation, (passed, comparison) = self.rows(
             "SELECT verification_alert, verification_comparison FROM landing_decisions ORDER BY rowid")
-        self.assert_alert(failed, [1, 1, 2], failed=True)
+        self.assert_alert(failed, [1, 1, 3], failed=True)
         data = json.loads(raw)
         self.assertEqual(data["labels"], {digest("test_api.sh"): ["related10", "related30", "related60"]})
         self.assertEqual(data["flaky"], {})

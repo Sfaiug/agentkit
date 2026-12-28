@@ -67,7 +67,7 @@ ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which no
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 PASSED_ALONE = "an earlier go's failed tests passed run alone"
-WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests pass run alone each time, before
+WHOLE_AGAIN = 3       # whole goes of a red piece whose failed tests each passed alone once, before
                       # a line searches its members for the culprit with whole checks (`goes`)
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
@@ -1421,12 +1421,13 @@ class _Pieces:
     turn here or a VM on a machine; one a machine had no room to start (`helper.FULL`) waits for
     the next place, one it lost (`helper.GONE`) for the next but the VMs of the suite there that
     lost it.  With `defer` (this host's work marks lack `tests`), a place here takes no waiting
-    piece but an early repeat while a place on another machine is live."""
+    piece but an early repeat while a place on another machine is live.  While that repeat, having
+    failed, waits to run once more, no place takes any, here or there: each waits (`held`)."""
 
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
-        self.red, self.early, self.stopped = None, None, False
+        self.red, self.early, self.stopped, self.held = None, None, False, False
 
     def sendable(self, alias=None):
         """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
@@ -1434,6 +1435,8 @@ class _Pieces:
                 if index != self.early and alias not in self.lost.get(index, ())]
 
     def mine(self, there):
+        if self.held:
+            return []
         if not there:
             return sorted((index for index in self.waiting
                            if index == self.early or not (self.defer and self.there)),
@@ -1444,7 +1447,7 @@ class _Pieces:
         """Estimate the same pull on a snapshot. A reservation that lost a piece skips
         that one but can still take the next in queue order."""
         with self.cond:
-            waiting = self.sendable(alias)
+            waiting = self.mine(alias)
             if not waiting:
                 return False
             places = [(there, set(mine)) for there in self.out.values()
@@ -1468,8 +1471,8 @@ class _Pieces:
         place there was taken), or None once none may come for this place."""
         while True:
             with self.cond:
-                while (not there and not self.mine(there) and (self.waiting or self.out)
-                       and not ended()):
+                while ((not there or self.held) and not self.mine(there)
+                       and (self.waiting or self.out) and not ended()):
                     self.cond.wait(GATE_POLL)
                 if ended() or not self.mine(there):
                     if there:
@@ -1531,6 +1534,12 @@ class _Pieces:
                 self.waiting.insert(0, self.red)
             self.cond.notify_all()
         self.give(turn)
+
+    def hold_back(self, held):
+        """Start none of those waiting while `held`; those started end as they would."""
+        with self.cond:
+            self.held = held
+            self.cond.notify_all()
 
     def stop(self):
         """Start none of those still waiting, nor one a machine gives back later (`done`);
@@ -3504,8 +3513,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     where the suite's pace stops its pieces sooner (`quiet_window`): the silence each piece's
     later goes have.  Without it each go has the whole silence: a suite has no pace where its
     pieces' ordinary quiet outgrew a part of it, so a part would stop pieces only slow.
-    `confirmed`, a dict, gets by share the tests a red piece named that failed again alone
-    where its runner ended it (`ran_to_end`), or had not ended where silence stopped it; with
+    `confirmed`, a dict, gets by share the tests a red piece named that failed every time they
+    ran alone in this check, its runner ending it (`ran_to_end`): twice or more, the last time
+    after every first go had ended, as three checks in a row went red on a test that fails only
+    while the host is crowded, and 26 changes waited six hours (27 Dec 2026).  Once is enough for
+    one of `known`, or one silence stopped, another go costing the whole silence.  One that passed
+    alone once is a flake of this tree, whatever it does later, never named here: a red of only
+    such tests is handled as their pass is, the piece going whole again (`WHOLE_AGAIN`).  With
     `shard` and `only`, those of them its run named both as run and as failed (`AK_FAILED`)
     under the same rule: one the shell or a signal ended, or killed otherwise, repeats nothing;
     for a command not split, under `1/1`, those its failing run named as failed.
@@ -3534,10 +3548,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     one's `cpu_seconds`, its pieces' rows' together.
     A red that repeats naming only tests in `known`, failures known before it (the
     target's own red, `land.red_part`), settles nothing: the next one is confirmed too.
-    With `blamed`, a landing's check, the first red piece's named tests, wherever it ran, failing
-    again alone on the turn here a waiting piece would take, its runner ending them, settle the
-    suite red: no waiting piece starts after, those started end as they would, and the output
-    names those never started, which leave no exit, row or pace.
+    The first red piece's named tests, wherever it ran, go alone early, on the turn here a waiting
+    piece would take.  With `blamed`, a landing's check, their failing then holds back the pieces
+    waiting until those started have ended and they ran alone again: failing again, they settle
+    the suite red, none held back starts, and the output names those, which leave no exit, row or
+    pace; passing, those start as they would have.
     `before_replay` is called before each wave of whole pieces going again (`go_again`), with
     nothing running and no turn asked for it: what it raises ends the suite there.
     """
@@ -3738,6 +3753,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool:
             early = None
+            failed_alone = Counter()    # by test, or share for a red naming none; -inf once passed
             starts, helper_starts, first_shards = 0, 0, set()
 
             def over():
@@ -3894,6 +3910,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         starved.add(shard)
                     else:
                         starved.discard(shard)
+                    if only and not killed and ran_to_end(code):
+                        failed_alone.update(tests or [shard] if code else ())
+                        failed_alone.update({test: -math.inf for test in only if test in ran and (
+                            not code or tests and not _shown_run([test], [test], tests))})
                 except BaseException:
                     cancel.set()    # its siblings stop rather than wait out the limit for it
                     raise
@@ -3903,6 +3923,24 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if local:
                         local.give(turn)
                 return code, piece, killed, tests, ran
+
+            def steady(tests):
+                """Those of `tests` that never passed run alone in this check, as a flake did."""
+                return [test for test in tests if failed_alone[test] >= 0]
+
+            def stands(result):
+                """Whether its runner ended a go of named tests red by a `steady` not `known`."""
+                code, _, killed, tests, _ = result
+                return bool(code and ran_to_end(code) and not killed
+                            and set(steady(tests)) - set(known))
+
+            def run_alone(shard, only, **how):
+                """`only` run alone, again at once while a test not `known` failed so just once."""
+                while True:
+                    code, _, killed, tests, _ = result = attempt(shard, only, **how)
+                    if not code or killed or not ran_to_end(code) or not any(
+                            failed_alone[test] == 1 for test in set(tests or [shard]) - set(known)):
+                        return result
 
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
@@ -3957,22 +3995,33 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 @stops_all
                 def repeat(shard, tests, turn):
-                    try:
-                        result = attempt(shard, tests, turn=turn, speculative=True)
+                    """The first red's named `tests` run alone on `turn`, beside other pieces, and
+                    where that `settles`, once more, on none, as those started have ended, those
+                    waiting held back.  A red settling nothing leaves the ordinary repeat due."""
+                    def settles():
                         # Irreversible: the piece is red whatever its siblings end in, so this
                         # landing check cannot pass and no piece waiting starts, its confirmed
                         # tests kept whatever stops its later goes; a round's check runs them
                         # all, for its fixer to see every failure.  Not once the suite's cgroup
                         # ran short of memory, as a runner may name a test the kernel killed,
                         # nor once cancelled, asked last.
-                        if (blamed and result and result[0] and ran_to_end(result[0])
-                                and set(result[3]) - set(known)
-                                and not measure.short() and not cancel.is_set()):
-                            confirmed[shard] = result[3]
-                            pieces_left.stop()
-                        return result
+                        return (blamed and result and stands(result)
+                                and not measure.short() and not cancel.is_set())
+                    try:
+                        result = attempt(shard, tests, turn=turn, speculative=True)
+                        pieces_left.hold_back(settles())
                     finally:
                         pieces_left.give(turn)
+                    if pieces_left.held:
+                        with pieces_left.cond:
+                            while pieces_left.out and not over():
+                                pieces_left.cond.wait(GATE_POLL)
+                        result = attempt(shard, tests, turn=True, speculative=True)
+                        if settles():
+                            confirmed[shard] = steady(result[3])
+                            pieces_left.stop()
+                        pieces_left.hold_back(False)
+                    return None if result and stands(result) and not pieces_left.stopped else result
 
                 @stops_all
                 def place(there=None):
@@ -4048,7 +4097,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # A place ending wakes this, yet it asks once a poll at most.
                             left = asked + GATE_POLL - time.monotonic()
                             pieces_left.cond.wait(left if left > 0 else GATE_POLL)
-                            if ended() or not pieces_left.sendable() or (
+                            if ended() or pieces_left.held or not pieces_left.sendable() or (
                                     time.monotonic() < asked + GATE_POLL):
                                 continue
                         asked = time.monotonic()
@@ -4172,7 +4221,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             # it lost or had no room for, on the first machine with room, this one included. The
             # tests a red piece named go first, but for one early repeat (`pull`) once no piece
             # waits, one piece at a time, taking no turn: they cost what a model's own test does,
-            # which takes none, where a turn was over an hour away (30 Oct 2026). One repeat failure
+            # which takes none, where a turn was over an hour away (30 Oct 2026). One that `stands`
             # settles the suite; later named reds keep their helper output. Whatever then runs
             # whole here waits for this host's turns.
             while not cancel.is_set():
@@ -4202,13 +4251,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if early and index == pieces_left.early:
                         result, early = early.result(), None
                     while True:
-                        results[index] = result or attempt(shard, named[index][1])
+                        results[index] = result or run_alone(shard, named[index][1])
                         code, _, killed, tests, _ = results[index]
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
                         result = None
                         wait_busy()
-                    if code and ran_to_end(code) and not killed and set(tests) - set(known):
+                    if stands(results[index]):
                         settled = True
                 if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
@@ -4256,21 +4305,25 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif shard in starved:
                         break   # the host's red, never a test's (`land.red_part`)
                     elif only is not None:
-                        # Failing again alone (ended by its runner, `ran_to_end`), or stopped for
+                        # Failing alone every time, twice or more (`run_alone`), or stopped for
                         # silence again before they ended, the tests the piece named confirm it
                         # red in a fraction of its time; one the shell or a signal ended confirms
                         # nothing; passing, the whole piece decides, as a failure can need the
                         # tests that ran before it, and a runner that stops at its first failure
-                        # names none of those it never reached.  Red again by tests that pass
+                        # names none of those it never reached.  Red again by tests that passed
                         # alone too, it goes whole again, `WHOLE_AGAIN` times in all, while no
                         # other piece's red is confirmed: 10 of 11 such pieces were red by tests
                         # that failed, then passed, on other trees as well, and the search each
                         # started, by whole checks of 40 minutes, held 47 approved changes for
                         # ten hours (25 Dec 2026).
-                        if code:
-                            if killed or ran_to_end(code):
-                                alone = "its failed tests failed again, run alone"
-                                confirmed[shard] = tests
+                        if flaky is not None and not hung:    # flakes whatever else this go found
+                            flaky.extend(test for test in only
+                                         if test not in steady(only) and test not in flaky)
+                        if code and not killed and not ran_to_end(code):
+                            break
+                        if code and (steady(tests) or not tests):
+                            alone = "its failed tests failed again, run alone"
+                            confirmed[shard] = steady(tests)
                             break
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
@@ -4285,8 +4338,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                        piece.read_bytes(), activity, run_dir, log,
                                                        how))
-                            if flaky is not None:
-                                flaky.extend(test for test in ran_alone if test not in flaky)
                             passed = ran_alone
                         # one it did not run alone may fail there too: no go after the next
                         only, left = None, left - 1 if set(only) <= set(ran) else 0
@@ -4348,7 +4399,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                      and index not in running.values()]
                             if ready and (not running or (room := host.cpu_room()) is not None
                                           and _fits(room, cpu) > 0):
-                                running[pool.submit(attempt, f"{ready[0] + 1}/{count}",
+                                running[pool.submit(run_alone, f"{ready[0] + 1}/{count}",
                                                     asked[ready[0]], turn=True)] = ready[0]
                             elif not running:
                                 return

@@ -179,7 +179,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [("behind", "fail", "fix-b")])
         self.assertEqual(self.observed(), ("fail", True, {
             "v": 1, "labels": landing_history._digests(["test_tax.sh"]), "flaky": [],
-            "attempts": [1, 2]}))
+            "attempts": [1, 3]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
     def test_a_tips_whole_check_keeps_only_what_its_own_run_showed(self):

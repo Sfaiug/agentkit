@@ -1,5 +1,5 @@
-"""A piece that fails on the suite helper naming its failed tests runs those alone here: failing,
-it is red; passing, the piece runs whole here, and passing that too, the suite passes with a
+"""A piece that fails on the suite helper naming its failed tests runs those alone here: failing
+twice, it is red; passing, the piece runs whole here, and passing that too, the suite passes with a
 flake note naming the helper. One that names none runs whole here. Offline: the fake `ssh` of test_suite_helper, whose piece 2/6 fails there.
 """
 
@@ -108,7 +108,7 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
                                   side_effect=lambda _, shard, *_which: names.get(shard, [])), \
                         patch.object(worker, "boxed", side_effect=boxed):
                     self.suite()
-                self.assertEqual(retries, ["tests/test_a.py", "tests/test_b.py"])
+                self.assertEqual(retries, ["tests/test_a.py", *["tests/test_b.py"] * 2])
 
 
 class MacHandsBackTheNames(unittest.TestCase):
