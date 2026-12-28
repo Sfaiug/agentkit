@@ -73,6 +73,15 @@ class ParkBeforeAReview(Sandbox):
                                git_out=lambda *_: (0, "")):
             self.assertEqual(self.unparked(scratch=False), 0)
 
+    def test_a_fix_reaching_past_checks_only_paths_opens_its_review(self):
+        # the mark an earlier round left would land this one unreviewed
+        with patch.object(transitions, "checks_only", return_value=False), \
+                patch.multiple(roundloop.gitcall, commit_identity=lambda wt: {},
+                               git_out=lambda *_: (0, "")):
+            review, _, saved, _ = self.rounds(scratch=False, back_round=1, checks_only=True)
+        self.assertEqual(review.call_count, 1)
+        self.assertNotIn("checks_only", saved[-1])
+
     def test_a_round_its_fix_park_took_is_reviewed_with_no_park(self):
         self.assertEqual(self.unparked(back_round=1), 1)
 
