@@ -942,6 +942,7 @@ fi
 # Muse's launcher checks its channel hourly and replaces the binary in the background unless
 # MUSE_NO_AUTO_UPDATE=1 is in the environment. ak sets it for all it starts (`config.PINS`).
 # The shell export below also covers manual commands, and the adapter's `hooks` any other.
+# Antigravity has no switch but its environment's, so the export covers its manual commands alone.
 
 # (d) Shell aliases, in one block this script owns
 case "$(uname -s)" in
@@ -965,6 +966,7 @@ awk '
 cat >>"$tmp" <<'ALIASES'
 # agentkit aliases
 export MUSE_NO_AUTO_UPDATE=1   # muse updates itself hourly otherwise; `ak update` owns that
+export AGY_CLI_DISABLE_AUTO_UPDATE=true   # and agy whenever it starts
 alias orch='ak orch'
 ALIASES
 if [ "$OS" = Darwin ]; then
