@@ -706,6 +706,16 @@ def _file(test):
     return test.split("::")[0].split("#")[0]
 
 
+def _may_probe_tip(state, tests):
+    """Probing a repair's own failure could start another repair. A flake owns only its file."""
+    repair = state.get("repair")
+    if not repair:
+        return True
+    if not repair.get("flaky") or not tests:
+        return False
+    return all(_file(test) not in ("", repair["command"]) for test in tests)
+
+
 def _flaky_hint(checks, suite, marks, red, parts, exits, flaky, over=()):
     """Test file (`_file`) a fresh whole split of `suite` suggests watching for a ready repair on."""
     from . import gate
@@ -2038,8 +2048,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 checkout, whose check has answered: red there, the red is its own, and that
                 check's verdict goes out as one against the bare tip does, its fix at once
                 (blamed for a name one test refuses anywhere, a member waited two hours for the
-                24 runs ahead of it to land, 14 Nov 2026).  A red of the suite, but for a
-                repair's, first answers on the bare tip (`_probe_tip`): the green stacks ahead
+                24 runs ahead of it to land, 14 Nov 2026).  Unless the repair owns it, a red
+                of the suite first answers on the bare tip (`_probe_tip`): the green stacks ahead
                 say the tip passed those tests only when they were checked, and a test the clock
                 turned red there was each member's in turn (seven fixers over a fixture's date
                 in an hour, 16 Nov 2026).  Only the tests that probe confirms as failed again
@@ -2066,8 +2076,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                                  run.git(scratch, "rev-parse", "HEAD^{tree}"),
                                                  fix["command"], fix["piece"], fix["tests"], log,
                                                  known)
-                    if ("fix" in there and fix["command"] == suite and not saved.get("repair")
-                            and not compared):
+                    if ("fix" in there and fix["command"] == suite and not compared
+                            and _may_probe_tip(saved, there["fix"]["tests"])):
                         _put_back(scratch, tip)
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree,
                                           suite, fix["piece"], log, tip_green,
@@ -2109,7 +2119,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     # A piece cut off beside the target's named red, confirming nothing
                     # (`red_part`), asks the tip afresh wherever its stack stands, whatever the
                     # tip passed before: cut off there too, the outage is nobody's.
-                    if ("piece" in fix and fix["command"] == suite and not saved.get("repair")
+                    if ("piece" in fix and fix["command"] == suite and _may_probe_tip(saved, tests)
                             and (fix.get("interrupted") or index == 0 and not prefix
                                  and not {piece, ""} & tip_green)):
                         if stopped():

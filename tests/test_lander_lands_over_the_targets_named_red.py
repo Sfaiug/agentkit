@@ -41,10 +41,7 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
     check = fixture.Lander.check
     wait = fixture.Lander.wait
 
-    def line(self, **broken):
-        """Three members, the third failing test_acme.py on top of the second, then the target
-        `broken`: test_widget.py fails where broken.txt or worse.txt is, test_acme.py where
-        acme.txt is."""
+    def declare_suite(self):
         (self.repo / "tests").mkdir()
         for test, marks in ((WIDGET, ("broken.txt", "worse.txt")), (ACME, ("acme.txt",))):
             (self.repo / test).write_text(
@@ -53,13 +50,26 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         self.commit("declare the suite")
         run.git(self.repo, "push", "origin", "main")
         self.base = run.git(self.repo, "rev-parse", "HEAD")
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
+
+    def line(self, **broken):
+        """Three members, the third failing test_acme.py on top of the second, then the target
+        `broken`: test_widget.py fails where broken.txt or worse.txt is, test_acme.py where
+        acme.txt is."""
+        self.declare_suite()
         members = (self.member("first", 1, **{"first.txt": "first\n"}),
                    self.member("second", 2, **{"second.txt": "second\n"}),
                    self.member("third", 3, **{
                        ACME: "import os\nraise SystemExit(os.path.exists('second.txt'))\n"}))
         self.advance(**broken)
-        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=2))
         return members
+
+    def flaky_repair(self, **files):
+        directory = self.member("flake", 2, **files)
+        with record.record(directory) as state:
+            state.update(repair={"command": ACME, "target": "main", "flaky": 1.0},
+                         repair_tip=self.base, first=True)
+        return directory
 
     def red(self, tree=None):
         """The target's red entry for `tree`, its tip's by default (`land._red`)."""
@@ -99,6 +109,53 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         for directory in directories:
             with record.record(directory) as state:
                 state["waiting_on"] = {key: state["waiting_on"][key] for key in ("line", "joined")}
+
+    def assert_target_failure(self, repair):
+        land.check_line(self.turn)
+        self.assertEqual(self.red()["tests"], [WIDGET])
+        self.assertEqual(len(self.prepared), 1)
+        self.assertFalse({"fix", "land"} & self.wait(repair).keys())
+
+    def test_a_flaky_repair_first_in_line_finds_the_targets_other_failure(self):
+        self.declare_suite()
+        repair = self.flaky_repair()
+        self.advance(**{"broken.txt": "target breakage\n"})
+        self.assert_target_failure(repair)
+
+    def test_a_flaky_repair_alone_behind_green_finds_the_targets_other_failure(self):
+        self.declare_suite()
+        first = self.member(**{"first.txt": "first\n"})
+        self.advance(**{WIDGET: "import os\nraise SystemExit(not os.path.exists('first.txt') "
+                                "or os.path.exists('broken.txt'))\n"})
+        land.check_line(self.turn)
+        self.assertIn("land", self.wait(first))
+        repair = self.flaky_repair(**{"broken.txt": "breaks the stack\n"})
+        self.assert_target_failure(repair)
+
+    def test_a_flaky_repair_breaking_another_test_gets_the_fix_on_a_green_tip(self):
+        self.declare_suite()
+        repair = self.flaky_repair(**{"broken.txt": "regression\n"})
+        self.advance()
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(repair)["fix"]["tests"], [WIDGET])
+        self.assertTrue((repair / "target-probe.log").exists())
+        self.assertEqual(self.prepared, [])
+
+    def test_a_flaky_repair_owns_its_file_even_when_the_target_fails_it(self):
+        self.declare_suite()
+        repair = self.flaky_repair()
+        self.advance(**{"acme.txt": "still failing\n"})
+        land.check_line(self.turn)
+        self.assertEqual(self.wait(repair)["fix"]["tests"], [ACME])
+        self.assertFalse((repair / "target-probe.log").exists())
+        self.assertEqual(self.prepared, [])
+
+    def test_only_cases_known_to_be_in_other_files_allow_a_flaky_repair_to_probe(self):
+        state = {"repair": {"command": ACME, "flaky": 1.0}}
+        self.assertTrue(land._may_probe_tip(state, [WIDGET + "::case", BETA + "#block"]))
+        for tests in (None, [], [WIDGET, ACME + "::case"], [ACME + "#block", BETA]):
+            with self.subTest(tests=tests):
+                self.assertFalse(land._may_probe_tip(state, tests))
 
     def test_a_fix_given_before_the_red_was_found_is_told_of_it(self):
         first, second, third = self.line()
