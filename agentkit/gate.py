@@ -3116,12 +3116,15 @@ def check_cheaper(argv):
     with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
+        # Handed over as every suite's is: a runner may print its times only where ak gives it these.
+        record = Path(scratch, "AK_TIMES")
+        record.write_text(suite_times.handed(here))
         for side, root in (("target", checkout), ("here", here)):
             asked = [file for file in files if (root / file).is_file()]
             only, *told = (Path(scratch, f"{side}-{key}") for key in (
                 "AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE"))
             only.write_text("".join(f"{file}\n" for file in asked), errors="surrogateescape")
-            env = {**suite_env(), "AK_SHARD": "1/1",
+            env = {**suite_env(), "AK_SHARD": "1/1", "AK_TIMES": str(record),
                    **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
             # a branch that took each of its files out has nothing to run
             command = (gitcall.declared(root, "tests") or "false") if asked else "true"
