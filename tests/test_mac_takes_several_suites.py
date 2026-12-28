@@ -64,6 +64,14 @@ class SeveralSuites(unittest.TestCase):
                 self.assertEqual(owner.wait(30), 0)
         self.assertEqual(self.room(), 4096)
 
+    def test_an_inaccessible_sibling_does_not_hide_other_reservations(self):
+        self.assertEqual(self.prepare("first", 3072), 0)
+        sibling = self.root / "second"
+        sibling.chmod(0)
+        self.addCleanup(sibling.chmod, 0o700)
+        self.assertEqual(self.room(), 1024)
+        self.assertEqual(self.prepare("third", 3072), helper.FULL)
+
     def piece(self, key, name, memory):
         """`run` of a piece of suite `key` in a VM `name` of `memory` MiB, started."""
         return subprocess.Popen(helper._remote("acme-mac", "run", key, "ak-helper:new", name, 1,

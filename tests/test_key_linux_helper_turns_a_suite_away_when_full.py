@@ -174,9 +174,29 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         claim = self.root / "a/reserved"
         (self.root / "b").mkdir()
         (self.root / "b/reserved").symlink_to(claim)
+        (self.root / "linked").symlink_to(claim.parent)
         (self.root / "a/image/reserved").write_bytes(claim.read_bytes())
         self.assertEqual(self.readings()["room_mb"], "26214")
         self.assertEqual(self.prepare("c", "", "", "24576"), 0)
+
+    def test_an_inaccessible_sibling_does_not_hide_other_reservations(self):
+        self.assertEqual(self.prepare("a", "5", "", "32768"), 0)
+        busy = self.root / "busy"
+        busy.mkdir(mode=0)
+        self.addCleanup(busy.chmod, 0o700)
+        self.assertEqual(self.probe(), (3, 4))
+        self.assertEqual(self.readings()["room_mb"], "26214")
+        self.assertEqual(self.prepare("b", "4"), 252)
+        self.assertEqual(self.prepare("b", "2", "", "32768"), 252)
+        self.assertEqual(self.prepare("b", "2", "", "24576"), 0)
+
+    def test_an_unlistable_root_still_answers_but_cannot_quote_memory(self):
+        self.assertEqual(self.prepare("a", "1", "", "32768"), 0)
+        self.root.chmod(0o300)
+        self.addCleanup(self.root.chmod, 0o700)
+        self.assertEqual(self.helper("probe").returncode, 0)
+        self.assertEqual(self.prepare("b", "1"), 0)
+        self.assertEqual(self.prepare("c", "1", "", "32768"), 253)
 
     def test_a_failed_memory_reading_neither_reserves_nor_starts_a_piece(self):
         self.assertEqual(self.prepare("a", "", "", "1024"), 0)

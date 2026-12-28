@@ -211,21 +211,26 @@ held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f
 named() { echo "$1"; }
 awake() { :; }
 # reservations [TREE]: CPUs, the first VM's MiB if quoted, and key. A piece can spend its
-# own tree's reservation. A first probe may find no helper directory yet.
-reservations() {
-  local rows attempt
-  [ -d "$ROOT" ] || return 0
+# own tree's reservation. Look up the file directly so an inaccessible sibling cannot
+# hide the other reservations.
+reservations() (
+  shopt -s dotglob nullglob
   # A release can remove a listed file, finish even its directory. Discard a partial scan
   # and look again, but never offer space on a persistent read failure.
   for attempt in 1 2 3; do
-    rows=$(OWN="$1/reserved" find "$ROOT" -mindepth 2 -maxdepth 2 -name reserved -type f \
-      -mmin -2 -exec awk 'FILENAME != ENVIRON["OWN"] {
-        n = split(FILENAME, path, "/"); print $1, (NF > 1 ? $2 : 0), path[n-1]
-      }' {} + 2>/dev/null) &&
-      { printf '%s\n' "$rows"; return; }
+    slots=()
+    for tree in "$ROOT"/*; do
+      [ "$tree" != "$1" ] && [ ! -L "$tree" ] && [ -f "$tree/reserved" ] &&
+        slots+=("$tree/reserved")
+    done
+    [ "${#slots[@]}" != 0 ] || exit 0
+    rows=$(find "${slots[@]}" -maxdepth 0 -type f -mmin -2 -exec awk '{
+      n = split(FILENAME, path, "/"); print $1, (NF > 1 ? $2 : 0), path[n-1]
+    }' {} + 2>/dev/null) &&
+      { printf '%s\n' "$rows"; exit; }
   done
-  return 1
-}
+  exit 1
+)
 # room [TREE]: probe does not wait behind VM starts. Read quotes first so a handoff between
 # readings cannot hide both the quote and the VM. `left` gives the MiB then the names it
 # counted, so a visible piece (helper._vm) replaces its quote even before `started` removes it.
@@ -243,7 +248,8 @@ admit() {
   rm -f "$ROOT/$1/reserved" || exit 253
   held=$(hold_cpus "$2" "$3") || exit
   if [ -n "$4" ]; then
-    [[ $4 =~ ^[0-9]+$ ]] && available=$(room) || exit 253
+    # A glob over an unlistable root would let every new suite quote the same room.
+    [ -r "$ROOT" ] && [[ $4 =~ ^[0-9]+$ ]] && available=$(room) || exit 253
     [ "$4" -le "$available" ] || exit 252
   fi
   [ -n "$held$4" ] || return 0
