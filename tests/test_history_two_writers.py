@@ -14,7 +14,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -121,7 +121,7 @@ class TwoWriters(unittest.TestCase):
             with patch.object(versions, "switch", return_value=""), \
                     patch.object(back, "_restored", return_value=0), \
                     patch.object(history, "_connect", side_effect=error):
-                self.assertTrue(back.regression(bad, good, [], "", lambda _line: None))
+                self.assertTrue(back.regression(bad, good, [], "", Mock(side_effect=BrokenPipeError)))
 
 
 if __name__ == "__main__":

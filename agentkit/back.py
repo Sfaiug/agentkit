@@ -12,6 +12,7 @@ seat is handed it to fix (`update.put_back_hand_back`), whose merge every move t
 Every later step reads and runs from the version put back at ~/agentkit.
 """
 
+import contextlib
 import importlib
 import os
 import pkgutil
@@ -92,7 +93,8 @@ def regression(commit, target, titles, output, log):
         try:    # runs are kept under the name of the checkout a link at ~/agentkit names
             history.rolled_back(live.resolve(), commit, target, time.time(), log=log)
         except Exception as exc:    # a lost measurement must not prevent the caller's hand-back
-            log(f"WARN ak back: could not keep the rollback: {exc}")
+            with contextlib.suppress(Exception):    # nor must saying so, as where its reader left
+                log(f"WARN ak back: could not keep the rollback: {exc}")
     return True
 
 
