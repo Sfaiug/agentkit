@@ -182,6 +182,38 @@ class ReplacementRounds(Sandbox):
         with patch.object(gitcall, "git", side_effect=partial):
             self.assertEqual(self.refusal(again), expected)
 
+    def test_only_a_possible_majority_needs_attribute_reads(self):
+        (self.repo / ".gitattributes").write_text("*.generated linguist-generated\n")
+        self.git("add", "."); self.git("commit", "-qm", "Mark generated files")
+        self.base = self.git("rev-parse", "HEAD")
+
+        def asked(head, counted):
+            """The refusal, and how many diffs and how many attribute reads it took."""
+            with patch.object(gitcall, "git", wraps=gitcall.git) as ask:
+                refusal = transitions.replacement_refusal(self.repo, self.base, head, 9, counted, 3)
+            return refusal, *(sum(command in call.args for call in ask.call_args_list)
+                              for command in ("diff", "read-tree"))
+
+        lines = [f"def f{n}(): return {n}" for n in range(4)]
+        # half of them and no more: neither the copies of one nor the brace makes a majority
+        self.failed_review("20260101-0900-half", self.head("half", lines[:1] * 50 + [lines[1], "}"]),
+                           pr=FAILED + "1")
+        self.failed_review("20260101-0900-unrelated", self.head("unrelated", ["another change"]),
+                           pr=FAILED + "2")
+        self.failed_review("20260101-0900-spaced", self.head(
+            "spaced", ["  " + line.replace(" ", "   ") for line in lines[:3]]))
+        self.assertEqual(asked(self.head("again", [*lines, "}"]), 5), (
+            f"PR #9 re-adds 3 of its 4 lines holding a letter or digit from {FAILED}, whose review "
+            "failed; 3 review rounds were spent on it, and a replacement inherits them: split it "
+            "into parts under 2 lines, or redesign it", 4, 2))
+        # a majority only generated or moved lines make is possible until both are left out
+        copied = [f"line {n}" for n in range(1, 11)]
+        self.failed_review("20260101-0900-generated", self.head("generated", copied, into="api.generated"),
+                           pr=FAILED + "3")
+        self.failed_review("20260101-0900-moved", self.head("moved", ["its own"], moved=range(10)),
+                           pr=FAILED + "4")
+        self.assertEqual(asked(self.head("copied", copied), 10), (None, 6, 3))
+
     def test_a_failed_head_git_no_longer_holds_is_skipped_and_a_stopped_git_stops(self):
         theirs = [f"def f{n}(): return {n}" for n in range(40)]
         again = self.head("again", theirs[:30])
