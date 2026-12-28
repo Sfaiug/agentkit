@@ -3001,17 +3001,15 @@ def check_cheaper(argv):
     and every other test file the branch changes, as the target's tip (the default branch's)
     holds them in a checkout of its own and as the branch does here, run at the same time, so a
     busy machine slows both alike.  Each side runs as one piece by name and must pass, naming
-    and timing each file; the branch's seconds are at most two thirds of the target's."""
+    and timing each file but those it names as holding no test (`AK_NOT_THERE`); the branch's
+    seconds are at most two thirds of the target's."""
     from . import prompts, roundloop
     here, given = Path.cwd(), argv[:1] == ["--target"]
     upstream = f"origin/{argv[1]}" if given else gitcall.default_base(here, print)
     argv = argv[2 * given:]
     tip = gitcall.git(here, "rev-parse", "--verify", f"{upstream}^{{commit}}")
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
-    # a snapshot beside a test is named like one, and no runner takes it
-    kinds = {Path(file).suffix for file in (*argv, *suite_times.recorded(here, tip))}
-    files = sorted({*argv, *(file for file in changed.split("\0")
-                             if prompts.test_named(file) and Path(file).suffix in kinds)})
+    files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
     config.ensure_dirs()
     sides, took = [], []
     with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
@@ -3019,16 +3017,18 @@ def check_cheaper(argv):
         roundloop._check_checkout(here, checkout, tip)
         for side, root in (("target", checkout), ("here", here)):
             asked = [file for file in files if (root / file).is_file()]
-            only, ran = Path(scratch, f"{side}-only"), Path(scratch, f"{side}-ran")
-            only.write_text("".join(f"{file}\n" for file in asked))
-            env = {**suite_env(), "AK_SHARD": "1/1", "AK_ONLY": str(only), "AK_RAN": str(ran)}
+            only, *told = (Path(scratch, f"{side}-{key}") for key in (
+                "AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE"))
+            only.write_text("".join(f"{file}\n" for file in asked), errors="surrogateescape")
+            env = {**suite_env(), "AK_SHARD": "1/1",
+                   **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
             # a branch that took each of its files out has nothing to run
             command = (gitcall.declared(root, "tests") or "false") if asked else "true"
             log = Path(scratch, f"{side}.log")
             with log.open("wb") as output:
                 proc = subprocess.Popen(["bash", "-c", command], cwd=root, env=env, stdout=output,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-            sides.append((side, asked, ran, log, log.open(errors="replace"), proc))
+            sides.append((side, asked, told, log, log.open(errors="replace"), proc))
         # Shown as it comes, or its silence stops this check, and each line under its side's
         # name, or the gate would keep the target's seconds as this branch's (`suite_times.keep`).
         ended = False
@@ -3038,16 +3038,20 @@ def check_cheaper(argv):
             for side, *_, shown, _ in sides:
                 sys.stdout.writelines(f"{side}: {line}" for line in shown)
             sys.stdout.flush()
-        for side, asked, ran, log, shown, proc in sides:
+        for side, asked, told, log, shown, proc in sides:
             shown.close()
             times = suite_times.by_file(suite_times.measured(log))
-            said = ran.read_text().split() if ran.is_file() and not ran.is_symlink() else ()
-            named = suite_times.by_file(dict.fromkeys(said, 0))
-            missing = [file for file in asked if file not in named or file not in times]
-            if proc.returncode or missing:
-                raise SystemExit(f"{side}: exit {proc.returncode}; must pass, naming in AK_RAN and "
-                                 f"timing each file; missing: {', '.join(missing) or 'none'}")
-            took.append(round(math.fsum(times[file] for file in asked), 6))
+            ran, failed, absent = (suite_times.by_file(dict.fromkeys(
+                path.read_text(errors="surrogateescape").split("\n")
+                if path.is_file() and not path.is_symlink() else (), 0)) for path in told)
+            # a set-up file or a snapshot can be named like a test: only the runner knows
+            missing = [file for file in asked
+                       if file not in (times if file in ran else absent)]
+            if missing or not passes_what_it_holds(proc.returncode, asked, ran, failed, absent):
+                raise SystemExit(f"{side}: exit {proc.returncode}; must pass, timing each file and "
+                                 "naming it in AK_RAN, or in AK_NOT_THERE where it holds no test; "
+                                 f"missing: {', '.join(missing) or 'none'}")
+            took.append(round(math.fsum(times.get(file, 0) for file in asked), 6))
     before, after = took
     print(f"{before:g} s on {upstream.removeprefix('origin/')}, {after:g} s here")
     if not before or round(3 * after, 6) > round(2 * before, 6):

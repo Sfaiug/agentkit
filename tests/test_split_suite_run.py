@@ -480,11 +480,16 @@ signal.alarm(60)
 while len(list(started.iterdir())) < 2:
     time.sleep(0.01)
 assert os.environ["AK_SHARD"] == "1/1"
-for name in pathlib.Path(os.environ["AK_ONLY"]).read_text().split():
+code = 0
+for name in pathlib.Path(os.environ["AK_ONLY"]).read_text().splitlines():
     seconds, *unnamed = pathlib.Path(name).read_text().split()
+    if seconds == "setup":      # a runner may end red for a name it has no test of
+        code = print(name, file=open(os.environ["AK_NOT_THERE"], "a")) or 1
+        continue
     if not unnamed:
         print(name, file=open(os.environ["AK_RAN"], "a"))
     print(f"PASS  {name} ({float(seconds)}s)")
+raise SystemExit(code)
 """
 
 
@@ -575,14 +580,17 @@ class TidyRun(unittest.TestCase):
         tidied.assert_not_called()
 
     def test_its_check_compares_both_sides_at_once(self):
-        a, b, new = "tests/test_a.py", "tests/test_b.py", "tests/test_new.py"
+        a, b, new = "tests/test_a.py", "tests/test_b.py", "tests/test_set up é.py"
         self.commit({"runner.py": RUNNER, a: "300", b: "180", "AGENTS.md":
                      "---\ntests: python3 runner.py # AK_SHARD\n---\n"}, "main", "release")
         for files, argv, code, said in (
                 ({a: "75", b: None}, (a, b), 0, "480 s on main, 75 s here"),
                 ({a: "140"}, (a, b), 0, "480 s on main, 320 s here"),
                 ({a: "140.1"}, (a, b), 1, "480 s on main, 320.1 s here"),
-                ({a: "75", b: None, new: "300"}, (a, b), 1, "480 s on main, 375 s here"),
+                ({a: "75", b: None, "tests/test_new.py": "300"}, (a, b), 1, "480 s on main, 375 s here"),
+                ({a: None, b: None, "tests/a.test.ts": "480"}, (a, b), 1, "480 s on main, 480 s here"),
+                ({a: "75", b: "60", new: "setup"}, (a, b), 0, "480 s on main, 135 s here"),
+                ({a: "75", b: "red", new: "setup"}, (a, b), 1, "here: exit 1"),
                 ({a: "75", b: "red"}, (a, b), 1, "here: exit 1"),
                 ({a: "75", b: "10 unnamed"}, (a, b), 1, f"missing: {b}"),
                 # a file it takes out unasked counts too, on the target named
