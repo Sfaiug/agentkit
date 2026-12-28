@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.own_pr import URL, OwnPr
-from agentkit import gitcall, record, run, turns, worker
+from agentkit import deliver, gitcall, record, run, turns, worker
 
 PR_VIEW = run.pr_view       # the fixture stands one in; these tests read the PR as ak does
 HEAD_RACE = "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"
@@ -93,6 +93,25 @@ class PrHeadFromGit(OwnPr):
         self.assertEqual(state["state"], "fail")
         self.assertIn("the PR head moved while the fix was made", state["error"])
         self.assertEqual((len(self.prompts), self.merges, self.remote_head()), (1, [], self.heads[2]))
+
+    def test_the_head_read_also_supplies_a_users_pull_request(self):
+        self.hand_push(1)
+        observed = []
+        user = {"type": "User", "login": "owner"}
+        full = dict(title="New title", number=7, html_url=URL, draft=False, user=user, body=None)
+
+        def api(*args, **kw):
+            current, _ = self.gh_json(*args, **kw)
+            return {**current, **full}, ""
+
+        with patch.object(deliver, "gh_json", side_effect=api) as reads:
+            view = run.pr_view(URL, observe=observed.append)
+            self.assertEqual(view, {**self.pr, "title": "New title", "body": "", "url": URL,
+                                    "number": 7, "isDraft": False, "headRefOid": self.heads[1]})
+            self.assertEqual((len(observed), reads.call_count, run.gh_json.call_count), (1, 1, 0))
+            full["user"] = {"type": "Bot", "login": "actor[bot]"}
+            self.assertEqual(run.pr_view(URL)["author"], self.pr["author"])
+            self.assertEqual(run.gh_json.call_count, 1)
 
     def test_a_merge_another_read_shows_is_never_put_on_the_pushed_head(self):
         """`gh pr view` already shows the PR merged on its old head; the REST read, still open,
