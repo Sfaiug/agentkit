@@ -45,7 +45,7 @@ class ReviewOff(unittest.TestCase):
                                  **({"extra_rounds": 0} if rounds else {})})
         rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\n"
         rules += f"review_rounds: {rounds}\n" if project else ""
-        rig = Rig(home, "widgets", files={"AGENTS.md": rules + "---\n# Widgets\n"})
+        rig = Rig(home, "widgets", files={"AGENTS.md": rules + "---\nSuite-Passed-Tree\n# Widgets\n"})
         rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         gh = GitHub(home)
         gh.grant(rig.slug, "WRITE")

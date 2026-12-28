@@ -56,7 +56,8 @@ class PassTurnedToFailReadsFail(unittest.TestCase):
         said = Notes()
         cls.addClassCleanup(said.close)
         cls.rig = Rig(cls.home, "widgets", files={
-            "AGENTS.md": "---\nusers: real\nhealth: none\ntests: python3 suite.py\n---\n# widgets\n",
+            "AGENTS.md": "---\nusers: real\nhealth: none\ntests: python3 suite.py\n---\n"
+                         "Suite-Passed-Tree\n# widgets\n",
             "suite.py": SUITE.format(said=said.address), "widget.txt": "v1\n",
             "tests/often.sh": OFTEN, "tests/other.sh": "true\n"})
         cls.rig.git("config", "ak.repository", "0123456789ab")
