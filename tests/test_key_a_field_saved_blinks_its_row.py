@@ -64,23 +64,6 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
             self.assertFalse(any(self.accent in look for line in rows for _, look in line),
                              f"unexpected blink on row {row}:\n{self.term.screen()}")
 
-    def save_and_check(self, row, typed, shown, reach):
-        """Open the field on `row`, type `typed` and Enter: while the clock stands it blinks over
-        the columns a mark's blink covers with the new value drawn, and past motion.FADE matches
-        the page opened afresh."""
-        self.term.keys("Enter")
-        self.term.wait("⏎ save")
-        if typed:
-            self.term.type(typed)
-        self.term.keys("Enter")
-        self.shows(lambda rows: shown in plain(rows[row])
-                   and any("⏎ open" in plain(line) for line in rows))
-        expected = self.afresh(reach)
-        self.blinks(expected, row, range(100))
-        after = self.past(row, reach=reach)
-        self.assertIn(shown, plain(after[row]))
-        return after
-
     def test_a_subscriptions_price_saved_blinks_its_cell(self):
         self.opened("config_subscriptions")
         self.shows(lambda rows: self.at(self.now + 1) or "84%" in plain(rows[3]))    # its meter up
@@ -92,7 +75,9 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
             rest = self.afresh(lambda term: None)
             self.blinks(rest, row, cell)
             self.past(row)
-            self.term.keys("Enter", "Enter")                    # as it was
+            self.term.keys("Enter")
+            self.term.wait("⏎ save")
+            self.term.keys("Enter")                             # as it was
             self.unlit(rest, row)
 
 
