@@ -3,10 +3,10 @@ recorded and with 20 tasks or more in the history the page read, whatever is mar
 as it opens keeps its row at the effort it is used at, its few tasks alone.  Of bolt's 30 tasks
 at max, 30 with no effort recorded and gale's 5 at high, each reviewed by crux, only bolt at
 max has a row.  Crux counts those 30 tasks and all 65 once no builder is marked.  With gale
-marked in the config too, gale's row is there and crux counts 35.  The note under the tables says
-what it says over any history.  Black-box: `AK_BIN` in a terminal in every colour over that
-history, written as tests/test_key_models_own_tables.py writes its own, with a dead proxy, the
-highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+marked in the config too, gale's row is there and crux counts 35.  Black-box: `AK_BIN` in a
+terminal in every colour over that history, written as tests/test_key_models_own_tables.py
+writes its own, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py
+reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -16,10 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import MODELS, NOTE_100, NOVA, REVIEWER_100, home_of
+from test_key_models_own_tables import MODELS, NOVA, REVIEWER_100, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import ORCH_KEYS, last_line
-from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux;
 # gale's recording the model its config.toml entry below names, so marking it counts them
@@ -36,9 +35,9 @@ BOLTS = {30: ("20 of 30 tasks merged, 2.2 h of work and 1.9 h of wait per merged
               "65  54% 42–65", "2.8 h  2.3 h", "2.2")}
 
 
-def page(team, tasks, builders, note=NOTE_100):
+def page(team, tasks, builders):
     """The page: its first line led by `team` over `tasks` (BOLTS), each role's table, nova and
-    crux marked, `builders` the builders' rows, then `note`."""
+    crux marked, `builders` the builders' rows."""
     said, merged, hours, issues = BOLTS[tasks]
     return [f"{team}: {said}", "",
             f"ORCHESTRATOR{' ' * 13}tasks     merged  plan lines  answers in  missed asks   work   wait"
@@ -47,8 +46,7 @@ def page(team, tasks, builders, note=NOTE_100):
             f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
             *builders, "",
             REVIEWER_100,
-            f"■ Crux 2[ medium{' ' * 12}{merged}     {issues}           -           0%  {hours}      -",
-            "", *note]
+            f"■ Crux 2[ medium{' ' * 12}{merged}     {issues}           -           0%  {hours}      -"]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -69,7 +67,7 @@ class YourRunsListsOnlyWhatAkRecordedEnoughOf(unittest.TestCase):
 
     def test_hidden_builders_count_for_the_reviewer_once_no_builder_is_marked(self):
         term = self.open(page("Your team now", 30, ["■ " + BOLT]))
-        rested(term, ["□ " + BOLT], page("Marked together", 65, ["□ " + BOLT], MARKED_NOTE_100),
+        rested(term, ["□ " + BOLT], page("Marked together", 65, ["□ " + BOLT]),
                "Down", "Space")
 
     def test_a_builder_of_few_tasks_marked_in_the_config_keeps_its_row(self):

@@ -1,5 +1,4 @@
-"""`ak models` prints a line on the team now, a table per role as `your runs` opens it,
-and one muted line under the last table saying what their short headings count.
+"""`ak models` prints a line on the team now and a table per role as `your runs` opens it.
 It asks no board and needs none held.  The line on top of `ak models`: the team now's tasks, those that merged and per merged task the
 hours of work and of wait and, where every plan they took points of has a price, the total they
 took per merged task in money; under it, one indented line for each role that took usage (a role
@@ -68,43 +67,6 @@ HEADS = {"ORCHESTRATOR": "tasks  merged  plan lines  answers in  missed asks  wo
 # The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
 TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wait per",
         "merged task"]
-# Under the last table: what the short headings count, wide, on 100 cells and on 40
-TASKS = ("tasks: builders with the reviewers you use now, reviewers with the builders, "
-         "orchestrators with both, at no other effort")
-MERGED = "merged: % of tasks, then 95% range"
-PLAN_LINES = "plan lines: of those with counted tasks, % where any task merged, even on retry"
-COSTS = ["work: building and reviewing, wait: the task's own checks and waiting",
-         "work, wait and usage: all rounds and attempts in a row, including failures, "
-         "divided by merged tasks",
-         "usage: cost and share of a login's week, an orchestrator's adds its own changes"]
-TAKEN_BACK = "taken back: conceded or dropped, out of all decided disputes"
-BROKE_LATER = "broke later: passed review, then failed the full test run before merging, of merged tasks"
-NOTE = [TASKS, f"{MERGED} · {PLAN_LINES}", "answers in: half its turns take no longer · "
-        "missed asks: what you asked for that a finished job lacked, per check",
-        f"reviews and issues: per task · {TAKEN_BACK}", BROKE_LATER, *COSTS]
-NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
-            "orchestrators with", f"both, at no other effort · {MERGED}",
-            PLAN_LINES, "answers in: half its turns take no longer",
-            "missed asks: what you asked for that a finished job lacked, per check · "
-            "reviews and issues: per task", TAKEN_BACK, BROKE_LATER, *COSTS]
-NOTE_FOLDED = ["tasks: builders with the reviewers you",
-               "use now, reviewers with the builders,",
-               "orchestrators with both, at no other", "effort",
-               MERGED,
-               "plan lines: of those with counted tasks,",
-               "% where any task merged, even on retry",
-               "answers in: half its turns take no", "longer",
-               "missed asks: what you asked for that a", "finished job lacked, per check",
-               "reviews and issues: per task",
-               "taken back: conceded or dropped, out of", "all decided disputes",
-               "broke later: passed review, then failed",
-               "the full test run before merging, of", "merged tasks",
-               "work: building and reviewing, wait: the",
-               "task's own checks and waiting",
-               "work, wait and usage: all rounds and",
-               "attempts in a row, including failures,",
-               "divided by merged tasks",
-               "usage: cost and share of a login's week,", "an orchestrator's adds its own changes"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
@@ -118,8 +80,7 @@ OWN = [" ".join(TEAM), "",
        "",
        f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    work    wait     usage",
        f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   2.9 h   2.4 h         -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  45.0 h  37.5 h  - in all",
-       "", *NOTE]
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  45.0 h  37.5 h  - in all"]
 OWN_WIDE = [" ".join(TEAM), "",
             f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait  usage",
             f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -            -  2.0 h  1.7 h      -",
@@ -129,8 +90,7 @@ OWN_WIDE = [" ".join(TEAM), "",
             "",
             f"REVIEWER{' ' * 17}tasks     merged{' ' * 15}issues  taken back  broke later    work    wait     usage",
             f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -           0%   2.9 h   2.4 h         -",
-            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -            -  45.0 h  37.5 h  - in all",
-            "", *NOTE]
+            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -            -  45.0 h  37.5 h  - in all"]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
@@ -144,8 +104,7 @@ FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
           "  taken back -  broke later 0%", "  work 2.9 h  wait 2.4 h  usage -",
           "□ echo medium",
           "  tasks 30  merged 0% 0–11  issues 4.0", "  taken back -  broke later -",
-          "  work 45.0 h  wait 37.5 h", "  usage - in all",
-          "", *NOTE_FOLDED]
+          "  work 45.0 h  wait 37.5 h", "  usage - in all"]
 
 
 def reviews(run_id, n, live):
@@ -252,7 +211,7 @@ class ModelsOwnTables(unittest.TestCase):
     def test_on_a_wide_page_each_role_s_rows_stand_under_their_headings(self):
         shown = self.own(WIDE)
         self.assertEqual(shown, OWN_WIDE)
-        self.assertEqual(self.own(100), [*OWN[:-len(NOTE)], *NOTE_100])
+        self.assertEqual(self.own(100), OWN)
         # each table's own columns after the name, tasks and merged, which stand under each
         # other in all three
         self.assertEqual({line.index("merged") for line in shown
@@ -320,8 +279,7 @@ class ModelsOwnTables(unittest.TestCase):
         self.assertEqual(shown[shown.index(head):], [
             head,
             f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3           0%  1.5 h  1.2 h      -",
-            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -           0%  1.5 h  1.2 h      -",
-            "", *NOTE])
+            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -           0%  1.5 h  1.2 h      -"])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
         with home_of(TEAMS[2:3]) as home:
@@ -329,8 +287,7 @@ class ModelsOwnTables(unittest.TestCase):
                 "Your team now has no task yet", "",
                 f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
                 f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
-                f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
-                "", *NOTE])
+                f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0"])
 
     def test_no_marked_reviewer_counts_tasks_with_and_without_review(self):
         with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}),

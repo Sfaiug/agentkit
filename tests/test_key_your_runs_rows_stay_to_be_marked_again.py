@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_key_models_own_tables import HEADS, NOVA, REVIEWER_100
 from test_key_your_runs_highlight import rested
 from test_key_your_runs_screen import AT_100
-from test_key_your_runs_space_marks import CRUX_ALL, MARKED_NOTE_100, Opened
+from test_key_your_runs_space_marks import CRUX_ALL, Opened
 
 
 class YourRunsRowsStayToBeMarkedAgain(Opened):
@@ -30,7 +30,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt_open, *AT_100[8:11],
             "■ " + CRUX_ALL,
-            AT_100[12], "", *MARKED_NOTE_100]
+            AT_100[12]]
         rested(self.term, [bolt_open], no_builder, "Space")
         # unmark the only reviewer too: every opening row stays and nova high counts all 74 tasks
         rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
@@ -41,7 +41,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             "Marked together: 33 of 94 tasks merged, 4.3 h of work and 3.6 h of wait per merged task",
             "", AT_100[2],
             f"● {NOVA} high     74  38% 28–49           -           -            -  4.0 h  3.3 h      -",
-            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *MARKED_NOTE_100]
+            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12]]
         rested(self.term, [crux_all], neither, "Space")
         # Space on the builder marks it again, and Space on the reviewer restores the opening page
         rested(self.term, [bolt_all], neither, "Up", "Up")
@@ -51,7 +51,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             "Marked together: 23 of 74 tasks merged, 4.8 h of work and 4.0 h of wait per merged task",
             *AT_100[1:3],
             f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
-            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, AT_100[12], "", *MARKED_NOTE_100]
+            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, AT_100[12]]
         rested(self.term, [bolt_marked], builder_back, "Space")
         rested(self.term, [crux_open], builder_back, "Down", "Down")
         rested(self.term, AT_100[11:12], AT_100, "Space")
@@ -67,7 +67,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
-            *AT_100[8:12], echo_marked, "", *MARKED_NOTE_100]
+            *AT_100[8:12], echo_marked]
         rested(self.term, [echo_marked], with_echo, "Space")
         rested(self.term, with_echo[11:12], with_echo, "Up")
         # with crux unmarked, echo's 30 tasks, none merged, say their hours and usage in all,
@@ -87,7 +87,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             in_all[1], "□ gale high", "  tasks 0", "",
             "REVIEWER", *crux_unmarked, "■ echo medium",
             f"  tasks 30  merged 0% 0–11  issues 4.0  taken back -  broke later -  {in_all[0]}",
-            in_all[1], "", *MARKED_NOTE_100]
+            in_all[1]]
         rested(self.term, crux_unmarked, echo_only, "Space")
         # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
         rested(self.term, echo_only[13:15], echo_only, "Up")
@@ -108,8 +108,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             + heads["BUILDER"].replace("  work  wait  usage", "    work    wait     usage"),
             bolt_unmarked, f"■ gale high{' ' * 18}0", "", REVIEWER_100,
             f"□ Crux 2[ medium{' ' * 12}20  50% 30–70     2.3           -            -  3.0 h  2.5 h      -",
-            f"■ echo medium{' ' * 16}0", "",
-            *MARKED_NOTE_100], "Space")
+            f"■ echo medium{' ' * 16}0"], "Space")
 
 
 if __name__ == "__main__":

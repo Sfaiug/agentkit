@@ -145,23 +145,6 @@ COLUMNS = {"orchestrator": {**LEAD, "plan lines": share("outcomes_live", "outcom
            "reviewer": {**LEAD, "issues": per_task("issues"),
                         "taken back": taken_back, "broke later": share("broke", "live", FEW),
                         **last("reviewer")}}
-# What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
-# are (terminal.separator)
-NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
-        "orchestrators with both, at no other effort",
-        "merged: % of tasks, then 95% range",
-        "plan lines: of those with counted tasks, % where any task merged, even on retry",
-        "answers in: half its turns take no longer",
-        "missed asks: what you asked for that a finished job lacked, per check",
-        "reviews and issues: per task",
-        "taken back: conceded or dropped, out of all decided disputes",
-        "broke later: passed review, then failed the full test run before merging, of merged tasks",
-        "work: building and reviewing, wait: the task's own checks and waiting",
-        "work, wait and usage: all rounds and attempts in a row, including failures, "
-        "divided by merged tasks",
-        "usage: cost and share of a login's week, an orchestrator's adds its own changes"]
-MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "
-                "orchestrators with both (any if none), at no other effort")
 
 
 def usage_of(found, key="usage"):
@@ -395,16 +378,15 @@ def table(heading, heads, rows, room, widths, folded):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
+def lines(own, cfg, room, paid, at=None, together=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
     (`money.month`'s) says: a line on the team now, or with `together` on the models marked
     together in its stead (`UsageAmounts.spent` for its total), then one indented line per role
     that took usage (`UsageAmounts.roles`, no rows and absent from `places`), then a table a role
     of its rows in `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
-    several), named as every screen names it (`named`), and under the last table a muted note
-    saying what the short headings count (for the visible marks where `together` or `marked`) and
-    any drawn plan without a price (`note`).  The name
+    several), named as every screen names it (`named`), and under the last table a muted line
+    on any drawn plan without a price (`unpriced`).  The name
     and LEAD's columns are sized once for the
     three tables, to stand under each other, with a `BAR`-cell range bar (`range_bar`) after
     `merged` where any row has a range and every table fits with it (dropped first when the
@@ -472,23 +454,12 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
                           for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
         shown += notes[role]
-    shown += ["", *(terminal.styled(line, "muted")
-                    for line in menu.packed(note(own, cfg, paid, together or marked),
-                                            terminal.separator(), room))]
+    if missing := unpriced(own, paid):
+        plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
+        currency = menu.CURRENCY_NAMES[paid["currency"]]
+        said = f"no amount: no price in {currency} for {plans} (c, Subscriptions)"
+        shown += ["", *(terminal.styled(line, "muted") for line in terminal.wrap(said, room))]
     return shown, places
-
-
-def note(own, cfg, paid, together=False):
-    """`NOTE` (its opening line naming the marked roles when `together`), plus one part naming
-    each unpriced plan drawn (`unpriced`) and where its price is taken where any drawn line left
-    an amount out for lack of a price in `paid`'s currency."""
-    base = [MARKED_TASKS, *NOTE[1:]] if together else NOTE
-    missing = unpriced(own, paid)
-    if not missing:
-        return base
-    plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
-    currency = menu.CURRENCY_NAMES[paid["currency"]]
-    return [*base, f"no amount: no price in {currency} for {plans} (c, Subscriptions)"]
 
 
 def plan_name(cfg, provider, plan):
@@ -685,7 +656,7 @@ class UsageAmounts:
             said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
             if all(price is not None for _, price in plans):
                 said = f"{money(cost(plans, divisor), self.paid)}{terminal.separator()}{said}"
-        # per merged task goes unsaid on a row, NOTE saying it; in all ends the row's last cell
+        # per merged task goes unsaid on a row; in all ends the row's last cell
         return self.marked(said, row, roles) + f" {IN_ALL}" * (words == IN_ALL)
 
 

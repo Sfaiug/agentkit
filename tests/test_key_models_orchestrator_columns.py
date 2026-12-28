@@ -3,7 +3,7 @@
 four counts (`turns`, `turn_seconds`, `checks`, `gaps`): `answers in` is the median of its turns
 (`69 s` below two minutes, `4.2 min` from there, `1.5 h` from an hour), `missed asks` the asks its
 done checks found missing per check to a tenth, each `-` below 20 turns or checks; a row below 20
-tasks shows its tasks alone, and the note under the tables names both.
+tasks shows its tasks alone.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 with `seat_turns` and `done_checks` in the Home's history.db; judged by the output and exit code.
@@ -119,12 +119,6 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             "  usage",
             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -            -  1.5 h  1.2 h      -",
             ""])
-
-    def test_the_note_explains_answers_in_and_missed_asks(self):
-        with with_seat_work([("nova", 20, 20, {})]) as home:
-            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
-        self.assertIn("answers in: half its turns take no longer", note)
-        self.assertIn("missed asks: what you asked for that a finished job lacked, per check", note)
 
 
 if __name__ == "__main__":

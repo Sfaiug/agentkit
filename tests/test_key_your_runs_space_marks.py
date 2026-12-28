@@ -20,27 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, MERGED, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
 # nova's rows: at high, then at low, each marked or not
 HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
 CRUX_ALL = f"Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -           0%   2.9 h   2.4 h         -"
-MARKED_NOTE_100 = [
-    "tasks: builders with the marked reviewers, reviewers with the marked builders, "
-    "orchestrators with",
-    f"both (any if none), at no other effort · {MERGED}",
-    *NOTE_100[2:]]
 
 
 def orchestrated(team, orchestrators):
     """The page with `orchestrators` marked beside bolt and crux: switching orchestrator keeps
-    every count (44 tasks, 23 live), only the first line's lead, the orchestrator marks and the
-    note change."""
-    note = MARKED_NOTE_100 if team == "Marked together" else NOTE_100
-    return [AT_100[0].replace("Your team now", team), "", AT_100[2], *orchestrators,
-            *AT_100[5:-len(NOTE_100)], *note]
+    every count (44 tasks, 23 live), only the first line's lead and the orchestrator marks
+    change."""
+    return [AT_100[0].replace("Your team now", team), "", AT_100[2], *orchestrators, *AT_100[5:]]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -83,7 +76,7 @@ class YourRunsSpaceMarks(Opened):
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
             "■ " + CRUX_ALL,
-            AT_100[12], "", *MARKED_NOTE_100], "Space")
+            AT_100[12]], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
         self.open()
@@ -96,7 +89,7 @@ class YourRunsSpaceMarks(Opened):
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
             "■ " + CRUX_ALL,
-            AT_100[12], "", *MARKED_NOTE_100], "Space")
+            AT_100[12]], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
         self.open()
@@ -117,7 +110,7 @@ class YourRunsSpaceMarks(Opened):
         # the one at low
         akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:-len(NOTE_100)], *MARKED_NOTE_100]
+        opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:]]
         self.open(opened)
         rested(self.term, opened[4:5], opened, "Down")
         rested(self.term, ["●" + LOW], orchestrated(
@@ -161,8 +154,7 @@ class ModelsHeldAtNoEffort(Opened):
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
                                      *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
-                                       for mark, name, tasks in rows), ""]],
-                    *MARKED_NOTE_100]
+                                       for mark, name, tasks in rows), ""]]][:-1]
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
         opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 40))
@@ -194,7 +186,7 @@ class NoRowToList(Opened):
         held_at_no_effort(self.home)
         opened = ["Your team now has no task yet", "",
                   *[line for heading in ("ORCHESTRATOR", "BUILDER", "REVIEWER")
-                    for line in (f"{heading:<14}{HEADS[heading]}", "")], *MARKED_NOTE_100]
+                    for line in (f"{heading:<14}{HEADS[heading]}", "")]][:-1]
         self.open(opened, lit=[])
         self.term.keys("Down", "Space")
         # the pointer onto `esc back` lights it: once it is lit, ↓ and Space were read

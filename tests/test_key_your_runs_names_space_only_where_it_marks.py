@@ -1,7 +1,7 @@
 """On `config · your runs` the key line names `␣ mark` exactly while Space would mark the keys'
-row: never once ↓ on the last row turns the page on to the note, nor while the row's mark is
-off the page (at 40 by 6 on every row the keys reach, at 40 by 7 on a folded row's last line),
-and Space there changes nothing; ↑ back onto the row, or sizing back so its mark is drawn,
+row: never once ↓ on the last row turns the page on to the line under it, nor while the row's
+mark is off the page (at 40 by 6 on every row the keys reach, at 40 by 7 on a folded row's last
+line), and Space there changes nothing; ↑ back onto the row, or sizing back so its mark is drawn,
 brings `␣ mark` back, and Space, a click on `␣ mark` and a click on the row's mark then mark as
 today.  A `␣ mark` left unnamed takes no body line from the orchestrator in use on 24 by 7, and
 the pointer putting the highlight out leaves the key line as the keys' row has it: a click on
@@ -18,15 +18,16 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
-from fixtures.akscreen import lines
+from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, home_of
+from test_key_models_names_plans_without_a_price import PROVIDERS
+from test_key_models_own_tables import MODELS, NOVA, home_of, used_home
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 from test_key_your_runs_screen import CRUX_40, ECHO_40
-from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
 def settled(term, rows, body, tail, *keys):
@@ -66,42 +67,53 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         return settled(term, [tail], body, tail)
 
     def test_turned_past_the_last_row_drops_space_until_up_returns_to_it(self):
-        # 100 by 14 holds 8 body lines: the last row (echo, line 12) opens with lines 12..19 and
-        # ↓ turns on to the last 8 lines, hiding echo with the highlight out.
-        term = self.open_your_runs((100, 14))
-        settled(term, AT_100[3:4], AT_100[:8], ORCH_KEYS)
-        settled(term, AT_100[12:13], AT_100[12:20], KEYS, *["Down"] * 5)
-        turned = settled(term, [], AT_100[-8:], ORCH_KEYS, "Down")
+        # 120 by 8 holds two body lines: the last row (crux) stands over the blank line under it
+        # and ↓ turns on to the line on the plan without a price, crux and the highlight gone.
+        self.home = used_home()
+        self.addCleanup(self.home.close)
+        self.config = akconfig.write(
+            self.home, MODELS, orchestrator="nova", workers=["bolt"], reviewers=["crux"],
+            settings={"money": {"currency": "EUR"}}, providers=PROVIDERS)
+        self.written = self.config.read_bytes()
+        page = self.home.ak("models", env={**ENV, "COLUMNS": "120"}).out.splitlines()
+        crux, foot = page[-3:-2], page[-2:]
+        opened = [*crux, ""]
+        term = self.open_your_runs((120, 30))
+        term.wait(lambda _: read(term.screen(colours=True))[1])
+        term.resize(120, 8)
+        nova = next(at for at, line in enumerate(page) if line.startswith("●"))
+        settled(term, page[nova:nova + 1], page[nova - 1:nova + 1], ORCH_KEYS)
+        settled(term, crux, opened, KEYS, *["Down"] * 2)
+        turned = settled(term, [], foot, ORCH_KEYS, "Down")
         self.assertNotIn("␣", last_line(turned))
         # No row is in the body, so pointing at `esc back` lights it without setting `away`; Space
-        # then reaches _your_runs directly, puts that light out and leaves marks and note as they are.
-        self.point_esc(term, turned, AT_100[-8:])
-        settled(term, [], AT_100[-8:], ORCH_KEYS, "Space")
-        # ↑ back onto echo restores `␣ mark`; Space then marks it, and clicking its mark unmarks it.
-        back = settled(term, AT_100[12:13], AT_100[12:20], KEYS, "Up")
-        echo_marked = "■" + AT_100[12][1:]
-        marked_body = [echo_marked, "", *MARKED_NOTE_100[:6]]
-        marked = settled(term, [echo_marked], marked_body, KEYS, "Space")
-        term.type(click(1, marked.index(echo_marked) + 1))
-        settled(term, AT_100[12:13], AT_100[12:20], KEYS)
-        # Clicking `␣ mark` on the key line also marks while it is offered, and clicking the mark
-        # restores it again.
+        # then reaches _your_runs directly, puts that light out and leaves the marks as they are.
+        self.point_esc(term, turned, foot)
+        settled(term, [], foot, ORCH_KEYS, "Space")
+        # ↑ back onto crux restores `␣ mark`; Space then unmarks it, and clicking its mark marks it.
+        back = settled(term, crux, opened, KEYS, "Up")
+        crux_open = "□" + crux[0][1:]
+        marked = settled(term, [crux_open], [crux_open, ""], KEYS, "Space")
+        term.type(click(1, marked.index(crux_open) + 1))
+        settled(term, crux, opened, KEYS)
+        # Clicking `␣ mark` on the key line also flips it while it is offered, and clicking
+        # the mark restores it again.
         keys_row = back.index(KEYS) + 1
         term.type(click(KEYS.index("␣") + 1, keys_row))
-        marked = settled(term, [echo_marked], marked_body, KEYS)
-        term.type(click(1, marked.index(echo_marked) + 1))
-        settled(term, AT_100[12:13], AT_100[12:20], KEYS)
+        marked = settled(term, [crux_open], [crux_open, ""], KEYS)
+        term.type(click(1, marked.index(crux_open) + 1))
+        settled(term, crux, opened, KEYS)
         # Hovering the key line keeps its targets in place: clicking `␣ mark` stays on Your runs
         # (restoring the highlight) and clicking `esc back` returns to config, its `Your runs`
         # row under a title that is not Your runs'.
         mark_col = KEYS.index("␣") + 2
         term.type(point(mark_col, keys_row))
-        settled(term, [KEYS], AT_100[12:20], KEYS)
+        settled(term, [KEYS], opened, KEYS)
         term.type(click(mark_col, keys_row))
-        settled(term, AT_100[12:13], AT_100[12:20], KEYS)
+        settled(term, crux, opened, KEYS)
         esc_col = KEYS.index("esc back") + 2
         term.type(point(esc_col, keys_row))
-        settled(term, [KEYS], AT_100[12:20], KEYS)
+        settled(term, [KEYS], opened, KEYS)
         term.type(click(esc_col, keys_row))
         term.wait(lambda shown: "Your runs" in shown and "your runs" not in lines(shown)[0])
 

@@ -35,7 +35,7 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         term.keys(*["Down"] * 20, "Enter")
 
         def page():
-            return lines(term.wait(lambda s: "REVIEWER" in s and "adds its own changes" in s))
+            return lines(term.wait(lambda s: "REVIEWER" in s and "esc back" in s))
 
         def builder(shown):
             return next(line for line in shown if line.startswith("■ Anvil high"))

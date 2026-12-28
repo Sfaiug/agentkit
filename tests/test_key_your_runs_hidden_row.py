@@ -17,7 +17,6 @@ from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 from test_key_your_runs_screen import CRUX_40, ECHO_40
-from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
 def settled(term, rows, body, *keys, tail=KEYS):
@@ -67,7 +66,7 @@ class YourRunsHiddenRow(unittest.TestCase):
             f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
-            *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
+            *AT_100[8:11], crux, AT_100[12]], "Space")
 
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)

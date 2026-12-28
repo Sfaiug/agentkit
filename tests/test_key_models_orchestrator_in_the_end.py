@@ -1,7 +1,7 @@
 """`ak models`'s ORCHESTRATOR table shows `plan lines` between `merged` and `answers in`: of
 its plan lines (`runs.seats`' `outcomes`), the share with a merged task (`outcomes_live`),
 as a whole percent, `-` below 20 outcomes. Each orchestrator row of `ak models --json`'s `own`
-carries both counts. A narrow terminal folds the column and the note explains it.
+carries both counts. A narrow terminal folds the column.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 its `runs` naming a session and plan line as ak keeps them; judged by the output and exit code.
@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akscreen import ENV
 from test_key_models_orchestrator_columns import shown
-from test_key_models_own_tables import NOVA, PLAN_LINES, home_of
+from test_key_models_own_tables import NOVA, home_of
 
 
 def with_lines(tasks, live, line):
@@ -133,11 +133,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         rows = {row["model"]: (row["tasks"], row["live"], row["outcomes"], row["outcomes_live"])
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
         self.assertEqual(rows, {"nova": (20, 0, 0, 0), "sage": (20, 20, 20, 20)})
-
-    def test_the_note_explains_plan_lines(self):
-        with with_lines(20, 20, lambda n: None) as home:
-            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
-        self.assertIn(PLAN_LINES, note)
 
 
 if __name__ == "__main__":

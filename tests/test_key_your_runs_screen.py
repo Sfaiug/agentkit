@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_of
+from test_key_models_own_tables import FOLDED, NOVA, OWN, home_of
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   esc back"
@@ -26,7 +26,7 @@ AT_100 = [*OWN[:4],
           f"○ {NOVA} low      20  25% 11–47           -           -            -  6.0 h  5.0 h      -",
           *OWN[4:7],
           f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  3.0 h  2.5 h      -",
-          *OWN[7:-len(NOTE)], *NOTE_100]
+          *OWN[7:]]
 AT_40 = [*FOLDED[:10], f"○ {NOVA} low",
          "  tasks 20  merged 25% 11–47", "  plan lines -  answers in -",
          "  missed asks -  work 6.0 h  wait 5.0 h", "  usage -",
@@ -76,10 +76,10 @@ class YourRunsScreen(unittest.TestCase):
             self.assertTrue(part[0].startswith(HEAD), part[0])
             self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], ORCH_KEYS))
         # a click on `Your runs` opens it too, and it folds at 40 cells
-        term, c_shown = self.open_c(FULL_40)
+        term, c_shown = self.open_c((40, 50))     # c shows its `Your runs` row on 50 lines
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        folded = lines(term.wait(lambda s: "esc back" in s and "adds its own changes" in s))
+        folded = lines(term.wait(lambda s: "esc back" in s and "- in all" in s))
         self.assertTrue(folded[0].startswith(HEAD), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
 
