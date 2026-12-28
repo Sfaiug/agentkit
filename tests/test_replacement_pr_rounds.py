@@ -276,6 +276,24 @@ class ReplacementRounds(Sandbox):
         merged, _, calls = self.compared(again)
         self.assertEqual((merged, calls.count("diff")), (refusal, 2))
 
+    def test_attributes_only_the_index_holds_hide_no_line_from_a_batch(self):
+        (self.repo / ".gitattributes").write_text("*.py -diff\n")
+        self.git("add", "."); self.git("commit", "-qm", "Attributes")
+        self.base = self.git("rev-parse", "HEAD")
+        again = self.many_failed()
+        # Git reads the index itself for a changed submodule: that one is asked for alone
+        self.git("checkout", "-q", "failed0")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},sub")
+        self.git("commit", "-qm", "Submodule")
+        self.failed_review("20260101-0930-review", self.git("rev-parse", "HEAD"), pr=FAILED + "30")
+        self.git("checkout", "-q", "main")
+        (self.repo / ".gitattributes").unlink()     # as a sparse checkout leaves it out
+        refusal, patches, calls = self.compared(again)
+        self.assertIn("re-adds 30 of its 30 lines", refusal)
+        self.assertEqual((calls.count("diff"), calls.count("diff-tree")), (2, 3))
+        self.git("config", "diff.algorithm", "myers")
+        self.assertEqual(self.compared(again)[:2], (refusal, patches))
+
     def test_a_batch_git_answers_badly_is_compared_one_by_one(self):
         again = self.many_failed()
         expected = self.compared(again)[:2]

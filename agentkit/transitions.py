@@ -522,17 +522,24 @@ def _review_patches(repo, failed, commits):
         patches = {}
         if asked:
             try:
-                _, *parts = gitcall.git(
-                    repo, *gitcall.patch_args("diff-tree", "--stdin", "-r", "--always",
-                                              "--pretty=format:%x00%H%x00"),
-                    data="".join(f"{head} {bases[base, head]}\n" for base, head in asked)).split("\0")
+                # `diff-tree` reads attributes the checkout lacks from its index, `diff` only once a
+                # submodule changed: no index here, and `--raw` names the patches to ask for alone
+                with tempfile.TemporaryDirectory() as tmp:
+                    _, *parts = gitcall.git(
+                        repo, *gitcall.patch_args("diff-tree", "--stdin", "-r", "--always", "--raw",
+                                                  "--ignore-submodules=none", "--pretty=format:%x00%H%x00"),
+                        env={"GIT_INDEX_FILE": str(Path(tmp) / "absent")},
+                        data="".join(f"{head} {bases[base, head]}\n" for base, head in asked)).split("\0")
             except gitcall.Stopped:
                 raise
             except config.Error:
                 parts = []
             # a NUL inside a patch adds a part, so the ids no longer line up
             if parts[::2] == [head for _, head in asked] and len(parts) == 2 * len(asked):
-                patches = dict(zip(asked, map(str.strip, parts[1::2])))
+                for pair, part in zip(asked, parts[1::2]):
+                    raw, _, patch = part.strip().partition("\n\n")
+                    if "160000 " not in raw:    # a submodule's mode
+                        patches[pair] = patch
         yield from map(patches.get, pairs)
 
 
