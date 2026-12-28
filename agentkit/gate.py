@@ -2223,7 +2223,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             # CPU sampling sleeps; locking free slots across it would count them as running.
             readings = _room_readings() if pinned is None and not spare else None
             # A shed must finish unlocking before growth can reuse or close the same handle.
-            with slot_lock, _place_costs(wait=not spare):
+            # Keep membership for _say_cost before turns fill the table. A spare rechecks it live.
+            with slot_lock, _place_costs(wait=not spare), \
+                    (nullcontext() if spare else host.pinned_cgroup()):
                 total = max(1, _heavy_max_existing() + 1, seen_slots)
                 # Read before the turn files open: they can fill the descriptor table, and a
                 # minimum left unread for want of a descriptor spent the whole reserve.
