@@ -24,8 +24,9 @@ class Health(seats.SeatErrorRecord):
         self.taken = bool       # what an accepted try does at once: queued only, nothing
         self.switch.write_text("continue_safety_pause = true\n")
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None, **_kw):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, beside=False, **_kw):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
+        self.beside = beside
         self.meanwhile()
         sent = self.answer if allow() else "unsent"
         if sent == "accepted":
@@ -57,7 +58,7 @@ class Health(seats.SeatErrorRecord):
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
         self.seat_refused()
         self.assertEqual([self.look(), self.look(60)], [1, 0])
-        self.assertEqual(self.tries, [(self.name, watch.SAFETY_LINE)])
+        self.assertEqual((self.tries, self.beside), ([(self.name, watch.SAFETY_LINE)], False))
         self.refuse_again()
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
@@ -211,6 +212,7 @@ class Health(seats.SeatErrorRecord):
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
                 client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
                 self.assertEqual(self.look(1), tries, (status, at))
+        self.assertTrue(self.beside)
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
     def test_after_forty_minutes_the_next_try_waits_four(self):

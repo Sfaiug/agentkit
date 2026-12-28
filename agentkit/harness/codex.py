@@ -849,6 +849,8 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     from . import SAFETY_REFUSAL, load, moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
+    # A turn refused in there is the one that stopped the goal: of 218 real refusals in Dec 2026 the
+    # fastest came 3.05 s into its turn.
     errors = []
 
     def turn(entry):
@@ -1867,9 +1869,10 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None, beside=False):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
-    `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
+    `allow`, gives instead (method and params, False for nothing, or None for `line`).  With `beside`,
+    only that, and in a running turn too."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
@@ -1877,7 +1880,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     def offer(client, target):
         nonlocal outcome
         instead = goal(client, target) if goal else None
-        if instead is False:
+        if instead is False or beside and not instead:
             return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
@@ -1932,7 +1935,9 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    _with_main(name, expected, deadline, offer)
+    # Codex 0.180.0, 28 Dec 2026: a goal set `active` in another line's turn starts none beside it and
+    # goes on as that ends; left `blocked`, its screen says "Goal stalled" for as long as that runs.
+    _with_main(name, expected, deadline, offer, offer if beside else None)
     return outcome
 
 
