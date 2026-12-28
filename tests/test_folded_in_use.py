@@ -2,7 +2,7 @@
 
 import unittest
 
-from test_config_matrix import CHILD, DOWN, LEFT, RIGHT, UP, Screen, terminal
+from test_config_matrix import CHILD, DOWN, ENTER, ESC, LEFT, RIGHT, UP, Screen, terminal
 
 ONE = ["xhigh"]
 TWO = ["high", "xhigh"]
@@ -70,6 +70,14 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
         screen.frame()
         self.check_page(screen.through(RIGHT * 5), (2, "max"), "reviews ■ low, high – max")
         self.check_page(screen.through(DOWN), None, "in use")
+        screen.leave()
+
+    def test_a_list_dropped_open_leaves_the_status_beside_it(self):
+        screen = self.screen(30, WIDE, WIDE)
+        lines = screen.through(RIGHT * 3 + ENTER)
+        self.assertEqual([line.split() for line in lines if "in use" in line],
+                         [["in", "use", "│", "■", "low", "│"]], lines)
+        screen.through(ESC)
         screen.leave()
 
 
