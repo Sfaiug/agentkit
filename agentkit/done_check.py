@@ -810,12 +810,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         *spent([(ran[model]["harness"], out) for model, out in outs]))
         completed = [turn.result() for turn in ended if not turn.exception()]
         failed = [exc for turn in ended if (exc := turn.exception())]
-        found, seen = [], set()
-        for row in (row for rows, _ in completed for row in rows):
-            key = row["path"] in said and (row["path"], row["evidence"]["quote"], row["what"], row["why"])
-            if not key or key not in seen:
-                found.append(row)
-            seen.add(key)
+        found = [row for rows, _ in completed for row in rows]
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
@@ -874,16 +869,22 @@ def check(name, launch):
         return FAILED, str(exc)
     except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
         return FAILED, f"could not check {name}: {exc}"
-    history.done_check(name, time.time(), len(found), checker=identity,
+    asked, missing = {}, {}     # each ask counts once, however many gaps leave it open
+    for row in found:
+        asked |= row["on"]
+        said = missing.setdefault(row["what"].strip(), {})      # equal words once, open before if one was
+        for quote, again in row["on"].values():
+            said[quote] = said.get(quote) or again
+    history.done_check(name, time.time(), len(asked), checker=identity,
                        seconds=time.monotonic() - started, fingerprint=digest,
-                       seat=history.seat_key(launch))
+                       seat=history.seat_key(launch), repeated=sum(again for _, again in asked.values()))
     if not found:
         return 0, f"{name}: its work holds everything its owner asked"
-    lines = [f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
+    lines = [f"{name}: {len(asked)} thing{'s' if len(asked) > 1 else ''} its owner asked "
              "not in its work"]
-    for row in found:
-        quote = row["evidence"]["quote"].replace("\n", "\n  ")
-        lines.append(f'- {row["what"]}\n  the owner: "{quote}"')
+    for what, on in missing.items():
+        lines += [f"- {what}", *(f'  the owner: "{quote}"'.replace("\n", "\n  ")
+                                 + ", open since an earlier check" * again for quote, again in on.items())]
     return GAPS, "\n".join(lines)
 
 

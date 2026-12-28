@@ -69,7 +69,7 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
-                         + "".join(f'- {gap}\n  the owner: "{receipt}"\n'
+                         + "".join(f'- {gap}\n  the owner: "{receipt}"\n  the owner: "{linked}"\n'
                                    for gap in ("no email", "no total")))
         refused = (self.dir / "refused").read_text()
         self.assertIn("asks.md:1", refused)
@@ -170,8 +170,9 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} done 2> {self.dir}/why
             {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'""")
         self.assertIn("no answer for asks.md:1, asks.md:4\n", (self.dir / "why").read_text())
-        self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
-                         '- still blank\n  the owner: "Print it"\n'), done.err)
+        self.assertEqual((done.code, done.out), (1, "acme: 2 things its owner asked not in its work\n"
+                         '- still blank\n  the owner: "Print it", open since an earlier check\n'
+                         '  the owner: "Add a retry button."\n'), done.err)
         self.assertIn("line by line, 2 to 4,", told)
         for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
                     "asks.md:4: the page | is blank I opened it"):
@@ -262,6 +263,7 @@ class EveryAskIsAnswered(unittest.TestCase):
                           [("Add a retry button.", "a button"), ("Email me a receipt.", "an email")],
                           f"""mkdir {self.dir}/refused && exit
                           {HAND_IN} finding asks.md:2 'no email' 'asked for'
+                          {HAND_IN} finding asks.md:1 'no button' 'asked for'
                           echo '1 | saw it' > "$holds"; {HAND_IN} done""")
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
                          '- no button\n  the owner: "Add a retry button."\n'
@@ -285,8 +287,8 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.fake.answer("auth", "not logged in", code=1)
         self.assertEqual((self.again("exit")[0].code, opus.n), (0, 4))
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
-            self.assertEqual(db.execute("SELECT gaps, checker FROM done_checks").fetchall(),
-                             [(2, "astra, opus, sol"), (1, "astra, opus, sol"), (0, "astra, opus"), (0, "opus")])
+            self.assertEqual(db.execute("SELECT gaps, repeated, checker FROM done_checks").fetchall(), [
+                (2, 0, "astra, opus, sol"), (1, 1, "astra, opus, sol"), (0, 0, "astra, opus"), (0, 0, "opus")])
 
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case

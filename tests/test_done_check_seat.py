@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fixtures.seats import SEAT, Seats
 from agentkit import (config, done_check, hand_in, look, macbridge, notify, orch, plan, stop, turn_end,
                       usage, worker)
+from agentkit.asks import again
 
 ASK = "Email a receipt."
 RENAMED = "acme-site"
@@ -146,6 +147,8 @@ class DoneCheckSeat(Seats):
     def test_last_check_to_finish_wins_across_a_rename(self):
         gap, success = self.start(gap=True), self.start()
         config.rename_session(SEAT, RENAMED)
+        config.seat_file("answers", RENAMED).write_text('{"code": {}, "held": {"a": "ran it"}, "gaps": {}}')
+        self.assertEqual(again(SEAT, ["a", "b"], {})[2], [2])       # what the last one left moved too
         moved = config.seat_file("checked", RENAMED)
         success()
         self.assertTrue(moved.exists())

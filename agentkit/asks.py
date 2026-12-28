@@ -228,12 +228,12 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
-    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it.  Each of
+    `found` gets the lines it leaves open, `on`: {line: (their words, whether it had a gap before)}."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
-        n = row["line"]
+        n, cited, row["on"] = row["line"], row["evidence"]["quote"].strip(), {}
         if row["path"] != FILE:
-            cited = row["evidence"]["quote"]
             path = next(p for p in (row["path"], *owner) if cited in owner.get(p, ""))
             words = max(map(str.strip, cited.splitlines()), key=len)
             line = f"{path} | {words}{MENDED}{' '.join(row['what'].split())}"
@@ -243,12 +243,15 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
                 lines.append(line)
             n = lines.index(line) + 1
         for m in dict.fromkeys((n, *row.get("also", ()))):
-            on.setdefault(m, []).append([row["what"], row["why"], commits])
+            line, gap = lines[m - 1], [row["what"], row["why"], commits]
+            row["on"][line] = (cited if m == n else quote(line, owner)), bool(was["gaps"].get(line))
+            if gap not in on.setdefault(line, []):
+                on[line].append(gap)
     held, gaps = {}, {}
     where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
-        at, new = any(map(GAP_AT.match, own)), on.get(n)
+        at, new = any(map(GAP_AT.match, own)), on.get(line)
         saw = "\n".join([*own, *(where and [f"Seen in {where}"])]) if own else was["held"].get(line)
         if saw and not at and not new:
             held[line] = saw
@@ -268,7 +271,7 @@ def again(name, lines, owner):
     those made for its gaps on none, and the numbers of those it did not leave held (None: no check yet)."""
     before, made = None, ()
     with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
-        kept = json.loads(config.seat_file("answers", name).read_text(encoding="utf-8"))
+        kept = json.loads(config.seat_file("answers", config.resolve_session(name)).read_text(encoding="utf-8"))
         code = _commits(kept["code"])
 
         def gap(what, why, at):
