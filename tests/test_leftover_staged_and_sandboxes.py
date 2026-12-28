@@ -798,6 +798,30 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
                                   gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
 
+    def test_a_submodule_replaces_a_directory_holding_the_same_name(self):
+        source = self.repo()
+        for case in ("clean", "another commit", "deinitialized", "artifact"):
+            with self.subTest(case):
+                repo, wt, state = self.checkout("vendor/app.py")
+                run.git(wt, "rm", "-rq", "vendor")
+                run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                        str(source), "vendor")
+                run.git(wt, "add", "app.py")
+                if case == "clean":
+                    gitcall.refuse_undone_deletions(wt)     # what settlement asks first
+                    self.assert_commits_staged_tree(wt)
+                    self.assertEqual(run.git(wt, "status", "--porcelain"), "")
+                    continue
+                if case == "another commit":
+                    run.git(wt / "vendor", "commit", "--allow-empty", "-m", "later",
+                            env=gitcall.STAMP)
+                elif case == "deinitialized":
+                    run.git(wt, "submodule", "deinit", "-q", "-f", "vendor")
+                    (wt / "vendor/app.py").write_text("old\n")
+                else:
+                    state["artifacts"].append("vendor")
+                self.assert_refused(repo, wt, state)
+
     def test_replacements_leave_unrelated_staging_alone(self):
         for junk in (False, True):
             with self.subTest(junk=junk):
