@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
@@ -210,6 +210,17 @@ def _usable_cgroup(relative):
         return None
     parts = () if relative == "/" else relative[1:].split("/")
     return None if any(part in ("", ".", "..") for part in parts) else relative
+
+
+@contextmanager
+def pinned_cgroup(cgroup_file=None):
+    """Keep this process's membership, even if unknown, for the duration of one decision."""
+    relative = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
+    token = _PINNED_CGROUP.set((cgroup_file, relative))
+    try:
+        yield relative
+    finally:
+        _PINNED_CGROUP.reset(token)
 
 
 def cgroup_contains(name, pid="self"):
@@ -1789,10 +1800,7 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
         return injected
     def locate(sl=slice_dir, cd=cpu_dir, *, read=False):
         start = chain = None
-        if shared_memory:
-            pinned = _usable_cgroup(process_cgroup(cgroup_file=cgroup_file))
-            token = _PINNED_CGROUP.set((cgroup_file, pinned))
-        try:
+        with (pinned_cgroup(cgroup_file) if shared_memory else nullcontext()) as pinned:
             sl, runs = (sl() if callable(sl) else sl), (cd() if callable(cd) else cd)
             cd = sl if runs is None else runs
             memory = (cgroup_file, cgroup_root, sl, cd, all_limits, check, shared_memory, units)
@@ -1801,9 +1809,6 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
             if shared_memory:    # one start for a planned run's memory and tasks
                 start, chain = _start(pinned, cgroup_root, runs, units)
             found = _memory_readings(*memory, start)
-        finally:
-            if shared_memory:
-                _PINNED_CGROUP.reset(token)
         # Unpinned: each pass confirms the memberships it reads afresh.
         room = shared_memory and _task_room(cgroup_file, cgroup_root, start or cd, units,
                                             task_peers, chain)
