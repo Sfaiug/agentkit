@@ -2900,6 +2900,7 @@ def resume_run(argv, seen=None):
                     and log_is_stdout(run_dir) and host.detached() and state.get("process_identity")
                     and owns(state, adopting=True)):
                 os.environ[config.RUN_DIR_ENV] = str(run_dir)
+                os.environ[_RESUME_CHECKED_ENV] = str(run_dir)
                 child = True
                 notice = _guarded_logger(run_dir, validate)
                 launch = guarded

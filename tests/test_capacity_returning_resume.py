@@ -610,9 +610,6 @@ class RestoredWaiter(WorkingResume):
             self.resume()
         placed.assert_called_once()
         self.assertEqual(self.roles, [])
-        self.execv.assert_called_once()
-        args = self.execv.call_args.args[1]
-        self.assertEqual(args[1:4], ["-I", "-S", waiter.__file__])
         self.assertEqual(os.environ[config.RUN_DIR_ENV], str(self.target))
         self.assertEqual(gate.slot_queue()[2], ["first", "acme"])
         queued = record.read_state(self.target)
@@ -621,12 +618,18 @@ class RestoredWaiter(WorkingResume):
         self.assertEqual((queued["state"], queued["resume_from"], queued["queued_at"], queued["rounds"]),
                          ("queued", "interrupted", BASE - 10, self.rounds))
         self.assertEqual(queued["launch_opts"], {"--rounds": "2", "--no-merge": True})
+        self.wait(install=install)
+        self.assertEqual(record.read_state(self.target), queued)
 
+    def wait(self, *, install=False):
+        self.execv.assert_called_once()
+        args = self.execv.call_args.args[1]
+        self.assertEqual(args[1:4], ["-I", "-S", waiter.__file__])
         self.clock.sleep = self.advance if install else self.promote
         with patch.object(waiter, "head", return_value="rev2"), self.assertRaises(Replaced):
             waiter.main(args[4:])
         self.assertEqual(self.execv.call_args.args[1], self.argv)
-        self.assertEqual(record.read_state(self.target), queued)
+        self.execv.reset_mock()
         self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - BASE)
         if install:
             run._PICKUP_START = self.installed.return_value = "rev2"
@@ -634,7 +637,7 @@ class RestoredWaiter(WorkingResume):
     def finish(self):
         self.advance(3)  # reentry belongs to the same wait
         self.assertEqual(self.resume(), 0, self.log.read_text())
-        self.assertEqual(self.execv.call_count, 2)
+        self.execv.assert_not_called()
         self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - BASE)
         state = record.read_state(self.target)
         self.assertTrue(self.own.items() <= state.items())
@@ -653,6 +656,16 @@ class RestoredWaiter(WorkingResume):
         sys.argv[:] = self.argv[1:]
         self.wake(install=True)
         self.promote(0)
+        self.finish()
+
+    def test_task_away_only_while_picking_up_an_install(self):
+        self.wake(install=True)
+        task = self.target / "task.md"
+        away = task.rename(self.target / "away")
+        with self.assertRaises(Replaced):
+            self.resume()
+        away.rename(task)
+        self.wait()
         self.finish()
 
     def test_replacement_during_adopted_preflight(self):
