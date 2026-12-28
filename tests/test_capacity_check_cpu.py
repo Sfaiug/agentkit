@@ -615,10 +615,12 @@ class InheritedCpuPlacement(CpuPlacement):
                     with patch.dict(os.environ, AK_CGROUP_ROOT=str(root)), self.hold(required=False) as duplicate:
                         self.assertEqual((gate.places(*COST), gate.fits_whole(SUITE, self.repo), duplicate),
                                          (0, False, None))
-        self.join(check)
         for used, spare in ((0, 0), (0.5, 1)):
+            self.join(check)
             with self.clock({self.cgroups: 1.5, parent: 1.5, check: used, batch: 1.5 - used}), self.hold() as held:
                 self.assertEqual((len(held.slots), gate.places(*COST)), (1, spare))
+                self.join(parent / "peer.scope")
+                self.assertEqual(gate.places(*COST), spare)
 
     def test_one_interval_across_move_or_shrink(self):
         self.other.mkdir()
@@ -647,8 +649,7 @@ class InheritedCpuPlacement(CpuPlacement):
                 self.assertEqual(gate.places(*COST), spare)
                 sleep.assert_called_once_with(0.1)
 
-    def test_idle_affinity_cpus_beside_busy_ones(self):
-        self.set_host(6)
+    def test_affinity_counts_busy_cpus_and_pending_pieces(self):
         self.affinity.return_value = {0, 1}
         ticks = 0
 
@@ -656,16 +657,17 @@ class InheritedCpuPlacement(CpuPlacement):
             nonlocal ticks
             ticks += 100
             self.write(self.proc, "stat", "".join(
-                f"cpu{c} {ticks if c >= 2 else 0} 0 0 {ticks if c < 2 else 0} 0 0 0 0\n" for c in range(8)))
+                f"cpu{c} {ticks if c in busy else 0} 0 0 {0 if c in busy else ticks} 0 0 0 0\n" for c in range(8)))
 
-        for group in (self.work, self.cgroups):
+        for group, busy, want in ((self.cgroups, range(2, 8), 4), (self.work, range(2, 8), 4), (self.work, {0}, 2)):
             self.join(group)
             stat()
-            with self.clock({self.cgroups: 6, group: 6}, stat):
-                self.assertEqual((self.derived(unit=False), gate.places(*COST), gate.fits_whole(SUITE, self.repo)),
-                                 (4, 4, True))
+            with self.clock({group: 0, self.cgroups: len(busy)}, stat):
+                self.assertEqual((self.derived(unit=False), gate.places(*COST)), (want, want))
+                self.assertEqual(gate.fits_whole(SUITE, self.repo), want == 4)
                 with self.hold() as held:
-                    self.assertEqual(len(held.slots), 4)
+                    self.assertEqual((len(held.slots), held.more(held.slots, 0, COST)[0]), (want, []))
+                    self.assertEqual(gate.places(*COST), 0)
 
     def test_managed_seat_forecast_and_local_check(self):
         self.join(self.seat)
