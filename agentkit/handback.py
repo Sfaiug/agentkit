@@ -15,7 +15,6 @@ import re
 import shlex
 import subprocess
 import sys
-import threading
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
@@ -36,7 +35,6 @@ OPENING_END = re.compile(f"\n\n|(?={re.escape(NOTICES)})")   # its blank line, e
 QUEUED_GRACE = 30               # old launchers did not record the background child's identity
 
 
-_DELIVERY_HELD = threading.local()   # the delivery locks this thread is already inside
 
 
 STALL_RESUME_GRACE = 600        # the tick stopped this loop and its resume is on the way; reap
@@ -996,25 +994,28 @@ def delivery_lock(run_dir, wait=True):
     Reentrant within a thread, and counted here because flock is not: `mark_delivery` takes it
     for every write it makes, and `hand_back` holds it across the whole decision the write is
     the end of.  Yields whether it is held: without `wait`, False when another holds it.
+    What `run_record.after_release` was given runs once the outermost hold lets go.
     """
-    held = getattr(_DELIVERY_HELD, "paths", None)
-    if held is None:
-        held = _DELIVERY_HELD.paths = set()
-    mine = str(run_dir)
+    held, mine = run_record.held_locks(), f"{run_dir}/{run_record.DELIVERY_LOCK}"
     if mine in held:
         yield True
         return
-    with (Path(run_dir) / "delivery.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            yield False
-            return
-        held.add(mine)
-        try:
-            yield True
-        finally:
-            held.discard(mine)
+    finish = None
+    try:
+        with open(mine, "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            held[mine] = None
+            try:
+                yield True
+            finally:
+                finish = held.pop(mine)
+    finally:
+        if finish:
+            finish()
 
 
 def same_attempt(state, record):
