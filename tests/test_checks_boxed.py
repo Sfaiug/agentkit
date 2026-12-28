@@ -73,6 +73,27 @@ class ChecksBoxed(unittest.TestCase):
         self.assertEqual(json.loads(result["output"]), {"file": "", "token": None})
         self.assertEqual(self.credential.read_text(), "fixture-login")
 
+    def test_a_check_finds_none_of_ak_s_keys_and_the_repositories_variables_in_any_home(self):
+        """Their folders and links stand: ak finds its own there in a home whose own lead into the account's."""
+        account, project = self.root / ".agentkit", self.root / "sandbox/.agentkit"
+        project.mkdir(parents=True)
+        files = [self.root / ".netrc", project.with_name(".netrc")]
+        for name in ("secrets", "env"):
+            (account / name / "v2").mkdir(mode=0o700, parents=True)
+            (account / name / "api").symlink_to("v2")
+            (account / name / "linked").symlink_to(self.root / name)    # to a file kept elsewhere
+            (project / name).symlink_to(account / name / "api")
+            files += [account / name / "acme", project / name / "acme", self.root / name]
+        for path in files:
+            path.write_text("fixture-secret")
+        with patch.dict(os.environ, HOME=str(project.parent)):
+            result = self.proof(f"cd {shlex.quote(str(REPO))} && " + self.command(
+                "from agentkit import config; config.ensure_dirs(); (config.SECRETS / 'new').write_text('gone after'); "
+                f"print([path for path in {list(map(str, files))} if config.Path(path).is_file() and open(path).read()])"))
+        self.assertEqual((result["returncode"], result["output"].strip()), (0, "[]"), result)
+        self.assertEqual({path.read_text() for path in files}, {"fixture-secret"})
+        self.assertFalse((project / "secrets/new").exists())
+
     def test_done_when_cannot_read_credential_file_or_token(self):
         for suffix in ("", " # AK_SHARD"):
             with self.subTest(command=suffix or "whole"):

@@ -153,6 +153,15 @@ def _homes(env, cwd):
     return homes
 
 
+def _secrets(env, cwd):
+    """ak's own keys, and the repositories' variables, in each home a box covers: their folders and
+    all that is in them. A command finds the variables it needs in its environment."""
+    from . import config
+    folders = {root / config.PLACES[name] for name in ("SECRETS", "ENV")
+               for root in (config.HOME, *(home / ".agentkit" for home in _homes(env, cwd)))}
+    return folders.union(*map(_contents, folders))
+
+
 def _credentials(env, cwd, agent=None):
     # The turn reads a relative path in its environment from its own directory.
     base = Path(cwd or os.getcwd())
@@ -172,7 +181,7 @@ def _credentials(env, cwd, agent=None):
     places.update(root / "git/credentials" for root in configs)
     places.update(root / "hosts.yml" for root in gh)
     # A worker reaches no server: only the orchestrator's own shell holds SSH keys and agent.
-    places.update(home / ".ssh" for home in homes)
+    places.update(home / name for home in homes for name in (".ssh", ".netrc"))
     if agent:
         # The address is the caller's, so a relative one names a place in the caller's directory;
         # the box passes no address on, so nothing inside reads it any other way.
@@ -573,9 +582,18 @@ def _scratch(out):
 def _blank(files, out_dir):
     """bwrap's words showing each of `files` empty and read-only: as a regular file, since Codex
     0.180.0 does not start on a config.toml that is /dev/null, and one with a name, since a box
-    inside this one mounts its own over it."""
-    with tempfile.NamedTemporaryFile(prefix=SCRATCH, dir=out_dir) as blank:
-        yield [word for path in files for word in ("--ro-bind", blank.name, str(path))]
+    inside this one mounts its own over it. A folder among them they show as a copy with no files: its
+    folders and links stand, so what leads through them still does, and writes go with the box."""
+    with tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out_dir) as scratch:
+        blank, words = Path(scratch, "blank"), []
+        blank.touch(0o600)
+        for i, path in enumerate(files):
+            if path.is_dir():
+                copy = shutil.copytree(path, f"{scratch}/{i}", symlinks=True, copy_function=lambda *_: None)
+                words += ["--bind", copy, str(path)]
+            else:
+                words += ["--ro-bind", str(blank), str(path)]
+        yield words
 
 
 @contextmanager
@@ -695,7 +713,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     targets = set()
     try:
         homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
-        for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden)]:
+        secrets = _secrets(clean, cwd) if home_overlay else set()
+        for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden), *secrets]:
             try:
                 targets.add(path.resolve(strict=True))
             except PermissionError:
@@ -711,12 +730,13 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
     folders, files = {path for path in targets if path.is_dir()}, []
+    secrets = {path.resolve() for path in secrets}
     for path in sorted(targets):
         # Inside a hidden folder it is gone already, and no mount point can be made there.
         if any(parent in folders for parent in path.parents):
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
-        if path in folders:
+        if path in folders - secrets:
             cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)
