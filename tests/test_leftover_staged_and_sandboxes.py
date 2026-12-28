@@ -206,12 +206,44 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         self.assertEqual(self.committed(repo), ["app.py", "venv"])
         self.assertEqual(run.git(repo, "diff", "--cached", "--name-only", "HEAD", "--"), "")
 
+    def test_prediction_keeps_the_checkout_index_when_given_another(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                wt = self.repo()
+                (wt / "note").write_text("unchanged\n")
+                (wt / "venv").symlink_to(self.root)
+                run.git(wt, "add", ".")
+                run.git(wt, "commit", "-m", "track")
+                if linked:
+                    repo, wt = wt, Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                    run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                (wt / "note").write_text("staged\n")
+                run.git(wt, "add", "note")
+                run.git(wt, "rm", "-q", "--cached", "venv")
+                (wt / "note").write_text("unchanged\n")
+                (wt / "todo.md").write_text("new work\n")
+                own = Path(wt, run.git(wt, "rev-parse", "--git-path", "index"))
+                with tempfile.TemporaryDirectory() as tmp:
+                    other = Path(tmp) / "index"
+                    with patch.dict(os.environ, {"GIT_INDEX_FILE": str(other)}):
+                        run.git(wt, "read-tree", "HEAD")
+                        before = own.read_bytes(), other.read_bytes()
+                        with gitcall.leftover_tree(wt) as (tree, index):
+                            self.assertEqual(run.git(wt, "show", ":note", env=index), "staged")
+                            entries = gitcall.git_bytes(wt, "ls-files", "--stage", "-z", env=index)
+                        self.assertEqual((own.read_bytes(), other.read_bytes()), before)
+                        gitcall.commit_leftovers(wt, self.logs.append, set(), {"title": "fix api"})
+                self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree, self.logs)
+                self.assertEqual(self.committed(wt), ["todo.md", "venv"])
+                self.assertEqual(gitcall.git_bytes(wt, "ls-files", "--stage", "-z"), entries)
+
     def test_worker_deletion_survives(self):
         # A deletion staged beside the file still on disk (a dangling link, a name that is not
         # UTF-8, one added back only with intent), or of a done-when artifact even in a
-        # dependency tree, stops every cleanup before it writes, whatever index it inherits;
-        # `git rm`, a move into a directory of the old name or below a link there (one that
-        # cannot be followed too), and a new file added with intent commit and settle as before.
+        # dependency tree, stops every cleanup before it writes, whatever repository or index it
+        # inherits; `git rm`, a move into a directory of the old name or below a link there (one
+        # that cannot be followed too), and a new file added with intent commit and settle as
+        # before.
         cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
                  ("intent", "notes.md"), ("artifact", "venv/out.csv"), ("removed", "notes.md"),
                  ("moved", "guide"), ("linked", "guide/api/doc"))
@@ -266,6 +298,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                           gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
                 unrelated = {"GIT_INDEX_FILE": str(wt.parent / "index")}
                 run.git(wt, "read-tree", "HEAD", env=unrelated)
+                unrelated["GIT_DIR"] = str(repo / ".git")
                 with patch.dict(os.environ, unrelated), patch("agentkit.browser.close_owned"):
                     with self.assertRaises(config.Error):
                         with gitcall.leftover_tree(wt, artifacts):
