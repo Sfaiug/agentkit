@@ -4250,7 +4250,8 @@ def main(argv):
         cfg, recorded = config.as_launched(cfg, receipt), receipt.get("launch_opts") or {}
         flags.update({flag: recorded[flag] for flag in flags if flag in recorded})
         opts.update(recorded)
-        own = lambda state: gate.own_launch(Path(resumed), state or {})
+        # a receipt that records no process at all is the launch this one was handed
+        own = lambda state: gate.own_launch(Path(resumed), {"pid": os.getpid(), **(state or {})})
         if code := judge_queued(Path(resumed), opts, _guarded_logger(Path(resumed), own), cfg, own):
             return code
     if opts["--review-pr"]:
