@@ -6,7 +6,7 @@ without creating a host worktree, as the rule and command that commit itself sto
 (`verification_history.subject`) declare it.  Its answer counts
 only while the checkout keeps its original entries (`verification_inputs`) and no Git process
 reporting to the box's trace records an error; anything else is unknown, never a pass or a fail,
-and nothing is retried.
+and nothing is retried.  `selected_away` alone runs on a suite helper, in the box a piece gets there.
 """
 
 import codecs
@@ -16,14 +16,15 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import stat
 import subprocess
 import time
 
-from . import (config, delivery_latency, gate, gitcall, landing_history, record, verification_checkout,
-               verification_delta, verification_history, verification_inputs, verification_patterns,
-               verification_result, worker)
+from . import (config, delivery_latency, gate, gitcall, helper, landing_history, record,
+               verification_checkout, verification_delta, verification_history, verification_inputs,
+               verification_patterns, verification_result, worker)
 
 # Never inherited, beside Git's own: a shell's start-up files and `cd` search, and the controls
 # of whatever suite share the caller runs in (`gate.suite_env`).
@@ -80,6 +81,59 @@ def selected(repo, commit, target, env, only):
         return None
     only = list(only)
     return _run(repo, commit, target, env, partial(verification_result.selected, only), only=only)
+
+
+def selected_away(repo, base, head, target, only):
+    """`selected`'s fields and `place` "helper" for one run of `head`'s command over `only` on a
+    suite helper that already holds its image and history (`helper.start`'s `warm`), `target` its
+    default branch at `base`, or None where the request, rule or helper is declined.  It takes no
+    turn, never runs here and gets the smaller delivery target.  Unless the box shows both pins,
+    the rule and no tracked change before and after the command, the outcome is "unknown"."""
+    if verification_result.selected(only, [], [], [], [], 0, True) is None:
+        return None
+    only = list(only)
+    pinned = verification_history.subject(repo, head)
+    if pinned is None or not gate.names_shard(pinned[2]):
+        return None
+    _, rules, suite = pinned
+    try:
+        with verification_checkout.packing(repo, head, target, base) as wd:
+            if not wd:
+                return None
+            ref = f"refs/remotes/{target}"
+            # A tracked change adds a line and a Git that fails leaves some out. 127 is never a
+            # suite's ending (`gate.ran_to_end`), so a red run is no failure then either.
+            guard = ('[ "$(git status --porcelain --untracked-files=no &&'
+                     ' git symbolic-ref refs/remotes/origin/HEAD &&'
+                     f' git rev-parse HEAD {shlex.quote(ref)} HEAD:AGENTS.md)" ='
+                     f' {shlex.quote(chr(10).join((ref, head, base, rules)))} ] || exit 127\n')
+            # `||`: an image may export errexit, which would end a red run before its second look.
+            script = f'{guard}code=0\nbash -c {shlex.quote(suite)} || code=$?\n{guard}exit "$code"'
+            away, _ = helper.start(*gate.suite_cost(suite, repo, None)[1:], wd, lambda _: None, script,
+                                   one=True, files={"AK_ONLY": "".join(f"{test}\n" for test in only)},
+                                   commit=head, warm=True)
+            if not away:
+                return None
+            try:
+                if away.alias not in helper._takers("tests"):
+                    return None
+                began = time.monotonic()
+                code, _, killed = worker.limited(
+                    helper.piece(away, "1/1", script), min(delivery_latency.TARGETS),
+                    env=gate.suite_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
+                seconds = time.monotonic() - began
+                result = selected_reports(only, helper.reports(away, "1/1"), code, killed)
+            finally:
+                costs = helper.finish(away)
+    except gitcall.Stopped:
+        raise
+    except (OSError, subprocess.SubprocessError, config.Error):
+        return None
+    if result is None or away.alias not in helper._takers("tests"):
+        return None
+    return {**_measured(head, pinned, seconds, *costs.get("1/1", (None, None))), **result,
+            "place": "helper"}
 
 
 def selected_reports(only, reports, code, killed):
@@ -142,7 +196,7 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
     pinned = verification_history.subject(repo, commit)
     if pinned is None or judge and not gate.names_shard(pinned[2]):
         return None
-    tree, rules, suite = pinned
+    suite = pinned[2]
     env = {key: value for key, value in env.items()
            if not key.startswith("GIT_") and key not in DROPPED} | OWN | {"AK_SHARD": share}
     failed, flaky, absent, used = [], [], [], {}
@@ -190,15 +244,20 @@ def _run(repo, commit, target, env, judge=None, share="1/1", limit=None, **given
             # into to hide what it must, a worktree root it cannot show, the box's own Git failing.
             except (OSError, subprocess.SubprocessError, config.Error):
                 return None
-    meta = {"rules": rules, "commit": commit, "tree": tree,
-            "command_sha256": hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode())
-            .hexdigest(), "seconds": seconds, "box_cpu_seconds": used.get("box_cpu_seconds"),
-            "peak_mb": used.get("peak_mb")}
+    meta = _measured(commit, pinned, seconds, used.get("box_cpu_seconds"), used.get("peak_mb"))
     if not judge:
         return {"kind": "whole", **meta,
                 "outcome": "fail" if ended and code else "pass" if ended and not failed else "unknown"}
     result = judge(ran, failed, flaky, absent, code, bool(killed or not ended))
     return None if result is None else {**meta, **result}
+
+
+def _measured(commit, pinned, seconds, box_cpu_seconds, peak_mb):
+    """The revision, command and resource fields of one run of `commit`, `pinned` its `subject`."""
+    tree, rules, suite = pinned
+    return {"rules": rules, "commit": commit, "tree": tree,
+            "command_sha256": hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode())
+            .hexdigest(), "seconds": seconds, "box_cpu_seconds": box_cpu_seconds, "peak_mb": peak_mb}
 
 
 def _piece(share, times_sha256, ran, failed, flaky, absent, code, killed):
