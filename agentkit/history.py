@@ -543,10 +543,14 @@ def _writing():
         yield
 
 
-def _write(fn, log=None):
-    """Run one database mutation; history can never make a run fail."""
+def _write(fn, log=None, check=None):
+    """Run one database mutation; history can never make a run fail.  `check`, asked once no other
+    writer is left to wait for, calls it off: then False.  Every writer waits on it, so it opens
+    and locks nothing."""
     try:
         with _writing():
+            if check and not check():
+                return False
             connection = _connect()
             try:
                 result = fn(connection)
@@ -692,9 +696,9 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
     _write(insert, log)
 
 
-def update_run(run_id, *, log=None, **fields):
-    """Update known row fields, silently retaining unknown state keys."""
-    _write(lambda connection: _update(connection, run_id, fields), log)
+def update_run(run_id, *, log=None, check=None, **fields):
+    """Update known row fields, silently retaining unknown state keys; False where `check` called it off."""
+    return _write(lambda connection: _update(connection, run_id, fields), log, check)
 
 
 def blame_merge(sha, source, *, log=None):

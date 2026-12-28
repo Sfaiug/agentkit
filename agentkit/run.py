@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -67,7 +67,7 @@ _RESUME_CHECKED_ENV = "AK_RESUME_CHECKED"   # run_dir whose launcher made `resum
 def ignore_time_keys(run_dir, meta, log):
     """Warn once per retired key, including across preflight, launch and resume."""
     path = Path(run_dir) / "log.txt"
-    logged = path.read_text(errors="replace") if path.exists() else ""
+    logged = path.read_text(errors="replace") if path.is_file() else ""
     for key in ("done_when_minutes", "turn_hours", "stall_minutes"):
         line = f"ignoring {key}: the loop watches for silence"
         if key in meta and line not in logged:
@@ -680,7 +680,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     return state
 
 
-def mark_state(run_dir, name, error=None, log=None, *, narrow_scope=False):
+def mark_state(run_dir, name, error=None, log=None, *, narrow_scope=False, redress=True):
     """Record how a run died, so `ak run status` never shows a dead run as running.
 
     A concurrent stop wins over the mark: the record already says `stopped`, the
@@ -723,11 +723,16 @@ def mark_state(run_dir, name, error=None, log=None, *, narrow_scope=False):
     except run_record.StopRequested:
         return run_record.read_state(run_dir) or state
     history_finish(state, log)
-    try:
-        redress_seat(launched_session(state))   # every state change lands on the bar
-    except config.Error:
-        pass
+    if redress:
+        redress_launcher(state)
     return state
+
+
+def redress_launcher(state):
+    """Every state change lands on the bar.  It can wait for tmux, so a caller holding the run's lock
+    may leave it for after (`mark_state`'s `redress`)."""
+    with suppress(config.Error):
+        redress_seat(launched_session(state))
 
 
 # --- status, clean, resume --------------------------------------------------
@@ -1697,6 +1702,29 @@ def refused(run_dir, exc, log, cfg, printed=False):
         announce_safely(state, run_dir, log, cfg)
 
 
+def refused_in_line(run_dir, exc, cfg, validate):
+    """`refused` for a launch another may take while it is judged: its ending and result go only on
+    the receipt `validate` accepts.  What they and the hand-back say waits until their locks are
+    released, then reaches the log only while that ending stands."""
+    lines, handed = [], []
+    with _own_receipt(run_dir, validate):
+        state = mark_state(run_dir, "error", str(exc), lines.append, redress=False)
+        record_result(run_dir, state, lines.append, cfg)
+
+    def ended(current):
+        if not current or current.get("state") != "error" or not same_attempt(state, current):
+            raise run_record.StopRequested
+
+    log = _guarded_logger(run_dir, ended, ending=True)
+    redress_launcher(state)
+    with suppress(run_record.StopRequested):
+        for line in lines:
+            log(line)
+        announce_safely(state, run_dir, handed.append, cfg)
+        for line in handed:
+            log(line)
+
+
 def launch_checkout(task_path=None, task_file=None, pr=None):
     """Refuse ambiguous discovery immediately. Preflight records other repository errors."""
     try:
@@ -1722,11 +1750,11 @@ def launch_policy(checkout, pr=None):
     return numbers
 
 
-def bind_policy(run_dir, receipt, checkout, pr=None):
+def bind_policy(run_dir, receipt, checkout, pr=None, *, validate=None):
     """A launch can stop after pinning its checkout but before saving its limits."""
     if not receipt.get("policy"):
         numbers = launch_policy(checkout, pr)
-        with run_record.record(run_dir) as state:
+        with _own_receipt(run_dir, validate), run_record.record(run_dir) as state:
             state["policy"] = numbers
         receipt["policy"] = numbers
 
@@ -1751,7 +1779,7 @@ def launch_refusal(meta, cmds, task_path, cfg, checkout):
                                    reserved=False)[1]
 
 
-def settle_checkout(run_dir, opts, state=None, meta=None, *, inherit_cwd=True):
+def settle_checkout(run_dir, opts, state=None, meta=None, *, inherit_cwd=True, validate=None):
     """Pin where a task run works on its receipt before policy, contract or check rules can fail:
     only the launching process stands in an inherited checkout or resolves a relative `repo:`."""
     state = run_record.read_state(run_dir) or {} if state is None else state
@@ -1764,11 +1792,11 @@ def settle_checkout(run_dir, opts, state=None, meta=None, *, inherit_cwd=True):
     repo = (receipt_repo(state, task_path) if settled
             else task_repo(meta, task_path, state.get("task_file"), inherit_cwd=inherit_cwd))
     checkout = task_project(repo if meta.get("repo") else None, state.get("task_file"))
-    receipt = {**(run_record.read_state(run_dir) or {}),
-               "repo": str(repo) if repo else None, "scratch": repo is None,
-               "no_merge": bool(opts.get("--no-merge")) or repo is None,
-               "project": str(checkout) if checkout else None}
-    run_record.save_state(run_dir, receipt)
+    with _own_receipt(run_dir, validate) as receipt:
+        receipt.update(repo=str(repo) if repo else None, scratch=repo is None,
+                       no_merge=bool(opts.get("--no-merge")) or repo is None,
+                       project=str(checkout) if checkout else None)
+        run_record.save_state(run_dir, receipt)
     return repo, receipt
 
 
@@ -1814,30 +1842,37 @@ class Refused(config.Error):
     only a rule refuses a launch already waiting for its slot (`judge_queued`)."""
 
 
-def judge_queued(run_dir, opts, log, cfg):
-    """Whether a launch waiting for its slot ended here, refused by a rule of the agentkit
-    installed now: a waiting launch moves to new code (`pickup_while_queued`), and the launch's
+def judge_queued(run_dir, opts, log, cfg, validate=None):
+    """The exit code of a launch waiting for its slot that ended here, else 0: refused by a rule of
+    the agentkit installed now, or no longer the one `validate` accepts, which is left as found.
+    A waiting launch moves to new code (`pickup_while_queued`), and the launch's
     refusals (`preflight`) are judged again once for each version it waits on, so a rule
     landing while it waits refuses it then, not when a slot comes.  A read that failed, of
     GitHub or of git, refuses nothing; the next version, or the run itself, asks again."""
     state = run_record.read_state(run_dir) or {}
     now = started_on()
     if state.get("state") != "queued" or not now or state.get("judged_on") == now:
-        return False
+        return 0
     try:
-        preflight(run_dir, opts, log, inherit_cwd=False)
-    except Refused as exc:
-        refused(run_dir, exc, log, cfg)
-        return True
+        try:
+            preflight(run_dir, opts, log, inherit_cwd=False, validate=validate)
+        except Refused as exc:
+            if validate:
+                refused_in_line(run_dir, exc, cfg, validate)
+            else:
+                refused(run_dir, exc, log, cfg)
+            return 2
+        except (config.Error, OSError):
+            with _own_receipt(run_dir, validate):   # nor does it launch a run lost as it read
+                pass
     except run_record.StopRequested:
-        return True
-    except (config.Error, OSError):
-        return False
-    return False
+        return 1 if validate else 2
+    return 0
 
 
-def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
-    """A compact launch receipt, also printed by the foreground parent of a background run."""
+def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, validate=None):
+    """A compact launch receipt, also printed by the foreground parent of a background run.
+    What it settles is saved only on a receipt `validate`, where given, accepts (`_own_receipt`)."""
     # the agentkit whose refusals these are, read before they are: a version installed while
     # they run judges the launch again
     version = installed_head()
@@ -1847,24 +1882,33 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         info = pr_view(url)
         owner, name, number = PR_PARTS.match(url).groups()
         state = run_record.read_state(run_dir) or {}
-        state["title"] = f"Review PR #{number}: {info['title']}"
         # a config that cannot be read refuses the launch rather than judge the PR external,
         # and a writer already on the record stays there
         # whatever the config says of its model now: only a probed writer is written down
         is_own, orch, effort = pr_writer(config.as_launched(config.load(), state), state,
                                          state.get("launched_session"), info["author"])
-        state.setdefault("own_orchestrator", orch if is_own else None)
-        state.setdefault("own_orchestrator_effort", effort if is_own else None)
-        saved, state = state, {"own_pr": is_own, **state}
         # `own_pr` puts a seat's own PR ahead of whatever is new (`gate.slot_order`), so a new launch
         # is saved without it and takes its seat's turn; the review writes it as it starts.  53 such
         # PRs got a first slot in six hours of 26 Dec 2026, and three tasks did.  A mark already on
         # the record stays, so what an older ak launched keeps its place.  The record says it, not
         # the order: of two versions' waiters that sort differently, each would wait for the other.
         # A record naming no writer says whose the PR is by the mark alone.
-        run_record.save_state(run_dir, saved if state["own_orchestrator"] else state)
-        history.update_run(state.get("run_id"), kind=run_kind(state),
-                           no_review=int(run_record.no_review(state)), log=log)
+        with _own_receipt(run_dir, validate) as current:
+            state = current if validate else state      # a stop since that read still ends a direct launch
+            state["title"] = f"Review PR #{number}: {info['title']}"
+            state.setdefault("own_orchestrator", orch if is_own else None)
+            state.setdefault("own_orchestrator_effort", effort if is_own else None)
+            saved, state = state, {"own_pr": is_own, **state}
+            run_record.save_state(run_dir, saved if state["own_orchestrator"] else state)
+        written = False
+        while written is False:
+            # The receipt's lock comes before history's, so once it is the writer it may only stat the
+            # receipt: one written since is judged again out here, where a lost launch ends.
+            with _own_receipt(run_dir, validate):
+                stamp = _receipt_stamp(run_dir)
+            written = history.update_run(
+                state.get("run_id"), kind=run_kind(state), no_review=int(run_record.no_review(state)),
+                log=log, check=validate and (lambda: _receipt_stamp(run_dir) == stamp))
         if is_own and not orch:
             raise Refused(f"no session record names the writer of this PR; "
                           f"review of the seat's own PR needs its orchestrator")
@@ -1898,11 +1942,11 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
         commands = "AGENTS.md tests: command from the target, else the PR checkout"
     else:
         meta, body, title = taskfile.parse_task(run_dir / "task.md")
-        state = run_record.read_state(run_dir) or {}
-        state["title"] = title
-        run_record.save_state(run_dir, state)
-        repo, receipt = settle_checkout(run_dir, opts, state, meta, inherit_cwd=inherit_cwd)
-        bind_policy(run_dir, receipt, repo)
+        with _own_receipt(run_dir, validate) as state:
+            state["title"] = title
+            run_record.save_state(run_dir, state)
+        repo, receipt = settle_checkout(run_dir, opts, state, meta, inherit_cwd=inherit_cwd, validate=validate)
+        bind_policy(run_dir, receipt, repo, validate=validate)
         # The contract first, so that refusal comes before any other.  A read that fails refuses
         # nothing (`judge_queued`), and one that passes is recorded as checked only once every
         # check after it passes too: until then it is read again each time the run is judged in
@@ -1963,10 +2007,11 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True):
     # a job's task runs where its job puts it; every other launch is placed after this line
     log(f"scope: {scope_line(state) or ('none (foreground launch)' if state.get('job_id') else 'pending')}")
     log(f"result: {run_dir / 'result.md'} | log: {run_dir / 'log.txt'}")
-    done = {**(run_record.read_state(run_dir) or {}), "judged_on": version}
-    if not url and checked:
-        done["contract"] = "checked"
-    run_record.save_state(run_dir, done)
+    with _own_receipt(run_dir, validate) as done:
+        done["judged_on"] = version
+        if not url and checked:
+            done["contract"] = "checked"
+        run_record.save_state(run_dir, done)
     session = launch_session(run_dir)
     if url and not run_record.review_off(state):
         if state.get("own_pr"):
@@ -2407,17 +2452,46 @@ def _resume_receipt(run_dir):
         return None
 
 
-def _guarded_logger(run_dir, validate):
-    """Print without holding up a stop. Only the launch still waiting after the flush may append."""
+@contextmanager
+def _own_receipt(run_dir, validate):
+    """The launch's receipt, to publish beside or onto.  With `validate`, which raises `StopRequested`
+    at one no longer this launch's, the lock every handoff takes is held from that look to the
+    write: hold it for the write alone, never through a check, a terminal or tmux."""
+    if not validate:
+        yield run_record.read_state(run_dir) or {}
+        return
+    with ExitStack() as held:
+        try:
+            held.enter_context(run_record.recovery_lock(run_dir))
+        except FileNotFoundError:
+            raise run_record.StopRequested from None    # collected
+        validate(state := _resume_receipt(run_dir))
+        yield state
+
+
+def _receipt_stamp(run_dir):
+    """Which write of its receipt a run holds, without opening it; None for no regular file."""
+    try:
+        found = os.lstat(run_dir / "run.json")
+    except OSError:
+        return None
+    return stat.S_ISREG(found.st_mode) and (
+        found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns) or None
+
+
+def _guarded_logger(run_dir, validate, *, ending=False):
+    """Print without holding up a stop. Only the launch `validate` still accepts after the flush may append.
+    An `ending` is logged though its terminal is lost, and a log that cannot take it stops nothing after it."""
+    lost = suppress(*((OSError, ValueError) if ending else ()))
+
     def log(message):
-        if log_is_stdout(run_dir):
-            # Never leave bytes in stdout that a failed flush could retry after handoff.
-            line = f"[{datetime.now():%H:%M:%S}] {message}"
-        else:
+        # Where stdout is the log, never leave bytes in it that a failed flush could retry after handoff.
+        line = f"[{datetime.now():%H:%M:%S}] {message}"
+        if not log_is_stdout(run_dir):
             validate(_resume_receipt(run_dir))
-            line = say(message)
-        with run_record.recovery_lock(run_dir):
-            validate(_resume_receipt(run_dir))
+            with lost:
+                line = say(message)
+        with lost, _own_receipt(run_dir, validate):
             flags = os.O_NONBLOCK | os.O_NOFOLLOW
             with open(run_dir / "log.txt", "a", encoding="utf-8", errors="backslashreplace",
                       opener=lambda path, mode: os.open(path, mode | flags)) as file:
@@ -2818,14 +2892,14 @@ def resume_run(argv, seen=None):
             state = place_here(run_dir, log) or state
         if unstarted and not state.get("launch_opts"):
             notice("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
+        if unstarted and (code := judge_queued(run_dir, opts, notice, cfg, validate if child else None)):
+            return code
     except run_record.StopRequested:
         return 1
     except (OSError, ValueError):
         if notice is not log:
             seen["failed_notice"] = True
         raise
-    if unstarted and judge_queued(run_dir, opts, log, cfg):
-        return 2
 
     if state.get("review_pr"):
         return launch(cfg, run_dir, opts, log,
@@ -4176,8 +4250,9 @@ def main(argv):
         cfg, recorded = config.as_launched(cfg, receipt), receipt.get("launch_opts") or {}
         flags.update({flag: recorded[flag] for flag in flags if flag in recorded})
         opts.update(recorded)
-        if judge_queued(Path(resumed), opts, logger(Path(resumed)), cfg):
-            return 2
+        own = lambda state: gate.own_launch(Path(resumed), state or {})
+        if code := judge_queued(Path(resumed), opts, _guarded_logger(Path(resumed), own), cfg, own):
+            return code
     if opts["--review-pr"]:
         return review_pr_main(cfg, opts, flags, argv, resumed)
     if resumed:
