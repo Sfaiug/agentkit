@@ -15,7 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as lander
 import test_prose_only_shrinks as fixture
-from agentkit import config, hand_in, host, land, prompts, record, roundloop, run, suite_times, transitions, turns
+from agentkit import (alike_tests, config, hand_in, host, land, prompts, record, roundloop, run,
+                      suite_times, transitions, turns)
 
 CART = "tests/test_cart.py"
 LOGIN = "tests/test_login.py"
@@ -70,6 +71,27 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.times.clear()
         return self.root / hand_in.FILE, [{"kind": "turn", "workspace": str(self.repo), "role": "executor",
                                            "checks": turn.call_args.kwargs["checks"]}]
+
+    def test_batched_test_bodies_still_score_against_the_entire_suite(self):
+        self.commit({"shop.py": "cart_total(receipt_lines)\n"})
+        names = [CART, "./" + CART + "::part", LOGIN, RECEIPT]
+        args = self.repo, self.base, names, {"shop.py"}, set()
+        whole = alike_tests.scores(*args)
+        self.assertEqual(list(whole), [CART, names[1], RECEIPT])
+        self.assertEqual(whole[CART], whole[names[1]])
+        run, sizes = alike_tests._run, []
+
+        def read(wt, cmd, *args, data=None):
+            if cmd == "cat-file":
+                sizes.append(data.count(b"\0"))
+                if len(sizes) == 4:
+                    return None
+            return run(wt, cmd, *args, data=data)
+
+        with patch.object(alike_tests, "_BATCH", 2), patch.object(alike_tests, "_run", read):
+            self.assertEqual(alike_tests.scores(*args), whole)
+            self.assertEqual(sizes, [2, 1])
+            self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
 
     def test_only_test_files_on_the_base_count_whole_or_in_parts(self):
         self.times.clear()
