@@ -618,6 +618,20 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
+    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
+        """A form back after its list was published empty is the same question: its alert goes once,
+        a minute after its needs you is back, though no tick saw it gone."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("Stop", at=9_999)
+        self.status = "delivered"
+        for at, listed, tick, sent in ((0, 1, 1, 0), (30, 0, 0, 0), (40, 1, 0, 0), (61, 1, 1, 0), (99, 1, 1, 0),
+                                       (100, 1, 1, 1), (110, 0, 1, 1), (120, 1, 1, 1), (200, 1, 1, 1)):
+            self.now = 10_000 + at
+            forms.write_text(json.dumps({SESSION: [{"id": "frm_a", "text": "Size?", "at": 10_000}] * listed}))
+            self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you" if listed else "idle", at)
+            self.assertEqual(self.card_pass(advance=0) if tick else self.posts, [CARD] * sent, at)
+
     def unread_forms(self, before=None):
         """(step, forms.json) of the real plugin: `step(at, items)` has OpenCode list `items`, or
         refuse with {}, at that second."""
@@ -647,10 +661,11 @@ class OpencodeLiveQuestions(Sandbox):
         after it is back, though no look saw it gone, and none while the seat is in another tab."""
         step, _ = self.unread_forms()
         size = [form("frm_a", "Size?")]
+        nameless = [{**size[0], "id": None}]
         self.status = "delivered"
         for at, listed, word, sent in ((0, size, "needs you", 0), (58, {}, None, 0), (59, size, "needs you", 0),
                                        (60, size, "needs you", 0), (118, size, "needs you", 0), (119, size, "needs you", 1),
-                                       (130, {}, "working", 1), (140, size, "needs you", 1), (201, size, "needs you", 1)):
+                                       (130, nameless, "working", 1), (140, size, "needs you", 1), (201, size, "needs you", 1)):
             step(at, listed, **({} if at else {"release": size}))
             if word:
                 self.assertEqual((self.look(CLIPPED, advance=0)["word"], self.card_pass(advance=0)), (word, [CARD] * sent), at)
@@ -658,6 +673,42 @@ class OpencodeLiveQuestions(Sandbox):
         step(211, [], OTHER)
         step(212, {})
         self.assertEqual(self.look(CLIPPED, advance=0)["word"], "working")
+
+    def test_a_form_found_again_behind_a_new_one_waits_its_minute_with_it(self):
+        step, _ = self.unread_forms()
+        size = [form("frm_a", "Size?")]
+        both = [form("frm_b", "Color?"), *size]
+        self.status = "delivered"
+        for at, listed, sent in ((0, size, 0), (58, {}, None), (59, both, 0), (60, both, 0), (118, both, 0), (119, both, 1)):
+            step(at, listed, **({} if at else {"release": size}))
+            if sent is not None:
+                self.look(CLIPPED, advance=0)
+                self.assertEqual(self.card_pass(advance=0), [CARD] * sent, at)
+
+    def test_a_form_whose_file_a_look_found_damaged_waits_its_minute_again(self):
+        size = [form("frm_a", "Size?")]
+        for sent, gap, back in ((0, 30, 40), (1, 115, 119)):      # its card not out yet, and owed
+            with self.subTest(sent=sent):
+                self.doCleanups()
+                self.setUp()
+                step, forms = self.unread_forms()
+                step(0, size, release=size)
+                self.look(CLIPPED, advance=0)
+                self.status = "pending" if sent else "delivered"
+                self.assertEqual(self.card_pass(advance=60 * sent), [CARD] * sent)
+                forms.write_text("")
+                self.now = 10_000 + gap
+                self.assertEqual(self.look(CLIPPED, advance=0)["word"], "working")
+                step(back, size)
+                self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you")
+                self.status = "delivered"
+                for at, posts in ((120, sent) if sent else (61, 0), (back + 59, sent), (back + 60, sent + 1)):
+                    self.now = 10_000 + at
+                    self.card_pass(advance=0)
+                    with patch.object(watch.time, "time", return_value=self.now), \
+                            patch.object(orch, "listing", return_value=[{"name": SEAT, "attached": False}]):
+                        notify.retry_pending(log=lambda _: None)
+                    self.assertEqual(self.posts, [CARD] * posts, at)
 
     def test_a_form_unread_for_a_moment_holds_its_late_card_and_alerts_the_terminal_once(self):
         step, _ = self.unread_forms()
@@ -684,7 +735,8 @@ class OpencodeLiveQuestions(Sandbox):
     def test_a_damaged_form_list_is_read_again_once_repaired(self):
         kept = json.dumps({SESSION: [{"id": "frm_a", "at": 9_000, "text": "Size?"}]})
         size = [form("frm_a", "Size?")]
-        for bad in ("", json.dumps({SESSION: 1}), json.dumps({SESSION: [None]})):
+        for bad in ("", json.dumps({SESSION: 1}), json.dumps({SESSION: [None]}),
+                    kept.replace("9000", '"9000"')):
             with self.subTest(bad=bad):
                 step, forms = self.unread_forms(before=bad)
                 for _ in range(2):     # OpenCode's list refused twice, the file damaged: nothing is published

@@ -155,9 +155,11 @@ async function publishForms(ctx) {
   try {
     const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
     if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-    const read = async () => (await ctx.session.form.list({ sessionID })).map((form) => ({
-      id: form.id, text: form.fields?.find((field) => typeof field?.description === "string"
-        && field.description.trim())?.description ?? "" }));
+    const read = async () => (await ctx.session.form.list({ sessionID })).map((form) => {
+      if (!form.id) throw new Error("a form without its id is a list not read");
+      return { id: form.id, text: form.fields?.find((field) => typeof field?.description === "string"
+        && field.description.trim())?.description ?? "" };
+    });
     const listed = await read().catch(read).catch(() => null);
     const file = join(RECEIPT, "forms.json");
     let known = reads.known;
@@ -165,7 +167,7 @@ async function publishForms(ctx) {
     try {
       was = readFileSync(file, "utf8");
       known ??= Object.fromEntries(Object.entries(JSON.parse(was)).filter(([, forms]) =>
-        Array.isArray(forms) && forms.every((form) => form?.id)));
+        Array.isArray(forms) && forms.every((form) => form?.id && Number.isFinite(form.at))));
     } catch {
       // none published yet, or none to read back
     }

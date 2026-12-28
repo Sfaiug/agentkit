@@ -2782,11 +2782,12 @@ def _open_form(fact, seen, when):
     Only a complete list can prove that Discord already took every open form."""
     ids = _confirmed_ids(fact, seen)
     forms = fact.get("forms") or ()
-    form = next((f for f in forms if isinstance(f, dict) and f.get("id") in ids), None)
-    if form is None:
+    still = [f for f in forms if isinstance(f, dict) and f.get("id") in ids]
+    if not still:
         return None
+    form = still[0]
     since = when if (at := _stamp(form.get("at"))) is None else at
-    identity = {"question_ids": ids, "back": _stamp(form.get("back"))}
+    identity = {"question_ids": ids, "back": max(_stamp(f.get("back")) or 0 for f in still)}
     if ids == _question_ids(fact):
         if len(ids) == 1:
             identity["current_form"] = [ids[0], since]

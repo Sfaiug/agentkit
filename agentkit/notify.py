@@ -1270,17 +1270,17 @@ def _asked(session, event, answer):
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
     Native forms (`form_ids`) while their conversation's list holds one, a minute after it was
-    found again where it could not be read (`back`): not while none is published, and OSError
-    where it cannot be read, so a later retry reads it again.
+    found again where it could not be read, as its plugin (`back`) or a look (`word_since`) saw:
+    not while none is published, and OSError where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
     from . import watch
-    seat = conversation_of(session)
+    seat, seen = conversation_of(session), watch.seat_read(session).get("word_since") or 0
     return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
-               and time.time() - (watch._stamp(form.get("back")) or 0) >= CARD_WAIT
+               and time.time() - max(seen, watch._stamp(form.get("back")) or 0) >= CARD_WAIT
                for form in (seat and seat[0].forms(*seat[1:])) or ())
 
 
@@ -1888,8 +1888,9 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
-            if not card.get("sent"):    # a form's list was unread meanwhile: its minute starts again
-                card["since"] = max(card["since"], answer.get("back") or 0)
+            if _form_ids(answer) and not card.get("sent"):
+                # its list was unread meanwhile, as a look or its plugin saw: its minute starts again
+                card["since"] = max(card["since"], answer["since"] or 0, answer["back"])
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)
