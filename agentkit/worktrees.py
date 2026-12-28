@@ -2,7 +2,9 @@
 
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
+import copy
 import fcntl
+from functools import partial
 import os
 import shutil
 import subprocess
@@ -139,15 +141,22 @@ def resume_holds_tree(state, run_dir=None):
         return False
 
 
-def _drop_told(state, log, run_dir=None):
+def _drop_told(state, log, run_dir=None, told=None):
     """Drop the checkout once the seat has been told, unless something still needs it.
 
     A pass that did not merge still needs its tree for `ak run merge`, and a FAIL
     a resume can still take needs its tree for that resume. The local branch stays
     in any case: a run that never pushed holds its only copy there, and only a
     merged run or a deliberate stop says otherwise.
+
+    Under the run's recovery lock the drop waits for its release: the repo's `cleanup:` line may
+    ask `ak run status` about this run, which takes that lock. `told` is then the record as it
+    was asked about, which the record has to match still, before the line and after it.
     """
     if not isinstance(state, dict):
+        return
+    if told is None and run_record.after_release(
+            run_dir, partial(_drop_released, copy.deepcopy(state), log, run_dir)):
         return
     if state.get("merged") or state.get("state") == "not_needed":
         # A merged run's leftovers go with its checkout; a staged deletion or dual-version edit
@@ -162,15 +171,47 @@ def _drop_told(state, log, run_dir=None):
             except (config.Error, OSError) as exc:
                 log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
-        drop_checkout(state, log, keep_branch=False)
+        drop_checkout(state, log, keep_branch=False, told=told)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):
         if resume_holds_tree(state, run_dir) or state.get("checkout_kept"):
             return
-        drop_checkout(state, log)
+        drop_checkout(state, log, told=told)
 
 
-def drop_checkout(state, log=None, keep_branch=None, with_run=False):
+def _drop_released(told, log, run_dir):
+    current = run_record.read_state(Path(run_dir))
+    if current and _same_ending(told, current):
+        _drop_told(current, log, run_dir, told)
+
+
+def _same_ending(told, current):
+    """Whether the record still is the ending `told` was: that attempt, its checkout, what is kept."""
+    return handback.same_attempt(told, current) and all(
+        told.get(key) == current.get(key)
+        for key in ("process_identity", "run_id", "started_at", "repo", "worktree", "branch",
+                    "checkout_kept", "stop_kept", "state", "merged"))
+
+
+def _branch_stays(told, current, run_dir):
+    """Whether the branch outlives the checkout a drop has run the `cleanup:` line in, or None when
+    the checkout stays: its run moved on meanwhile, or its owner kept it.
+
+    A stop without `--keep` found the checkout taken and left it to this drop, branch included.
+    It ended the same attempt, so only what a stop writes may differ.
+    """
+    stopped = (told.get("state") == "error" and current.get("state") == "stopped"
+               and current.get("stop_kept") is False)
+    if stopped:
+        told = {**told, **{key: current.get(key) for key in ("state", "finished_at", "stop_kept")}}
+    if not _same_ending(told, current) or not provably_final(current):
+        return None
+    if stopped or current.get("merged") or current.get("state") == "not_needed":
+        return False
+    return None if resume_holds_tree(current, run_dir) else True
+
+
+def drop_checkout(state, log=None, keep_branch=None, with_run=False, told=None):
     """Remove a finished run's checkout, and the local branch with a merged run.
 
     A merged run's work is carried by the remote, so its branch goes with the
@@ -200,7 +241,9 @@ def drop_checkout(state, log=None, keep_branch=None, with_run=False):
             shutil.rmtree(wt)
             return True
         return False
-    return stop_checkout(state, log, keep_branch=keep_branch)
+    # Named only for a drop that waited: the rest call it as they always have.
+    waited = {"told": told} if told else {}
+    return stop_checkout(state, log, keep_branch=keep_branch, **waited)
 
 
 def settle_run(state, run_dir, log=None):
@@ -285,7 +328,7 @@ def _checkout(wt, held):
         return None
 
 
-def run_repo_cleanup(wt, run_dir):
+def run_repo_cleanup(wt, run_dir, ended=lambda: None):
     """A repository's declared `cleanup:` line, once, in the checkout before it goes.
 
     A repository already names its suite (`tests:`) and its switches (`features:`)
@@ -303,6 +346,8 @@ def run_repo_cleanup(wt, run_dir):
     the collector may be no run loop at all, and may clean several repositories.
     The command's success or failure never decides removal. Return False if we
     cannot verify that what remains is the checkout the command started in.
+    `ended` is called between the line's end and that look, for a lock the line must not
+    meet: waiting for it after the look would leave time for another checkout to come.
     """
     wt = Path(wt)
     try:
@@ -316,6 +361,7 @@ def run_repo_cleanup(wt, run_dir):
     with ExitStack() as held:
         before = _checkout(wt, held)
         _run_cleanup_line(wt, run_dir, cmd, fh)
+        ended()
         after = _checkout(wt, held)
         return after == () or (before is not None and before == after)
 
@@ -429,7 +475,7 @@ def preserve_checkout(state, wt, log):
     return True
 
 
-def stop_checkout(state, log, keep_branch=False):
+def stop_checkout(state, log, keep_branch=False, told=None):
     """Remove a run's worktree, and its local branch unless kept: the one way a checkout goes.
 
     A kept branch takes the checkout's committable work first, without repository hooks;
@@ -449,6 +495,8 @@ def stop_checkout(state, log, keep_branch=False):
     replacement during cleanup, even to a fallback removal.
     A branch git deleted here is named by `state`'s `branch_removed`: git's word, which a
     stop reports, where a seat's release marks only True (`stop.release_session`).
+    `told` is a drop's that waited for the run's receipt (`_drop_told`): once the line is over
+    the receipt is held again, and decides whether the checkout and its branch still go.
     """
     if not checkout_removable(state):
         return True
@@ -470,7 +518,7 @@ def stop_checkout(state, log, keep_branch=False):
             return _refuse(state, wt, log, "another removal of it is still going")
         except OSError:
             pass                        # nothing there to have to itself
-        return _remove_checkout(state, wt, log, keep_branch)
+        return _remove_checkout(state, wt, log, keep_branch, told)
 
 
 def _refuse(state, wt, log, why):
@@ -483,22 +531,42 @@ def _refuse(state, wt, log, why):
         log(f"WARN left worktree {wt}: {why}")
 
 
-def _remove_checkout(state, wt, log, keep_branch):
+def _remove_checkout(state, wt, log, keep_branch, told):
     """`stop_checkout`'s removal itself, by the one that has the checkout."""
-    from . import run
-    repo, branch, run_id = state.get("repo"), state.get("branch"), state.get("run_id")
+    run_id = state.get("run_id")
     run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
     if run_dir and (run_dir / "cleanup.log").exists():
         worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
     if keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
         return False
-    if run_dir:
-        cleaned = run_repo_cleanup(wt, run_dir)
-        if cleaned is False:
-            return _refuse(state, wt, log,
-                           "could not confirm the same checkout and branch after cleanup")
-        if cleaned and keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
-            return False
+    with ExitStack() as receipt:
+        def settle():
+            with suppress(OSError):         # a receipt that is gone is refused below
+                receipt.enter_context(run_record.recovery_lock(run_dir))
+
+        if run_dir:
+            cleaned = run_repo_cleanup(wt, run_dir, settle) if told else run_repo_cleanup(wt, run_dir)
+            if cleaned is False:
+                return _refuse(state, wt, log,
+                               "could not confirm the same checkout and branch after cleanup")
+            if told:
+                try:
+                    # What the removal does is written to the record it was decided on.
+                    state = receipt.enter_context(run_record.record(run_dir))
+                except OSError:
+                    return _refuse(state, wt, log, "its run's record cannot be read after cleanup")
+                keep_branch = _branch_stays(told, state, run_dir)
+                if keep_branch is None:
+                    return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
+            if cleaned and keep_branch and wt.exists() and not preserve_checkout(state, wt, log):
+                return False
+        return _take_checkout(state, wt, log, keep_branch)
+
+
+def _take_checkout(state, wt, log, keep_branch):
+    """`_remove_checkout`'s last step, once nothing holds the checkout back."""
+    from . import run
+    repo, branch = state.get("repo"), state.get("branch")
     try:
         code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt))
     except run.Stopped as exc:
