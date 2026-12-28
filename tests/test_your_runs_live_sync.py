@@ -64,7 +64,7 @@ class YourRunsLiveSync(Sandbox):
         """The rows under `heading` on `frame` on one line, the highlighted one as `> row`."""
         at = next(n for n, line in enumerate(frame) if line.startswith(heading))
         return ", ".join("> " * row.startswith("\x1b[1m") + terminal.plain(row)
-                         for row in frame[at + 1:frame.index("", at)])
+                         for row in [*frame, ""][at + 1:[*frame, ""].index("", at)])
 
     def test_a_selection_changed_elsewhere_redraws_at_once_over_the_marks_pressed_here(self):
         path = config.HOME / config.CONFIG_NAME

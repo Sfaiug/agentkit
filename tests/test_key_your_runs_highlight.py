@@ -79,19 +79,12 @@ class YourRunsHighlight(unittest.TestCase):
         self.assertEqual(last_line(self.page(AT_100[3:4], AT_100)), ORCH_KEYS)
         self.page(AT_100[4:5], AT_100, "Down")
 
-    def test_on_a_short_page_the_last_row_shows_the_note_and_the_first_the_team(self):
-        # A page that holds both reviewers and the whole note, then one line less.
-        room = len(AT_100[11:])
+    def test_on_a_short_page_the_last_row_shows_the_foot_and_the_first_the_team(self):
+        room = 8
         self.open((100, room + 6))
         rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
         self.page(rows[:1], AT_100[:room])
-        self.page(rows[-1:], AT_100[11:], *["Down"] * (len(rows) - 1))
-        self.term.resize(100, room + 5)
-        self.page(rows[-1:], AT_100[12:])
-        self.term.resize(100, 14)
-        self.page(rows[-1:], AT_100[12:20])
-        self.page([], AT_100[-8:], "Down")
-        self.page(rows[-1:], AT_100[12:20], "Up")
+        self.page(rows[-1:], AT_100[-room:], *["Down"] * (len(rows) - 1))
         self.page(rows[:1], AT_100[:8], *["Up"] * (len(rows) - 1))
         for height, body in ((8, AT_100[2:4]), (12, AT_100[:6])):
             self.term.resize(100, height)

@@ -10,8 +10,7 @@ its role's own numbers, work and wait (per merged task, building and reviewing i
 own checks and waiting in wait), and usage (per merged task,
 what its model took of its plans in that role over all its tasks, in money and as a share
 of a week — the share alone where a plan it took points of has no price, a dash where it holds
-no points): an orchestrator's share of plan lines with a merged task (`plan lines`, a
-dash below 20 of them), median turn time (`answers in`) and `missed asks` per done check
+no points): an orchestrator's median turn time (`answers in`) and `missed asks` per done check
 (each a dash below 20 turns or checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task, how many disputes it took back out of
 those decided (a dash where none were decided) and the share of tasks live that broke at
@@ -61,7 +60,7 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  merged  plan lines  answers in  missed asks  work  wait  usage",
+HEADS = {"ORCHESTRATOR": "tasks  merged  answers in  missed asks  work  wait  usage",
          "BUILDER": "tasks  merged  passed 1st review  reviews  work  wait  usage",
          "REVIEWER": "tasks  merged  issues  taken back  broke later  work  wait  usage"}
 # The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
@@ -72,8 +71,8 @@ TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wai
 WIDE = 120
 REVIEWER_100 = f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later   work   wait  usage"
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks     merged  plan lines  answers in  missed asks   work   wait  usage",
-       f"● {NOVA} high     24  75% 55–88           -           -            -  2.0 h  1.7 h      -",
+       f"ORCHESTRATOR{' ' * 13}tasks     merged  answers in  missed asks   work   wait  usage",
+       f"● {NOVA} high     24  75% 55–88           -            -  2.0 h  1.7 h      -",
        "",
        f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
@@ -82,8 +81,8 @@ OWN = [" ".join(TEAM), "",
        f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   2.9 h   2.4 h         -",
        f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  45.0 h  37.5 h  - in all"]
 OWN_WIDE = [" ".join(TEAM), "",
-            f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait  usage",
-            f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -            -  2.0 h  1.7 h      -",
+            f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}answers in  missed asks   work   wait  usage",
+            f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -            -  2.0 h  1.7 h      -",
             "",
             f"BUILDER{' ' * 18}tasks     merged{' ' * 15}passed 1st review  reviews   work   wait  usage",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
@@ -94,8 +93,8 @@ OWN_WIDE = [" ".join(TEAM), "",
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  merged 75% 55–88", "  plan lines -  answers in -",
-          "  missed asks -  work 2.0 h  wait 1.7 h", "  usage -",
+          "  tasks 24  merged 75% 55–88", "  answers in -  missed asks -",
+          "  work 2.0 h  wait 1.7 h  usage -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  work 2.9 h  wait 2.4 h  usage -",

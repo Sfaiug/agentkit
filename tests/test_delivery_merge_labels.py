@@ -1,4 +1,4 @@
-"""A merge counts before live confirmation. A plan line counts once across attempts."""
+"""A merge counts before live confirmation."""
 
 import json
 import unittest
@@ -23,13 +23,11 @@ class DeliveryMergeLabels(unittest.TestCase):
         result = home.ak("models", "--json", env=ENV)
         self.assertEqual(result.code, 0, result.err)
         row, = [r for r in json.loads(result.out)["own"]["orchestrator"] if r["tasks"]]
-        self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
-                         (22, 20, 20, 19))
+        self.assertEqual((row["tasks"], row["live"]), (22, 20))
 
         # All 12 points of usage came from the unsuccessful task. Divide by the 20 merges.
         folded = shown(home, 40)
         self.assertIn("  tasks 22  merged 91% 72–97", folded)
-        self.assertIn("  plan lines 95%  answers in -", folded)
         for width, lines in ((40, folded), (120, shown(home))):
             with self.subTest(width=width):
                 self.assertTrue(all(len(line) <= width for line in lines), lines)

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import ink, plain, settled
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, MERGED, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_likely_range import TEAMS
 
@@ -62,10 +62,8 @@ class YourRunsRangeBar(unittest.TestCase):
             text = plain(row(screen_lines, name)).rstrip()
             return text[2 + len(name):].split()
 
-        # The first line and the note stay as they are
         self.assertTrue(any(line.startswith("Your team now: 20 of 40 tasks merged,")
                             for line in wide_text), wide_text)
-        self.assertTrue(any(MERGED in line for line in wide_text), wide_text)
 
         # The frame's rule carries `border` (dim), and a row's numbers carry `text` (bright)
         dim_fg = fg(wide[1][0][1])

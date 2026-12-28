@@ -65,7 +65,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         # Each role's live rows carry work and wait per merged task; echo (0 live) says them in all
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70           -           -            -  3.2 h  3.0 h      -",
+            [f"● {NOVA} high     20    50% 30–70           -            -  3.2 h  3.0 h      -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
              f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   3.2 h   3.0 h"
@@ -79,7 +79,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
             marked[0],
             "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86           -           -            -  1.8 h  3.5 h      -",
+            f"● {NOVA} high     40    75% 60–86           -            -  1.8 h  3.5 h      -",
             marked)
         self.assertIn(
             f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   1.8 h   3.5 h"
