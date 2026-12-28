@@ -62,8 +62,10 @@ class ApplyDraftGrid(Sessions):
         self.term.wait(lambda s: "■ builds" in s and "■ reviews" in s)
         self.click("Opus", "xhigh") if mouse else self.term.keys("Right", "Enter")
         self.term.wait("□ high")
-        self.click("□ high", "□") if mouse else self.term.keys("Left", "Space")
+        self.click("□ high", "□") if mouse else self.term.keys("Up", "Space")
         self.term.wait("high, xhigh")
+        self.term.keys("Escape", "Left")       # its list closed, onto its mark, where Enter applies
+        self.term.wait("⏎ apply to 3")
         self.apply(mouse, 3)
         self.term.wait("3 sessions updated")
         for n, rec in self.roles().items():
@@ -71,7 +73,7 @@ class ApplyDraftGrid(Sessions):
             self.assertEqual(rec["role_choices"]["reviewer"]["opus"], ["high", "xhigh"], n)
         self.assertEqual(self.config.read_bytes(), raw)
 
-        self.click("↓ Choose sessions", "Choose") if mouse else self.term.keys("Up")
+        self.click("↓ Choose sessions", "Choose") if mouse else self.term.keys("Right")
         self.assertIn("high, xhigh", self.term.wait("Already up to date"))
         self.click("high, xhigh", "■") if mouse else self.term.keys("Left", "Space")
         self.term.wait("\n  3 sessions  − Opus 5.5 high + xhigh")
@@ -109,7 +111,7 @@ class ApplyDraftGrid(Sessions):
         self.term.wait("[■]max")
         self.term.keys("Space")
         self.term.wait("[□]max")
-        self.term.keys("Enter")
+        self.term.keys("Escape", "Left", "Enter")      # closed, Enter applies on its mark
         self.term.wait("updated")
         self.assertEqual(self.roles()["acme-api"]["role_choices"], {"executor": {"fable": ["xhigh"]}})
 

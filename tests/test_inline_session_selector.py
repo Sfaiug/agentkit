@@ -44,21 +44,23 @@ class InlineSessionSelector(Sessions):
         for press, shown in ((("Opus 5.5 ", "−"),
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
                              (("Opus 5.5 ", "−"), "■ reviews"),
-                             (("Opus 5.5 ", "□", 0), "■ orchestrates"),
-                             (("Fable 5.1 ", "xhigh", 1), "Fable 5.1  builds"),
-                             (("6 Astra ", "medium"), "6 Astra  reviews")):
+                             (("Opus 5.5 ", "□", 0), "■ orchestrates")):
             self.click(*press)
             self.term.wait(shown)
+        for press, shown in ((("Fable 5.1 ", "xhigh", 1), "│[■]xhigh"),
+                             (("6 Astra ", "medium"), "│[■]medium")):
+            self.click(*press)                  # its list, closed again
+            self.term.wait(shown)
+            self.term.keys("Escape")
+            self.term.wait(lambda screen: "│" not in screen)
         # each click changed the draft alone, never config.toml or any session
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.unwritten()
         self.term.keys("Space")
         self.assertIn("  ■ All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
-        self.term.keys("Escape")                # folds sessions first, effort list still open
-        self.assertIn("6 Astra  reviews", self.term.wait("› ▸ Choose sessions  All 3 selected"))
-        self.term.keys("Escape")                # folds the effort list
-        self.term.wait(lambda screen: "6 Astra  reviews" not in screen)
+        self.term.keys("Escape")                # folds sessions
+        self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.term.keys("Escape")                # leaves Apply, back to the cell on `c`
         left = self.term.wait(lambda screen: key_line(screen) == key_line(grid))
         self.assertEqual(lines(left)[3:], lines(grid)[3:])

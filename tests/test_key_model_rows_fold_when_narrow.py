@@ -73,9 +73,9 @@ class ModelRowsFold(unittest.TestCase):
         column = shown[3].index("medium") + 1
         row = label + 3
         self.term.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
-        self.term.wait("  Opus 5.5  reviews")
+        self.term.wait("│[■]medium")       # its list dropped open
         self.term.keys("Escape")
-        self.term.wait(lambda screen: "  Opus 5.5  reviews" not in screen)
+        self.term.wait(lambda screen: "│[■]medium" not in screen)
         self.term.keys("Space")
         self.term.wait(lambda screen: opus(screen)[0][1:] == ["    orchestrates   ● medium",
                                                               "    builds         ■ medium",
