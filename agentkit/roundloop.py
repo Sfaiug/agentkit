@@ -606,6 +606,9 @@ def verify_work(lp, cmds=None):
         checks = (files_scope(lp), rules_check(lp))
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
+    beside = getattr(lp, "beside", None)
+    if beside and cmds is lp.every and beside[0] == lp.validation.get("tree_sha"):
+        check = lambda *_args, **_kw: (True, beside[1])    # noqa: E731
     ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
                      lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
                      checked=(lp.run_dir, lp.rnd, "done-when", head))
@@ -776,6 +779,30 @@ def _ahead(lp):
     finally:
         del gitcall._RUN_CONTEXT.check
         checks.close()
+
+
+def _checks_on_target(lp, quick):
+    """An approved change's own checks on the newest target, in a checkout of their own beside its
+    chosen tests: (tree, log) where they pass, for `verify_work` once the change stands there. After
+    those tests they took 112 s more in the median on one project (28 Dec 2026)."""
+    from . import gate
+    if not lp.every or not lp.upstream or any(map(gate.names_shard, lp.every)):
+        return None    # a whole suite: its target moves on meanwhile
+    gitcall.fetch(lp.wt, "origin", lp.upstream.removeprefix("origin/"))
+    tip = gitcall.git(lp.wt, "rev-parse", f"{lp.upstream}^{{commit}}")
+    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, quick.head)
+    if code or tree == gitcall.git(lp.wt, "rev-parse", f"{quick.head}^{{tree}}"):
+        return None    # a conflict, or the tree the round checked
+    merged = gitcall.git(lp.wt, "commit-tree", tree, "-p", tip, "-m", "merged", env=gitcall.STAMP)
+    gitcall._RUN_CONTEXT.check = quick
+    with run_record.scratch(lp.run_dir) as tmp:
+        _check_checkout(lp.wt, Path(tmp, "checkout"), merged)
+        ok, text = gate.run_round(lp.every, Path(tmp, "checkout"), Path(tmp, "own.log"), None,
+                                  lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                                  checked=(lp.run_dir, lp.rnd, "done-when", merged))
+        ok = ok and not gitcall.git_out(Path(tmp, "checkout"), "diff", "--quiet", merged)[0]
+    lp.log(f"done-when on {lp.upstream} beside the chosen tests: {'all passed' if ok else 'FAILED'}")
+    return (tree, text) if ok else None
 
 
 def _target_reds(lp, command, tests, base, deadline, log_fn):
@@ -2328,7 +2355,11 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                 failed_log = dw_log
         elif quick:
             quick.promote()
+            own = checks_stack.enter_context(beside_review.check(
+                "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name))()
             passed, more = join()
+            with suppress(config.Error, OSError):    # they run once it is rebased, as they did
+                lp.beside = own(discard=passed is False)
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):

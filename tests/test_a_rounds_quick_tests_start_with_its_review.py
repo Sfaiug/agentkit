@@ -229,6 +229,25 @@ class OnceApproved(Approving):
         self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
         self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
 
+    def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
+        lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []
+        lp.every, lp.step, meet = ["own"], lambda _: None, [threading.Barrier(2, timeout=15).wait] * 2
+        def group(cmds, cwd, *_args, **_kw):
+            if meet:
+                meet.pop()()
+            ran.extend([(cwd / "moved").exists()] * (cmds == ["own"]))
+            return True, ""
+        moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
+        tip = git("commit-tree", moved, "-p", lp.base_sha, "-m", "advance target")
+        git("update-ref", "refs/remotes/origin/main", tip)
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "PASS")
+        for change, runs in (("rebase", "origin/main"), 1), (("revert", "--no-edit", "HEAD"), 2):
+            git(*change)
+            with patch.object(gate, "run_done_when", side_effect=group):
+                self.assertTrue(roundloop.verify_work(lp)[0])
+            self.assertEqual(ran, [True] * runs)
+
     def test_a_pass_after_rebase_does_not_promote_the_line_fixer(self):
         lp = self.lp
         lp.context = "context"
