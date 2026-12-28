@@ -49,6 +49,12 @@ class ExecutorsOff(unittest.TestCase):
                 self.assertNotIn("Task size:", shown.out)
                 self.assertNotIn("as a task and an executor builds it", shown.out)
 
+    def test_help_in_a_seat_that_marks_no_builder_or_reviewer_says_neither_is_there(self):
+        self.prepare(False)
+        Seat(self.home, "solo", model="opus", alive=False, record={"workers": [], "reviewers": []})
+        shown = self.home.ak("run", "--help", env={"AGENTKIT_SESSION": "solo"}).out
+        self.assertRegex(shown, r"No review: a change lands on its checks; no reviewer\.[\s\S]*Executors are off; the orch")
+
     def test_negative_executor_lines_are_refused_naming_zero_as_the_floor(self):
         for front in (False, True):
             with self.subTest(front=front):

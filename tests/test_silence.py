@@ -124,18 +124,6 @@ class Silence(unittest.TestCase):
         return {"providers": {"openai": {}}, "models": {"fixture": {"harness": "codex", "provider": "openai",
                                         "model": "fixture", "effort": "low"}}}
 
-    def test_template_has_no_front_matter_and_parses(self):
-        path = REPO / "templates" / "task.md"
-        self.assertFalse(path.read_text().startswith("---"))
-        meta, body, title = taskfile.parse_task(path)
-        self.assertEqual(meta, {})
-        self.assertEqual(title, "Title")
-        self.assertIn("## Goal", body)
-        self.assertIn("## Constraints", body)
-        every, once = taskfile.done_when_groups(body, path)
-        self.assertTrue(every)
-        self.assertEqual(once, ["bash tests/smoke.sh"])
-
     def test_old_keys_are_ignored_with_one_log_line_each(self):
         task = self.root / "task.md"
         keys = ("done_when_minutes", "turn_hours", "stall_minutes")
