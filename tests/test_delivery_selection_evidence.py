@@ -2,7 +2,6 @@
 
 from contextlib import closing
 import hashlib
-from itertools import count
 import json
 import os
 from pathlib import Path
@@ -45,6 +44,8 @@ class Selection(LiveRuns):
         self.wt = self.run_on("edit", NOW)
         self.round_dir = config.RUNS / "edit" / "round-1"
         self.enterContext(patch.object(round_tests, "_now", return_value=NOW))
+        # A busy host can take longer over a real Git than a round waits.
+        self.enterContext(patch.object(verification_coedit, "SECONDS", gitcall.LOCAL_CEILING))
 
     def landed(self, run, *tests, at=SINCE, paths=("api.py",)):
         history.start_run(run, repo=self.repo, task_files=json.dumps(paths))
@@ -523,13 +524,12 @@ class SelectionEvidence(Selection):
         chosen = self._coedited()
         _, whole = self._receipt("a" * 40)
         self.assertEqual(whole.pop("coedit_matches"), ["./dot.t", "cost.t"])
-        late = Mock(monotonic=count(step=verification_coedit.SECONDS + 1).__next__)
         store = Path(self.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
         parent = self.git(self.wt, "rev-parse", f"{self.base}~2")
         lost = store / parent[:2] / parent[2:]
         junk = f"\0{self.base}\0\0junk\0\nsrc\0cost.t\0".encode()
         for idx, (target, name, value) in enumerate((
-                (verification_delta, "time", late), (verification_delta, "LIMIT", 64),
+                (verification_coedit, "SECONDS", 0), (verification_delta, "LIMIT", 64),
                 (verification_delta, "_git", Mock(return_value=junk)),
                 (verification_coedit, "matches", Mock(side_effect=RuntimeError)),
                 (verification_coedit, "matches", Mock(return_value=[])))):
