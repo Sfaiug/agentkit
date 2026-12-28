@@ -35,6 +35,7 @@ class PinnedHome(unittest.TestCase):
             "TMUX_TMPDIR": str(root / "sockets"), "AGENTKIT_TMUX_SOCKET": "agentkit-test",
             "AGENTKIT_DISCORD_WEBHOOK": "off",
         }))
+        self.enterContext(patch.object(tempfile, "tempdir", None))  # else the first test's, now gone
         os.environ.pop(config.ADAPTER_DIR_ENV, None)
         os.environ.pop("TMUX", None)
         # Deliberately hostile inherited values, with no interactive shell initialization.

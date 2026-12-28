@@ -185,8 +185,7 @@ def tmux_owned(args):
 def updates_off(tmux, args):
     """Set `config.PINS` where what the call starts takes its environment from: its server, or this
     process where the call starts one.  Only `ak update` moves the machine's harnesses, so a server
-    that is not ak's gets them too.  What a tmux session sets itself still wins.
-    """
+    that is not ak's gets them too.  What a tmux session sets itself still wins."""
     os.environ.update(config.PINS)
     pins = [word for key, value in config.PINS.items()
             for word in ("set-environment", "-g", key, value + ";")]
