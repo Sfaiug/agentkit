@@ -2356,7 +2356,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         elif quick:
             quick.promote()
             own = checks_stack.enter_context(beside_review.check(
-                "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name))()
+                "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
+                cancel=quick.cancel))()
             passed, more = join()
             with suppress(config.Error, OSError):    # they run once it is rebased, as they did
                 lp.beside = own(discard=passed is False)

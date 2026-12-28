@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import threading
+import time
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from test_delivery_approval import FAIL, PASS, Approving
@@ -229,6 +231,12 @@ class OnceApproved(Approving):
         self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
         self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
 
+    def advance_target(self):
+        git = lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw)    # noqa: E731
+        moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
+        tip = git("commit-tree", moved, "-p", self.lp.base_sha, "-m", "advance target")
+        git("update-ref", "refs/remotes/origin/main", tip)
+
     def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
         lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []
         lp.every, lp.step, meet = ["own"], lambda _: None, [threading.Barrier(2, timeout=15).wait] * 2
@@ -237,9 +245,7 @@ class OnceApproved(Approving):
                 meet.pop()()
             ran.extend([(cwd / "moved").exists()] * (cmds == ["own"]))
             return True, ""
-        moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
-        tip = git("commit-tree", moved, "-p", lp.base_sha, "-m", "advance target")
-        git("update-ref", "refs/remotes/origin/main", tip)
+        self.advance_target()
         with patch.object(gitcall, "fetch", return_value=(0, "")):
             self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "PASS")
         for change, runs in (("rebase", "origin/main"), 1), (("revert", "--no-edit", "HEAD"), 2):
@@ -247,6 +253,24 @@ class OnceApproved(Approving):
             with patch.object(gate, "run_done_when", side_effect=group):
                 self.assertTrue(roundloop.verify_work(lp)[0])
             self.assertEqual(ran, [True] * runs)
+
+    def test_chosen_tests_that_fail_start_no_further_own_check(self):
+        lp, real = self.lp, gate.run_done_when
+        lp.every, lp.step, lp.turn_limit = ["sleep 60", "sleep 61"], lambda _: None, 30
+        self.advance_target()
+        def begun():
+            with closing(history._connect(readonly=True)) as db:
+                return [cmd for cmd, in db.execute("select command from checks where kind='done-when'")]
+        def group(cmds, *args, **kw):
+            if cmds == lp.every:
+                return real(cmds, *args, **kw)
+            until = time.monotonic() + 15
+            while not begun() and time.monotonic() < until:
+                time.sleep(.05)
+            return False, "FAIL  red"
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "FAIL")
+        self.assertEqual(set(begun()), {"sleep 60"})
 
     def test_a_pass_after_rebase_does_not_promote_the_line_fixer(self):
         lp = self.lp
