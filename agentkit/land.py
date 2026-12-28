@@ -1113,15 +1113,13 @@ def check_line(turn, log=lambda _: None):
                                       ready=publish, held=held, tip_green=tip_green, over=over,
                                       tip_first=tip_first)
                         if checked else {directory: verdict})
-            if verdicts is None:
-                log(f"{upstream} is overdue its whole suite, which goes ahead of the line once")
-                break
-            if not verdicts:
-                return
-            if publish(verdicts) and checked and not getattr(held, "keep_red", False):
+            if verdicts and publish(verdicts) and checked and not getattr(held, "keep_red", False):
                 # A reparked member must retry red suffixes discarded during rebuilding.
                 note(turn, [], directory.name, red_stacks={})
             if checked:
+                if tip_first and "yielded" in held.start:
+                    log(f"{upstream} is overdue its whole suite, which goes ahead of the line once")
+                    break
                 return
             if green_delivery(state["waiting_on"]):    # as its record took it: a fresh one
                 prefix.append((directory, state))     # it refused stacks nothing
@@ -2174,7 +2172,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             _keep_passes(turn, held.start)
                             if not held.moved:
                                 held.moved = None
-                            return None
+                            return verdicts
                         narrowing, command, owner = None, None, 0
                         red_index, green_end = None, unchecked[0] if unchecked else 0
                         if batched and unchecked:

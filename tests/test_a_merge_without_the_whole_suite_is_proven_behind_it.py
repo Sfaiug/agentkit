@@ -204,18 +204,26 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_a_saved_pass_gets_its_verdict_before_an_overdue_tip(self):
         self.overdue()
         waiting = self.member("fix-b", joined=2, **{"b.txt": "b\n"})
-        note = land.note
-
-        def interrupted(*args, **kw):
-            note(*args, **kw)
-            raise KeyboardInterrupt
         with (patch.object(land.time, "time", return_value=land.time.time() - 1),
-              patch.object(land, "note", interrupted)):
+              patch.object(record, "record", side_effect=KeyboardInterrupt)):
             self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
         self.assertNotIn("land", self.wait(waiting))
         land.check_line(self.turn)
         self.assertIn("land", self.wait(waiting))
         self.assertEqual((len(self.checks), self.owed()), (1, ["fix-a"]))
+
+    def test_a_saved_red_published_before_the_tip_cannot_answer_a_rejoining_member(self):
+        self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
+        self.member("fix-b", joined=2, **{"b.txt": "b\n"})
+        blamed = self.member("fix-c", joined=3, **{"broken.txt": "c\n"})
+        self.member("fix-d", joined=4, **{"d.txt": "d\n"})
+        with (patch.object(land.time, "time", return_value=land.time.time() - 1),
+              patch.object(gate, "whole_checks_that_fit", return_value=3),
+              patch.object(land, "_check_tests", side_effect=KeyboardInterrupt)):
+            self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
+        land.check_line(self.turn)
+        self.assertIn("fix", self.wait(blamed))
+        self.assertEqual((self.owed(), land._trees(self.turn, "red_stacks")[1]), ([], {}))
 
     def test_a_tip_killed_mid_pass_keeps_its_debt_and_the_displaced_members_turn(self):
         self.overdue()
@@ -255,12 +263,10 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
     def test_a_flaky_repair_still_leads_on_repeat_as_do_first_and_install_work(self):
         self.overdue()
         repair = self.member("fix-tax", joined=2, **{"tax.txt": "tax\n"})
-        self.rejoin(repair, first=True, repair={"flaky": 1}, followup={"run": "fix-a"})
-        self.assertEqual(self.led(), "fix-tax")
-        self.rejoin(repair)
-        self.assertEqual(self.led(), "fix-tax")
-        self.rejoin(repair, repair=None)
-        self.assertEqual(self.led(), "fix-tax")
+        for marks in ({"first": True, "repair": {"flaky": 1}, "followup": {"run": "fix-a"}},
+                      {}, {"repair": None}):
+            self.rejoin(repair, **marks)
+            self.assertEqual(self.led(), "fix-tax")
         self.rejoin(repair, first=False)
         with patch.object(land.update, "first_place", return_value=True):
             self.assertEqual(self.led(), "fix-tax")
@@ -285,8 +291,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with record.record(old) as state:
             state["state"] = "stopped"
         self.member("fix-c", joined=3, **{"c.txt": "c\n"})
-        self.assertEqual((self.led(), self.owed()), ("tip", []))
-        self.assertEqual(self.led(), "fix-c")
+        self.assertEqual((self.led(), self.owed(), self.led()), ("tip", [], "fix-c"))
 
     def test_a_narrowing_takes_the_turn_of_only_the_members_it_checks(self):
         self.overdue(**{"AGENTS.md": f"---\ntests: {NAMED}\n---\n"})
@@ -297,8 +302,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with record.record(urgent) as state:
             state["first"] = True
         self.member("fix-c", joined=4, **{"broken.txt": "c\n"})
-        with (patch.object(gate, "derived_heavy_limit", return_value=1),
-              patch.object(land, "_round", return_value={})):
+        with patch.object(gate, "derived_heavy_limit", return_value=1):
             with patch.object(land, "_first_holding", side_effect=KeyboardInterrupt):
                 self.assertRaises(KeyboardInterrupt, land.check_line, self.turn)
             for ran in (0, 1):     # the red kept, only its narrowing runs
