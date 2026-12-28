@@ -331,6 +331,21 @@ class RealUsers(JoinBench):
         verify.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
+    def test_a_pass_outlives_a_park_on_a_red_target(self):
+        lp = self.checked()
+        with patch.object(roundloop, "verify_work", return_value=(False, "red")), \
+                patch.object(roundloop, "target_fails", return_value="red"):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
+        lp.state = record.read_state(lp.run_dir)
+        self.assertEqual(lp.state["waiting_on"], {"ref": lp.upstream, "sha": lp.base_sha})
+        (self.owner / "other").write_text("mended")
+        self.advance()
+        lp.state.pop("waiting_on")
+        lp.state["state"] = "running"
+        roundloop.rounds(lp)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
     def test_a_second_move_before_delivery_still_has_the_same_approval(self):
         lp = self.checked()
         verify = roundloop.verify_work

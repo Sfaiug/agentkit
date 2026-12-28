@@ -1027,6 +1027,12 @@ def passed_review_head(state):
         if entry.get("verdict") == "PASS" and entry.get("done_when") and entry.get("head_sha")), None)
 
 
+def approval(state):
+    # A landing fix can keep an earlier passed head for target probes.
+    review = state["review"]
+    return review.get("clean_from") or review.get("reviewed_head_sha") or passed_review_head(state)
+
+
 def pending_review(lp, reason):
     """Invalidate before delivery; landing review spends no round, only fixing findings does."""
     entries = lp.state["round_summaries"]
@@ -1825,6 +1831,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                                     **({"passed_head_sha": passed_head} if passed_head else {})})
     if not record:
         lp.state["review_pending"]["record"] = False
+        if pending.get("clean_head"):
+            lp.state["review_pending"]["clean_head"] = pending["clean_head"]
     if hasattr(lp, "step"):
         lp.step("reviewer")
     else:
@@ -2797,7 +2805,15 @@ def integrate(lp, upstream, *, tip=None):
     except Exception:
         was_pass = False
     old_head = pre_identity["head_sha"] if pre_identity else None
-    landing_review = (lp.state.get("review_pending") or {}).get("record") is False
+    pending = lp.state.get("review_pending") or {}
+    landing_review = pending.get("record") is False
+    # A clean rebase parked on a red target gets a fresh review. Keep the
+    # original approval only if we pick up the exact head we left.
+    line_pass = lp.state.get("line_pass")
+    if landing_review:
+        clean = old_head and old_head == pending.get("clean_head")
+    else:
+        clean = line_pass and was_pass and approval(lp.state) == line_pass
     # Persist invalidation before git rewrites HEAD: interruption must not leave a saved PASS.
     if not integrated(lp.wt, tip):
         if landing_review:
@@ -2878,6 +2894,9 @@ def integrate(lp, upstream, *, tip=None):
                     lp.checked_every_sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
                 else:
                     pending = lp.state.get("review_pending")
+                    if clean and pending:
+                        pending["clean_head"] = post_identity["head_sha"]
+                        lp.write()
                     pending_round = pending["round"] if pending else lp.rnd
                     old_rnd = lp.rnd
                     lp.rnd = pending_round
@@ -2890,8 +2909,12 @@ def integrate(lp, upstream, *, tip=None):
                             if not lp.state.get("review_pending"):
                                 pending_review(lp, f"Re-review after the {how} of {upstream}.")
                             with released_gate_turn():
-                                passed = (resume_review(lp, verified=(ok, dw_log)) == "PASS"
-                                          or fix_after_failed_review(lp, upstream, how))
+                                passed = resume_review(lp, verified=(ok, dw_log)) == "PASS"
+                                if passed and clean and new_identity == post_identity:
+                                    lp.state["review"]["clean_from"] = line_pass
+                                    lp.save()
+                                if not passed:
+                                    passed = fix_after_failed_review(lp, upstream, how)
                             if not passed:
                                 return note(lp, f"done-when or review after the {how} of {upstream} "
                                                 "did not pass")
@@ -2922,6 +2945,8 @@ def integrate(lp, upstream, *, tip=None):
                         for attempt in range(CONFLICT_ROUNDS + 1):
                             said = target_fails(lp, upstream, dw_log)
                             if said:
+                                if clean and not attempt:
+                                    lp.state["review_pending"]["clean_head"] = post_identity["head_sha"]
                                 return park_waiting(
                                     lp, f"{upstream} itself fails: {said}", upstream, tip)
                             if attempt == CONFLICT_ROUNDS:

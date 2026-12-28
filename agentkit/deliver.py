@@ -1316,12 +1316,7 @@ def _risk(lp):
     return ""
 
 
-def _approval(state):
-    # A landing fix can keep an earlier passed head for target probes.
-    return state["review"].get("reviewed_head_sha") or roundloop.passed_review_head(state)
-
-
-def _merges_ahead(lp, tip, passed=None):
+def _merges_ahead(lp, tip, *, checked=False):
     """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
@@ -1339,7 +1334,8 @@ def _merges_ahead(lp, tip, passed=None):
         # A host running the old release kit would never take these merges.
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
-        if users == "real" and not (passed and passed == _approval(lp.state)):
+        passed = lp.state.get("line_pass")
+        if users == "real" and not checked and not (passed and passed == roundloop.approval(lp.state)):
             if reason := _risk(lp):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
         # Only the line runs task # once checks.
@@ -1359,9 +1355,9 @@ class _Reintegrate(Exception):
 
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
-    tip, target, again, passed = None, None, 0, None
+    tip, target, again = None, None, 0
     while True:
-        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip, passed):
+        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
             return False
         try:
             return land_from_line(lp, upstream, deliver)
@@ -1386,12 +1382,11 @@ def join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            wait = lp.state.pop("waiting_on")
-            passed = wait.get("passed") if wait.get("behind") else _approval(lp.state)
+            lp.state.pop("waiting_on")
             lp.write()
 
 
-def _join(lp, upstream, tip, passed):
+def _join(lp, upstream, tip):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1411,11 +1406,9 @@ def _join(lp, upstream, tip, passed):
         lp.state["delivery_fetch_digest"] = fetch_digest
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    ahead, reason = _merges_ahead(lp, tip, passed)
+    ahead, reason = _merges_ahead(lp, tip)
     if ahead:
         wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
-        if passed and passed == _approval(lp.state):
-            wait["passed"] = passed
     else:
         lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait
@@ -1599,12 +1592,13 @@ def land_from_line(lp, upstream, deliver):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
-                if (not wait.get("behind") and _merges_ahead(lp, tip, _approval(lp.state))[0]
+                if (not wait.get("behind") and _merges_ahead(lp, tip, checked=True)[0]
                         and roundloop.current_review(lp) and _predecessors_landed(wait)):
                     # A moving target could cost the same approval a whole suite forever.
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
+                        lp.state["line_pass"] = roundloop.approval(lp.state)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
@@ -1646,7 +1640,7 @@ def land_from_line(lp, upstream, deliver):
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
                 if wait.get("behind") and wait.get("tip", tip) != tip:
-                    ahead, reason = _merges_ahead(lp, tip, wait.get("passed"))
+                    ahead, reason = _merges_ahead(lp, tip)
                     if not ahead:
                         wait.pop("behind")
                         reason = reason or "the target now requires the suite before merging"
