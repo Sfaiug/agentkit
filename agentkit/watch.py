@@ -7689,6 +7689,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     A seat's home is the account it opened on (the usual login for a record that names
     none), and an idle one comes home once it has room again. Without a proven conversation
     id the running pane is the only copy: wait for its own account, then continue in place.
+    So does one whose own account has room again beside an open side chat, which a restart ends.
     A closed pane is never a request to start a turn. Report a relaunch out of a usage
     wait as "relaunched": its replacement pane can still be drawing when the wait clears.
     Report a prompt sent in place as "continued" so health reads the screen after Enter.
@@ -7706,7 +7707,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         return False
     if config.seat_paused(record):
         return "paused"
-    live = seat_read(name)
+    live, prompted = seat_read(name), prompted_at(name)
     moved = None    # (words, when, prompt) of the failed turn that cleared an account move mark
 
     def failed_turn():
@@ -8001,6 +8002,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 if not spent_on(cfg, mark, provider, planned.get(a, {}))
                 and orch.harness_plugin(harness).seat_auth(a, provider)[0] is True),
                 (None, None))
+    # Its server takes the line for the main chat, whatever that side chat types or draws in the pane.
+    beside = target == current and not moving and _main_route(name, cfg)[1] and orch.side_chat_kept(name)
+    if beside:
+        owned, cue = False, "" if orch.harness_plugin(harness).goal_stopped(record) else "/goal"
 
     def said(text):
         # The words and whose they are: a harness may keep redrawing a box's shading, while a
@@ -8042,7 +8047,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                     and failure(pane_text(current_seat))[1] not in (SPENT, LIMITED)):
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
             return True       # a move to another account waits for that turn's end
-        if said(pane_text(current_seat)) != said(pane):
+        if not beside and said(pane_text(current_seat)) != said(pane):
             return "redrawn"  # nor typing
         if parks:
             # The host may have slept through the deadline. Never replace that old
@@ -8086,7 +8091,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # 9 Dec 2026: "Move on a matching end"; asked whether the comparison may ignore all
         # whitespace or should be narrowed to runs of spaces: "Keep as built".
         restored = None
-        if (target is not None and (owned or continuing)
+        if (target is not None and not beside and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
                 and not (restores_prompt(harness) and (target != current or moving) and owned
                          and refusal and (until is None or until > now)
@@ -8161,8 +8166,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                         with seat_lock(name):
                             _seat_put(name, seat_read(name), {"usage_refusal": live.get("usage_refusal")})
                         return True
-                elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
-                                                  asked=True):
+                elif continuing and not type_into(     # none behind a prompt its owner sent meanwhile
+                        current_seat, keystroke(harness, cue), log,
+                        lambda held: beside and prompted_at(held) != prompted, asked=True):
                     return True
             except (config.Error, OSError) as exc:
                 reason = f"{provider} account reopen failed: {exc}"

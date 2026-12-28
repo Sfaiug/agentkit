@@ -474,6 +474,37 @@ class SideChat(MainResult):
                                                      if not sent.startswith(b"GET ")])
                 self.assertEqual(watch.seat_read("acme").get("safety_pause") is not None, heard)
 
+    def test_a_session_whose_usage_is_back_goes_on_without_a_restart(self):
+        prompt = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+        covered = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n")[0] + "\n" + self.pane
+        room, moved, asked, answer = {"default": {}}, [], [], self.answer
+        self.answer = lambda method, **kw: asked.append(method) or answer(method, **kw)
+        for owner, name, fake in ((watch.usage, "collect", lambda *_a, **_kw: {"openai": {"accounts": room}}),
+                                  (watch, "spent_on", lambda *args: args[3] == "spent"),
+                                  (orch.harness_plugin("codex"), "seat_auth", lambda *_a: (True, "")),
+                                  (watch, "_resume_on", lambda *args: moved.append(args[3]))):
+            self.enterContext(patch.object(owner, name, fake))
+
+        def back(pane):
+            asked.clear(), moved.clear(), self.queued.clear()
+            watch.seat_write("acme", usage_wait={"since": 9000, "until": 9999, "continue": True, "reason": "spent"})
+            with patch.object(watch, "pane_text", lambda *_a: pane.replace("redirect", os.urandom(4).hex())):   # typed on
+                watch.seat_account(self.cfg, self.seats[0], "codex", "openai", pane, False, QUIET)
+            return len(self.queued), asked.count("thread/goal/set"), moved, bool(watch.seat_read("acme").get("usage_wait"))
+
+        self.loaded = {"side": "tui_side_chat"}
+        for self.goal, lines, sets in (None, 1, 0), ("paused", 1, 0), ("usageLimited", 0, 1):
+            self.assertEqual(back(covered), (lines, sets, [], False))
+        self.after_read = lambda: config.stop_path("acme").write_text(json.dumps({"turn": 10001}))
+        self.assertEqual(back(covered), (0, 0, [], True))       # its owner prompts it now
+        # restarted as before: no side chat, a server that takes no line, another login that has room
+        self.after_read, self.goal, self.cfg["providers"]["openai"]["accounts"] = QUIET, None, ["default", "second"]
+        for self.loaded, queues, room, login in (({}, True, {"default": {}}, "default"),
+                                                 ({"side": "tui_side_chat"}, None, {"default": {}}, "default"),
+                                                 ({"side": "tui_side_chat"}, True, {"default": "spent", "second": {}}, "second")):
+            config.update_session("acme", codex_queues=queues)
+            self.assertEqual(back(prompt), (0, 0, [login], False))
+
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []
 
