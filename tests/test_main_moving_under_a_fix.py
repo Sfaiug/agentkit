@@ -19,7 +19,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting, scripted
 from fixtures.landing import fork_turn
-from agentkit import config, deliver, gitcall, host, roundloop, run, status, transitions, turns
+from agentkit import (config, deliver, gitcall, host, orch, roundloop, run, status, transitions,
+                      turns)
 from agentkit import record
 
 
@@ -153,6 +154,49 @@ class V5aa(unittest.TestCase):
 
     def log_text(self, run_dir):
         return (run_dir / "log.txt").read_text()
+
+    def test_the_checks_after_a_clean_rebase_go_ahead_of_all_else(self):
+        _, owner, wt = make_repos(self.root)
+        lp, _, lines = make_loop(self.root, wt)
+        move_owner(owner, "other.txt")
+        home, weights = self.root / "runs.slice/acme.scope", []
+        home.mkdir(parents=True)
+        for name in ("memory.max", "memory.swap.max"):
+            (home / name).write_text("max")
+
+        def verify(_lp):
+            group = gitcall._RUN_CONTEXT.check.group
+            weights.append((group.parent, (group / "cpu.weight").read_text()))
+            (group / "cgroup.procs").touch()
+            return True, ""
+
+        with patch.object(host, "cgroup_path", return_value=home), \
+                patch.object(orch, "run_slice_cgroup", return_value=home.parent), \
+                patch.object(type(home), "rmdir"), \
+                patch.object(roundloop, "verify_work", verify):
+            self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertEqual(weights, [(self.root, "1000")])
+        self.assertFalse(hasattr(gitcall._RUN_CONTEXT, "check"))
+        self.assertIn("done-when passed again", "".join(lines))
+
+    def test_a_landing_fix_no_review_approved_keeps_its_runs_share(self):
+        _, owner, wt = make_repos(self.root)
+        lp, _, _ = make_loop(self.root, wt)
+        (wt / "work.txt").write_text("landing fix\n")
+        run.git(wt, "commit", "-am", "landing fix")
+        lp.state.update(review=None, verdict=None, review_pending={
+            "round": lp.rnd, "summary": "", "reason": "Re-review after the final check.",
+            "record": False})
+        move_owner(owner, "other.txt")
+        ahead, verify = [], roundloop.verify_work
+
+        def seen(*args, **kw):
+            ahead.append(hasattr(gitcall._RUN_CONTEXT, "check"))
+            return verify(*args, **kw)
+
+        with patch.object(roundloop, "verify_work", seen):
+            self.assertTrue(roundloop.integrate(lp, "origin/main"))
+        self.assertEqual(ahead, [False])
 
     def test_v5aa_integration_keeps_its_pinned_tip_when_main_moves(self):
         _, owner, wt = make_repos(self.root)

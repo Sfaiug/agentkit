@@ -3,7 +3,7 @@
 Green evidence names the tested tree, including for stacks it covers. A red stack
 after a green one blames its newest member, whose fixer waits until the runs ahead of it in
 that stack have left the line, unless the tests it failed fail again on the target's tip with
-it alone; later stacks are rebuilt without it.
+it alone; later stacks are rebuilt without it, by the next pass where the target moved meanwhile.
 A red suite piece runs again on the target's tip alone before anyone is blamed: red there
 pauses the line on the retry ladder, and red through the ladder is the target's own and
 gets one repair, at once where the tests that failed it fail again there alone.  So does a
@@ -2219,5 +2219,16 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     for check, (index, checks, failed) in running.items():
                         answer_tree(index, checks, check, failed)
             if target_red or stale or short or not rebuild:
+                break
+            # A culprit just left, and the members still waiting need another whole check, hours
+            # long: on a target that moved it would prove a tree nobody lands, so the next pass
+            # checks them there.  A green stack of this line that merged moved it only to a tree
+            # the rebuilt stacks stand on.
+            if (any("fix" in verdicts.get(stack[0], {}) for stack in stacks)
+                    and any(member not in verdicts for member, _ in pending)
+                    and _fetch_target(state)[3] not in {
+                        target_tree, *(saved["waiting_on"]["land"] for _, saved in prefix),
+                        *(answer.get("land") for answer in verdicts.values())}):
+                log(f"{upstream} moved during this pass; the next pass checks the rest on it")
                 break
     return verdicts

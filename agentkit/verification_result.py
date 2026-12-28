@@ -4,6 +4,7 @@
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
 `split_cost` measures only a clean reference with supervised readings on one machine.
 `same_tree_cost` prices only the newest check of one tree among its line's recent decisions.
+`tip_reference` reads a `behind` decision's own suite; every other reader takes only a `check`.
 `comparison` pairs `reference` with the decision's matching focused trial in that snapshot.
 These observations neither confirm defects nor authorize release.
 """
@@ -108,6 +109,13 @@ def clean_split(decision_id):
 def reference(decision_id):
     """The sealed check's alert and whether every piece passed on its first attempt."""
     return _read(decision_id, "reference")
+
+
+def tip_reference(decision_id):
+    """`reference` of one sealed `behind` decision, from its `tip` pieces alone, with the alert's
+    `files`, the line, its times and `members`: the runs owed a check, which proves neither that
+    the tip holds them nor that a test covers them."""
+    return _read(decision_id, "tip")
 
 
 def split_cost(decision_id):
@@ -269,9 +277,10 @@ def _newest(db, line, tree):
 
 
 def _read(decision_id, view, newest=None):
-    """`view` of the check `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
+    """`view` of the decision `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
     if not newest and (type(decision_id) is not int or decision_id <= 0):
         return None
+    decided, kind = ("behind", "tip") if view == "tip" else ("check", "landing")
     # Once validated, the alert survives even if the split proof exhausts its read budget.
     observation = compared = None
 
@@ -300,13 +309,15 @@ def _read(decision_id, view, newest=None):
             # The lander adds these columns only when it first records each observation.
             extra = ("verification_alert, verification_forecast, verification_trial" if view == "comparison"
                      else "NULL, NULL, NULL" if view == "split" else "verification_alert, NULL, NULL")
+            extra += ", members, batch_size" if view == "tip" else ", NULL, NULL"
             decision = db.execute(
                 "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
                 f"after_check, through_check, verification_shadow, outcome, {extra} "
-                "FROM landing_decisions WHERE rowid=? AND decision='check'", (decision_id,)).fetchone()
+                "FROM landing_decisions WHERE rowid=? AND decision=?", (decision_id, decided)).fetchone()
             if not decision:
                 return None
-            line, run, tree, head, began, ended, after, through, seal, outcome, raw, forecast, trial = decision
+            (line, run, tree, head, began, ended, after, through, seal, outcome, raw, forecast, trial,
+             members, size) = decision
             digest = landing_history.shadow_digest(seal, line, tree, head)
             if not (digest and outcome in ("pass", "fail")
                     and type(run) is str and run.strip() and "\0" not in run
@@ -314,10 +325,17 @@ def _read(decision_id, view, newest=None):
                     and type(after) is int and type(through) is int and 0 <= after < through):
                 return None
             if view != "split":
-                evidence = _alert(raw, outcome)
+                evidence = _alert(raw, outcome, with_files=view == "tip")
                 if evidence is None:
                     return None
                 observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome)
+                if view == "tip":
+                    owed = batch_replay._batch(members, size)
+                    # A tip adds nothing to its base, and `_batch` alone would drop earlier names.
+                    if not (owed and run in owed and len(json.loads(members)) == size
+                            and json.loads(seal)["base"] == tree):
+                        return None
+                    observation.update(line=line, started_at=began, finished_at=ended, members=owed)
                 if view == "comparison":
                     compared = _trial(forecast, trial, head, tree, digest, began, ended)
                     if compared is None:
@@ -331,8 +349,8 @@ def _read(decision_id, view, newest=None):
             checks = db.execute(
                 "SELECT repository_id, split_id, command, exit, rerun, narrow, "
                 f"requested_at, started_at, finished_at{measures} FROM checks INDEXED BY checks_run_id "
-                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind='landing' AND tree=? LIMIT ?",
-                (run, after, through, head, PIECES + 1))
+                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind=? AND tree=? LIMIT ?",
+                (run, after, through, kind, head, PIECES + 1))
             rows = []
             for row in checks:
                 # The byte limit allows four bytes per character. Reject oversized text before

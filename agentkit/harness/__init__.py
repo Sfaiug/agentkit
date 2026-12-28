@@ -1336,6 +1336,11 @@ class Harness:
         hook = self._hook("holds")
         return hook(record) if hook else None
 
+    def side_chat_open(self, record):
+        """Whether a side chat is open in that seat, shown or not; None where its harness cannot say."""
+        hook = self._hook("side_chat_open")
+        return hook(record) if hook else None
+
     def goal(self, record):
         """The goal that seat's harness keeps it at, after how it stands (`active: ...`), or None
         where it has none or cannot be asked now: its conversation may not say it."""
