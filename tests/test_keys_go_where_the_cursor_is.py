@@ -59,6 +59,10 @@ class KeysGoWhereTheCursorIs(unittest.TestCase):
             out = record + self.pane + record
         elif args[0] == "send-keys":
             self.keys.append(tuple(args[3:]))
+        elif args[0] == "capture-pane":
+            out = self.pane
+        elif args[0] == "display-message":
+            out = "%7\t4207"
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     def shown(self, name, row, shows=True):
@@ -93,6 +97,22 @@ class KeysGoWhereTheCursorIs(unittest.TestCase):
         self.shown("opencode-cursor-prompt", None)
         self.assertFalse(watch._send_enter(SEAT, lambda _: None))
         self.assertEqual(self.keys, [])
+
+    def test_a_side_chat_on_the_screen_takes_no_key(self):
+        """Codex's `/side`: over the seat's own chat, or beside it.  Its tabs off a real 0.180.0 capture."""
+        config.save_session(config.load(), SEAT["name"], "astra", ["astra"], {"cwd": "/"})
+        self.shown("codex-covered", None)
+        tabs = self.pane.split("\n")[0]
+        for name, key in ("codex-prompt", "Enter"), ("codex-limit-chooser", "Escape"):
+            self.shown(name, None)
+            own = self.pane
+            over = tabs + "\n" + own
+            beside = "\n".join("  Worked for 3s • 00:42   │" + row for row in over.split("\n"))
+            for self.pane, goes in (over, []), (beside, []), ("", []), (own, [(key,)]):
+                with self.subTest(name, pane=self.pane):
+                    self.keys = []
+                    watch._send_enter(SEAT, print) if key == "Enter" else watch.dismiss(SEAT, "codex")
+                    self.assertEqual(self.keys, goes)
 
     def test_a_harness_keeping_no_cursor_there_is_never_asked(self):
         config.save_session(config.load(), SEAT["name"], "opus", ["opus"], {"cwd": "/"})
