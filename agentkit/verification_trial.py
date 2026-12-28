@@ -11,7 +11,8 @@ import time
 from . import (batch_replay, config, gate, gitcall, history, landing_history, record, verification_patterns,
                verification_result, verification_service, verification_worker, waiter)
 
-# What a selected answer holds beside its pins. One missing is no answer; more are ignored.
+# What a selected answer holds beside its pins. One missing is no answer; more are ignored,
+# except `place`: "helper" where a helper measured it, absent where this machine did.
 _ANSWER = {"outcome", "reported", "labels", "flaky", "absent", "seconds", "box_cpu_seconds", "peak_mb"}
 
 
@@ -47,6 +48,9 @@ def _measurement(reply, pinned):
     if (type(reply) is not dict or not reply.keys() >= _ANSWER
             or any(reply.get(key) != value for key, value in pinned.items())):
         return
+    origin = {"place": reply["place"]} if "place" in reply else {}
+    if origin and not (type(origin["place"]) is str and origin["place"] == "helper"):
+        return
     outcome, count = reply["outcome"], reply["reported"]
     if not (type(outcome) is str and outcome in ("pass", "fail", "unknown")
             and type(count) is int and 0 <= count <= verification_patterns.MAX_TESTS):
@@ -68,7 +72,7 @@ def _measurement(reply, pinned):
     if outcome != "unknown" and (flaky or absent or bool(labels) != (outcome == "fail")
                                  or count < len(set(pinned["asked"]).union(labels))):
         return
-    return dict(pinned, outcome=outcome, reported=count, labels=labels, flaky=flaky, absent=absent, **costs)
+    return dict(pinned, outcome=outcome, reported=count, labels=labels, flaky=flaky, absent=absent, **costs, **origin)
 
 
 def _save(db, path, identity, trial, write_limit):
@@ -134,7 +138,8 @@ def _measure(repo, base, head, line, tree, sample, probe):
         ended = time.time()
         result = _measurement(reply, pinned)
         if result and batch_replay._in_order(began, ended):
-            trial = dict(v=1, forecast=digest, started_at=began, finished_at=ended, result=result)
+            trial = dict(v=2 if "place" in result else 1, forecast=digest, started_at=began, finished_at=ended,
+                         result=result)
             _save(db, path, identity, trial, write_limit)
 
 
