@@ -93,6 +93,32 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             self.assertEqual(sizes, [2, 1])
             self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
 
+    def test_a_batch_reads_the_listed_blobs_and_keeps_paths_for_missing_tests(self):
+        from agentkit import alike_tests
+
+        paths = [LOGIN, "tests/not here.py", CART]
+        read, requests = alike_tests._run, []
+        refuse = False
+
+        def run_git(wt, cmd, *args, data=None):
+            if cmd == "cat-file":
+                requests.append(data.split(b"\0")[:-1])
+            elif refuse:
+                return None
+            return read(wt, cmd, *args, data=data)
+
+        def words():
+            return alike_tests._file_words(self.repo, self.base, paths)
+
+        expected = words()
+        with patch.object(alike_tests, "_BATCH", len(paths)), patch.object(alike_tests, "_run", run_git):
+            self.assertEqual(words(), expected)
+            refuse = True
+            self.assertEqual(words(), expected)
+        by_name = [f"{self.base}:{p}".encode() for p in paths]
+        first, last = (run.git(self.repo, "rev-parse", f"{self.base}:{p}").encode() for p in (LOGIN, CART))
+        self.assertEqual(requests, [[first, by_name[1], last], by_name])
+
     def test_only_test_files_on_the_base_count_whole_or_in_parts(self):
         self.times.clear()
         self.assertEqual(self.check(self.base, {NEW: CASES}), "")

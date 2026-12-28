@@ -11947,6 +11947,12 @@ def doctor(argv):
     print(f"tick  {tick}", flush=True)
     from . import closed_runs
     cfg = config.load()
+    # A harness takes up to eight seconds to list its models. Asked here, they answer side by
+    # side while the runs are read; one after another, below, they held up every new version of
+    # ak for 20 s (28 Dec 2026).
+    for harness in {entry.get("harness") for entry in map(cfg["models"].get, config.offered(cfg))
+                    if config.model_id(entry)}:
+        config.catalog_now(harness, cfg)
     now = time.time()
     recent, remember = closed_runs.pending(now - 86400)
     runs, stuck = runs_health(recent, now)

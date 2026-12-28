@@ -1080,18 +1080,27 @@ def add_paths(wt, paths, env=None):
     _edit_index(wt, "add", "-f", paths=add, env=env)
 
 
+def _stage_work(wt, real, gone, index):
+    """Fill the index `index` names with HEAD, less the staged deletions `gone`, plus `real`.
+    Deletions go by name and first: `add` reads any directory at a submodule's old name as that
+    submodule, unchanged, and `rm` refuses one while `.gitmodules` has changes."""
+    git(wt, "read-tree", "HEAD", env=index)
+    git(wt, "update-index", "--force-remove", "-z", "--stdin", env=index, decode=bytes,
+        data=os.fsencode("".join(f"{path}\0" for path in gone)))
+    if real:
+        add_paths(wt, real, env=index)
+
+
 @contextmanager
 def leftover_tree(wt, artifacts=(), directory=None):
     """Borrow the predicted commit tree and the index the loop will leave for its reads."""
     real, sandbox = committable_paths(wt, artifacts)
-    deleted = git(wt, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                  "HEAD", "--", env=OWN_INDEX, decode=probe_decode)
-    gone = sorted(set(sandbox) & set(deleted.split("\0")))
+    deleted = git(wt, "diff", "--cached", "--ignore-submodules=none", "--name-only", "--no-renames",
+                  "--diff-filter=D", "-z", "HEAD", "--", env=OWN_INDEX, decode=probe_decode)
+    gone = sorted({*real, *sandbox} & set(deleted.split("\0")))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        git(wt, "read-tree", "HEAD", env=index)
-        add_paths(wt, real, env=index)
-        _edit_index(wt, "rm", "-q", "--cached", paths=gone, env=index)
+        _stage_work(wt, real, gone, index)
         tree = git(wt, "write-tree", env=index)
         # The loop keeps other staged entries, which Git reads when attributes are absent on disk.
         source = Path(wt) / git(wt, "rev-parse", "--git-path", "index", env=OWN_INDEX)
@@ -1178,12 +1187,12 @@ def commit_leftovers(wt, log, artifacts, state):
             if shared:
                 raise config.Error(f"{own} is the git directory of {top}, its core.worktree")
         real, sandbox = committable_paths(wt, artifacts, env)
-        status = git(wt, "diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD", "--",
-                     check=False, env=env, decode=probe_decode).split("\0")
+        status = git(wt, "diff", "--cached", "--ignore-submodules=none", "--name-status",
+                     "--no-renames", "-z", "HEAD", "--", check=False, env=env,
+                     decode=probe_decode).split("\0")
         staged = dict(zip(status[1::2], status[::2]))
-        junk = {p for p in sandbox if p in staged}
-        gone = sorted(p for p in junk if staged[p] == "D")
-        unstage = sorted(junk - set(gone))
+        gone = sorted(p for p in {*real, *sandbox} if staged.get(p) == "D")
+        unstage = sorted(p for p in set(sandbox) - set(gone) if p in staged)
         sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts, env)))
         if sandbox:
             log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
@@ -1198,10 +1207,7 @@ def commit_leftovers(wt, log, artifacts, state):
             add_paths(wt, real, env=env)
         with tempfile.TemporaryDirectory() as tmp:
             index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-            git(wt, "read-tree", "HEAD", env=index)
-            if real:
-                add_paths(wt, real, env=index)
-            _edit_index(wt, "rm", "-q", "--cached", paths=gone, env=index)
+            _stage_work(wt, real, gone, index)
             git(wt, "commit", "-m", state["title"], env=index)
     except Stopped:
         # a git that stopped verifies nothing: the round ends on the stop, never on a review
@@ -1210,7 +1216,7 @@ def commit_leftovers(wt, log, artifacts, state):
     except config.Error as exc:
         log(f"WARN could not commit the executor's uncommitted changes: {exc}")
         return
-    log("WARN committed uncommitted executor changes: " + ", ".join(real + gone))
+    log("WARN committed uncommitted executor changes: " + ", ".join(dict.fromkeys(real + gone)))
 
 
 def committable_paths(wt, artifacts=(), env=None, check=False):
@@ -1220,15 +1226,16 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
     git read, `OWN_INDEX` unless given; `check`, for a checkout about to go, raises on any
     of them git could not finish, as in `dirty_paths`, and on work such a commit would leave
-    behind without a word.  A staged deletion such a commit would undo refuses first
-    (`refuse_undone_deletions`)."""
-    refuse_undone_deletions(wt, artifacts, env)
+    behind without a word.  A staged deletion such a commit would undo refuses first, and that
+    guard names both sides of a staged submodule move, which `diff.ignoreSubmodules` can keep
+    out of `dirty_paths` (`refuse_undone_deletions`)."""
+    moved = refuse_undone_deletions(wt, artifacts, env)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
                               lambda path: os.path.lexists(Path(wt, path)))
     env = OWN_INDEX if env is None else env     # only now: the refusal above pins more than the index
-    for path in [*dirty_paths(wt, env, check), *sorted(hidden)]:
+    for path in dict.fromkeys([*dirty_paths(wt, env, check), *moved, *sorted(hidden)]):
         if path in artifacts:
             continue
         if leftover_junk(wt, path):
@@ -1303,11 +1310,12 @@ def _refuse_mixed(wt, staged, artifacts, env):
 
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
-    """Refuse a staged deletion a cleanup would undo or a file/directory replacement it would
-    split.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
-    Junk's own deletions are committed as they are.  `env` is `wt`'s own unless given
-    (`project_env`), as an inherited index is not the checkout's, and git must list every
-    addition and deletion, whatever a caller's `check`."""
+    """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
+    submodule move it would split; returns the paths of such a move, both sides.  Done-when
+    artifacts are left out, and staging adds some names back (`_restaged`).  Junk's own
+    deletions are committed as they are.  `env` is `wt`'s own unless given (`project_env`), as
+    an inherited index is not the checkout's, and git must list every addition and deletion,
+    whatever a caller's `check`."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
     env = project_env(wt) if env is None else env
@@ -1316,6 +1324,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMT", "--raw",
                    "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
     added, deleted, staged = set(), {}, {}
+    old_links, new_links = {}, {}
     fields = iter(out.split("\0"))
     for info, path in zip(fields, fields):
         _, _, old, new, status = info.split()
@@ -1325,6 +1334,10 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
             staged[path] = new
             if status == "A":
                 added.add(path)
+        if info.startswith(":160000 "):
+            old_links[path] = old
+        if " 160000 " in info:
+            new_links[path] = new
     undone = []
     for path in deleted:
         if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
@@ -1333,8 +1346,24 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
         raise config.Error("a cleanup would undo the staged deletion of "
                            f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
                            "commit the deletion")
+    # A submodule may move and change its commit, and its old name may hold something else by
+    # now: where submodules changed at two names or more, each is taken as a side of the move.
+    moved = []
+    if old_links and len({*old_links, *new_links}) > 1 and any(
+            path in artifacts or not leftover_junk(wt, path) for path in new_links):
+        moved = [*old_links, *new_links]
+        for path in filter(staged.__contains__, moved):
+            if leftover_junk(wt, path):
+                # unstaged as junk, what replaced the submodule would bring it back
+                split = path in old_links and (path not in new_links
+                                               or old_links[path] in new_links.values())
+            else:
+                split = path in new_links and not _checked_out(wt, path, new_links[path])
+            if split or path in artifacts:
+                raise config.Error(f"a cleanup would split a staged submodule move at {shown(path)}: "
+                                   "done-when output, junk, or not checked out at the staged commit")
     if not added or not deleted:
-        return
+        return moved
 
     def file_parents(files, children):
         for path in children:
@@ -1352,7 +1381,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
         new_parents.add(parent)
         replaced_oids.add(deleted[path])
     if not replaced_oids:
-        return
+        return moved
     # Moving over a tracked name modifies it or changes its type.
     exact = {path for path, oid in staged.items() if oid in replaced_oids}
     for path in artifacts:
@@ -1363,6 +1392,25 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     # Staging a former file by name also stages its children, unlike unrelated artifacts.
     if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
         _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
+    return moved
+
+
+def _checked_out(wt, path, oid):
+    """Whether the submodule at `path` in `wt`, reached through directories alone and never a
+    link, has `oid` checked out, as its own `.git` says: an empty directory there would have
+    git answer for the repository around it."""
+    place = Path(wt, path).absolute()
+    env = project_env(place)
+    try:
+        if not all(stat.S_ISDIR(os.lstat(Path(wt, part)).st_mode)
+                   for part in (path, *Path(path).parents[:-1])):
+            return False
+        own_git_dir(place, env)
+        return git(place, "rev-parse", "--verify", "HEAD", env=env) == oid
+    except Stopped:
+        raise       # a read that never answered is no evidence either way
+    except (OSError, config.Error):
+        return False
 
 
 def _restaged(wt, path):

@@ -14,8 +14,9 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.live_runs import LiveRuns
 from agentkit import (config, gitcall, history, land, landing_history, local_objects, record,
-                      round_tests, suite_times, verification_history, verification_patterns,
-                      verification_result, verification_service, verification_trial, waiter)
+                      round_tests, suite_times, verification_coedit, verification_delta,
+                      verification_history, verification_patterns, verification_result,
+                      verification_service, verification_trial, waiter)
 
 NOW = 1_900_000_000
 BEFORE = NOW - round_tests.WINDOW
@@ -43,6 +44,8 @@ class Selection(LiveRuns):
         self.wt = self.run_on("edit", NOW)
         self.round_dir = config.RUNS / "edit" / "round-1"
         self.enterContext(patch.object(round_tests, "_now", return_value=NOW))
+        # A busy host can take longer over a real Git than a round waits.
+        self.enterContext(patch.object(verification_coedit, "SECONDS", gitcall.LOCAL_CEILING))
 
     def landed(self, run, *tests, at=SINCE, paths=("api.py",)):
         history.start_run(run, repo=self.repo, task_files=json.dumps(paths))
@@ -437,6 +440,108 @@ class SelectionEvidence(Selection):
         for names in (("first.py", *same, "last.py"), (*same[1:], "first.py", "last.py")):
             self.assertEqual(matches(*names), ([], ["last.py"]))
         self.assertEqual(matches(*same, "web/local.py"), (["web/local.py"], []))
+
+    def test_coedit_matches_rank_first_parent_history_by_age_size_and_cost(self):
+        root = self.git(self.wt, "rev-list", "--max-parents=0", "HEAD")
+        self._commit({"src": "1", "older.t": "1", "\nodd": "1"}, "size 3, age 4")
+        self.git(self.wt, "checkout", "-qb", "side")
+        self._commit({"src": "2", "side.t": "1"}, "seen only through its merge")
+        self._commit({"src": "3", "merged.t": "1"}, "seen only through its merge")
+        self.git(self.wt, "checkout", "-q", "-")
+        self._commit({"apart.t": "1"}, "shares nothing, age 3")
+        self.git(self.wt, "merge", "-q", "--no-ff", "-m", "size 3, age 2", "side")
+        self.git(self.wt, "mv", "older.t", "newer.t")
+        self._commit({"src": "4", "slow.t": "1"}, "a move is two paths: size 4, age 1")
+        self.git(self.wt, "commit", "-q", "--allow-empty", "-m", "no paths, age 0")
+        times = {"older.t": 1, "side.t": 1, "merged.t": 1, "apart.t": 1, "newer.t": 1.0, "slow.t": 15}
+
+        def coedits(*changed, base=self.head(), **new):
+            return verification_coedit.matches(self.wt, base, times | new, set(changed))
+        self.assertEqual(coedits("src"), ["merged.t", "side.t", "newer.t", "slow.t"])
+        # Either side of a move relates a commit, each shared path counts, and a root changed nothing.
+        self.assertEqual(coedits("older.t"), ["newer.t", "slow.t"])
+        self.assertEqual(coedits("src", "older.t"), ["newer.t", "merged.t", "side.t", "slow.t"])
+        self.assertEqual(coedits("api.py", base=root, **{"other.py": 1}), [])
+        # Whole files fill the time together, and one that does not fit leaves room for the next.
+        self.assertEqual(coedits("src", **{"merged.t": 20, "side.t": 41, "newer.t": 40, "slow.t": 61}),
+                         ["merged.t", "newer.t"])
+        for bound, value, found in (("BROAD", 3, ["merged.t", "side.t"]), ("COMMITS", 2, ["newer.t", "slow.t"]),
+                                    ("FADE", 0.01, ["newer.t", "merged.t", "side.t", "slow.t"])):
+            with self.subTest(bound=bound), patch.object(verification_coedit, bound, value):
+                self.assertEqual(coedits("src"), found)
+        self.assertEqual(coedits("src", **{"side.t": 10 ** 400}), ["merged.t", "newer.t", "slow.t"])
+        with patch.object(verification_patterns, "MAX_OUTPUT", 1):
+            self.assertEqual(coedits("src"), ["merged.t"])
+        with patch.object(verification_patterns, "MAX_TESTS", len(times) - 1):
+            self.assertIsNone(coedits("src"))
+        with patch.object(verification_patterns, "MAX_CHANGED", 1):
+            self.assertIsNone(coedits("src", "older.t"))
+        self.git(self.wt, "tag", "-am", "names a commit", "tagged")
+        for base in (self.git(self.wt, "rev-parse", "tagged"), "HEAD", self.head()[:12], None, "1" * 40):
+            with self.subTest(base=base):
+                self.assertIsNone(coedits("src", base=base))
+
+    def _coedited(self):
+        """A change to `src`, whose past commits also changed each file no observation may name."""
+        (self.wt / "link.t").symlink_to("api.py")
+        self._commit(dict.fromkeys(("src", "cost.t", "dot.t", "red.t", "moved.t", "gone.t", "bad#1.t", "edited.t",
+                                    "recent.py", "part.py", "alert.t", "remade.t"), "1\n"), "together")
+        self.git(self.wt, "rm", "-q", "gone.t")
+        self._commit({}, "remove one")
+        self.base = self.head()
+        self.git(self.wt, "mv", "moved.t", "renamed.t")
+        self.git(self.wt, "rm", "-q", "remade.t")
+        self._commit({"src": "2\n", "edited.t": "2\n"}, "change")
+        (self.wt / "remade.t").write_text("a run can leave a file the change deletes\n")
+        self.landed("landed", "./recent.py", "part.py::c1", at=BEFORE)
+        self.times = {**dict.fromkeys(("cost.t", "./dot.t", "red.t", "moved.t", "gone.t", "bad#1.t", "link.t",
+                                       "remade.t", "recent.py", "part.py"), 11.0),
+                      "edited.t": 1.0, "alert.t": 5.0, "./recent.py": 290.0, "part.py::c1": 1.0}
+        return ["edited.t", "renamed.t", "part.py::c1", "./recent.py", "alert.t"]
+
+    def _receipt(self, head, *, waiting_on=None):
+        lp = self.loop(head=head)
+        lp.state["waiting_on"] = waiting_on
+        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(self.times))),
+              patch.object(round_tests, "_repair_alerts", return_value=["alert.t"]),
+              patch.object(land, "red_tests", return_value=("red.t::case",))):
+            got = round_tests.chosen(lp)
+        return got[1], strict_json(self.round_dir / f"selection-{head}.json")
+
+    def test_coedit_matches_name_only_unselected_files_once_per_receipt(self):
+        chosen = self._coedited()
+        with (patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as read,
+              patch.object(verification_patterns, "matches", wraps=verification_patterns.matches) as others):
+            # Only alerts the receipt lacks write it again, so only they read the history again.
+            for waiting_on, reads in ((None, 1), (None, 1), ("alerts", 2), ("alerts", 2)):
+                got, data = self._receipt(self.head(), waiting_on=waiting_on)
+                self.assertEqual((got, data["coedit_matches"]), (chosen, ["./dot.t", "cost.t"]))
+                self.assertEqual((read.call_count, others.call_count), (reads, reads))
+        self.assertEqual([p.name for p in self.round_dir.iterdir()], [f"selection-{self.head()}.json"])
+
+    def test_coedit_matches_omit_unavailable_history_and_keep_the_receipt(self):
+        chosen = self._coedited()
+        _, whole = self._receipt("a" * 40)
+        self.assertEqual(whole.pop("coedit_matches"), ["./dot.t", "cost.t"])
+        store = Path(self.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+        parent = self.git(self.wt, "rev-parse", f"{self.base}~2")
+        lost = store / parent[:2] / parent[2:]
+        junk = f"\0{self.base}\0\0junk\0\nsrc\0cost.t\0".encode()
+        for idx, (target, name, value) in enumerate((
+                (verification_coedit, "SECONDS", 0), (verification_delta, "LIMIT", 64),
+                (verification_delta, "_git", Mock(return_value=junk)),
+                (verification_coedit, "matches", Mock(side_effect=RuntimeError)),
+                (verification_coedit, "matches", Mock(return_value=[])))):
+            with self.subTest(name=name, idx=idx), patch.object(target, name, value):
+                self.assertEqual(self._receipt(str(idx) * 40), (chosen, whole | {"head_sha": str(idx) * 40}))
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(verification_delta, "_git", side_effect=stop):
+                self.assertRaises(type(stop), self._receipt, "b" * 40)
+        self.assertFalse((self.round_dir / f"selection-{'b' * 40}.json").exists())
+        # A shallow checkout lacks the parent its history stops at.
+        lost.unlink()
+        self.assertIsNone(verification_coedit.matches(self.wt, self.base, {"cost.t": 1}, {"src"}))
 
     def test_integrated_sample_needs_original_rules_and_one_sealed_split_command(self):
         def commit(name, rule=None):

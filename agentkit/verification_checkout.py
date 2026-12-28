@@ -132,17 +132,11 @@ def _private(*args):
         yield wd
 
 
-def opened(repo, commit, target, source=None, paths=()):
-    """Yield a private detached checkout at `commit` under config.TMP, `paths` laid over as
-    `source` holds them (removed where it has none), or None if unavailable."""
+def opened(repo, commit, target):
+    """Yield a private detached checkout at `commit` under config.TMP, or None if unavailable."""
     def fill(_checkout, wd, env):
-        steps = ((["checkout", "--quiet", "--detach", commit], None), (["status", "--porcelain"], b""))
-        if paths:
-            # Laid over in this checkout's own environment, so each file is made as `commit`'s are.
-            (listed := Path(env["TMPDIR"], "paths")).write_bytes(b"\0".join(b":(literal)" + os.fsencode(p) for p in paths))
-            steps += ((["restore", f"--source={source}", "--staged", "--worktree",
-                        f"--pathspec-from-file={listed}", "--pathspec-file-nul"], None),)
-        return all(_ok(cmd, wd, env, want) for cmd, want in steps)
+        return (_ok(["checkout", "--quiet", "--detach", commit], wd, env)
+                and _ok(["status", "--porcelain"], wd, env, b""))
     return _private(repo, commit, target, commit, fill)
 
 

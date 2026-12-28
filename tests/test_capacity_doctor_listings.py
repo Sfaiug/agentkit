@@ -83,7 +83,8 @@ class DoctorListings(Sandbox):
             calls.append((harness, cfg))
             return answers[min(len(calls) - 1, len(answers) - 1)]
 
-        with patch.object(config, "catalog", side_effect=stub_catalog):
+        with patch.object(config, "_ask", return_value=None), \
+                patch.object(config, "catalog", side_effect=stub_catalog):
             first = self.doctor()
             self.assertEqual(first, [
                 "slice test",
@@ -137,7 +138,8 @@ class DoctorListings(Sandbox):
                 raise AssertionError(f"catalog asked twice for {harness}")
             return by_harness[harness]
 
-        with patch.object(config, "catalog", side_effect=stub_catalog):
+        with patch.object(config, "_ask", return_value=None), \
+                patch.object(config, "catalog", side_effect=stub_catalog):
             lines = self.doctor()
 
         self.assertEqual(calls, ["alpha", "beta"])
@@ -148,6 +150,24 @@ class DoctorListings(Sandbox):
             "effort  b2: beta-1 takes low, not high",
             "effort  bare: None takes low, not high",
         ])
+
+    def test_every_harness_is_asked_before_one_is_waited_on(self):
+        for harness in ("alpha", "beta", "gamma"):
+            self.manifest(harness, '[effort]\nlevels = ["low"]\n')
+        self.write_config({harness: {"harness": harness, "provider": "acme", "model": "acme-1",
+                                     "effort": "low"} for harness in ("alpha", "beta", "gamma")})
+        steps = []
+
+        class Listing:
+            def wait(self, timeout=None):
+                if timeout > config.CATALOG_NOW:
+                    steps.append("waited")
+
+        with patch.object(config, "_ask",
+                          side_effect=lambda harness, *_: steps.append(harness) or Listing()):
+            self.doctor()
+        self.assertEqual(sorted(steps[:3]), ["alpha", "beta", "gamma"])
+        self.assertEqual(steps[3:], ["waited"] * 3)
 
     def test_empty_catalog_answer_is_cached_and_falls_back_to_manifest(self):
         self.manifest("acme", (
@@ -169,7 +189,8 @@ class DoctorListings(Sandbox):
             calls.append(harness)
             return answers[min(len(calls) - 1, len(answers) - 1)]
 
-        with patch.object(config, "catalog", side_effect=stub_catalog):
+        with patch.object(config, "_ask", return_value=None), \
+                patch.object(config, "catalog", side_effect=stub_catalog):
             first = self.doctor()
             self.assertEqual(first[6:], [
                 "effort  one: acme-1 takes low medium, not high",
@@ -198,7 +219,8 @@ class DoctorListings(Sandbox):
                 raise config.Error("catalog unavailable")
             return [{"id": "acme-1", "label": "Acme 1", "efforts": ["high"]}]
 
-        with patch.object(config, "catalog", side_effect=stub_catalog):
+        with patch.object(config, "_ask", return_value=None), \
+                patch.object(config, "catalog", side_effect=stub_catalog):
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
                     config.Error, "catalog unavailable"):
                 watch.doctor([])
@@ -228,6 +250,8 @@ class DoctorListings(Sandbox):
 
         class SlowListing:
             def wait(self, timeout=None):
+                if timeout <= config.CATALOG_NOW:       # asked, and left to answer meanwhile
+                    raise subprocess.TimeoutExpired("models", timeout)
                 waits.append(timeout)
                 if done[0]:
                     return 0

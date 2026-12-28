@@ -4,6 +4,7 @@ import ast
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -129,6 +130,21 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         self.assertEqual(run.git(repo, "status", "--porcelain"), "?? venv")
         self.assertTrue(any(line.startswith("WARN committed") and "venv" in line
                             for line in self.logs), self.logs)
+
+    def test_a_deletion_left_as_intent_to_add_is_cleared(self):
+        # The entry would keep the checkout dirty after the commit, and git refuse to rebase it.
+        repo = self.repo()
+        (repo / "old.json").write_text("{}\n")
+        run.git(repo, "add", "old.json")
+        run.git(repo, "commit", "-m", "track")
+        run.git(repo, "rm", "-q", "--cached", "old.json")
+        run.git(repo, "add", "-N", "old.json")
+        (repo / "old.json").unlink()
+        with gitcall.leftover_tree(repo) as (tree, index):
+            self.assertEqual(run.git(repo, "ls-files", env=index), "app.py")
+        gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), tree)
+        self.assertEqual(run.git(repo, "status", "--porcelain"), "")
 
     def test_other_staged_work_stays_staged(self):
         repo = self.repo()
@@ -447,6 +463,108 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     self.assertEqual(snapshot(), before)
                 else:
                     self.assertFalse(wt.exists(), self.logs)
+
+    def test_a_hidden_submodule_move_keeps_both_sides(self):
+        source = self.repo()
+        run.git(source, "commit", "--allow-empty", "-m", "later")
+        lib = run.git(source, "rev-parse", "HEAD")
+        other = self.repo()
+        run.git(other, "commit", "--allow-empty", "-m", "another library")
+        # `old ...` is what is at the old name after the move; `from ...` is another old name
+        clean = ("moved", "changed", "old directory", "changed, old directory", "old link", "old file",
+                 "old submodule", "changed, old submodule", "changed, over another", "from vendor",
+                 "from node_modules")
+        # a plain `mv` leaves the submodule's core.worktree stale, so git cannot read it there
+        cases = (*clean, "plain mv", "deinitialized", "deinitialized, old link", "empty", "missing",
+                 "link", "parent link", "second version", "artifact", "from node_modules, old link")
+        for case, ignore in ((case, ignore) for case in cases for ignore in (None, "all")):
+            with self.subTest(case=case, ignore=ignore):
+                repo = self.repo()
+                (repo / "guide").mkdir()
+                (repo / "guide/doc").write_text("doc\n")
+                (repo / ".gitignore").write_text("vendor/\n")
+                run.git(repo, "add", ".")
+                origin = re.search(r"from (\w+)|$", case)[1] or "guide"
+                run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-f",
+                        str(source), f"{origin}/lib")
+                if "over another" in case:
+                    run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                            str(other), "manual/lib")
+                run.git(repo, "commit", "-m", "track guide")
+                wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                run.git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+                if ignore:
+                    run.git(wt, "config", "diff.ignoreSubmodules", ignore)
+                new, target = wt / "manual/lib", lib
+                if case == "plain mv":
+                    (wt / "guide").rename(wt / "manual")
+                    run.git(wt, "rm", "-rq", "--cached", "guide")
+                    run.git(wt, "add", "manual")
+                else:
+                    if "over another" in case:
+                        run.git(wt, "rm", "-qf", "manual/lib")
+                        shutil.rmtree(wt / "manual", ignore_errors=True)
+                    run.git(wt, "mv", "guide", "manual")
+                    if origin != "guide":
+                        run.git(wt, "mv", f"{origin}/lib", "manual/lib")
+                if "changed" in case or case == "second version":
+                    run.git(new, "checkout", "-q", "HEAD~1")
+                if "changed" in case:
+                    target = run.git(new, "rev-parse", "HEAD")
+                    run.git(wt, "update-index", "--cacheinfo", f"160000,{target},manual/lib")
+                elif "deinitialized" in case:
+                    run.git(wt, "submodule", "deinit", "-q", "-f", "manual/lib")
+                elif case in ("empty", "missing", "link"):
+                    new.rename(self.root / f"{wt.parent.name}-lib")
+                    if case == "empty":
+                        new.mkdir()
+                    elif case == "link":
+                        new.symlink_to(source)
+                elif case == "parent link":
+                    (wt / "manual").rename(wt / "handbook")
+                    (wt / "manual").symlink_to("handbook")
+                old = wt / origin / "lib"
+                if "old" in case:
+                    old.parent.mkdir(exist_ok=True)
+                if "old directory" in case:
+                    old.mkdir()
+                elif "old submodule" in case:
+                    run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                            "--name", "other", str(other), "guide/lib")
+                elif "old" in case:
+                    if case == "old file":
+                        old.write_text("see manual/lib\n")
+                    else:
+                        old.symlink_to("../manual/lib")
+                    run.git(wt, "add", "-f", str(old))
+                artifacts = ["manual/lib"] if case == "artifact" else []
+                state = {"state": "pass", "merged": True, "repo": str(repo), "worktree": str(wt),
+                         "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
+                before = (run.git(repo, "rev-parse", "ak/save"),
+                          gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
+                if case in clean:
+                    staged = run.git(wt, "write-tree")
+                    with gitcall.leftover_tree(wt) as (tree, _index):
+                        self.assertEqual(tree, staged)
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+                    self.assertEqual(self.committed(wt), [
+                        ".gitmodules", *sorted(["guide/doc", f"{origin}/lib", "manual/doc",
+                                                "manual/lib"])])
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD:manual/lib"), target)
+                    self.assertEqual(run.git(wt, "diff", "--cached", "--ignore-submodules=none",
+                                             "--name-only", "HEAD", "--"), "")
+                    continue
+                with self.assertRaises(config.Error):
+                    with gitcall.leftover_tree(wt, artifacts):
+                        pass
+                gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                with patch("agentkit.browser.close_owned"):
+                    worktrees.settle_run(state, self.root, self.logs.append)
+                self.assertTrue(wt.exists(), self.logs)
+                self.assertEqual((run.git(repo, "rev-parse", "ak/save"),
+                                  gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
 
     def test_replacements_leave_unrelated_staging_alone(self):
         for junk in (False, True):
