@@ -652,7 +652,7 @@ CHOSEN_STOP_POLL = 0.5   # seconds between stop checks while chosen groups run
 
 def _deal_chosen(tests, times, room):
     """Deal `tests` longest recorded time first to the least-loaded group, up to
-    `ceil(total / longest)` and `room()` places, at least one."""
+    `ceil(total / longest)` and `room` places, at least one."""
     tests = list(tests)
     if len(tests) <= 1:
         return [tests]
@@ -662,7 +662,7 @@ def _deal_chosen(tests, times, room):
                  for t in tests]
     longest = max(s for _, s in durations)
     most = min(len(tests), math.ceil(sum(s for _, s in durations) / longest)) if longest > 0 else 1
-    count = max(1, min(most, room())) if most > 1 else 1
+    count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
     loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
@@ -825,8 +825,7 @@ def _target_reds(lp, command, tests, base, deadline, log_fn):
             setattr(ctx, a, saved[a]) if a in saved else (delattr(ctx, a) if hasattr(ctx, a) else None)
 
 
-def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, heavy=False,
-                       blamed=False, primary=True, flaky=None):
+def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, primary=True):
     """Run `tests` dealt into groups on `lp.wt` inside `deadline`, returning
     `(ok, text, red_decidings, confirmed_tests, deadline)`."""
     from . import gate, helper, host, machines
@@ -841,17 +840,14 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     budget = max(0.0, deadline - clock())
     times = suite_times.handed(lp.wt)
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
-    if not heavy:
-        mem = max(gate.chosen_peaks(cost_path), default=mem)
+    mem = max(gate.chosen_peaks(cost_path), default=mem)
     cost = cpus, mem
     away = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    room = (lambda: gate.places(*cost) + away) if heavy else host.cpu_count
-    groups = _deal_chosen(tests, suite_times.read(times), room)
+    groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count())
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
-                  **({"heavy": True} if heavy else {}), **({"blamed": True} if blamed else {}))
+                  blamed=True)
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
-    group_flaky = [[] if flaky is not None else None for _ in groups]
     deadlines = [deadline] * len(groups)
 
     # Read artifacts only around the whole set: siblings can have temporary files in flight.
@@ -914,13 +910,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
                 gitcall._RUN_CONTEXT.check = quick
-            extra = {"flaky": group_flaky[index]} if group_flaky[index] is not None else {}
             result = gate.run_done_when(
                 [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
                 only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
-                checked=group_checked, **common, **extra)
-            if not heavy:
-                gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
+                checked=group_checked, **common)
+            gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
@@ -987,9 +981,6 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             text = "\n\n".join(part for _, part in results if part)
             if primary and not quick:
                 log_path.write_text(text)
-    if flaky is not None:
-        flaky.extend(t for t in dict.fromkeys(t for names in group_flaky for t in names)
-                     if t not in flaky)
     ok = False if any(g is False for g, _ in results) else None if all(g is None for g, _ in results) else True
     reds = [dec for (g, _), dec in zip(results, decidings) if g is False]
     seen = [t for (g, _), item in zip(results, confirmed_dicts) if g is False
@@ -997,8 +988,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     return ok, text, reds, seen, max(deadlines)
 
 
-def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
-                 confirmed=None, flaky=None):
+def chosen_tests(lp, named, head):
     """`(ok, log)` of the target's `tests:` line on the tests `round_tests` chose (`named`), run on
     `head` beside its review (`_review`). The owner, 25 Dec 2026, asked about running them
     "using only processors nothing else needs": "During the review (Recommended)",
@@ -1018,19 +1008,18 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     quick = getattr(lp, "quick", None)
     clock = quick.monotonic if quick else time.monotonic
     deadline = clock() + limit
-    log_path = log_path or lp.round_dir / "donewhen.log"
-    checked = checked or (lp.run_dir, lp.rnd, "chosen", head)
-    check_base = checked[2] == "chosen"
+    log_path = lp.round_dir / "donewhen.log"
+    checked = lp.run_dir, lp.rnd, "chosen", head
     all_target, chunks, confirmed_all, base, log_fn = [], [], [], None, lp.log
     remaining, prev, run_checked, primary = tests, None, checked, True
     while True:
         ok, part, reds, seen, deadline = _run_chosen_groups(
             lp, command, remaining, run_checked, log_path, deadline,
-            fill=getattr(tests, "fill", ()), heavy=heavy, blamed=check_base, primary=primary, flaky=flaky)
+            fill=getattr(tests, "fill", ()), primary=primary)
         if part:
             chunks.append(part)
         confirmed_all.extend(seen)
-        if ok is not False or not check_base:
+        if ok is not False:
             break
         failed = list(dict.fromkeys(t for dec in reds for t in dec.get("failed", ())))
         if not failed:
@@ -1080,10 +1069,7 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     if not quick and (all_target or len(chunks) > 1):
         log_path.write_text(text)
     kept = [t for t in dict.fromkeys(confirmed_all) if t not in all_target]
-    if confirmed is not None:
-        confirmed[command] = {"1/1": kept}
-    if check_base:
-        history.test_reds(checked, {"1/1": kept}, [], known=all_target)
+    history.test_reds(checked, {"1/1": kept}, [], known=all_target)
     return ok, text
 
 

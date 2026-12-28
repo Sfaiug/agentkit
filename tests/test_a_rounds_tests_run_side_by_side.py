@@ -88,7 +88,7 @@ class RoundsTestsSideBySide(Groups):
             (["x", "y", "z"], {"x": 0.1, "y": 0.1, "z": 0.1}, 10, [["x"], ["y"], ["z"]]),
             (["a", "b"], {"a::1": 4.0, "a::2": 6.0, "b": 10.0}, 4, [["a"], ["b"]]),
         ):
-            self.assertEqual(roundloop._deal_chosen(tests, times, lambda r=room: r), want)
+            self.assertEqual(roundloop._deal_chosen(tests, times, room), want)
 
     def test_groups_run_side_by_side_and_piece_fits_paces_launches(self):
         self.seed_times({"a": 10.0, "b": 10.0})
