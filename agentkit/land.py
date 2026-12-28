@@ -1300,7 +1300,6 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     wait = state["waiting_on"]
     context = {"repo": state["repo"], "run_id": directory.name, "landing": True,
                "since": wait["joined"], "line": wait["line"]}
-    sharded = None if shard else next((cmd for cmd in cmds if gate.names_shard(cmd)), None)
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
     timings, lengths, excluded = {}, {}, []
@@ -1308,8 +1307,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
-    with nullcontext() if only else gate.gate_turn(None, log_path, log, sharded, scratch,
-                                                   context=context):
+    with (nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
+                                                    shard=shard, context=context)) as sharded:
         # A spare check must never get the last turn ahead of the check it predicts.
         if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
                 and attempt and attempt.sample):
