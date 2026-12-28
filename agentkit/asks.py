@@ -224,7 +224,7 @@ def listed(name, launch, owner, pictures, sent, workspace, pictures_text, run_tu
     return [line for line in lines if quote(line, said) != NOTHING]
 
 
-def answered(lines, replies, found, owner, before, commits):
+def answered(lines, replies, found, owner, before, commits, fetched=()):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
@@ -245,10 +245,12 @@ def answered(lines, replies, found, owner, before, commits):
         for m in dict.fromkeys((n, *row.get("also", ()))):
             on.setdefault(m, []).append([row["what"], row["why"], commits])
     held, gaps = {}, {}
+    where = ", ".join(f"{Path(project).name} {commit.split()[0]}" for project, commit in dict(fetched).items())
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
         at, new = any(map(GAP_AT.match, own)), on.get(n)
-        if (saw := "\n".join(own) or was["held"].get(line)) and not at and not new:
+        saw = "\n".join([*own, *(where and [f"Seen in {where}"])]) if own else was["held"].get(line)
+        if saw and not at and not new:
             held[line] = saw
         else:
             gaps[line] = new or was["gaps"].get(line, [])
@@ -263,8 +265,7 @@ def _commits(entries):
 
 def again(name, lines, owner):
     """`(before, lines, numbers)`: what the last check of seat `name` left (`answered`), `lines` with
-    those made for its gaps on none, and the numbers of those it did not leave held.  No numbers
-    means look at everything, keeping even then what a failed turn cannot replace."""
+    those made for its gaps on none, and the numbers of those it did not leave held (None: no check yet)."""
     before, made = None, ()
     with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
         kept = json.loads(config.seat_file("answers", name).read_text(encoding="utf-8"))

@@ -407,7 +407,7 @@ def owner_check(role, shared_quote_dir):
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
-            shared_quote_dir=None, lines=(), masked=(), commit=None):
+            shared_quote_dir=None, lines=(), words=None, masked=(), commit=None):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
     # channel keeps but no report can write
     if not all(word.encode(errors="replace").decode() == word for word in argv):
@@ -497,6 +497,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error("name a file whose path holds no line break, no colon before a digit "
                            "and no whitespace at either end: ak reads the site back from its "
                            "path:line text")
+    if words and not on_line and not any(
+            flags["--quote"] in each for each in ([words[name]] if name in words else words.values())):
+        raise config.Error("quote the owner's own words: a card's question or an `ak:` line is not theirs")
     command = flags.get("--run")
     if kind == "follow-up" and command and not plan_check(command, root):
         raise config.Error("write a follow-up's --run as one shell command, without backticks, "
@@ -702,7 +705,7 @@ def main(argv):
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
                           rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
                           shared_quote_dir=checks.get("shared_quote_dir"),
-                          lines=asked.get("lines", ()),
+                          lines=asked.get("lines", ()), words=asked.get("words"),
                           masked=checks.get("masked", ()), commit=checks.get("commit"))
             if row["kind"] == "done" and asked:
                 from . import asks
