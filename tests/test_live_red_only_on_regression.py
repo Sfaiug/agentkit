@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox, REPO
@@ -17,11 +18,13 @@ LABELS = ("3 acme", "3", "4")   # 3 acme printed first shares check 3's first to
 class LiveRedOnlyOnRegression(Sandbox):
     def setUp(self):
         super().setUp()
-        self.head, self.now, self.running, self.moves = HEAD, 10000, set(), []
+        self.head, self.tip, self.now, self.running, self.moves = HEAD, TIP, 10000, set(), []
+        self.said = []
         self.stack.enter_context(patch.object(config, "REPO", self.root))
         self.stack.enter_context(patch.object(update, "agentkit_dir", return_value=self.root))
         self.stack.enter_context(patch.object(update.versions, "finish"))
         self.stack.enter_context(patch.object(update.gitcall, "no_auto_gc"))
+        self.stack.enter_context(patch.object(update, "may_push", return_value=False))
         self.stack.enter_context(patch.object(update, "_git", side_effect=self.git))
         self.stack.enter_context(patch.object(update, "update_once", side_effect=self.move))
         self.stack.enter_context(patch.object(worker, "marked_pids",
@@ -38,11 +41,11 @@ class LiveRedOnlyOnRegression(Sandbox):
         if args[0] == "for-each-ref":
             return 0, ""
         if args[0] == "rev-parse":
-            return 0, self.head if args[-1] == "HEAD" else TIP
+            return 0, self.head if args[-1] == "HEAD" else self.tip
         if args[0] == "merge-base":
-            return int(args[-2] not in (self.head, args[-1])), ""
+            return int(args[-2] not in (HEAD, *self.moves, args[-1])), ""
         if args[0] == "rev-list":
-            return 0, TIP
+            return 0, self.tip
         return 0, "https://github.com/acme/agentkit.git"
 
     def move(self, _where, *, pull, **_kw):
@@ -68,12 +71,12 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.running.discard(str(check))
 
     def tick(self):
-        update.go_live(lambda _: None, self.now)
+        update.go_live(self.said.append, self.now)
 
     def test_shared_failures_move_and_hand_back_each_label_and_first_line(self):
         self.check(TIP)
         self.check(HEAD, (*LABELS, "6"), started=9800)
-        update.live_tick(lambda _: None, self.now, fetched=True)
+        update.live_tick(self.said.append, self.now, fetched=True)
         self.assertEqual(update.live_target(), TIP)
         self.assertEqual(update.owed_live(self.now), (TIP, 9950))
         self.tick()
@@ -83,6 +86,7 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.assertIn("standing faults", line)
         for label in LABELS:
             self.assertIn(f"FAIL  {label}: refused", line)
+            self.assertEqual(self.said.count(f"  FAIL  {label}: refused"), 1)   # in two ticks
 
     def test_any_regression_or_missing_failure_evidence_holds(self):
         for tip_labels, head_labels, head_code in (
@@ -142,6 +146,50 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.assertEqual(self.deliver.call_count, 2)
         self.tick()
         self.assertEqual(self.deliver.call_count, 2)
+
+    def release(self, *labels, told=True, moved=False):
+        """The faults named by each line offered as a release fails `labels`, as the one before
+        does, and in the tick after, when its checks are gone; `moved` there before either."""
+        self.now += 1000
+        self.tip = f"{self.now:0<40x}"
+        for commit, ago in ((self.head, 200), (self.tip, 100)):
+            self.check(commit, labels, started=self.now - ago, ended=self.now - 50,
+                       code=int(bool(labels)))
+        self.deliver.reset_mock()
+        self.deliver.return_value = told
+        if moved:
+            self.move(None, pull=self.tip)
+        self.tick()
+        self.tick()
+        self.assertEqual((self.head, update.live_checks()), (self.tip, []))
+        self.lines = [call.args[3] for call in self.deliver.call_args_list]
+        return [[label for label in LABELS if f"FAIL  {label}: refused" in line] for line in self.lines]
+
+    def test_a_fault_gone_before_its_line_was_told_is_told_to_nobody(self):
+        self.assertEqual(self.release("3", "4", told=False), [["3", "4"]] * 2)
+        for moved in (False, True):
+            self.assertEqual(self.release("4", told=False), [["4"]] * 2)
+            self.assertEqual(self.release(moved=moved), [])
+        self.assertEqual(self.release("4"), [["4"]])
+        self.assertIn(self.tip[:12], self.lines[0])
+        output = Path(self.lines[0].split("Output: ")[1].split(". Fix")[0]).expanduser()
+        self.assertIn("FAIL  4: refused", output.read_text())   # its check is gone
+
+    def test_a_standing_fault_is_told_once_while_it_keeps_failing(self):
+        for labels, lines in ((("3",), [["3"]]), (("3",), []), (("3", "4"), [["4"]]), (("4",), []),
+                              (("3", "4"), [["3"]]), ((), []), (("3",), [["3"]]), (("3",), [])):
+            with self.subTest(labels=labels):
+                self.assertEqual(self.release(*labels), lines)
+        self.now += update.RETRY_AFTER      # and nobody repaired it
+        self.assertEqual(self.release("3", "4"), [["3", "4"]])
+
+    def test_a_line_in_a_composer_is_entered_as_it_is_whatever_passes(self):
+        self.deliver.side_effect = lambda *_args, receipt, **_kw: receipt("mark")   # no Enter yet
+        self.assertEqual(self.release("3"), [["3"]] * 2)
+        self.assertEqual(self.release("4"), [["3"]] * 2)
+        self.assertEqual(self.deliver.call_args.kwargs["typed"], "mark")
+        self.deliver.side_effect = None
+        self.assertEqual(self.release("3", "4"), [["3"], ["4"]])
 
     def test_shell_and_harness_failures_write_labels_without_reading_output(self):
         failed = self.root / "failed"

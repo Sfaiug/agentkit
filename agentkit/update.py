@@ -1405,14 +1405,12 @@ def live_tick(log, now, fetched, pushes=None):
     tip, head = _git("rev-parse", "HEAD")[1], _published()
     if not pushes:
         tip, head = head, tip
-    had, running, pruned, done = {}, False, False, []
+    had, running, over, newest, done = {}, False, [], None, []
     for started, commit, check in live_checks():
         if commit not in had:
             had[commit] = (head and not _git("merge-base", "--is-ancestor", commit, head)[0]
                            or (tip and _git("merge-base", "--is-ancestor", commit, tip)[0]))
         baseline = commit == head and tip != head
-        notice = _handed(check)
-        notice = notice and (check / "baseline").exists() and not notice["told"]
         capped, alive = now >= started + LIVE_CAP, _alive(check, started, now)
         stop = ((not had[commit] or baseline) and not (check / "stopped").exists()
                 and (capped if alive else _exit(check, started) is None))
@@ -1424,17 +1422,15 @@ def live_tick(log, now, fetched, pushes=None):
             alive = _alive(check, started, now)
         if not alive and _live_passed(check, started):
             _note_live(check, started)
+            newest = check
         if alive:
             running = True
-        elif (had[commit] and not (baseline or notice)) or (pushes and (check / "local").exists()):
+        elif (had[commit] and not baseline) or (pushes and (check / "local").exists()):
             # a pass dates the install it leaves owed (owed_live), so it stays until that passes
             if not (config.STATE / PENDING).exists():
-                shutil.rmtree(check, ignore_errors=True)
-                pruned = True
+                over.append(check)
         else:
             done.append((started, commit, check, _exit(check, started)))   # read once it ended
-    if pruned:
-        _git("worktree", "prune")
     mine = [(started, check, code) for started, commit, check, code in done if commit == tip]
     base, needs_base = [], False
     candidates = [(s, c, rc) for s, commit, c, rc in done if not had[commit]]
@@ -1460,18 +1456,20 @@ def live_tick(log, now, fetched, pushes=None):
             if same and failed <= _live_failed(other):
                 _put(check / "baseline", other.name + "\n")
                 _note_live(check, started)
+                newest = check
+    live_standing(newest, now, log)
+    for check in over:
+        shutil.rmtree(check, ignore_errors=True)
+    if over:
+        _git("worktree", "prune")
     passed = None
     episode = None      # a pass ends what was red before it; one typed or told stands until then
     reds = 0            # red checks in a row since the last pass, whichever commits they checked
     for started, commit, check, code in done:
         if had[commit]:
-            if (check / "baseline").exists():
-                live_hand_back(commit, check, code, log, standing=True)
             continue
         record = _handed(episode[1]) if episode else None
         if _live_passed(check, started):
-            if code != 0:
-                live_hand_back(commit, check, code, log, standing=True)
             passed, episode, reds = commit, None, 0
             continue
         reds += 1
@@ -1557,7 +1555,66 @@ def _fail_titles(said):
     return [line.rstrip() for line in said.splitlines() if line.startswith("FAIL  ")]
 
 
-def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollback=None):
+def _live_said(check):
+    """Where that check's output is, and what it says: "" where it cannot be read."""
+    output = check / "output"
+    output = output if output.exists() else check / "output.tmp"  # one never finished
+    try:
+        return output, output.read_text(errors="replace")
+    except OSError:
+        return output, ""
+
+
+def _label_titles(said, labels):
+    """The `FAIL` or `SKIP` line of each check that failed under those labels."""
+    heads = [(line, line[6:].split(":", 1)[0]) for line in said.splitlines()
+             if line.startswith(("FAIL  ", "SKIP  "))]
+    # A whole label first: check 3's own line, not `3 acme`'s, which shares its first token
+    # that acceptance.sh records each `/`-joined label of.
+    return [next((line for whole in (True, False) for line, head in heads
+                  if head == label or not whole and label in head.split(" ", 1)[0].split("/")),
+                 f"{label}: no failure line recorded")
+            for label in sorted(labels)]
+
+
+def live_standing(check, now, log):
+    """Hand back the standing faults of `check`, the newest pass of tests/live.sh on disk, if any.
+
+    `standing` beside the checks keeps one line and the output it names, as a check goes once its
+    release is live. Each pass is read once and writes that line anew until a composer holds it,
+    so a fault gone by then is told to nobody. A fault told stays out of the next lines while each
+    pass read fails it, for `RETRY_AFTER` from the last line: one nobody repairs is told again.
+
+    Its record: `read`, when the last pass read began; `failed`, what that failed, and `known`,
+    what of it was told before the line; `at`, when the last line was written.
+    """
+    kept = config.STATE / LIVE / "standing"
+    record = _handed(kept) or dict(read=0, at=0, known=[], failed=[], typed=None, told=True)
+    began = int(check.name.rpartition("-")[2]) if check else 0
+    if began > record["read"] and (record["told"] or not record["typed"]):
+        failed, said, commit, line = _live_failed(check), _live_said(check)[1], check.name[:12], ""
+        known = failed.intersection(record["failed" if record["told"] else "known"]
+                                    if now < record["at"] + RETRY_AFTER else ())
+        new = failed - known
+        kept.mkdir(exist_ok=True)
+        if failed:
+            log(f"WARN tests/live.sh has standing faults at {commit}:")
+            for title in _label_titles(said, failed):
+                log(f"  {title}")
+        if new:
+            (kept / "output").write_text(said)
+            line = _fitted("tests/live.sh has standing faults on agentkit's main at "
+                           f"{commit}, also failed on the comparison commit",
+                           _label_titles(said, new),
+                           f"Output: {config.tilde(kept / 'output')}. Fix the standing faults.")
+        record = dict(read=began, at=now if line else record["at"], known=sorted(known),
+                      failed=sorted(failed), line=line, typed=None, told=not line)
+        _put(kept / "handed", json.dumps(record))
+    if _gate_hand_back(kept, record, log):
+        log("handed the standing faults of agentkit's tests/live.sh back to fix")
+
+
+def live_hand_back(commit, check, code, log, hand=True, *, rollback=None):
     """Hand that red check of that commit back to fix, once, with its failed checks' titles
     and its output's path; with `hand` false it is only logged, as a first red waiting for its
     retry is.
@@ -1568,28 +1625,12 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollb
     moves (`first_place`). A rollback uses the put-back's own record instead.
     """
     record = _handed(check)
-    if rollback or record is None or (standing and not record.get("standing")
-                                      and not (record["typed"] or record["told"])):
-        output = check / "output"
-        output = output if output.exists() else check / "output.tmp"  # one never finished
-        try:
-            said = output.read_text(errors="replace")
-        except OSError:
-            said = ""
-        titles = _fail_titles(said)
-        if standing or (rollback and _live_failed(check)):    # SKIP also fails this gate
-            labels = sorted(_live_failed(check))
-            heads = [(line, line[6:].split(":", 1)[0]) for line in said.splitlines()
-                     if line.startswith(("FAIL  ", "SKIP  "))]
-            # A whole label first: check 3's own line, not `3 acme`'s, which shares its first token
-            # that acceptance.sh records each `/`-joined label of.
-            titles = [next((line for whole in (True, False) for line, head in heads
-                            if head == label or not whole and label in head.split(" ", 1)[0].split("/")),
-                           f"{label}: no failure line recorded")
-                      for label in labels]
+    if rollback or record is None:
+        output, said = _live_said(check)
+        failed = rollback and _live_failed(check)       # a `SKIP` fails this gate too
+        titles = _label_titles(said, failed) if failed else _fail_titles(said)
         stopped = "" if code is not None else ", stopped before it finished"
-        log(f"WARN tests/live.sh has standing faults at {commit[:12]}:" if standing else
-            f"WARN tests/live.sh failed at {commit[:12]}:")
+        log(f"WARN tests/live.sh failed at {commit[:12]}:")
         for line in [*titles, *([f"[{stopped[2:]}]"] if stopped else [])]:
             log(f"  {line}")
         if rollback:
@@ -1599,24 +1640,18 @@ def live_hand_back(commit, check, code, log, hand=True, *, standing=False, rollb
                 shutil.rmtree(saved, ignore_errors=True)
                 check.rename(saved)
                 for _, _, old in live_checks():
-                    if not (old / "baseline").exists():
-                        shutil.rmtree(old, ignore_errors=True)
+                    shutil.rmtree(old, ignore_errors=True)
                 _tell_put_back(log)
             return
         where = f"Output: {config.tilde(output)}."
-        record = dict(line=_fitted(f"tests/live.sh has standing faults on agentkit's main at "
-                                   f"{commit[:12]}, also failed on the comparison commit{stopped}",
-                                   titles, f"{where} Fix the standing faults.")
-                      if standing else
-                      _fitted(f"tests/live.sh failed on agentkit's main at {commit[:12]}{stopped}",
-                              titles,
-                              f"{where} Fix main: your next agentkit run goes first in line until "
-                              "the install moves, so make it the fix."),
-                      typed=None, told=False, standing=standing)
+        record = dict(line=_fitted(
+            f"tests/live.sh failed on agentkit's main at {commit[:12]}{stopped}", titles,
+            f"{where} Fix main: your next agentkit run goes first in line until the install "
+            "moves, so make it the fix."), typed=None, told=False)
         _put(check / "handed", json.dumps(record))
-    if hand and not record["told"] and not record.get("standing"):
+    if hand and not record["told"]:
         record["install"] = _git("rev-parse", "HEAD")[1]
-    if hand and _gate_hand_back(check, record, log, first=not record.get("standing")):
+    if hand and _gate_hand_back(check, record, log, first=True):
         log(f"handed agentkit's failed tests/live.sh at {commit[:12]} back to fix")
 
 

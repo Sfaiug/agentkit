@@ -62,16 +62,23 @@ class TypedLineFitsComposer(Sandbox):
     def test_tests_live_sh_failures_hand_back_titles_and_its_output(self):
         for standing in (False, True):
             for count, code in ((0, 1), (2, 1), (40, 1), (6, None)):
+                if standing and not (count and code):   # a pass ended, and names what it failed
+                    continue
                 with self.subTest(standing=standing, failed=count, code=code):
                     titles, log = smoke_log(count)
-                    check = config.STATE / update.LIVE / f"{COMMIT}-{count}-{standing}-{code}"
+                    check = config.STATE / update.LIVE / f"{COMMIT}-{count}{int(standing)}"
                     check.mkdir(parents=True)
                     output = check / ("output" if code is not None else "output.tmp")
                     output.write_text(log)
                     (check / "failed").write_text("".join(f"{n}f\n" for n in range(count)))
                     said = []
-                    update.live_hand_back(COMMIT, check, code, said.append, hand=False,
-                                          standing=standing)
+                    if standing:
+                        with patch.object(update, "_gate_hand_back", return_value=False):
+                            update.live_standing(check, 0, said.append)
+                        check = check.parent / "standing"
+                        output = check / "output"
+                    else:
+                        update.live_hand_back(COMMIT, check, code, said.append, hand=False)
                     line = update._handed(check)["line"]
                     self.assertIn("standing faults" if standing else "failed on agentkit's main",
                                   line)
