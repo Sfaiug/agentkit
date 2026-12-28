@@ -20,9 +20,10 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
-# Only the TUI, the one call carrying --yolo, stays up; whatever else asks Codex hears no.
+# Only the TUI, the one call carrying --yolo, stays up.  Its help is an older Codex's, which ak
+# opens without a server; whatever else asks Codex hears no.
 FAKE = """#!/bin/sh
-case " $* " in *" --yolo "*) ;; *) exit 1 ;; esac
+case " $* " in *" --help "*) exec echo "Usage: codex" ;; *" --yolo "*) ;; *) exit 1 ;; esac
 printf %s "${CODEX_HOME:-$HOME/.codex}" >"$HOME/codex-home.tmp"
 mv "$HOME/codex-home.tmp" "$HOME/codex-home"
 exec sleep 600

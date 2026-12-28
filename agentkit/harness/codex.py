@@ -2584,12 +2584,15 @@ def main(argv, launch=None):
     receipt = os.environ.pop(RECEIPT_ENV, None)
     os.environ.pop(CAPTURE_ENV, None)
     if receipt:
+        # Only its help tells an older Codex: on a busy host, or amid an update, none may come.
+        # One replaced by a newer right after its answer is told at the next opening.
         try:
-            help_text = subprocess.run([cmd[0], "--help"], capture_output=True,
-                                       text=True, timeout=5).stdout
+            asked = subprocess.run([cmd[0], "--help"], capture_output=True, timeout=5)
+            older = (asked.returncode == 0 and asked.stdout.strip()
+                     and b"--dangerously-bypass-hook-trust" not in asked.stdout)
         except (OSError, subprocess.TimeoutExpired):
-            help_text = ""
-        if "--dangerously-bypass-hook-trust" in help_text:
+            older = False
+        if not older:
             # CLI overrides form their own hook layer; existing configured hooks still run.
             # The help flag is a capability check only: never bypass trust for other hooks.
             hooks = {"SessionStart": [(shlex.join(
