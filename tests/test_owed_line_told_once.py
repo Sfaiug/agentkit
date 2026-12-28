@@ -123,18 +123,40 @@ class OwedLineToldOnce(Seats):
                 self.assertEqual(self.typed, [watch.MIDTURN_LINE, "acme update", "/model opus"] if ahead
                                  else ["/model opus", watch.MIDTURN_LINE])
 
-    def test_a_move_its_harness_never_takes_holds_other_lines_back_no_longer_than_unseen_for(self):
-        nudge = lambda: watch.type_into(self.seat, "continue", lambda _: None)
-        for since, went in (watch.UNSEEN_FOR - 1, []), (watch.UNSEEN_FOR, ["continue"]):
-            with self.subTest(since=since):
-                watch.seat_write(SEAT, owed_lines=[{"line": "/model opus", "switch": True, "typed_at": NOW - since}])
-                nudge()
+    def test_a_move_lost_is_typed_again_before_any_other_line_and_one_never_taken_lets_them_past(self):
+        move, nudge = "/model opus", lambda: watch.type_into(self.seat, "continue", lambda _: None)
+
+        def tmux(*args, **kwargs):
+            if "-l" in args and args[-1] == move and self.drops:      # its harness drops those keys
+                self.drops -= 1
+                return 0, ""
+            return self.tmux(*args, **kwargs)
+        orch.tmux_out.side_effect = tmux
+        for self.drops, went in (1, [move, "continue"]), (99, ["continue"]):
+            with self.subTest(went=went):
+                self.typed.clear()
+                watch.seat_write(SEAT, owed_lines=None)
+                watch.owe_line(SEAT, None, {"line": move, "switch": True})
+                for minute in range(0, 15, 3):
+                    with patch.object(watch, "clock", return_value=NOW + 60 * minute):
+                        if "continue" not in self.typed:
+                            nudge()         # a tick comes to it before what is owed
+                        watch.tell_owed(SEAT, lambda _: None, self.cfg)
                 self.assertEqual(self.typed, went)
-        # a line begun as long ago lets none past the move behind it
-        watch.seat_write(SEAT, owed_lines=[{"line": "acme update", "typed_at": NOW - watch.UNSEEN_FOR},
-                                           {"line": "/model opus", "switch": True}])
-        nudge()
-        self.assertEqual(self.typed, ["continue"])
+
+    def test_what_lets_other_lines_past_a_move_typed_long_ago(self):
+        move = {"line": "/model opus", "switch": True, "typed_at": NOW - watch.UNSEEN_FOR}
+        for owed, held in (([move], True),      # paused since that typing was lost: typed again first
+                           ([{**move, "retyped": True}], False),
+                           ([{**move, "entered": {"line": 1}}], False),
+                           ([{**move, "answered": {"line": 1}}], False),
+                           ([{**move, "retyped": True, "typed_at": NOW - watch.UNSEEN_FOR + 1}], True),
+                           # nor does a line begun as long ago, ahead of a move untyped
+                           ([{**move, "line": "acme update", "switch": False, "entered": {"line": 1}},
+                             {"line": "/model opus", "switch": True}], True)):
+            with self.subTest(owed=owed):
+                watch.seat_write(SEAT, owed_lines=owed)
+                self.assertEqual(watch.waits_behind(SEAT, "continue"), held)
 
     def test_late_switch_teller_writes_no_switched_mark_and_logs_nothing(self):
         log, first, second = [], "/model claude-fable-5-1", "/effort xhigh"

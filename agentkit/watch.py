@@ -748,12 +748,14 @@ def waits_behind(name, line):
     a move's owed it (`switch`), as the turn begun before that runs on the model it leaves; else
     the one a relaunch marked for it (`marked_line`), dropped as told after any other
     (`continue_turns`), the turn it goes on with left cut off.  One owed and begun before that
-    move is ahead of it (`owe_line`), and behind a relaunch's.  A move typed UNSEEN_FOR ago and
-    owed still holds none back: it may never go in."""
+    move is ahead of it (`owe_line`), and behind a relaunch's.  A move owed still
+    UNSEEN_FOR after a typing that was its second, or was given its Enter or yes, holds none
+    back: it may never go in.  One lost at its first is typed again before any goes ahead."""
     first, owed = marked_line(name), seat_read(name).get("owed_lines") or ()
     move = next((each for each in owed if each.get("switch")), None)
-    if (move and (first is None or move is owed[0])
-            and clock("AK_OWED_CLOCK") - move.get("typed_at", math.inf) < UNSEEN_FOR):
+    late = (move and any(move.get(key) for key in ("retyped", "entered", "answered"))
+            and clock("AK_OWED_CLOCK") - move.get("typed_at", math.inf) >= UNSEEN_FOR)
+    if move and not late and (first is None or move is owed[0]):
         first = terminal_mod.keyed(owed[0]["line"])
     return first not in (None, line)
 
@@ -7060,9 +7062,9 @@ def tell_owed(name, log, cfg=None):
     it names, a move's to its harness's, and a move's begins no turn: the next goes in at the
     same prompt, its harness's answers counted from the moment it went in (`switched`); what
     its harness asks before it takes it is answered once for each mark (`answered`).  The line
-    keeps when it went in (`typed_at`), and for its mark the Enter a pass gave it (`entered`)
-    and that yes: with neither, its composer read empty tells nothing (`unseen`).  A mark kept
-    before ak kept that time is judged as one given its Enter."""
+    keeps when it went in (`typed_at`), whether it had before (`retyped`), and for its mark the
+    Enter a pass gave it (`entered`) and that yes: with neither, its composer read empty tells
+    nothing (`unseen`).  A mark kept before ak kept that time is judged as one given its Enter."""
     owed = (seat_read(name).get("owed_lines") or [None])[0]
     seat = orch.find(name) if owed else None
     if not seat:
@@ -7074,7 +7076,8 @@ def tell_owed(name, log, cfg=None):
         # a typing starts the line again, an earlier one's Enter and yes gone with it: a mark
         # can come back, a pane's process unread for a pass, and would take them as its own
         rest = {key: value for key, value in owed.items() if key not in ("entered", "answered")}
-        was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
+        was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK"),
+                                 "retyped": bool(typed)}
         return owe_line(name, was, read[0], wait="message_id" not in (mark or {}))
 
     def keep(field):
