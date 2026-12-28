@@ -1116,6 +1116,27 @@ def _runs_on(cfg):
             if isinstance(entry, dict) and isinstance(entry.get("harness"), str)]
 
 
+def model_harnesses(cfg, stood=()):
+    """{harness: the login a model runs on there while none of its is kept} of each harness that
+    stands on `c`: each a login of the config's runs, by its own models, the shipped default's or
+    one taken out (removed_models), and one that lists providers whose own login, a free one,
+    went with its last model (drop_bare_free).  In `offered`'s order, one with no model behind
+    those it stood behind in `stood`, the page's last draw, else in the shipped default."""
+    runs, ran = {}, [was[:2] for was in _removed_models(cfg).values() if isinstance(was, list)
+                     and len(was) == 3 and all(isinstance(part, str) for part in was)]
+    for login, harness in [*_runs_on(cfg), *ran]:
+        if isinstance(login, str) and (login in cfg["providers"] or (
+                login == harness and harness in provider_hosts())):
+            runs.setdefault(harness, login)
+    order = list(dict.fromkeys(cfg["models"][name]["harness"] for name in offered(cfg)))
+    stood = [*stood, *(harness for _, harness in _runs_on({"models": {}})), *runs]
+    for at, harness in enumerate(stood):
+        if harness in runs and harness not in order:
+            order.insert(max((order.index(name) + 1 for name in stood[:at] if name in order),
+                             default=0), harness)
+    return {harness: runs[harness] for harness in order}
+
+
 def provider_hosts():
     """{harness: its name} for each harness that runs any provider it can log in to, as its
     manifest's `[providers] label` says: `+ add a subscription` offers it by that name, then

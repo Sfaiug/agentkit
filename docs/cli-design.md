@@ -27,6 +27,8 @@ line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.p
 
 ## Words
 
+Words are plain and explain themselves.
+
 - **Glyphs:** each is followed by its word (`● working`).
 - **Marks:** `●`/`○` pick one, `■`/`□` any, `−` some have it, `▒` continue with; on accent, off dim
   (`terminal.toggle`).
@@ -78,6 +80,8 @@ Screens read single keys.
 An ignored key says nothing. Keys answer within 100 ms. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
+
+Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 ## Colour
 

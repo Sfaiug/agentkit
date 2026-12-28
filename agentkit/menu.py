@@ -4558,7 +4558,7 @@ def _model_note(selected, name, spent):
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None,
                 rows=CONFIG_ROWS, shows=None, room=None, in_use=None, boxes=None, pool=False,
-                kept=()):
+                kept=(), harnesses=None):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4581,6 +4581,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     so it follows the row even when meters scroll with the page.  `boxes` gets drop_list.laid's
     cell but its row for each role's efforts by (model, mark's column), `c`'s harnesses' by name.
     `kept`, {(model, column): efforts}, is what some of Apply's sessions keep: open here, `−`.
+    `harnesses` are `c`'s names, one with no model too (config.model_harnesses).
     """
     room, marks = (terminal.layout_width() if room is None else room), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4604,7 +4605,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     lines = [] if folded else [Heads(terminal.styled(" " * (left + 3) + "  ".join(
         terminal.pad(head, share) for head in orch.ROLE_HEADS).rstrip(), "dim"))]
     places = {}
-    for harness in dict.fromkeys(models[name]["harness"] for name in names):
+    for harness in harnesses or dict.fromkeys(models[name]["harness"] for name in names):
         heading, lit = model_heading(harness), at == ("harness", harness)
         if rows:        # `c`'s own: a row, its models dropping open under it as wide as the names
             places[len(lines)] = (("harness", harness), [])
@@ -5179,20 +5180,21 @@ class Heads(str):
 
 def page_said(body, places, top, room):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
-    `body`, by its line there: on the first the column names (Heads) while a model shows under
-    them and how many rows have a line out of view above, on the last how many below, `↓ 4 more`,
-    both counts under the last on a short page (page_least), and nothing on the lines left of a
-    row whose name is out of view."""
+    `body`, by its line there: on the first the column names (Heads) while a model, or a list
+    over it, shows under them and how many rows have a line out of view above, on the last how
+    many below, `↓ 4 more`, both counts under the last on a short page (page_least), and nothing
+    on the lines left of a row whose name is out of view."""
     if not (least := page_least(body, places)):
         return {}
     short, last, end = room < least, top + room - 1, len(body)
 
     def rows(first, end):
         return {row for line in range(first, end) for row in rows_on(places, line)
-                if row[0] != "effort"}
+                if row[0] not in ("effort", "listed")}
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
-                  and any(row[0] == "model" for row in rows(top + 1, end))), "")
+                  and any(row[0] in ("model", "effort", "listed") for at in range(top + 1, end)
+                          for row in rows_on(places, at))), "")
     above, below = rows(0, top + bool(names)), rows(last + 1, end)
     if not short:       # and what the counts themselves cover
         above |= above and rows(top, top + 1)
@@ -5489,17 +5491,17 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         moves = []
         over, meters = config_meters(cfg, None if terminal.away() else here, moves)
         names = config_models(cfg)
-        was, heads = list(heads), {}
-        for name in names if under else ():
-            heads.setdefault(cfg["models"][name]["harness"], name)
-        if dropped and dropped not in heads:     # its last model gone, here or by another screen:
+        was, heads = list(heads), lists[2](heads) if under else {}
+        if dropped and dropped not in heads:     # its login gone, by another screen: it closes,
             next_head = list(heads)[min(was.index(dropped), len(heads) - 1)] if heads else None
-            here, dropped = ("harness", next_head), None
+            here, dropped = ("harness", next_head), None        # the light on the name there
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
-        for harness, name in heads.items():    # on `c` a harness over its models
-            rows.insert(rows.index(("model", name)), ("harness", harness))
+        if under:       # on `c` each harness over its models
+            rows[-len(models):] = [*(row for harness in heads for row in (("harness", harness), *(
+                ("model", name) for name in names if cfg["models"][name]["harness"] == harness))),
+                *models[len(names):]]
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
         as_drawn = held_over(cfg, selected, held)
         ticked = ticked_efforts(cfg, as_drawn, *opened) if opened else []
@@ -5512,11 +5514,15 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             asked = Fetch(lambda harness=dropped: (config.catalog(harness, cfg), (
                 config.listed_providers(harness) if harness in config.provider_hosts() else None)))
         if dropped and asked and not asked.is_alive():
-            if isinstance(asked.got.get("error"), config.Error):    # why, as it failed
-                note = f"config: {asked.got['error']}"
-            got, asked = asked.got.get("answer", got), False
+            if "answer" in asked.got:
+                got, asked = asked.got["answer"], False
+            elif isinstance(asked.got["error"], config.Error):      # why, while its list is open
+                note = note or f"config: {asked.got['error']}"
         if dropped:
             listed, press = lists[1](dropped, got)
+            listed = listed or [(("listed", None), "", (
+                "none listed" if asked is False else
+                "not read" if asked and not asked.is_alive() else "reading its models"), 0)]
         terminal.keep_lit(listed)       # what it has lit is what the next key acts on
         if listed:      # its rows alone are the keys' while it is open
             rows = [row for row, *_ in listed]
@@ -5544,8 +5550,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             offered = at and effort_levels(cfg["models"][at[2]], cfg)
             return chosen if at and len({*offered, *chosen}) > 1 else []
         words = listing() if not sheet or column >= 3 else []    # on a mark there Enter applies
-        ticks = here == SAFETY_PAUSE or listed and (dropped or ticked != [here[1]] or cell_acts(
-            cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool))
+        ticks = here == SAFETY_PAUSE or listed and here[1] is not None and (
+            dropped or ticked != [here[1]] or cell_acts(
+                cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool))
         several = column >= 3 and len(words) > 1
         steps = acts and not several
 
@@ -5570,7 +5577,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, under, shows=shows,
                                    room=drawn_room, in_use=in_use, boxes=boxes, pool=pool,
-                                   kept=sheet.kept if sheet else ())
+                                   kept=sheet.kept if sheet else (), harnesses=heads)
 
         def keep_in_use(lines, visible):
             if any(row in in_use and part == in_use[row][0] for row, _, part in visible.values()):
@@ -5706,6 +5713,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             elif here[0] == "harness":
                 if act == "enter":      # as it last listed them, until it answers
                     dropped, asked, got = here[1], None, (config.catalog_held(here[1], cfg), None)
+            elif dropped and here[1] is None:       # `none listed`: nothing to press
+                pass
             elif dropped:       # Space, or a click: in or out, or signed in
                 note, asked = press(here), None if here[0] == "login" else asked
                 if not note:
@@ -7050,7 +7059,7 @@ def models_page(cfg, keyboard, lists=None):
 
 
 def model_lists(cfg, keyboard):
-    """`Models`: a row per harness the config's providers run on (config.provider_harnesses),
+    """`Models`: a row per harness that stands on `c` (config.model_harnesses),
     opening `■` each model the config runs there and `□` only the newest release of each line its
     catalog offers (_offered), or for a harness that logs in to providers
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
@@ -7062,31 +7071,32 @@ def model_lists(cfg, keyboard):
     as `add a subscription` takes it (config.take_in).  Enter on a provider logs in to it on
     `keyboard`'s terminal, and its models are listed.  Saved at once."""
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
-    tables = gone = ran = harnesses = None
+    tables = gone = ran = None
+    stands = ()
 
     def keep(read):
         """What the page keeps of `read`, the config it holds, while it holds it, so a model
         taken out here keeps its row and comes back as it was: read again (_reread), the new
         read's, what it took out of the old forgotten."""
-        nonlocal cfg, tables, gone, ran, harnesses
-        if tables is None or read is not cfg:
-            cfg, tables = read, copy.deepcopy(read["providers"])
-            gone = {}             # (harness, model id): [(name, entry)] each taken out here
-            # harness: {id: name} each model it ran as its list was read here, or taken out here:
-            # one its catalog does not list keeps a row of its own while the page is open, taken out
-            # here or not, and one taken in or out here that a login leaves out of the listing read
-            # again
-            ran = {}
-            harnesses = {}
-        runs = {}             # harness: what a model coming in where none is left takes
-        shipped = config.shipped().get("models")
-        for entry in shipped.values() if isinstance(shipped, dict) else ():
-            if isinstance(entry, dict) and entry.get("provider") in read["providers"]:
-                runs.setdefault(entry.get("harness"), entry["provider"])
-        for provider in read["providers"]:    # a harness the shipped default runs on none of them
-            for harness in config.provider_harnesses(read, provider):
-                harnesses[harness] = runs.setdefault(harness, provider)
+        nonlocal cfg, tables, gone, ran
+        cfg, tables = read, copy.deepcopy(read["providers"])
+        gone = {}             # (harness, model id): [(name, entry)] each taken out here
+        # harness: {id: name} each model it ran as its list was read here, or taken out here:
+        # one its catalog does not list keeps a row of its own while the page is open, taken out
+        # here or not, and one taken in or out here that a login leaves out of the listing read
+        # again
+        ran = {}
     keep(cfg)
+
+    def harnesses(stood=None):      # those that stood behind which in the page's last draw
+        nonlocal stands
+        # a free login gone with a model taken out here is there still: Space brings both back
+        back = {entry["provider"]: {} for was in gone.values() for _, entry in was
+                if tables.get(entry["provider"], {}).get("mode") == "free"}
+        stands = config.model_harnesses({**cfg, "providers": {**back, **cfg["providers"]}},
+                                        stands if stood is None else stood)
+        return stands
+    harnesses()
 
     def on(harness, model=None):      # the names the config runs on that harness, `model`'s
         return [name for name in config.offered(cfg) if cfg["models"][name]["harness"] == harness
@@ -7114,7 +7124,7 @@ def model_lists(cfg, keyboard):
             effort = _nearest(first.get("effort", "high"), model["efforts"])
             providers = ([row[0]] if row else
                          config.remembered_providers(cfg, harness, model["id"])
-                         or [first.get("provider", harnesses[harness])])
+                         or [first.get("provider", stands[harness])])
             entries = []
             for provider in providers:
                 entry = config.model_entry(harness, model["id"], model["label"],
@@ -7123,13 +7133,17 @@ def model_lists(cfg, keyboard):
                 if row:
                     config.take_in(cfg, entry, row)
                     tables.setdefault(row[0], copy.deepcopy(cfg["providers"][row[0]]))
-        for name, entry in entries:
-            cfg["models"][name] = entry
-            cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))
-        said = _saved(cfg, cfg, before)
-        if cfg["providers"].keys() != before["providers"].keys():
-            keep(cfg)
-        return said
+        # after its harness's others, or where its name stands, so none changes places
+        held, behind = [*cfg["models"].items()], [*stands][[*stands].index(harness) + 1:]
+        here = config.offered(cfg)      # one whose login is gone holds no place
+        runs = [entry["harness"] if name in here else None for name, entry in held]
+        at = (len(runs) - runs[::-1].index(harness) if harness in runs else
+              next((at for at, on in enumerate(runs) if on in behind), len(runs)))
+        cfg["models"] = dict([*held[:at], *entries, *held[at:]])
+        for _, entry in entries:
+            cfg["providers"].setdefault(entry["provider"], copy.deepcopy(
+                tables.get(entry["provider"], {"mode": "free"})))
+        return _saved(cfg, cfg, before)
 
     def listing(harness, got=None):     # what its row opens onto: (model, the provider it is
         said, catalog = "", []  # listed under) each, (None, one to log in), catalog, note
@@ -7145,7 +7159,7 @@ def model_lists(cfg, keyboard):
                     lambda: config.listed_providers(harness), "config · models",
                     doing=f"asking {config.provider_hosts()[harness]} which providers it has")
                 by = {row[0]: row for row in listed}
-                ready = cfg["providers"] if got and got[1] is None else {
+                ready = {*cfg["providers"], harness} if got and got[1] is None else {
                     provider for provider, _, mode, _ in listed if mode}
                 rows = [(model, by.get(provider) if "/" in model["id"]
                          and (provider := model["id"].partition("/")[0]) in ready else None)
@@ -7206,7 +7220,7 @@ def model_lists(cfg, keyboard):
             keep(read)
         return [(config.harness_name(harness), ", ".join(config.model_name(cfg, name)
                                                    for name in on(harness)) or "none",
-                 ticks(harness)) for harness in harnesses], TICKS_NOTE
+                 ticks(harness)) for harness in harnesses()], TICKS_NOTE
 
     def listed(harness, got):    # the press uses the same catalog and provider rows as the draw
         found = {("listed", model["id"]) if model else ("login", row[0]): (model, row)
@@ -7229,7 +7243,7 @@ def model_lists(cfg, keyboard):
                 return f"{host} has not said which providers it has"
             return tick(harness, model, row) if model else log_in(harness, row, [])
         return rows, press
-    return page, listed
+    return page, listed, harnesses
 
 
 def config_discord():
