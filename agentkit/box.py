@@ -30,8 +30,7 @@ from string import Template
 # What a box never passes on: GitHub tokens, and the SSH agent's address.
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK")
 PROCESSES = "box-processes.json"
-# The name each turn's scratch folder in its out folder begins with, which a standby's copy of ak's
-# folder leaves out wherever one lies.
+# A standby's copy leaves out box scratch wherever it lies.
 SCRATCH = ".box-"
 TRANSIENT = tuple(map(Path, ("/run", "/tmp", "/var/tmp", "/dev/shm")))
 OVERLAY_REMEDY = ("install bubblewrap with --tmp-overlay support and use a kernel that allows "
@@ -461,6 +460,16 @@ def _frozen_bytes(frozen_times, offline):
     return frozen_times.encode("utf-8")
 
 
+def _scratch(out):
+    from . import record, retention
+    run = record.containing_run(out)
+    # A check's output is already scratch. Keep one lifetime when the same process owns both.
+    if run is None or (out.parent == run and
+                       retention.read_json(out / record.SCRATCH) == record.process_owner()):
+        return tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out)
+    return record.scratch(run, prefix=SCRATCH)
+
+
 @contextmanager
 def _blank(files, out_dir):
     """bwrap's words showing each of `files` empty and read-only: as a regular file, since Codex
@@ -677,7 +686,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         except OSError:
             return False
 
-    with tempfile.TemporaryDirectory(prefix=SCRATCH, dir=Path(out_dir).resolve()) as scratch, \
+    with _scratch(report.parent) as scratch, \
             syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
         read, write = os.pipe()
         try:
