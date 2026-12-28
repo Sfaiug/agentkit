@@ -1,6 +1,6 @@
 """Back from a lightweight waiter or head pickup, a resume carries on only its own queued launch (offline)."""
 
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import errno, io, itertools, json, os, subprocess, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,10 +8,12 @@ from unittest.mock import patch
 from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
-from agentkit import box, config, gate, gitcall, history, host, job as jobs, record, run, versions, waiter, worker
+from agentkit import box, config, gate, gitcall, handback, history, host, job as jobs, record, run, versions, waiter, worker
 
 BOX_REFUSED = config.Error("worker box cannot start: no room")
 TASK_FULL = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+PR_URL = "https://github.com/acme/demo/pull/42"
+PR = {"title": "Acme", "author": "bravo", "baseRefName": "main", "headRefOid": "a" * 40}
 
 
 class ReturningResume(ResumeSandbox):
@@ -251,6 +253,154 @@ class ReturningResume(ResumeSandbox):
                 path.unlink()
                 path.with_suffix(".saved").rename(path)
                 self.assertEqual(self.log_path.read_bytes(), b"")
+
+    def locked(self):
+        return str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())
+
+    def rejudged(self, original, **changes):
+        """The unstarted launch as its waiter hands it back to newer code, whose checks judge it again."""
+        self.path.unlink()
+        record.save_state(self.target, {**original, "judged_on": "rev1", **changes})
+        self.log_path.write_bytes(b"")
+        (self.target / "result.md").unlink(missing_ok=True)
+        self.stops.clear()
+        for spy in self.spies:
+            spy.reset_mock()
+
+    def take(self):
+        """A successor takes the launch, its receipt and log as they must then stay."""
+        self.assertFalse(self.locked())
+        self.replace(self.target)
+        self.log_path.write_text("replacement log\n")
+        return self.path.read_bytes(), self.log_path.read_bytes()
+
+    def test_a_transfer_during_rejudgment_leaves_the_replacement_untouched(self):
+        original, down = self.unstarted(), config.Error("GitHub is down")
+        fresh = {key: value for key, value in original.items() if key != "resume_from"}
+        review = {"review_pr": PR_URL, "launch_opts": {"--review-pr": PR_URL}}
+        launches = (("waiter", self.counted, lambda _: run.cmd_resume(self.argv), original),
+                    ("detached resume", "", lambda _: run.cmd_resume(self.argv), original),
+                    ("detached launch", self.counted, run.main, fresh))
+        stages = ((run.taskfile, "checks_refusal", None, {}), (run.taskfile, "checks_refusal", "too many checks", {}),
+                  (run, "task_project", None, {}), (run, "launch_policy", {"review_rounds": 1}, {}),
+                  (run, "launch_policy", down, {}), (run, "pr_view", PR, review),
+                  (run, "pr_writer", (False, None, None), review), (run, "pr_writer", (True, None, None), review))
+        for (name, marker, launch, state), (owner, stage, answer, changes) in itertools.product(launches, stages):
+            taken = []
+
+            def check(*_args, **_kw):
+                taken.append(self.take())
+                if answer is down:
+                    raise down
+                return answer
+
+            self.rejudged(state, **changes)
+            with self.subTest(launch=name, stage=stage, answer=answer), redirect_stdout(io.StringIO()), \
+                    patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: marker}), patch.object(run, "pr_view", return_value=PR), \
+                    patch.object(owner, stage, side_effect=check), patch.object(run, "drive") as work:
+                self.assertEqual(launch(["--review-pr", PR_URL] if changes else [str(self.target / "task.md")]), 1)
+                work.assert_not_called()
+                self.assertEqual(len(taken), 1)
+                self.untouched(*taken[0])
+
+    def test_a_transfer_at_the_terminal_keeps_later_lines_out_of_the_replacement(self):
+        original = self.unstarted()
+        for line, refusal, code in (("--- preflight", None, 1), ("result:", None, 1), ("ERROR too many", "too many checks", 2)):
+            taken = []
+
+            def say(message):
+                printed = gitcall.say(message)
+                if message.startswith(line):
+                    taken.append(self.take())
+                return printed
+
+            self.rejudged(original)
+            with self.subTest(at=line), redirect_stdout(io.StringIO()), patch.object(run, "say", side_effect=say), \
+                    patch.object(run.taskfile, "checks_refusal", return_value=refusal), \
+                    patch.object(run, "announce_safely") as told, patch.object(run, "drive") as work:
+                self.assertEqual(run.cmd_resume(self.argv), code)
+                self.assertEqual(taken, [(self.path.read_bytes(), self.log_path.read_bytes())])
+                self.assertEqual((self.target / "result.md").exists(), bool(refusal))
+                told.assert_not_called()
+                work.assert_not_called()
+
+    def test_a_refusal_is_logged_once_its_locks_are_released(self):
+        original, opening = self.unstarted(), open
+
+        def hand_back(_state, run_dir, log, _cfg):
+            self.assertFalse(self.locked())
+            with handback.delivery_lock(run_dir):
+                log("the seat is busy")
+                self.assertFalse(self.log_path.is_file() and "the seat is busy" in self.log_path.read_text())
+
+        self.spies[1].side_effect = lambda _seat: self.assertFalse(self.locked())
+        opened, told = f"resume target: {self.target / 'task.md'}", ["ERROR too many checks", "the seat is busy"]
+        for fault, said in ((None, told), (OSError(errno.EIO, "terminal lost"), told), (ValueError("terminal closed"), told),
+                            ("detached", told), ("full", []), ("fifo", None)):
+            refused = []
+
+            def refuse(_every):
+                refused.append(1)
+                if fault == "fifo":
+                    self.log_path.unlink()
+                    os.mkfifo(self.log_path)
+                return "too many checks"
+
+            def say(message):
+                self.assertNotIn(fault, ("detached", "full"))   # their stdout is the log, which takes each line once
+                if refused and isinstance(fault, Exception):
+                    raise fault
+                return gitcall.say(message)
+
+            def append(path, *args, **kw):
+                if refused and fault == "full":
+                    raise OSError(errno.ENOSPC, "log full")
+                return opening(path, *args, **kw)
+
+            self.rejudged(original)
+            with self.subTest(fault=fault), self.log_path.open("a") as log, \
+                    redirect_stdout(log if isinstance(fault, str) else io.StringIO()), patch.object(run, "say", side_effect=say), \
+                    patch.object(run, "open", append, create=True), patch.object(run.taskfile, "checks_refusal", side_effect=refuse), \
+                    patch.object(run, "announce_safely", side_effect=hand_back):
+                self.assertEqual(run.cmd_resume(self.argv), 2)
+            if said is not None:
+                self.assertEqual([line[11:] for line in self.log_path.read_text().splitlines()], [opened, *said])
+            self.spies[1].assert_called_once()
+            state = record.read_state(self.target)
+            self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, "too many checks"))
+            self.assertIn("too many checks", (self.target / "result.md").read_text())
+
+    def test_a_launch_lost_behind_a_history_writer_leaves_the_replacements_row(self):
+        original, writing = self.unstarted(), history._writing
+
+        def fifo():
+            self.path.unlink()
+            os.mkfifo(self.path)
+
+        def note():
+            with record.record(self.target) as state:
+                state["notes"] = ["still mine"]
+
+        for change, code, kind in ((self.take, 1, "task"), (fifo, 1, "task"), (note, 0, "PR")):
+            waited = []
+
+            @contextmanager
+            def contended():
+                if not waited:
+                    waited.append(self.assertFalse(self.locked()))
+                    change()
+                with writing():
+                    yield
+
+            self.rejudged(original, review_pr=PR_URL, launch_opts={"--review-pr": PR_URL})
+            history.update_run(self.target.name, kind="task")
+            with self.subTest(change=change.__name__), redirect_stdout(io.StringIO()), patch.object(run, "pr_view", return_value=PR), \
+                    patch.object(run, "pr_writer", return_value=(False, None, None)), \
+                    patch.object(history, "_writing", contended), patch.object(run, "drive", return_value=0) as work:
+                self.assertEqual(run.cmd_resume(self.argv), code)
+                self.assertEqual((len(waited), work.call_count, history.get(self.target.name)["kind"]), (1, 1 - code, kind))
+        state = record.read_state(self.target)
+        self.assertEqual((state["judged_on"], state["notes"], state["title"]), ("rev2", ["still mine"], "Review PR #42: Acme"))
 
     def test_a_transfer_at_admission_leaves_the_replacement_queued(self):
         admission, transferred = gate.admission, []

@@ -543,10 +543,14 @@ def _writing():
         yield
 
 
-def _write(fn, log=None):
-    """Run one database mutation; history can never make a run fail."""
+def _write(fn, log=None, check=None):
+    """Run one database mutation; history can never make a run fail.  `check`, asked once no other
+    writer is left to wait for, calls it off: then False.  Every writer waits on it, so it opens
+    and locks nothing."""
     try:
         with _writing():
+            if check and not check():
+                return False
             connection = _connect()
             try:
                 result = fn(connection)
@@ -555,15 +559,16 @@ def _write(fn, log=None):
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-        try:
-            if log is not None:
-                log(f"WARN history: {exc}")
-            else:
-                with (config.HOME / "history.log").open("a") as output:
-                    output.write(f"WARN history: {exc}\n")
-        except Exception:
-            pass
-        return None
+        warn(exc, log)
+
+
+def warn(exc, log=None):
+    with contextlib.suppress(Exception):
+        if log is not None:
+            log(f"WARN history: {exc}")
+        else:
+            with (config.HOME / "history.log").open("a") as output:
+                output.write(f"WARN history: {exc}\n")
 
 
 def keep_readings(rows):
@@ -691,9 +696,9 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
     _write(insert, log)
 
 
-def update_run(run_id, *, log=None, **fields):
-    """Update known row fields, silently retaining unknown state keys."""
-    _write(lambda connection: _update(connection, run_id, fields), log)
+def update_run(run_id, *, log=None, check=None, **fields):
+    """Update known row fields, silently retaining unknown state keys; False where `check` called it off."""
+    return _write(lambda connection: _update(connection, run_id, fields), log, check)
 
 
 def blame_merge(sha, source, *, log=None):
@@ -1275,7 +1280,7 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
-        if turn not in counted:
+        if turn not in counted and not _in_a_later_one(connection, plugin, out, counted):
             value = plugin.tokens(out)
             usages = _turn_usage(connection, plugin, run_id, out)
             if value is None and usages:
@@ -1300,11 +1305,24 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
         (int(sum(values)), json.dumps(sorted(counted)), run_id))
 
 
+def _in_a_later_one(connection, plugin, out, counted):
+    """A later turn kept before rollout counts were available may include this one's share."""
+    for later in plugin.later_turns(out):
+        if (turn := str(later.resolve())) not in counted:
+            continue
+        kept, = connection.execute(
+            "SELECT SUM(input + cache_write + cache_read + output) FROM turn_usage WHERE turn=?",
+            (turn,)).fetchone()
+        # A counted turn predating per-model rows also predates rollout recovery.
+        return kept is None or kept > plugin.tokens(later)
+    return False
+
+
 def _turn_usage(connection, plugin, run_id, out):
     """(account, model, began, at, input, cache write, cache read, output, machine)
     for each model the turn in `out` reported, as `TURN_USAGE_SCHEMA` keeps them.
 
-    It began when its `harness` receipt was written and ended at its last event.  What a
+    It began when its `harness` receipt was written and ended at `turn_end`.  What a
     session's total exceeds is measured against the rows kept for the session's turns that began
     before it, not against what they report now: a transcript coming home later changes a killed
     turn's report, never its rows.  Turns are counted in whatever order their collectors find
@@ -1343,7 +1361,7 @@ def _turn_usage(connection, plugin, run_id, out):
     except OSError:
         account = None
     machine = _turn_machine(run_id, out)
-    at = _moment(out / "events.jsonl")
+    at = turn_end(out)
     return [(account, model, began, at, *numbers, machine)
             for model, numbers in counts.items()]
 
@@ -1411,6 +1429,17 @@ def _less(counts, off):
                 left[one][kind] -= taken
                 number -= taken
     return {model: tuple(numbers) for model, numbers in left.items()}
+
+
+def turn_end(out):
+    """The box reports on exit, even after long silence. A hard kill can leave only the
+    empty report and the directory's timestamp from cleaning up the box."""
+    from . import box
+    event = _moment(out / "events.jsonl")
+    with contextlib.suppress(OSError):
+        report = (out / box.PROCESSES).stat()
+        return max(event or 0, report.st_mtime if report.st_size else out.stat().st_mtime)
+    return event
 
 
 def _moment(path):
@@ -1760,8 +1789,11 @@ def _seat_tokens(connection, table, tokens):
     if not all(connection.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'seat'",
                                   (name,)).fetchone() for name in ("dones", table)):
         return "NULL"
+    # a seat's final checks are its reviewing, not its own turns (`seat_tokens.checked`)
+    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    own = " AND part.role IS NULL" if "role" in columns else ""
     return (f"(SELECT SUM({tokens}) FROM {table} AS part "
-            "WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at "
+            f"WHERE part.seat = dones.seat AND part.at BETWEEN began AND dones.at{own} "
             "AND began >= (SELECT MIN(at) FROM dones WHERE seat NOTNULL))")
 
 

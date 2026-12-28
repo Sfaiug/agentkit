@@ -2,7 +2,7 @@
 Offline in-process on Sandbox HOME with real Git, history.db, gate.run_done_when and shell suites."""
 
 from contextlib import closing, nullcontext
-import os, shlex, sqlite3, sys, threading, time, unittest
+import os, shlex, sqlite3, sys, tarfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,13 +10,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from fixtures.hand_in import submitting
-from agentkit import config, gate, gitcall, history, prompts, record, round_tests, roundloop, suite_times, worker
+from agentkit import config, gate, gitcall, helper, history, prompts, record, round_tests, roundloop, suite_times, worker
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
 
 
-class RoundsTestsSideBySide(Sandbox):
+class Groups(Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.dict(os.environ, {
@@ -33,15 +33,16 @@ class RoundsTestsSideBySide(Sandbox):
                       "worktree": str(self.repo), "target_sha": self.head, **record.process_owner()}
         record.save_state(self.run_dir, self.state)
         history.start_run(self.run_id, repo="acme")
+        self.said = []
+        self.lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
+                                  done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
+                                  artifacts=set(), log=self.said.append)
 
     def run_chosen(self, tests, *, places=4, fits=True, fake=None):
-        lp = SimpleNamespace(wt=self.repo, run_dir=self.run_dir, round_dir=self.run_dir,
-                             done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
-                             artifacts=set(), log=lambda _: None)
         fit = patch.object(gate, "_piece_fits", **({"side_effect": fits} if callable(fits) else {"return_value": fits}))
         with patch.object(gate, "places", return_value=places), fit, \
                 (patch.object(gate, "run_done_when", side_effect=fake) if fake else nullcontext()):
-            return roundloop.chosen_tests(lp, ("bash suite.sh", tests), self.head)
+            return roundloop.chosen_tests(self.lp, ("bash suite.sh", tests), self.head)
 
     def seed_times(self, items):
         for name in items:
@@ -49,6 +50,8 @@ class RoundsTestsSideBySide(Sandbox):
         (log := self.root / "times.log").write_text("".join(f"PASS  {k} ({v}s)\n" for k, v in items.items()))
         suite_times.keep(self.repo, log)
 
+
+class RoundsTestsSideBySide(Groups):
     def test_only_a_green_group_of_fill_tests_can_go_unreported(self):
         self.seed_times({"a": 1, "b": 1, "a::part": 1})
         lp = SimpleNamespace(wt=self.repo, state=self.state, scratch=False,
@@ -236,6 +239,137 @@ class RoundsTestsSideBySide(Sandbox):
         self.assertEqual((sorted(p.name for p in self.sync.iterdir()), worker.run_pids(worker.run_marker(self.run_id))),
                          (["a", "b"], []))
         self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
+
+
+class ElsewhereToo(Groups):
+    def machine(self):
+        def start(*args, files, one, **_kw):
+            self.assertTrue(one)
+            tests = files["AK_ONLY"].splitlines()
+            if tests == ["full"]:
+                return None, "machine full"
+            return SimpleNamespace(alias="acme", tests=tests), ""
+
+        self.enterContext(patch.object(helper, "places", return_value=2))
+        self.start = self.enterContext(patch.object(helper, "start", side_effect=start))
+        self.finish = self.enterContext(patch.object(helper, "finish"))
+        self.piece = self.enterContext(patch.object(helper, "piece", side_effect=lambda a, *_: a.tests))
+        self.enterContext(patch.object(helper, "failed", side_effect=lambda a, _, name:
+                          a.tests if name == "ran" else []))
+
+    def test_send_from_review_checkout_while_local_clock_is_paused(self):
+        recipe = self.repo / helper.RECIPE
+        recipe.parent.mkdir(parents=True)
+        recipe.write_text("FROM scratch\n")
+        gitcall.git(self.repo, "add", helper.RECIPE)
+        gitcall.git(self.repo, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "recipe")
+        gitcall.git(self.repo, "update-ref", "refs/remotes/origin/trunk", self.head)
+        gitcall.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        tip = gitcall.git(self.repo, "rev-parse", "HEAD")
+        quick = roundloop._QuickTests(self.lp, ("bash suite.sh", ["a"]), tip)
+        quick.ready.set()
+        sent = []
+
+        def remote(alias, verb, *args, **kw):
+            if verb == "run":
+                return ["true"]
+            if verb == "prepare":
+                with tarfile.open(fileobj=kw["stdin"]) as parcel:
+                    sent.append((parcel.extractfile("heads").read().split(),
+                                 parcel.extractfile("AK_ONLY").read()))
+            reply = {"probe": "cpus 4\nroom_mb 8192\nload 0", "known": self.head,
+                     "finish": b""}.get(verb, "a" if args and args[-1] == "ran" else "")
+            return SimpleNamespace(returncode=0, stdout=reply)
+
+        limited = worker.limited
+        def launch(argv, limit, **kw):
+            self.assertFalse(hasattr(gitcall._RUN_CONTEXT, "check"))
+            self.assertEqual((limit, kw["silence"]), (60, 30))
+            return limited(argv, limit, **kw)
+
+        with patch.object(helper.machines, "helpers", return_value=["acme"]), \
+                patch.object(helper, "_remote", side_effect=remote), patch.object(worker, "limited", launch):
+            self.assertTrue(quick.run()[0])
+        self.assertEqual(sent, [([tip.encode(), self.head.encode()], b"a\n")])
+        self.assertTrue(history.check_passed(self.run_id, "chosen", tip))
+
+    def test_two_there_one_here_and_only_the_local_retry_decides(self):
+        self.machine()
+        self.seed_times({"a": 10, "b": 10, "full": 10})
+        meet = threading.Barrier(3, timeout=15)
+        local, run = [], gate.run_done_when
+        def piece(away, *_):
+            meet.wait()
+            return ["sh", "-c", f"exit {helper.LOST}" if away.tests == ["b"] else "true"]
+        self.piece.side_effect = piece
+        def here(*args, **kw):
+            local.extend(kw["only"])
+            if kw["only"] == ["full"]:
+                meet.wait()
+            return run(*args, **kw)
+        (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\n')
+        self.assertTrue(self.run_chosen(["a", "b", "full"], places=1, fits=False, fake=here)[0])
+        self.assertEqual(local, ["full", "b"])
+        self.assertIn("chosen tests 1/3 on acme", self.said)
+        self.assertIn("chosen tests 3/3 runs here: machine full", self.said)
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT place, exit, split_id FROM checks WHERE kind='chosen' ORDER BY rowid").fetchall()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([(place == "acme", code) for place, code, sid in rows if sid.endswith(":2/3")],
+                         [(True, helper.LOST), (False, 0)])
+        self.assertTrue(history.check_passed(self.run_id, "chosen", self.head))
+
+    def test_a_remote_timeout_leaves_the_local_run_its_limit(self):
+        self.machine()
+        clock = SimpleNamespace(monotonic=lambda: 0, time=time.time)
+        def timeout(*_args, **_kw):
+            clock.monotonic = lambda: 60
+            return worker.TIMEOUT, "", True
+        with patch.object(roundloop, "time", clock), patch.object(worker, "limited", timeout), \
+                patch.object(gate, "run_done_when", return_value=(True, "local")) as here:
+            self.assertEqual(self.run_chosen(["a"]), (True, "local"))
+            self.assertEqual(here.call_args.args[4], 60)
+
+    def test_only_a_clean_complete_report_counts(self):
+        self.machine()
+        for code, bad in [(1, ""), (helper.SHORT, ""), (helper.FULL, ""), (0, "ran"),
+                          (0, "failed"), (0, "flaky"), (0, "not-there"), (0, "lost")]:
+            def report(_a, _s, name):
+                if bad == "lost":
+                    return None
+                if name == "ran":
+                    return ["a"] if bad == "ran" else ["a", "b"]
+                return ["b"] if name == bad else []
+            with self.subTest(code=code, bad=bad), patch.object(helper, "failed", report), \
+                    patch.object(worker, "limited", return_value=(code, "", False)), \
+                    patch.object(gate, "run_done_when", return_value=(False, "local")) as here:
+                self.assertEqual(self.run_chosen(["a", "b"], places=0), (False, "local"))
+                self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
+                here.assert_called_once()
+                self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
+
+    def test_stop_during_send_and_review_cancel_during_run(self):
+        self.machine()
+        quick = roundloop._QuickTests(self.lp, None, self.head)
+        self.lp.quick = quick
+        limited = worker.limited
+        with patch.object(gate, "run_done_when") as here, patch.object(roundloop, "CHOSEN_STOP_POLL", 0.05):
+            self.piece.side_effect = lambda *_: ["sleep", "30"]
+            with patch.object(worker, "limited", side_effect=lambda *a, **kw:
+                              limited(*a, on_spawn=quick.cancel, **kw)), self.assertRaises(record.StopRequested):
+                self.run_chosen(["a"])
+            self.finish.assert_called_once()
+            self.piece.reset_mock()
+            self.lp.quick = None
+            def stop(*_a, **_kw):
+                record.save_state(self.run_dir, {**self.state, "state": "stopped"})
+                return SimpleNamespace(alias="acme"), ""
+            self.start.side_effect = stop
+            with self.assertRaises(record.StopRequested):
+                self.run_chosen(["b"])
+            self.piece.assert_not_called()
+            self.assertEqual(self.finish.call_count, 2)
+            here.assert_not_called()
 
 
 if __name__ == "__main__":

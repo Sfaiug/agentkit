@@ -79,7 +79,7 @@ class YourRunsScreen(unittest.TestCase):
         term, c_shown = self.open_c(FULL_40)
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
-        folded = lines(term.wait(lambda s: "esc back" in s and "week on its plan" in s))
+        folded = lines(term.wait(lambda s: "esc back" in s and "adds its own changes" in s))
         self.assertTrue(folded[0].startswith(HEAD), folded[0])
         self.assertEqual(body_lines(folded), AT_40)
 

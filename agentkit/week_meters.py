@@ -128,7 +128,8 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
 def seat_usage(cfg, since, until, fitted, *, meters=None):
     """`(by_seat, turns, checks)` of the seats in (since, until], from one snapshot, so a turn
     and the usage a tick kept with it count together: `by_seat`, {(orchestrator, effort):
-    rates.Usage} of the `seat_usage` rows, valued at `fitted`,
+    rates.Usage} of the seats' own `seat_usage` rows and {(orchestrator, effort, role): ...} of
+    those of a role, a final check's (`seat_tokens.checked`), valued at `fitted`,
     `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, harness, model,
     seconds)` whose seconds are a number, harness and model its `seat_turn_models` row's; and
     each `done_checks` row's `(model, effort, orchestrator_harness, orchestrator_model, gaps)`.
@@ -143,7 +144,7 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             db.execute("BEGIN")
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
-            seat = _optional(db, "seat_usage", "orchestrator", "effort", *rates.WEIGHTS)
+            seat = _optional(db, "seat_usage", "orchestrator", "effort", "role", *rates.WEIGHTS)
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
             # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
             models = ("seat_turn_models" if db.execute(
@@ -159,10 +160,11 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []
-    for account, event, model, at, tokens, orchestrator, effort, *counts in seats:
+    for account, event, model, at, tokens, orchestrator, effort, role, *counts in seats:
         if (found := _seat(ours, event, tokens, counts)) is not None:
-            rows.append(((orchestrator if isinstance(orchestrator, str) else None,
-                          effort if isinstance(effort, str) else None),
+            key = (orchestrator if isinstance(orchestrator, str) else None,
+                   effort if isinstance(effort, str) else None)
+            rows.append(((*key, role) if role is not None else key,
                          found[0], account, model, at, found[1]))
     return _valued(logins, fitted, rows), turns, checks
 

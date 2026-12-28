@@ -1064,14 +1064,20 @@ def _edit_index(wt, *args, paths, env):
 
 
 def add_paths(wt, paths, env=None):
-    """Stage selected work that still has a file or an entry in this index.
-
-    A staged rename already removed its old entry, so add cannot match that path.
-    An index read from HEAD still has it and must stage its deletion.
+    """Keep git add's sparse checkout checks and honor force-added files and gitlinks.
+    Where a directory replaces an indexed entry, update only that entry. Its children
+    are selected separately, and adding the directory would take excluded files too.
     """
     indexed = set(git(wt, "ls-files", "-z", env=env, decode=probe_decode).split("\0"))
-    _edit_index(wt, "add", paths=[path for path in paths if path in indexed
-                                  or os.path.lexists(Path(wt) / path)], env=env)
+    add, update = [], []
+    for path in paths:
+        place = Path(wt) / path
+        if path in indexed and not os.path.islink(place) and os.path.isdir(place):
+            update.append(path)
+        elif path in indexed or _restaged(wt, path):
+            add.append(path)
+    _edit_index(wt, "add", "-f", "-u", paths=update, env=env)
+    _edit_index(wt, "add", "-f", paths=add, env=env)
 
 
 @contextmanager
@@ -1281,10 +1287,14 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
     defaults to `project_env(wt)`, and all listings are checked so a read error holds."""
     call_env = project_env(wt) if env is None else env
     staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
+    _refuse_mixed(wt, staged, artifacts, call_env)
+
+
+def _refuse_mixed(wt, staged, artifacts, env):
     if not staged:
         return
-    unstaged = set(_diff_paths(wt, env=call_env, check=True))
-    unstaged |= hidden_edits(wt, call_env, (set(staged) - unstaged).__contains__)
+    unstaged = set(_diff_paths(wt, env=env, check=True))
+    unstaged |= hidden_edits(wt, env, (set(staged) - unstaged).__contains__)
     mixed = [path for path in staged if path in unstaged
              and (path in artifacts or not leftover_junk(wt, path))]
     if mixed:
@@ -1293,25 +1303,66 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
 
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
-    """Refuse every staged deletion a cleanup would undo: of a done-when artifact, which is left
-    out as output, or of a name staging adds back (`_restaged`).  Junk's own deletions are
-    committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
-    given (`project_env`), as an inherited index is not the checkout's, and git must list
-    every deletion, whatever a caller's `check`."""
+    """Refuse a staged deletion a cleanup would undo or a file/directory replacement it would
+    split.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
+    Junk's own deletions are committed as they are.  `env` is `wt`'s own unless given
+    (`project_env`), as an inherited index is not the checkout's, and git must list every
+    addition and deletion, whatever a caller's `check`."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
+    env = project_env(wt) if env is None else env
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
-                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
-                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env)
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMT", "--raw",
+                   "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
+    added, deleted, staged = set(), {}, {}
+    fields = iter(out.split("\0"))
+    for info, path in zip(fields, fields):
+        _, _, old, new, status = info.split()
+        if status == "D":
+            deleted[path] = old
+        else:
+            staged[path] = new
+            if status == "A":
+                added.add(path)
     undone = []
-    for path in filter(None, out.split("\0")):
+    for path in deleted:
         if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
             undone.append(path)
     if undone:
         raise config.Error("a cleanup would undo the staged deletion of "
                            f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
                            "commit the deletion")
+    if not added or not deleted:
+        return
+
+    def file_parents(files, children):
+        for path in children:
+            for parent in map(str, Path(path).parents[:-1]):
+                if parent in files:
+                    yield parent, path
+
+    old_parents, children = set(), set()
+    for parent, path in file_parents(deleted, added):
+        old_parents.add(parent)
+        children.add(path)
+    replaced_oids = {deleted[path] for path in old_parents}
+    new_parents = set()
+    for parent, path in file_parents(added, deleted):
+        new_parents.add(parent)
+        replaced_oids.add(deleted[path])
+    if not replaced_oids:
+        return
+    # Moving over a tracked name modifies it or changes its type.
+    exact = {path for path, oid in staged.items() if oid in replaced_oids}
+    for path in artifacts:
+        if path in new_parents or path in exact:
+            raise config.Error(f"a cleanup would omit staged {shown(path)} as done-when output "
+                               "during a file/directory replacement")
+    # Even an exact match can be a copy. Any selected addition could be a changed move.
+    # Staging a former file by name also stages its children, unlike unrelated artifacts.
+    if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
+        _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
 
 
 def _restaged(wt, path):

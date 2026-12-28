@@ -478,5 +478,5 @@ def chosen(lp, *, share=None):
             found = {}
         _publish(context, decided_at, repository_id, line, proposals, {
             "path_matches": matches, "pattern_matches": found.get("patterns"),
-            "reference_matches": found.get("references")})
+            "reference_matches": found.get("references"), "basename_matches": found.get("basenames")})
     return (line, _Chosen(tests, taken.keys() - required)) if tests else None

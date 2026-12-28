@@ -737,15 +737,20 @@ def process_owner(pid=None):
     return {"pid": pid, "process_identity": host.process_identity(pid)}
 
 
+def containing_run(path):
+    """The run folder containing a resolved path, if any."""
+    runs = config.RUNS.resolve()
+    if runs in path.parents:
+        return runs / path.relative_to(runs).parts[0]
+
+
 @contextmanager
-def scratch(near):
+def scratch(near, *, prefix=None):
     """A temporary folder, gone when the `with` ends, straight in the folder of the run `near`
     lies in, else in `near`, naming this process as its maker: one a killed process left there
     goes at the next collection (`gc.left_scratch`), never one whose maker lives."""
-    near, runs = Path(near).resolve(), config.RUNS.resolve()
-    if near.is_relative_to(runs) and near != runs:
-        near = runs / near.relative_to(runs).parts[0]
-    with tempfile.TemporaryDirectory(dir=near) as folder:
+    near = Path(near).resolve()
+    with tempfile.TemporaryDirectory(dir=containing_run(near) or near, prefix=prefix) as folder:
         Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
         yield folder
 

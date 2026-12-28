@@ -52,7 +52,7 @@ from functools import cache, partial
 from pathlib import Path
 
 from . import (asks, command_help, config, hand_in, harness, history, macbridge, notify, owner,
-               plan, record, staffing, transitions, usage, worker)
+               plan, record, seat_tokens, staffing, transitions, usage, worker)
 from .turns import shell_foreground_note
 
 # A fault a turn brought about is no gap: over three asks of one live monitor the strictest model's
@@ -699,6 +699,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 finally:
                     if out.exists():
                         outs.append((model, out))
+                        seat_tokens.checked(cfg, launch, model, out)
                 return hand_in.read(out / hand_in.FILE)
 
             def check_lines(ask, lines, places, look, model):
