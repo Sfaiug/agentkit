@@ -500,7 +500,8 @@ def _split(scratch, base, commands):
 
 def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):
     """Price independent comparisons before any command can change the timing record.
-    With `stack`, the (line, batch) being checked, a repair can stand in for a sample too large."""
+    With `stack`, the (line, batch) being checked, a repair or all unpriced additions can
+    stand in when the direct sample is too large or a priced file was removed."""
     started = time.monotonic()
     none = (None, None) if with_names else None
     raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
@@ -517,13 +518,15 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     if not delta or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
     if delta["removed"]:
-        # A stale inventory cannot predict coverage. Prove the whole alert before pricing a subset.
+        # Every alert file is priced, so a changed one absent from names was deleted.
         alerts = _alert_files(prices, commands, stack)
-        if not set(alerts).isdisjoint(set(delta["paths"]).difference(delta["names"])):
-            alerts = ()  # The change deleted one. Any other missing file is a broken input.
-        if alerts and not verification_patterns._available(scratch, tree, alerts):
+        deleted = set(alerts).intersection(delta["paths"]).difference(delta["names"])
+        survivors = tuple(name for name in alerts if name not in deleted)
+        if survivors and not verification_patterns._available(scratch, tree, survivors):
             return none
-        sample = alerts and _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        sample = None
+        if alerts and not deleted:
+            sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
         if not sample:
             sample = _additions(delta, prices, commands, stack)
             if sample and not verification_patterns._available(scratch, tree, sample[0]):
