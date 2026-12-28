@@ -150,7 +150,7 @@ class CapacityHostReserve(unittest.TestCase):
 
     def test_starting_growth_counted_once_against_minimum_peak_and_reserve(self):
         self.measured(PEAK)
-        with patch.object(gate, "_slot_census", return_value=([{"run_id": "other"}], 0, [])), \
+        with patch.object(gate, "_slot_census", return_value=([{"run_id": "other"}], 0, [], {})), \
                 patch.object(history, "peaks_so_far", return_value={"other": 300.0}):
             # Starting growth is 614.4 - 300 = 314.4 MiB.
             admitted, state = self.claim({**SMALL, "free_mb": 700})
@@ -198,7 +198,7 @@ class CapacityHostReserve(unittest.TestCase):
                 admitted, state = self.claim(readings, state=extra)
                 self.assertFalse(admitted)
                 self.assertEqual(state["slot_wait_kind"], kind)
-        with patch.object(gate, "_slot_census", return_value=([], 1, [])):
+        with patch.object(gate, "_slot_census", return_value=([], 1, [], {})):
             admitted, state = self.claim(SMALL)
             self.assertFalse(admitted)
             self.assertEqual(state["slot_wait_kind"], "count")
