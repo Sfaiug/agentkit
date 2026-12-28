@@ -941,24 +941,24 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         now = time.monotonic()
                         if now < next_fit:
                             break
-                        if quick:
+                        if not promotion and not here:
+                            # A past peak can exceed today's cap. Let one group make progress.
+                            fits = True
+                        elif quick:
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
                                 cpus, mem * (1 + starting), None, waited=not promotion)
                         else:
-                            fits = not here or gate._piece_fits(*cost, None)
-                        if not fits and (left := deadlines[pending[0]] - clock()) > 0:
-                            next_fit = time.monotonic() + min(gate.GATE_POLL, left)
+                            fits = gate._piece_fits(*cost, None)
+                        if not fits:
+                            next_fit = time.monotonic() + gate.GATE_POLL
                             break
                         index = pending.popleft()
                         future = pool.submit(run_group, index)
                         running[future] = index
                         here[future] = time.monotonic()
                     watching = [*running, promotion] if promotion and pending else running
-                    if not watching:
-                        time.sleep(CHOSEN_STOP_POLL)
-                        continue
                     done, _ = wait(watching, timeout=CHOSEN_STOP_POLL, return_when=FIRST_COMPLETED)
                     done.discard(promotion)
                     for future in done:
@@ -2299,16 +2299,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # Weighing may turn an explicit uphold into a note, never into a concession.
     answers = hand_in.dispute_answers(handed_disputes, submitted.records)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
-    for row in disputes.disputes:
-        answer = answers[(row["path"], row["line"])]
-        row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
-        if row["outcome"] == "conceded":
-            row["conceded"] = answer["why"]
-            conceded = lp.state.setdefault("disputes", [])
-            text_dispute = "Conceded: " + hand_in.item_text(row)
-            if text_dispute not in conceded:
-                conceded.append(text_dispute)
-    lp.state.pop("dispute_files", None)
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
     overridden_log = None
@@ -2425,6 +2415,17 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {}),
                           **({"target_red": target_red} if target_red else {})}
+    # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
+    for row in disputes.disputes:
+        answer = answers[(row["path"], row["line"])]
+        row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
+        if row["outcome"] == "conceded":
+            row["conceded"] = answer["why"]
+            conceded = lp.state.setdefault("disputes", [])
+            text_dispute = "Conceded: " + hand_in.item_text(row)
+            if text_dispute not in conceded:
+                conceded.append(text_dispute)
+    lp.state.pop("dispute_files", None)
     lp.state.pop("review_pending", None)
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix

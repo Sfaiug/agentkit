@@ -210,6 +210,36 @@ class OnceApproved(Approving):
         self.assertEqual(self.check(dict.fromkeys("abc", 10), group, reviewer, lambda *_: 1), "FAIL")
         self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
 
+    def test_a_peak_above_the_cap_still_allows_one_approved_group_at_a_time(self):
+        gate.write_suite_cost(self.path, {"chosen_mb": [990]})
+        self.memory.return_value = {"free_mb": 900}
+        self.clock.monotonic = lambda: self.clock.now
+        self.clock.sleep = lambda seconds: setattr(self.clock, "now", self.clock.now + seconds)
+        starts = []
+        def group(cmds, cwd, log, artifacts, limit, *args, only, **_kw):
+            starts.append((only, self.weights[-1]))
+            return limit > 0, ""
+        self.assertEqual(self.check({"a": 10, "b": 10}, group, PASS, lambda *_: 0), "PASS")
+        self.assertEqual(starts, [(["a"], host.CPU_WEIGHT_MAX), (["b"], host.CPU_WEIGHT_MAX)])
+
+    def test_interrupted_approval_keeps_the_dispute_for_the_pending_review(self):
+        from test_blocking_gate import BlockingGate
+        case = BlockingGate()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.disputed()
+        case.lp.state.update(scope="acme")
+        case.lp.save()
+        with patch.object(round_tests, "chosen", return_value=("suite", ["a"])), \
+                patch.object(roundloop, "chosen_tests", side_effect=record.StopRequested("cut off")), \
+                self.assertRaises(record.StopRequested):
+            case.review(["concede", "api.py:2", "The flag is correct."])
+        self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
+        case.lp.state = record.read_state(case.directory)
+        self.assertEqual(case.lp.state["review_pending"]["round"], 2)
+        self.assertEqual([row["what"] for row in prompts.dispute_rows(case.lp)], ["flag is wrong"])
+        self.assertNotIn("disputes", case.lp.state)
+
     def test_local_group_peaks_price_both_hosts_and_age_out(self):
         def boxed(*args, used, only, ran, **_kw):
             ran.extend(only)
