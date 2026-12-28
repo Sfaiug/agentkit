@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.landing import landing
-from agentkit import config, deliver, gitcall, host, roundloop, run, turns
+from agentkit import config, deliver, gitcall, host, roundloop, run, turns, update
 from agentkit import record
 
 URL = "https://github.com/acme/widget/pull/7"
@@ -157,6 +157,24 @@ class FetchRefRace(unittest.TestCase):
         self.assertIsNone(self.lp.state["merge_note"])
         self.assertFalse(self.lp.state["merge_failed"])
         self.assertGreater(self.attempts(), 2)
+
+    def test_a_branch_a_crash_of_the_machine_left_empty_goes_and_the_run_merges(self):
+        refs = Path(self.lp.wt, ".git/refs/heads/ak")
+        lost = refs / "lost-commit"
+        lost.write_text("1" * 40 + "\n")        # names a commit that is gone: not ak's to throw away
+        with self.assertRaisesRegex(config.Error, "refs/heads/ak/lost-commit"):
+            self.land(0, "")
+        lost.write_text("")
+        for name in ("cut-off", "being-written.lock"):
+            (refs / name).touch()
+        self.assertTrue(self.land(0, ""))
+        self.assertTrue(self.lp.state["merged"])
+        self.assertEqual({ref.name for ref in refs.iterdir()}, {"fix-api", "being-written.lock"})
+        # ak's own update asks its checkout's git another way
+        (refs.parents[1] / "remotes/origin/main").write_text("")
+        with patch.object(update, "agentkit_dir", return_value=self.lp.wt):
+            self.assertEqual(update._git("fetch", "--quiet", "origin", "main"), (0, ""))
+            self.assertEqual(update._git("rev-parse", "--verify", "origin/main")[0], 0)
 
     def test_other_fetch_failures_leave_the_passed_member_waiting(self):
         for answer in (UNREACHABLE, STALE, CLOBBER):

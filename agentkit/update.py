@@ -662,6 +662,8 @@ def _git(*args, timeout=60, env=None, strict=False):
                               env={**config.child_env(), **PINS, **(env or {})})
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
+    if proc.returncode and args[0] == "fetch" and gitcall.drop_emptied(agentkit_dir()):
+        return _git(*args, timeout=timeout, env=env, strict=strict)
     code = 1 if strict and not proc.returncode and proc.stderr else proc.returncode
     return code, proc.stdout.strip()
 

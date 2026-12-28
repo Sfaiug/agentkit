@@ -282,12 +282,12 @@ def fetch(repo, *args, check=False, env=None):
     the same remote-tracking ref and the loser's fetch fails on git's ref lock.  That lock
     already put the two in order: the loser goes again at once, until it goes through or
     TOOL_CAP, counted from its first try, is spent (a timed-out call still gets one retry),
-    so a passed run is never handed back over another run's fetch.  Any other ref it could
-    not write fails the fetch at once as before.
+    so a passed run is never handed back over another run's fetch.  It also goes again once
+    `drop_emptied` cleared its way.  Any other ref it could not write fails the fetch at once.
     """
     deadline = time.monotonic() + TOOL_CAP
     code, out = git_out(repo, "fetch", *args, env=env)
-    while code != 0 and time.monotonic() < deadline and ref_held(out):
+    while code != 0 and time.monotonic() < deadline and (ref_held(out) or drop_emptied(repo, env)):
         try:
             code, out = git_out(repo, "fetch", *args, timeout=deadline - time.monotonic(),
                                 env=env)
@@ -298,6 +298,24 @@ def fetch(repo, *args, check=False, env=None):
     if check and code != 0:
         raise config.Error(f"git fetch {' '.join(args)} failed in {repo}: {out}")
     return code, out
+
+
+def drop_emptied(repo, env=None):
+    """After a failed fetch: did `repo` hold refs whose files are empty, and are they gone now?
+
+    Git writes a ref without waiting for the disk, so a machine that goes down in that moment can
+    come back with a file of no bytes.  Every fetch into the repository then fails on it, and
+    `git branch -D` finds no such branch: on 28 Dec 2026 one ended six runs in two minutes.
+    """
+    dropped = False
+    with suppress(config.Error):        # no repository there: the fetch has said so
+        for folder, _, names in os.walk(common_dir(repo, env) / "refs"):
+            for path in (Path(folder, name) for name in names if not name.endswith(".lock")):
+                with suppress(OSError):     # a `.lock` is a ref git is writing: empty for a moment
+                    if not path.stat().st_size:
+                        path.unlink()
+                        dropped = True
+    return dropped
 
 
 def ref_held(out):
