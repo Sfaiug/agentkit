@@ -177,16 +177,21 @@ class HarnessUpdatePins(PinnedHome):
     def test_what_a_seat_starts_in_tmux_updates_nothing(self):
         starts = ("new-session -d -s side '{}'", "new-window -d -t work: '{}'",
                   "splitw -d -t work:0 '{}'", "respawn-pane -k -t one: '{}'",
-                  "respawn-window -k -t two: '{}'", "run-shell -b '{}'", "if-shell -b '{}' ''")
+                  "respawn-window -k -t two: '{}'", "run-shell -b '{}'", "if-shell -b '{}' ''",
+                  "pipe-pane -t work:0 '{}'")
         on = {key: "on" for key in config.PINS}     # as in a shell where each harness updates
         with Home() as home:
             home.fake("muse", "#!/bin/sh\n"
                       f'echo "$1 {" ".join(f"${key}" for key in on)}" >>"$HOME/seen"\n')
             (home.path / "tmux").symlink_to(REPO / "tools/tmux-shim")
+            home.write(".tmux.conf", "".join(f"set-environment -g {key} on\n" for key in on)
+                       + f'set-option -g update-environment "{" ".join(on)}"\n')
             expected = []
             for server, up in ((SOCKET, True), ("acme", True), ("new", False)):
                 for name in ("work", "one", "two") if up else ():
                     home.run("tmux", "-L", server, "new-session", "-d", "-s", name, "sleep 60", env=on)
+                if server == "acme":            # a damaged record leaves the switches working
+                    home.write(".agentkit/state/session-acme.json", "{broken\n")
                 chain = []
                 for start in starts if up else starts[:1]:
                     tag = f"{server}.{start.split()[0]}"
@@ -200,6 +205,19 @@ class HarnessUpdatePins(PinnedHome):
                 self.assertLess(time.monotonic(), deadline, "not every muse ran")
                 time.sleep(.02)
             self.assertCountEqual(seen.read_text().splitlines(), expected)
+
+    def test_a_seat_that_only_reads_tmux_leaves_its_server_as_it_was(self):
+        with Home() as home:
+            (home.path / "tmux").symlink_to(REPO / "tools/tmux-shim")
+            on = {key: "on" for key in config.PINS}
+            home.run("tmux", "new-session", "-d", "-s", "work", "sleep 60", env=on)
+            held = home.run("tmux", "show-environment", "-g").out
+            self.assertIn("MUSE_NO_AUTO_UPDATE=on", held)
+            for call in ("-V", "ls", "has-session -t work", "display -p hello ; list-panes -a"):
+                done = home.run(str(home.path / "tmux"), *call.split(),
+                                env={**on, "AGENTKIT_SESSION": "acme"})
+                self.assertEqual(done.code, 0, done.err)
+            self.assertEqual(home.run("tmux", "show-environment", "-g").out, held)
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing

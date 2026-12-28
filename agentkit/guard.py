@@ -21,9 +21,11 @@ else's PR, merged by no one, its ending told to no one.  Each command that start
 command wins, as tmux takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
 `pipe-pane` and `display-popup`.
 
-Nor does what a seat starts in tmux update its harness, whichever server it is on: the server
-itself first gets `config.PINS` (`updates_off`), so a `run-shell` or a popup holds them as a pane
-does.  `pipe-pane` alone does not: its shell gets what its server was started with.
+Nor does what a seat starts in tmux update its harness, whichever server it is on: before a call
+that may start something, the server and each session on it get `config.PINS` (`updates_off`), so a
+`run-shell` or a popup holds them as a pane does.  Out of reach, by design: a `pipe-pane` inside a
+string tmux itself reads (an `if-shell` branch, a binding), as its shell gets what its server was
+started with; and a hook, or an option holding `#()`, that a call only reading (`READS`) sets off.
 
 Which session a `-t` names is answered by the real tmux, with a read-only command of the SAME
 target type as the one guarded -- `list-windows -t` (a session target) for `kill-session`,
@@ -103,6 +105,8 @@ ALIASES = {"killp": "kill-pane", "killw": "kill-window", "send": "send-keys",
            "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
            "respawnw": "respawn-window"}
 SERVER_VALUED = set("fLScT")                            # tmux server options that take a value
+# How the names and aliases of the commands that only read begin; any other may start a program.
+READS = ("list-", "ls", "has", "show", "capture", "display-m")
 
 
 def _tmux_options(args, valued):
@@ -132,6 +136,11 @@ def _shell_command(command, args):
     flags, i = _tmux_options(args, valued)
     return (i == len(args) - 1 and bool(args[i])
             and all(value is not None or flag in switches for flag, value in flags))
+
+
+def _fits(words):
+    """Whether those commands go in tmux's one message, its header and argument count included."""
+    return 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024
 
 
 def _pane_launcher():
@@ -174,25 +183,50 @@ def tmux_owned(args):
         if shell:
             shells.append(len(result) - 1)
     if shells and (launcher := _pane_launcher()):
-        # One message for the chain, including the imsg header and argument count.
-        words = result[i:] + launcher * len(shells)
-        if 20 + sum(len(os.fsencode(word)) + 1 for word in words) <= 16 * 1024:
+        if _fits(result[i:] + launcher * len(shells)):
             for index in reversed(shells):
                 result[index:index] = launcher
     return result if changed else args
 
 
 def updates_off(tmux, args):
-    """Set `config.PINS` where what the call starts takes its environment from: its server, or this
-    process where the call starts one.  Only `ak update` moves the machine's harnesses, so a server
-    that is not ak's gets them too.  What a tmux session sets itself still wins."""
-    os.environ.update(config.PINS)
+    """`args`, once whatever they start in tmux will hold `config.PINS`.  Only `ak update` moves the
+    machine's harnesses, so a server that is not ak's gets them too, and each of its sessions, as a
+    session's own value hides the server's.  A call that only reads changes nothing."""
+    os.environ.update(config.PINS)      # for what the client itself starts: a server, a `-c` shell
+    client, i = _tmux_options(args, SERVER_VALUED)
+    cmds = list(commands(args[i:])) or [["new-session"]]      # what a bare `tmux` runs
+    # Any other option (`-V`, `-c`, one tmux refuses) runs no command on a server.
+    if any(flag not in "2CdflLNqSTuUv" for flag, _ in client) or all(
+            (cmd[0] == "display" or cmd[0].startswith(READS)) and "#(" not in " ".join(cmd)
+            for cmd in cmds):
+        return args
+    export = " ".join(("export", *(f"{key}={value}" for key, value in config.PINS.items())))
+    piped = False
+    for cmd in cmds:        # its shell gets the environment its server was started with
+        if (guarded(cmd[0], ("pipe-pane",)) and _tmux_options(cmd[1:], "t")[1] == len(cmd) - 2
+                and cmd[-1]):
+            cmd[-1] = f"{export}; {cmd[-1]}"
+            piped = True
+    words = [word for cmd in cmds for word in (*cmd, ";")][:-1]
+    if piped and _fits(words):
+        args = args[:i] + words
+    server = server_opts(args)[0]
+    if up := sessions(tmux, server):
+        # On stdin, as many sessions outgrow one message.
+        lines = "".join(f"set-environment {where} {key} {value}\n"
+                        for where in ("-g", *(f"-t '{each}'" for each in up))
+                        for key, value in config.PINS.items())
+        try:
+            subprocess.run([tmux, *server, "source-file", "-"], input=lines, text=True,
+                           capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass        # the call itself meets that server next, and says what is wrong
+        return args
+    # The call starts the server, whose tmux.conf may set them otherwise: set them right after it.
     pins = [word for key, value in config.PINS.items()
-            for word in ("set-environment", "-g", key, value + ";")]
-    try:
-        subprocess.run([tmux, *server_opts(args)[0], *pins], capture_output=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        pass        # the call itself meets that server next, and says what is wrong
+            for word in ("set-environment", "-g", key, value, ";")]
+    return args[:i] + pins + words if _fits(pins + words) else args
 
 
 def guarded(name, known=(*ENDS, *TYPES)):
@@ -621,15 +655,17 @@ def main(args):
     name, real, *rest = args
     try:
         reason = REFUSALS[name](rest, real) if name in REFUSALS else None
-        run = rest
-        if name == "tmux" and not reason:
-            updates_off(real, rest)
-            run = tmux_owned(rest)
+        run = tmux_owned(rest) if name == "tmux" and not reason else rest
     except Exception:
         reason, run = None, rest
     if reason:
         sys.stderr.write(reason + "\n")
         return 1
+    if name == "tmux":      # apart from the above: it needs no seat's record
+        try:
+            run = updates_off(real, run)
+        except Exception:
+            pass
     os.execv(real, [real, *run])
 
 

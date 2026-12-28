@@ -113,6 +113,7 @@ class FinishedTmux(SideSessions):
         (shimdir / "tmux").symlink_to(REPO / "tools/tmux-shim")
         real = realdir / "tmux"
         real.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        "if 'list-sessions' in sys.argv: sys.exit(print('$0\\tacme'))\n"
                         "print(json.dumps(sys.argv[1:]))\nsys.exit(3)\n")
         real.chmod(0o755)
         env = {**os.environ, "PATH": os.pathsep.join([str(shimdir), str(realdir),

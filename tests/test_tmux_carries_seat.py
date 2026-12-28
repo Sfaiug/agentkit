@@ -22,7 +22,9 @@ sys.path.insert(0, str(REPO))
 from agentkit import pane_scope
 
 SHIM = REPO / "tools/tmux-shim"
-REAL = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$RAN_LOG\"\n"
+# Its server is up, holding one session, so the update switches go to it in calls of their own.
+REAL = ("#!/bin/sh\ncase \"$*\" in *'list-sessions -F'*) printf '$0\\tmine\\n' ;; esac\n"
+        "printf '%s\\0' \"$@\" > \"$RAN_LOG\"\n")
 SEAT = ["-e", "AGENTKIT_SESSION=mine"]
 OWNED = [*SEAT, "-e", "AK_TMUX_OWNER=mine"]      # a new session also names its creator
 REVIEW = "ak run --review-pr https://github.com/acme/api/pull/7 --bg"
