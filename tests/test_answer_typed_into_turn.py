@@ -22,7 +22,13 @@ class Harness:
     reads_messages, names_answered = True, False
 
     def __init__(self):
-        self.said = []
+        self.said, self.dialogs = [], []
+
+    def forms(self, record, cwd, conversation):
+        return None
+
+    def answers(self, record, cwd, conversation):
+        return [{"at": at, "question": question} for at, question in self.dialogs]
 
     def conversation(self, record, cwd):
         return "c1"
@@ -178,6 +184,28 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.harness.said.append(1320.0)
                 self.tick_at(1330.0)
                 self.assertEqual(questions.pending(SEAT), [])
+
+    def test_a_turn_ends_without_asking_again_what_they_answered_in_a_dialog(self):
+        """The look its answer's hook began may still wait for a lock.  Each answer is one question's,
+        asked before it in its words: of two of one dialog, which nothing tells apart, one stays."""
+        config.plan_path(SEAT).write_text("- [ ] finish acme\n")
+        for asked, answered, left in (
+                ([1000.0], [990.0], True), ([1000.0], [1200.0], False), ([1000.0, 1250.0], [1200.0], True),
+                ([1000.0, 1100.0], [1050.0, 1200.0], False),
+                ([1000.0, 1000.1], [1200.0], True), ([1000.0, 1000.1], [1200.0, 1200.0], False)):
+            with self.subTest(asked=asked, answered=answered):
+                self.harness.dialogs = [*((at, QUESTION) for at in answered), (1300.0, LATER)]
+                for at in asked:
+                    self.asks_at(at)
+                self.assertEqual(QUESTION in self.stops(), left)
+                if left:        # written in the chat it stands, whatever was answered before
+                    self.turn_ends_at(1400.0)
+                    self.assertIn(QUESTION, self.stops())
+                notify.clear(SEAT)
+        # one undated may be the newer, and a queued card is answered by its own reply alone
+        for kept in ({"text": QUESTION}, {"text": QUESTION, "at": 1000.0, "id": "card"}):
+            watch.seat_write(SEAT, unasked={"questions": [kept]})
+            self.assertIn(QUESTION, self.stops())
 
     def test_a_question_kept_back_reads_the_conversation_only_for_answers_that_name_it(self):
         """A turn runs for hours, and each look at its seat read all that was ever said there."""

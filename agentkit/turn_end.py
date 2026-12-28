@@ -319,7 +319,7 @@ def unpark(launched, payload):
 def asked_as(launched, typed=False):
     """The seat's name and its unanswered questions, read again where a rename came between the
     two: it moves the seat's files under the lock of its record, waited for here.  `typed`: less
-    those a message of the owner's answered, which only the look after this stop records."""
+    those their conversation shows answered, which only the look after this stop may record."""
     while True:
         seat = resolve(launched)
         with suppress(OSError, config.Error), config._record_lock(config.session_path(seat)):
@@ -327,7 +327,7 @@ def asked_as(launched, typed=False):
         pending = questions.pending(seat)
         if typed and pending:       # their words first: what is asked since is read after them
             with suppress(OSError, config.Error):
-                pending = questions.pending(seat, notify.reply_at(seat, 0) or 0)
+                pending = questions.pending(seat, notify.reply_at(seat, 0) or 0, notify.dialog_answers)
         if resolve(launched) == seat:
             return seat, pending
 

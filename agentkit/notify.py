@@ -1561,7 +1561,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
         return not _queue_card_open(session, card, notice=notice) and not any(
             f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
-            chat or _dialog_answered(session, went))
+            chat or any(at > went for at, _ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
@@ -2243,16 +2243,16 @@ def owner_messages(name, seat=None):
         return []
 
 
-def _dialog_answered(name, since):
-    """Whether the owner answered a dialog in that seat after `since`, as its conversation tells and
-    not every hook does. A reply to a queued card, dated as its message is, answers that card alone,
+def dialog_answers(name):
+    """(when, question) of each the owner answered in a dialog of that seat's, as its conversation tells
+    and not every hook does. A reply to a queued card, dated as its message is, answers that card alone,
     and a harness that lists its open dialogs (`forms`) says itself which are left."""
     seat = conversation_of(name)
     with suppress(OSError, ValueError), harness.one_read():
         if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
             queued = {m["at"] for m in owner_messages(name, seat) if "replies" in m}
-            return any(a["at"] > since and a["at"] not in queued for a in seat[0].answers(*seat[1:]))
-    return False
+            return [(a["at"], a["question"]) for a in seat[0].answers(*seat[1:]) if a["at"] not in queued]
+    return []
 
 
 def _intent(name, done_at):

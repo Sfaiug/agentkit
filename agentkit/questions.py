@@ -9,14 +9,21 @@ import re
 from contextlib import suppress
 
 
-def pending(name, typed=0):
-    """What that seat asks its owner, less each question said before a message they `typed`."""
+def pending(name, typed=0, dialogs=None):
+    """What that seat asks its owner, less each question said before a message they `typed`.  Of those
+    kept for its turn's end, each answer their `dialogs` show takes one: asked before it, in the same
+    words, and no queued card's (`id`), which only a reply to that card answers."""
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
-    kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+    kept = [q for q in unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+            if q.get("at", typed) >= typed]
+    for when, said in dialogs(name) if dialogs and kept else ():
+        if answered := next((q for q in kept if q["text"] == said and not q.get("id")
+                             and q.get("at", when) < when), None):
+            kept.remove(answered)
     return list(dict.fromkeys([*(q for q in standing if notify.said(notice, q) >= typed),
-                               *(q["text"] for q in kept if q.get("at", typed) >= typed)]))
+                               *(q["text"] for q in kept)]))
 
 
 def own(items):
