@@ -1023,7 +1023,8 @@ def check_line(turn, log=lambda _: None):
                         f"the {len(candidates)} members waiting, as fewer change under a shorter pass")
                     candidates = candidates[:take]
                 tip_first = (not red and not tip_green and "yielded" not in held.start
-                             and (owed := behind.owed(turn)) and time.time() - owed[0]["at"] >= BATCH
+                             and (owed := _unproven(turn, behind.owed(turn), repo, tip, log))
+                             and time.time() - owed[0]["at"] >= BATCH
                              and not any(s.get("first") or _class(s) < 2 for _, s in members
                                          if unchecked(s["waiting_on"])))
             else:
@@ -1156,6 +1157,24 @@ def _fetch_target(state, *, merged=False):
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
+def _unproven(turn, owed, repo, tip, log):
+    """The merges `owed` that no commit of the target settles.  One whose tree passed the whole
+    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands."""
+    since = next((merge["commit"] for merge in owed if merge["commit"]), None)
+    # not `git log`, which prints signatures among its lines where `log.showSignature` is on
+    words = (since and gitcall.git(repo, "rev-list", "--first-parent", "--format=%T",
+                                   f"{since}..{tip}", check=False) or "").split()
+    rows, trees = list(zip(words[1::3], words[2::3])), _answering(turn, "trees")
+    for index, (commit, tree) in enumerate(rows):
+        kept = trees.get(tree, {})
+        if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
+            held = {since, *(older for older, _ in rows[index:])}
+            behind.settle(turn, proven := [merge for merge in owed if merge["commit"] in held])
+            log(f"{commit[:12]} passed the whole suite and settles the {len(proven)} merges it holds")
+            return [merge for merge in owed if merge not in proven]
+    return owed
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
     the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
@@ -1169,8 +1188,12 @@ def _prove_tip(turn, held, log):
             if (state := record.read_state(directory := config.RUNS / merge["run"]))]
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
+    repo, upstream, tip, tree = _fetch_target(runs[0][1], merged=True)
+    owed = _unproven(turn, owed, repo, tip, log)
+    runs = [each for each in runs if each[0].name in {merge["run"] for merge in owed}]
+    if not runs:
+        return
     directory, state = runs[0]
-    repo, upstream, tip, tree = _fetch_target(state, merged=True)
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])

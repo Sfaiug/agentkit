@@ -34,12 +34,16 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         directory = self.member(name, **{f"{name}.txt": f"{name}\n", **files})
         with record.record(directory) as state:
             state["waiting_on"].update(land="0" * 40, behind=True)
+        return self.land(directory, upstreamed)
+
+    def land(self, directory, upstreamed=False):
         lp = self.delivering(directory, [])
 
         def merge():
             head = lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
             tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
-            self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
+            if lp.state["waiting_on"].get("behind"):
+                self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
             run.git(self.repo, "push", "origin", "HEAD:main")
             return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
         if upstreamed:      # its merge went through and its record did not
@@ -112,14 +116,29 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((self.owed(), self.starts()), ([], (False, False)))
         self.assert_cleaned()
 
+    def test_a_passed_stack_settles_the_merges_before_it_once_its_last_member_has_landed(self):
+        self.merge("fix-a")
+        stack = [self.member(f"member-{n}", joined=n, **{f"{n}.txt": "x\n"}) for n in (2, 3)]
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):   # one check covers both
+            land.check_line(self.turn)
+        self.land(stack[0])
+        owed = behind.owed(self.turn)       # its tree was only covered, so it proves nothing
+        self.assertEqual(land._unproven(self.turn, owed, self.repo, self.base, print), owed)
+        self.land(stack[1])
+        self.late()
+        self.merge("fix-b")
+        self.member("later", joined=4, **{"later.txt": "x\n"})
+        self.assertEqual((self.led(), self.owed()), ("later", ["fix-b"]))
+
     def test_a_merge_cut_off_unrecorded_is_owed_and_only_a_tip_its_suite_passed_settles_unrun(self):
         self.assertTrue(record.read_state(self.merge("fix-a", upstreamed=True))["on_target"])
+        self.merge("fix-b")
         tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
         land.note(self.turn, [tree], "earlier", checks=["true"])
         with patch.object(land, "_check", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 land.check_line(self.turn)
-            self.assertEqual(self.owed(), ["fix-a"])    # killed, it loses nothing
+            self.assertEqual(self.owed(), ["fix-a", "fix-b"])    # killed, it loses nothing
             land.note(self.turn, [tree], "earlier", checks=["true", SUITE])
             land.check_line(self.turn)
         self.assertEqual(self.owed(), [])
@@ -235,6 +254,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def overdue(self, **files):
         self.merge("fix-a", **files)
+        self.late()
+
+    def late(self):
         late = behind.owed(self.turn)[0]["at"] + land.BATCH
         self.stack.enter_context(patch.object(land.time, "time", side_effect=lambda: late))
 
