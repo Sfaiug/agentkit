@@ -1,6 +1,6 @@
 """Measure one sealed selection independently of the landing check it predicts."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -14,6 +14,7 @@ from . import (batch_replay, config, gate, gitcall, history, landing_history, re
 # What a selected answer holds beside its pins. One missing is no answer; more are ignored,
 # except `place`: "helper" where a helper measured it, absent where this machine did.
 _ANSWER = {"outcome", "reported", "labels", "flaky", "absent", "seconds", "box_cpu_seconds", "peak_mb"}
+_NO_SPARE = 42
 
 
 def _decision(db, line, head, tree, sample, asked):
@@ -143,40 +144,71 @@ def _measure(repo, base, head, line, tree, sample, probe):
             _save(db, path, identity, trial, write_limit)
 
 
-def observe(repo, base, head, line, tree, sample, probe):
-    """Offer the exact forecast's files once while its check is open. A deferred probe leaves no trial."""
+@contextmanager
+def _optional():
     try:
-        with config.seat_file_lock(config.STATE / "verification-trial.lock", wait=False) as held:
-            if held:
-                _measure(repo, base, head, line, tree, sample, probe)
+        yield
     except (gitcall.Stopped, record.StopRequested):
         raise
     except Exception:
         pass
 
 
+@_optional()
+def observe(repo, base, head, line, tree, sample, probe):
+    """Offer the exact forecast's files once while its check is open. A deferred probe leaves no trial."""
+    with config.seat_file_lock(config.STATE / "verification-trial.lock", wait=False) as held:
+        if held:
+            _measure(repo, base, head, line, tree, sample, probe)
+
+
+@_optional()
 def dispatch(repo, target, base, head, line, tree, sample):
-    """Offer the frozen sample to a local observer. Only the child reads the integrated rule."""
-    if os.environ.get("AK_MAX_RUNS") != "0" and _frozen(sample):
-        verification_service._launch(__name__, (os.fspath(repo), target, base, head, line, tree, sample))
+    """Launch locally and return one chance to offer a helper if no spare turn was free."""
+    if os.environ.get("AK_MAX_RUNS") == "0" or not _frozen(sample):
+        return
+    request = os.fspath(repo), target, base, head, line, tree, sample
+    if not all(type(value) is str for value in request[:-1]):
+        return
+    child = verification_service._launch(__name__, request)
+    if child is None:
+        return
+    once = iter((child,))
+
+    @_optional()
+    def later():
+        proc = next(once, None)
+        if proc is not None and proc.poll() == _NO_SPARE and verification_service._allowed():
+            verification_service._launch(__name__, (*request, "helper"))
+
+    return later
 
 
 def _main():
     match verification_service._read_request():
-        case [str(path), target, base, head, line, tree, [row, at, seal, digest, list(files)]]:
+        case [str(path), target, base, head, line, tree, [row, at, seal, digest, list(files)], *place]:
             repo = Path(path)
         case _:
             return
-    if not (repo.is_absolute() and verification_service._target(target) and verification_service._allowed()):
+    if not (place in ([], ["helper"]) and repo.is_absolute()
+            and verification_service._target(target) and verification_service._allowed()):
         return
 
+    status = 0
+
     def probe(command, names):
+        nonlocal status
+        if place:
+            reply = verification_worker.selected_away(repo, base, head, target, names)
+            return reply if type(reply) is dict and "place" in reply else None
         with gate.spare_turn(repo, None, command) as env:
             if env is not None:
                 return verification_worker.selected(repo, head, target, env, names)
+            status = _NO_SPARE
 
     observe(repo, base, head, line, tree, (row, at, seal, digest, tuple(files)), probe)
+    return status
 
 
 if __name__ == "__main__":
-    _main()
+    raise SystemExit(_main())
