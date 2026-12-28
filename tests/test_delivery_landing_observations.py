@@ -360,7 +360,8 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                            "(SELECT MAX(rowid) FROM landing_decisions)")
             return answer
 
-        self.assertIsNone(ask()[0])
+        added = ("new.zz",)     # what stands in while no repair can
+        self.assertEqual(ask()[0], added)
         check(["other", "first", "moved"], "fail", ["again.zz", "flaky.zz"])
         check(["last", "old", "unrelated"], "fail", ["costly.zz"])
         offered, forecast = ask()
@@ -370,12 +371,13 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual((forecast["direct"], forecast["seconds"]["direct"]), ([digest("costly.zz")], 120))
 
         for options in (dict(commands=(NAMING, SUITE)), dict(commands=(SUITE,)),
-                        dict(prices={"flaky.zz": 1, "costly.zz": 120}), dict(prices={**prices, "again.zz": 61})):
+                        dict(prices={"flaky.zz": 1, "costly.zz": 120})):
             with self.subTest(**options):
                 offered, forecast = ask(**options)
                 self.assertIsNone(offered)
                 self.assertNotIn("sample", forecast)
                 self.assertEqual(forecast["direct"], [digest("costly.zz")])
+        self.assertEqual(ask(prices={**prices, "again.zz": 61})[0], added)
         for stop in (record.StopRequested, gitcall.Stopped):
             with (patch.object(verification_repair, "overlap", side_effect=stop("stop")),
                   self.assertRaises(stop)):
@@ -383,11 +385,11 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
 
         # A newer overlap supersedes the older one, whether it can offer anything or not.
         check(["last", "later"], "fail", ["again.zz", "costly.zz"])
-        self.assertIsNone(ask()[0])
+        self.assertEqual(ask()[0], added)
         check(["last", "later"], "fail", ["again.zz"])
         self.assertEqual(ask()[0], ("again.zz",))
         check(["first", "later"])
-        self.assertIsNone(ask()[0])
+        self.assertEqual(ask()[0], added)
 
         # Both failures fit individually. The split makes the nominally cheaper one cost more.
         affordable = {**prices, "costly.zz": 22.5}
@@ -437,12 +439,15 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
               patch.object(landing_history, "_split", return_value=(hint, {"shared.zz": 61, "fast.zz": 3})),
               patch.object(verification_patterns, "impact", side_effect=AssertionError),
               patch.object(verification_patterns, "_contents", side_effect=AssertionError)):
-            for line, size, commands in (("elsewhere", 2, (NAMING,)), ("main", 1, (NAMING,)),
-                                         ("main", 2, (NAMING + " ",)), ("main", 2, (NAMING, SUITE)),
-                                         ("main", 2, (SUITE,))):
+            added = ("new.zz",)
+            for line, size, commands, offered in (
+                    ("elsewhere", 2, (NAMING,), added), ("main", 1, (NAMING,), added),
+                    ("main", 2, (NAMING + " ",), added), ("main", 2, (NAMING, SUITE), None),
+                    ("main", 2, (SUITE,), None)):
                 with self.subTest(line=line, size=size, commands=commands):
-                    self.assertIsNone(landing_history._forecast(
-                        self.repo, base, tree, commands, stack=(line, (batch[0], size))))
+                    self.assertEqual(landing_history._forecast(
+                        self.repo, base, tree, commands, stack=(line, (batch[0], size)),
+                        with_names=True)[1], offered)
             with patch.object(verification_patterns, "MAX_OUTPUT", 2):
                 _, chosen = landing_history._forecast(self.repo, base, tree, (NAMING,),
                                                       stack=("main", batch), with_names=True)
@@ -498,6 +503,73 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         blob = run.git(self.repo, "rev-parse", f"{tree}:keep.zz")
         (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         self.assertEqual(observe("keep.zz"), (None, None))
+
+    def test_additions_stand_in_whole_when_no_other_sample_fits(self):
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
+                        **dict.fromkeys(("gone.zz", "slow.zz", "a.zz", "b.zz"), "x")})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "slow.zz").write_text("edit")
+        self.advance(**{"add.zz": "one", "extra.zz": "two", "other.uu": "doc"})
+        over = run.commit_identity(self.repo)
+        (self.repo / "gone.zz").unlink()
+        self.commit("remove a priced file")
+        removed = run.commit_identity(self.repo)
+        (self.repo / "bad\u2028name.zz").write_text("three")
+        self.commit("add a file no sample can name")
+        unsafe = run.commit_identity(self.repo)
+        batch, added = (["first", "last"], 2), ("add.zz", "extra.zz")
+        prices = {"gone.zz": 1, "a.zz": 29, "b.zz": 31, "slow.zz": 95}     # typically 30, twice 60
+        panel = {"files": sorted(map(digest, added)), "scope": "additions"}
+
+        def observe(identity, *alerts, times=prices, commands=(NAMING,), stack=("main", batch)):
+            with (patch.object(suite_times, "handed", return_value=json.dumps(times)),
+                  patch.object(verification_repair, "overlap", return_value=tuple(map(digest, alerts)))):
+                raw, names = landing_history._forecast(self.repo, base, identity["tree_sha"], commands,
+                                                       with_names=True, stack=stack)
+            return raw and json.loads(raw), names
+
+        for identity in (over, removed):
+            with self.subTest(removed=identity is removed):
+                with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+                      landing_history.check(self.root / "last", {"waiting_on": {"line": "main"}}, identity,
+                                            "check", batch, shadow=(base, identity["tree_sha"], (NAMING,)),
+                                            scratch=self.repo) as attempt):
+                    (row, at, seal, raw), = self.rows(
+                        "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                        "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+                    self.assertEqual(attempt.sample, (row, at, seal, digest(raw), added))
+                data = json.loads(raw)
+                self.assertEqual(data.pop("sample"), panel)
+                if identity is removed:
+                    self.assertEqual(data, {"v": 1, "limited": "removed"})
+                else:
+                    self.assertEqual((data["direct"], data["unpriced"], data["seconds"]["direct"]),
+                                     ([digest("slow.zz")], panel["files"], 95))
+                    self.assertIn("related60", data)
+
+                # A repair that fits wins; one that is too slow, or names an unpriced file, does not.
+                self.assertEqual(observe(identity, "a.zz")[1], ("a.zz",))
+                for alert in ("slow.zz", "add.zz"):
+                    self.assertEqual(observe(identity, alert)[1], added)
+                for options in (dict(times={**prices, "b.zz": 31.000001}), dict(times={**prices, "a.zz": -1}),
+                                dict(commands=(NAMING, SUITE)), dict(commands=(SUITE,)), dict(stack=None),
+                                dict(stack=("main", (["first"], 2)))):
+                    with self.subTest(**options):
+                        self.assertIsNone(observe(identity, **options)[1])
+                for limit, offered in ((2, added), (1, None)):
+                    with patch.object(verification_patterns, "MAX_OUTPUT", limit):
+                        self.assertEqual(observe(identity)[1], offered)
+                with patch.object(verification_patterns, "MAX_BYTES", 5):
+                    self.assertEqual(observe(identity), (None, None))
+        # The count alone can rule out the required files too.
+        with patch.object(verification_patterns, "MAX_OUTPUT", 2):
+            self.assertEqual(observe(over, times={**prices, "slow.zz": 40, "b.zz": 1})[1], added)
+        self.assertEqual(observe(removed, "gone.zz")[1], added)
+        self.assertEqual(observe(unsafe), (None, None))
+        blob = run.git(self.repo, "rev-parse", f"{removed['tree_sha']}:add.zz")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        for identity in (over, removed):
+            self.assertEqual(observe(identity), (None, None))
 
     def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
