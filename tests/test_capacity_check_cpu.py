@@ -625,21 +625,27 @@ class InheritedCpuPlacement(CpuPlacement):
         for group in (self.work, self.other, self.worker_dir):
             self.write(group, "cpu.max", "200000 100000\n")
         rates = {self.cgroups: 0, self.runs_dir: 0, self.work: 0, self.other: 0}
+
+        move = lambda: self.join(self.other)
+        shrink = lambda: self.write(self.work, "cpu.max", "50000 100000\n")
+
+        def replace():
+            self.work.rename(self.root / "retired")
+            self.work.mkdir()
+
         for start in (self.work, self.worker_dir):
             self.join(start)
-            with self.clock(rates, lambda: self.join(self.other)) as sleep, self.hold() as held:
+            with self.clock(rates, move) as sleep, self.hold() as held:
                 sleep.assert_called_once_with(0.1)
                 self.assertEqual(len(held.slots), 1)
                 held.slots += held.more(held.slots, 0, COST)[0]
                 self.assertEqual(len(held.slots), 4)
+        for start, change, spare in ((self.work, move, 0), (self.worker_dir, move, 0),
+                                     (self.work, shrink, 1), (self.work, replace, 0)):
             self.join(start)
-            with self.clock(rates, lambda: self.join(self.other)) as sleep:
-                self.assertEqual(gate.places(*COST), 0)
+            with self.clock(rates, change) as sleep:
+                self.assertEqual(gate.places(*COST), spare)
                 sleep.assert_called_once_with(0.1)
-        self.join(self.work)
-        with self.clock(rates, lambda: self.write(self.work, "cpu.max", "50000 100000\n")) as sleep:
-            self.assertEqual(gate.places(*COST), 1)
-            sleep.assert_called_once_with(0.1)
 
     def test_idle_affinity_cpus_beside_busy_ones(self):
         self.set_host(6)

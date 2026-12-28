@@ -707,7 +707,7 @@ def _slice_cpu_quota(cgroup):
 
 def _affinity_mask():
     try:
-        return os.sched_getaffinity(0) or None
+        return set(os.sched_getaffinity(0)) or None
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
@@ -1892,7 +1892,8 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             pressure_paths.add(cgroup_path(own, cgroup_root) / "cpu.pressure")
     cpu_used = outside = cpu_pressure = None
     building = shared = (None, None)
-    if cpu_dir is not None or background or inherited:
+    sample_path = background or inherited
+    if cpu_dir is not None or sample_path:
         # Sample CPU outside the containing slice, yielding siblings and any live pressure
         # alongside both groups, so nothing goes stale across a second sleep or before memory.
         whole = cgroup_path("", cgroup_root)
@@ -1907,13 +1908,13 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             observed = {} if priority else None
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
-        if background or inherited:
+        if sample_path:
             # A group made again before its first read is measured as the one it now is.
             walked, identities = _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir), {}
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(walked if background or inherited else ()), *(lower or ()), *scopes, *stalls, *idle))]
+            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *idle))]
         if inherited:
             ticks = _cpu_ticks()
         if during is not None:
@@ -1956,13 +1957,14 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         groups, cpus = {}, cpu_count()
         limit = _cpu_path_limit(_check_cpu_groups(cgroup_file, cgroup_root), cpus, groups)
         steady = getattr(rates, "steady", ())
-        used = {identities[g]: rates[g] for g in steady if g in identities}
+        sampled = walked | identities
+        used = {identity: rates[group] for group, identity in sampled.items() if group in steady}
+        if list(groups) != [sampled[group] or group for group in walked]:
+            readings["cpu_moved"] = True
         readings["slice_cpu_used"] = used.get(_cpu_identity(whole))
         readings["slice_cpu_quota"] = None
         readings["inherited_cpu"] = limits = []
         for identity, (_, caps, group) in reversed(groups.items()):
-            if identity != walked.get(group):
-                readings["cpu_moved"] = True
             cap = min(cpus, *caps) if caps else (cpus if group == whole else None)
             limits.append((str(group), cap, used.get(identity)))
         if (mask := _affinity_mask()) and len(mask) < cpus:
