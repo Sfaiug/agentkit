@@ -1595,27 +1595,23 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
     that did not end (`gate.ran_to_end`) or a helper that lost a report.
     It takes no turn and keeps no flaky sighting: a red only a probe shows is no evidence
     (`_check_tests` decides)."""
-    from . import gate, helper, history, run, worker
+    from . import gate, history, run
     asked, head = time.time(), run.git(scratch, "rev-parse", "HEAD")
     times = suite_times.handed(scratch)
-    there, files = gate.pinned(command, times, only=tests)
-    away = None if here else helper.start(*cost, scratch, lambda _: None, there, one=True,
-                                          files=files)[0]
-    if not (here or away):
-        return None
     log_path = directory / f"lander-{tree}-probe.log"
     silence = 60 * state.get("silence_minutes", record.SILENCE_MINUTES)
-    named = {"ran": [], "failed": [], "absent": []}     # what a run here names
     stops = []
     with ExitStack() as done:
-        if away:
-            done.callback(helper.finish, away)
-        else:
+        alias, _, piece = done.enter_context(
+            gate.selected_piece(scratch, command, tests, times, cost, here=here))
+        if here:
             done.callback(_put_back, scratch, head)
+        elif not alias:
+            return None
         identity = {"head_sha": head, "tree_sha": tree}
         attempt = done.enter_context(landing_history.check(directory, state, identity, "probe", batch))
         with log_path.open("wb") as output, history.check(
-                (directory, None, "landing", head), command, asked, away and away.alias) as ended:
+                (directory, None, "landing", head), command, asked, alias) as ended:
             # A hang ends as a suite piece's first go does, at its suite's pace: its round
             # waits for it.
             how = {"cwd": str(scratch), "activity": log_path, "output": output,
@@ -1623,19 +1619,13 @@ def _probe(directory, state, scratch, tree, command, tests, cost, here=False, ba
                    "on_timeout": lambda why, _pid: stops.append(why),
                    "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
             limit = 3600 * state.get("ceiling_hours", record.CEILING_HOURS)
-            code, _, killed = (
-                worker.limited(helper.piece(away, "1/1", there), limit, env=gate.suite_env(),
-                               **how) if away else
-                worker.boxed(["bash", "-c", there], limit, used=ended, times=times, only=tests,
-                             env={**gate.suite_env(), "AK_SHARD": "1/1"}, **named, **how))
+            code, killed, named = piece(limit, ended, **how)
             ended["exit"] = None if killed else code
         if stops == ["silence"] and gate.unfinished(tests, log_path, named["failed"]):
             return False
         if killed or not gate.ran_to_end(code):
             return None
-        ran, failed, absent = ([helper.failed(away, "1/1", which)
-                                for which in ("ran", "failed", "not-there")] if away else
-                               named.values())
+        ran, failed, absent = named.values()
         if None in (ran, failed, absent):
             return None
         attempt.marks.append(code)

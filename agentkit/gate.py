@@ -2592,6 +2592,37 @@ def pinned(command, times, only=None):
             'exit "$code"'), files
 
 
+@contextmanager
+def selected_piece(cwd, command, tests, times, cost, *, here=False):
+    """Prepare one pinned piece. Yield its machine, why none took it and its one run.
+    A local probe uses the same script and reports. The caller decides what they prove."""
+    script, files = pinned(command, times, only=tests)
+    away, why = (None, "") if here else helper.start(
+        *cost, cwd, lambda _: None, script, one=True, files=files)
+
+    def run(limit, used, *, flaky=False, **how):
+        named = {"ran": [], "failed": [], "absent": []}
+        if flaky:
+            named["flaky"] = []
+        if away:
+            code, _, killed = worker.limited(helper.piece(away, "1/1", script), limit,
+                                             env=suite_env(), **how)
+            if not killed and ran_to_end(code):
+                for key in named:
+                    named[key] = helper.failed(away, "1/1", "not-there" if key == "absent" else key)
+        else:
+            code, _, killed = worker.boxed(
+                ["bash", "-c", script], limit, used=used, times=times, only=tests,
+                env={**suite_env(), "AK_SHARD": "1/1"}, **named, **how)
+        return code, killed, named
+
+    try:
+        yield away and away.alias, why, run
+    finally:
+        if away:
+            helper.finish(away)
+
+
 def busy_turn(run_dir, log_path, log, command=None, cwd=None):
     """A heavy suite said busy: give its turn back for a poll, then queue for one again.
 
