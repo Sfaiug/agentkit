@@ -268,7 +268,9 @@ def cmd_clean(argv):
     told = []
     if not worktrees.stop_checkout(state, told.append, keep_branch=True, run_dir=run_dir):
         raise config.Error(f"{argv[0]}: " + "; ".join(line.removeprefix("WARN ") for line in told))
-    print(f"{argv[0]}: removed worktree {wt}; branch {state.get('branch', '?')} kept")
+    branch = state.get("branch", "?")
+    outcome = "removed" if state.get("branch_removed") == branch else "kept"
+    print(f"{argv[0]}: removed worktree {wt}; branch {branch} {outcome}")
     return 0
 
 

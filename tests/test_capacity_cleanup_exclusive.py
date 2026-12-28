@@ -321,7 +321,14 @@ class CleanupExclusive(unittest.TestCase):
                 self.assertNotIn("checkout_kept", record.read_state(self.run_dir) or {})
 
     def test_cleanup_can_ask_for_its_status_after_release(self):
-        self.held_drop()
+        lock = record.recovery_lock
+
+        def claim(directory, *, wait=True):
+            self.assertTrue(wait)   # a merged drop can wait for a reader finishing its status
+            return lock(directory, wait=wait)
+
+        with patch.object(record, "recovery_lock", claim):
+            self.held_drop()
         self.assert_line_ran(tree=False)
         self.assertFalse(self.branch())
 
@@ -392,6 +399,23 @@ class CleanupExclusive(unittest.TestCase):
         self.assertFalse(self.branch())
         self.assertEqual((state["state"], state["stop_kept"], state["branch_removed"]),
                          ("stopped", False, self.state["branch"]))
+
+    def test_clean_finishes_a_stop_during_its_line_unless_the_owner_keeps_the_tree(self):
+        self.state.update(state="error", merged=False)
+        for flags in ("--keep", ""):
+            self.write()
+            (self.run_dir / "cleanup.log").unlink(missing_ok=True)
+            self.status_line(f'"{sys.executable}" "{AK}" run stop {NAME} {flags}')
+            with self.subTest(flags=flags), redirect_stdout(io.StringIO()) as out:
+                if flags:
+                    with self.assertRaises(config.Error):
+                        stop.cmd_clean([NAME])
+                else:
+                    self.assertEqual(stop.cmd_clean([NAME]), 0)
+                    self.assertIn(f"branch {self.state['branch']} removed", out.getvalue())
+                self.assert_line_ran(tree=bool(flags))
+                self.assertEqual(bool(self.branch()), bool(flags))
+                self.assertEqual(record.read_state(self.run_dir)["stop_kept"], bool(flags))
 
     def test_a_stop_during_the_line_records_no_deletion_git_refused(self):
         state = self.stopped_in_line(

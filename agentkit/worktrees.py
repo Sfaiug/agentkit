@@ -469,11 +469,11 @@ def _check_preservation(state, current, wt):
         raise ValueError("its run changed or cannot be verified")
 
 
-def _claim(held, run_dir):
-    # A stop can hold the receipt while asking for the checkout we already hold.
+def _claim(held, run_dir, *, wait=False):
     if run_dir.is_symlink():
         raise ValueError(f"linked run directory {run_dir}")
-    held.enter_context(run_record.recovery_lock(run_dir, wait=False))
+    if not wait:
+        held.enter_context(run_record.recovery_lock(run_dir, wait=False))
     return held.enter_context(run_record.record(run_dir))
 
 
@@ -485,8 +485,10 @@ def _preserving(held, state, wt, run_dir=None):
         return current
 
 
-def preserve_checkout(state, wt, log):
-    """Put the checkout's work on its branch, or hold it for the seven-day clock."""
+def preserve_checkout(state, wt, log, *, current=...):
+    """Save the work or hold the tree. A removal already claimed its receipt, or found none."""
+    if current is not ...:
+        return _save_checkout(state, wt, log, current)
     wt = Path(wt)
     try:
         with ExitStack() as held:
@@ -607,7 +609,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
         if run_dir and (run_dir / "cleanup.log").exists():
             worker.kill_marked(_line_mark(wt))     # the ak that ran it can have been killed
-        if keep_branch and wt.exists() and not _save_checkout(state, wt, log, current):
+        if keep_branch and wt.exists() and not preserve_checkout(state, wt, log, current=current):
             return False
     if not run_dir:
         return _take_checkout(state, wt, log, keep_branch)
@@ -617,7 +619,7 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
 
         def settle():
             nonlocal current
-            current = _claim(receipt, run_dir)
+            current = _claim(receipt, run_dir, wait=not keep_branch)
 
         guarded = told or keep_branch
         cleaned = run_repo_cleanup(wt, run_dir, settle) if guarded else run_repo_cleanup(wt, run_dir)
@@ -626,15 +628,18 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
                            "could not confirm the same checkout and branch after cleanup")
         if guarded and current is None:     # no cleanup line to call settle
             settle()
-        if told:
-            keep_branch = _branch_stays(told, current, run_dir)
+        if told or (keep_branch and state.get("state") != current.get("state")):
+            keep_branch = _branch_stays(told or state, current, run_dir)
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
             if not keep_branch:
-                state = current
+                removed = _take_checkout(current, wt, log, keep_branch=False)
+                if "branch_removed" in current:
+                    state["branch_removed"] = current["branch_removed"]
+                return removed
         if keep_branch:
             _check_preservation(state, current, wt)
-            if cleaned and wt.exists() and not _save_checkout(state, wt, log, current):
+            if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
         return _take_checkout(state, wt, log, keep_branch)
 
