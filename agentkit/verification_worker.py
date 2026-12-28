@@ -88,7 +88,8 @@ def selected_away(repo, base, head, target, only):
     suite helper that already holds its image and history (`helper.start`'s `warm`), `target` its
     default branch at `base`, or None where the request, rule or helper is declined.  It takes no
     turn, never runs here and gets the smaller delivery target.  Unless the box shows both pins,
-    the rule and no tracked change before and after the command, the outcome is "unknown"."""
+    the rule and no tracked change, executable bits included, nor an index flag that could hide
+    one, before and after the command, the outcome is "unknown"."""
     if verification_result.selected(only, [], [], [], [], 0, True) is None:
         return None
     only = list(only)
@@ -101,12 +102,15 @@ def selected_away(repo, base, head, target, only):
             if not wd:
                 return None
             ref = f"refs/remotes/{target}"
-            # A tracked change adds a line and a Git that fails leaves some out. 127 is never a
-            # suite's ending (`gate.ran_to_end`), so a red run is no failure then either.
-            guard = ('[ "$(git status --porcelain --untracked-files=no &&'
+            # A tracked change or an index flag hiding one (any `ls-files -v` tag but H; the first is
+            # enough) adds a line, and a Git that fails, even having answered, fails the whole. 127 is
+            # never a suite's ending (`gate.ran_to_end`), so a red run is no failure then either.
+            guard = ('seen=$(set -o pipefail;'
+                     ' git -c core.fileMode=true status --porcelain --untracked-files=no &&'
                      ' git symbolic-ref refs/remotes/origin/HEAD &&'
-                     f' git rev-parse HEAD {shlex.quote(ref)} HEAD:AGENTS.md)" ='
-                     f' {shlex.quote(chr(10).join((ref, head, base, rules)))} ] || exit 127\n')
+                     f' git rev-parse HEAD {shlex.quote(ref)} HEAD:AGENTS.md &&'
+                     " git ls-files -v | sed -n '/^H /!{p;q;}') &&"
+                     f' [ "$seen" = {shlex.quote(chr(10).join((ref, head, base, rules)))} ] || exit 127\n')
             # `||`: an image may export errexit, which would end a red run before its second look.
             script = f'{guard}code=0\nbash -c {shlex.quote(suite)} || code=$?\n{guard}exit "$code"'
             away, _ = helper.start(*gate.suite_cost(suite, repo, None)[1:], wd, lambda _: None, script,

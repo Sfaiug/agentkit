@@ -703,7 +703,9 @@ class HelperMac(unittest.TestCase):
         base = commit(AGENTS_md=f"---\ntests: {suite}\n---\n", suite_sh="exit 1\n")
         self.git(*repo, "update-ref", "refs/remotes/origin/main", base)
         # each case's own lines, after a suite that ran just what it was asked
-        head = commit(suite_sh='echo "$1" >>"$FAKE/shares"; cp "$AK_ONLY" "$AK_RAN"; . "$FAKE/does"\n')
+        odd = "o'd $(d)\nS x"
+        head = commit(suite_sh='echo "$1" >>"$FAKE/shares"; cp "$AK_ONLY" "$AK_RAN"; . "$FAKE/does"\n',
+                      **{odd: ""})
         gate.suite_cost(suite, self.repo, None)[0].write_text('{"cpus": 3, "mem_mb": 900}')
         role, does, shares = (self.fake / name for name in (config.CONFIG_NAME, "does", "shares"))
         takes, send, line = role.read_text(), helper.start, helper.piece
@@ -764,14 +766,32 @@ class HelperMac(unittest.TestCase):
 
         red = 'echo tests/a.py | tee "$AK_FAILED" >/dev/null; '
         self.assertEqual(outcome(red + "exit 1"), "fail")
+        hidden = (*(f"git update-index --{flag} {shlex.quote(odd)}"
+                    for flag in ("assume-unchanged", "skip-worktree")),
+                  "git config core.fileMode false; chmod +x suite.sh")
+
+        def after(lines):
+            return lambda away, shard, command: piece(away, shard, f"{lines}\n{command}")
+
         for change in ("echo '# x' >>suite.sh", "git rm -q --cached suite.sh",
                        "git commit -q --allow-empty -m x",
                        "git update-ref refs/remotes/origin/main HEAD",
                        "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/x",
-                       "echo x >.git/index"):
+                       "echo x >.git/index", *hidden):
             with self.subTest(change=change):
                 self.assertEqual(outcome(f"{red}{change}; exit 1"), "unknown")
-        self.assertEqual(outcome("echo '# x' >>suite.sh"), "unknown")
+                self.assertEqual(outcome(change), "unknown")
+        for change in hidden:    # before the suite
+            with self.subTest(before=change):
+                self.assertEqual(outcome(piece=after(change)), "unknown")
+                self.assertFalse(shares.exists())
+        for read in ("status", "symbolic-ref", "rev-parse", "ls-files"):    # answers, then fails
+            for when, ran in (("!", False), ("", True)):    # before the suite, or only after it
+                with self.subTest(read=read, ran=ran):
+                    fails = (f'git() {{ command git "$@" || return; case " $* " in *" {read} "*)'
+                             f' [ {when} -e "$FAKE/shares" ] && return 75;; esac; return 0; }}')
+                    self.assertEqual(outcome(piece=after(fails)), "unknown")
+                    self.assertEqual(shares.exists(), ran)
         for heads in (f"{base} {base}\n", f"{head} {head}\n"):    # a box at another revision
             with self.subTest(heads=heads):
                 self.assertEqual(outcome(piece=lambda *args: piece(*args, heads)), "unknown")
