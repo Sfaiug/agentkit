@@ -80,19 +80,16 @@ def token_counts(run_dir):
 
 
 def _thread_turns(run_dir):
-    """Kept Codex turns that name their thread and whose total reads, its last usage's or else
-    what its thread's rollout here wrote by its end (`_rolled`), in reporting order, as (events
-    file, thread total, the same thread's latest earlier such turn's (events file, total) or
-    None): Codex totals the thread, so a turn's own share is what grew since."""
+    """Kept Codex turns that name their thread and whose total reads, in reporting order, as
+    (events file, thread total, the same thread's latest earlier such turn's (events file,
+    total) or None): Codex totals the thread, so a turn's own share is what grew since."""
     from .. import history
 
     latest = {}
     for path in history.event_paths(run_dir):
         if not (thread := _thread_of(path)):
             continue
-        total = history.event_tokens(path)
-        if total is None and (running := _rolled(path)) is not None:
-            total = running[0] + running[-1]     # its input holds what was cached and written
+        total = _thread_total(path)
         if total is not None:
             yield path, total, latest.get(thread)
             latest[thread] = path, total
@@ -100,18 +97,12 @@ def _thread_turns(run_dir):
 
 def _thread_of(path):
     """The thread that events file names, or None."""
-    try:
-        with path.open(errors="replace") as source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict) and event.get("type") == "thread.started":
-                    thread = event.get("thread_id")
-                    return thread if isinstance(thread, str) and thread else None
-    except OSError:
-        return None
+    from . import entries
+    with contextlib.suppress(OSError):
+        for event in entries(path, (b'"thread.started"',)):
+            if event.get("type") == "thread.started":
+                thread = event.get("thread_id")
+                return thread if isinstance(thread, str) and thread else None
 
 
 def tokens(out):
@@ -121,16 +112,28 @@ def tokens(out):
     for path, _, spent in token_counts(events.parent.parent.parent):
         if path == events:
             return spent
-    return history.event_tokens(events)
+    return _thread_total(events) if _thread_of(events) else history.event_tokens(events)
+
+
+def _thread_total(events):
+    from .. import history
+    if _completed_counts(events) is not None:
+        return history.event_tokens(events)
+    if counts := _rolled(events):
+        return sum(counts)
 
 
 def later_turns(out):
-    """The folders of the same thread's turns after the one in `out`, the next first."""
+    """Only a turn with no usage could be included in another, up to the next usage."""
     last = Path(out) / "events.jsonl"
+    if _completed_counts(last) is not None:
+        return
     for path, _, earlier in _thread_turns(last.parent.parent.parent):
         if earlier and earlier[0] == last:
             last = path
             yield path.parent
+            if _completed_counts(path) is not None:
+                return
 
 
 def turn_usage(out):
@@ -155,6 +158,10 @@ def turn_usage(out):
     return None, False, {launched_model(out): counts}
 
 
+def _thread_counts(events):
+    return _completed_counts(events) or _rolled(events)
+
+
 def _completed_counts(events):
     """(input, cache write, cache read, output) the last `turn.completed` in that events file
     totals for its thread, or None where it has none."""
@@ -168,24 +175,13 @@ def _completed_counts(events):
     return _by_type(_running(done.get("usage")))
 
 
-def _thread_counts(events):
-    """`_completed_counts`, else, for a turn that ended without a `turn.completed` (refused,
-    stopped, killed), its thread's counts by type as its rollout last wrote them by then."""
-    counts = _completed_counts(events)
-    if counts is None and (running := _rolled(events)) is not None:
-        counts = _by_type(running)
-    return counts
-
-
 # Codex writes a request's count to the rollout just after the turn's last event: up to 0.02 s on
 # 39 of 348 turns that ended without a `turn.completed` (20-27 Dec 2026), none later than that.
 SETTLE = 5
 
 
 def _rolled(events):
-    """`RUNNING`'s counts of the thread that events file names, as the thread's rollouts under
-    ~/.codex/sessions last wrote them by the file's last write, the turn's end, and `SETTLE`
-    seconds on; None where no rollout here wrote any by then."""
+    """The thread's last counts by type up to `SETTLE` seconds after its last event."""
     try:
         return _rolled_by(str(events), Path(events).stat().st_mtime)
     except OSError:
@@ -197,19 +193,27 @@ def _rolled_by(events, ended):
     """`_rolled` of that file as it was at `ended`, read once a process: every turn of a run asks
     for each of its thread's earlier turns."""
     from glob import escape, iglob
-    from . import entries, moment
+    from . import entries, moment, token_counts
     if not (thread := _thread_of(Path(events))) or "/" in thread:
         return None
     root, last = Path.home() / ".codex" / "sessions", None
     for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
-        for entry in entries(root / name, (b'"token_count"',)):
-            payload = entry.get("payload") if isinstance(entry, dict) else None
+        path = root / name
+        if not path.is_file():
+            continue
+        if not path.stem.endswith(f"-{thread}") and not (
+                f"-{thread}_" in path.name and proven(thread, path)):
+            continue
+        for entry in entries(path, (b'"token_count"',)):
+            payload = entry.get("payload")
             info = payload.get("info") if isinstance(payload, dict) else None
             at = moment(entry.get("timestamp"))
-            if (isinstance(info, dict) and payload.get("type") == "token_count"
+            if (entry.get("type") == "event_msg" and isinstance(info, dict)
+                    and payload.get("type") == "token_count"
+                    and (counts := token_counts(info.get("total_token_usage"), RUNNING))
                     and at is not None and at <= ended + SETTLE
                     and (last is None or at >= last[0])):
-                last = at, tuple(_running(info.get("total_token_usage")))
+                last = at, _by_type(counts)
     return last and last[1]
 
 

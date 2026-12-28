@@ -1486,8 +1486,7 @@ class Harness:
         return hook(Path(out)) if hook else None
 
     def later_turns(self, out):
-        """The folders of the turns after the one in `out` whose own counts are what their
-        session's total grew by since the turn before, the next first; none by default."""
+        """Later turns that could have counted this one's usage, nearest first."""
         hook = self._hook("later_turns")
         return hook(Path(out)) if hook else ()
 

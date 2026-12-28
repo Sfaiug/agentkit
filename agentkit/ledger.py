@@ -98,7 +98,7 @@ def _policy(run):
 
 
 def _launches(task, team, share, reviewed, turns):
-    """Split what a task's seat and its checks used evenly over its launches, as spent before."""
+    """Split the task's seat usage evenly over its launches, as spent before any of them ran."""
     share.append((planned := Usage(), planned))
     launches = [(run, policy) for run in task if run["kind"] == task[0]["kind"]
                 and run["final_state"] in record.JUDGED and _whole(run.get("first_review_lines"))
@@ -154,8 +154,8 @@ def _add_work(count, runs, usage, share):
 
 
 def _add_runs(to, runs, usage, share):
-    """Add every run's worker usage now and count this row for the orchestrator's share, and its
-    final checks' under `reviewer`, once we know everything the seat wrote."""
+    """Add every run's worker usage now and count this row for the orchestrator's share
+    once we know everything the seat wrote."""
     share.append((to["orchestrator"], to["reviewer"]))
     for row in runs:
         for role in USAGE_ROLES:
@@ -310,8 +310,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     and effort as recorded, own changes' shares of its seat's usage (`orchestrator`) and their
     runs' usage, divided evenly over the tasks it wrote in the window.  A writer of no task there
     leaves its own changes in no `usage_own`, only in `own_sizes`, and a task with no writer (a
-    manual launch) carries none.  Each task's `reviewer` takes its share of its seats' final
-    checks too (`_orchestrated`).
+    manual launch) carries none.
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
@@ -324,10 +323,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     (`_rounds`) for tasks given extra rounds. At the top level the views are `summed` over
     every team; per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`,
     `live`, `lines_live`, `hours`, `usage`), `usage.orchestrator` of the entry of `seats` its
-    first run's `own_orchestrator` and `own_orchestrator_effort` name and `usage.reviewer` of
-    that seat's final checks (`_share`), each own
-    change one share, sized or not; `usage` over every run and final check (`executor`,
-    `reviewer`) and seat (`orchestrator`); and `seats`, per orchestrator
+    first run's `own_orchestrator` and `own_orchestrator_effort` name (`_share`), each own
+    change one share, sized or not; `usage` over every run (`executor`, `reviewer`) and seat
+    (`orchestrator`), including final checks under `reviewer`; and `seats`, per orchestrator
     and effort (`sum_seats`), with the own turns, done checks and outcomes of each, those of no
     effort under `_seat`'s: an outcome is the counted tasks whose first run names one plan line
     under one session, owned by its earliest task's orchestrator and effort, live where any of

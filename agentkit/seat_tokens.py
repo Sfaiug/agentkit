@@ -64,16 +64,17 @@ def made(db):
 
 
 def checked(cfg, record, name, out):
-    """Keep what the turn of `record`'s seat's final check in `out`, run by model `name`,
-    reported: a `seat_usage` row of role `reviewer` for each model, with the harness and login it
-    ran on, its four counts, the moment it ended, its seat and the orchestrator and effort the
-    tick files the seat's rows under (`orchestrating`).  Kept once; nothing where it cannot be
-    read or kept, as no check fails for its usage."""
+    """File each model of a final check's turn once, even if another cannot be kept."""
     def keep(db):
         made(db)
-        db.executemany("INSERT OR IGNORE INTO seat_usage (event, repo, at, tokens, account, "
-                       "model, input, cache_write, cache_read, output, orchestrator, effort, "
-                       "seat, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        for row in rows:
+            try:
+                db.execute("INSERT INTO seat_usage (event, repo, at, tokens, account, model, input, "
+                           "cache_write, cache_read, output, orchestrator, effort, seat, role) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reviewer') "
+                           "ON CONFLICT(event) DO NOTHING", row)
+            except (sqlite3.Error, OverflowError, ValueError) as exc:
+                history.warn(exc)
 
     try:
         out, record = Path(out), record if isinstance(record, dict) else {}
@@ -83,7 +84,7 @@ def checked(cfg, record, name, out):
         repo = Path(raw).name if (raw := _utf8(record.get("repo"))) else ""
         rows = [(f"{adapter}:{out.resolve()}:{model}", repo, at, sum(counts),
                  _utf8(account) or config.DEFAULT_ACCOUNT, model, *counts,
-                 *orchestrating(cfg, record), history.seat_key(record), "reviewer")
+                 *orchestrating(cfg, record), history.seat_key(record))
                 for model, counts in harness.load(adapter).turn_usage(out)[2].items()]
         history._write(keep)
     except Exception:       # whatever its reader or SQLite raises, the check goes on

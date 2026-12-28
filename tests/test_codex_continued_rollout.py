@@ -14,7 +14,7 @@ from agentkit import config, done_check, harness, history
 from agentkit.harness import codex
 
 KEYS = ("input_tokens", "cached_input_tokens", "output_tokens")
-T = 1_798_286_400       # 26 Dec 2026 04:00 UTC
+T = 1_798_286_400       # 26 Dec 2026 12:00 UTC
 
 
 class ContinuedRollout(Sandbox):
@@ -156,9 +156,7 @@ class ContinuedRollout(Sandbox):
 
 
 class RefusedTurn(Sandbox):
-    """A turn that ended without a `turn.completed` counts what its thread's rollout wrote by its
-    end, a request's count written just after it too, less what the thread's earlier turns had;
-    the next counts only what it added."""
+    """A turn without a `turn.completed` counts only its own growth of its thread's rollout."""
     def turn(self, folder, at, done=None):
         out = self.root / folder
         out.mkdir(parents=True)
@@ -181,31 +179,33 @@ class RefusedTurn(Sandbox):
             "timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(), "type": "event_msg",
             "payload": {"type": "token_count", "info": {"total_token_usage": dict(zip(KEYS, n))}}})
             + "\n" for at, n in ((T, (1000, 400, 100)), (T + 90, (1500, 600, 150)),
-                                 (T + 100.02, (1800, 700, 180)), (T + 140, (2000, 800, 200)),
-                                 (T + 200, (2600, 900, 260)))))
+                                 (T + 100.02, (1800, 700, 180)), (T + 101, ()),
+                                 (T + 140, (2000, 800, 200)), (T + 200, (2600, 900, 260)))))
         return first, refused, later, rollout
 
     def test_its_rollout_s_growth_is_its_own_and_nothing_counts_twice(self):
         first, refused, later, rollout = self.thread("run")
+        rollout.with_name(rollout.stem + "_a.jsonl").write_text("bad header\n")
         self.assertEqual([codex.turn_usage(out)[2] for out in (first, *refused, later)], [
             {"astra": (600, 0, 400, 100)}, {"astra": (500, 0, 300, 80)},
             {"astra": (100, 0, 100, 20)}, {"astra": (500, 0, 100, 60)}])
         self.assertEqual([codex.tokens(out) for out in (*refused, later)], [880, 220, 660])
         # where the rollout is not on this machine it reports nothing, as before
-        rollout.rename(self.root / rollout.name)
+        rollout.rename(rollout.with_name(rollout.stem + "wo.jsonl"))   # thread two, not t
         codex._rolled_by.cache_clear()
         self.assertEqual((codex.turn_usage(refused[0]), codex.turn_usage(later)[2]),
                          (None, {"astra": (1100, 0, 500, 160)}))
 
     def test_one_counted_with_its_thread_s_next_turn_is_not_counted_again(self):
-        # the next holds it where no rollout was read yet as that one was counted, and not where
-        # its own loop was killed before it counted it
-        for run, before, then in (("fix-api", 2860, patch.object(codex, "_rolled", lambda _: None)),
-                                  ("fix-docs", 1760, nullcontext())):
+        # A missing completed turn still needs counting even if the refused ones were included.
+        for run, before in (("fix-api", 2860), ("missing-first", 1760), ("new", 1760), ("old", 2860)):
             history.start_run(run)
             first, refused, later, _ = self.thread(run)
-            with then:
-                history.add_turn_tokens(run, "executor", (first, later), harness="codex")
+            kept = [later] if run == "missing-first" else [first, later]
+            with nullcontext() if run == "new" else patch.object(codex, "_rolled", return_value=None):
+                history.add_turn_tokens(run, "executor", kept, harness="codex")
+            if run == "old":    # counted before per-model rows
+                history._write(lambda db: db.execute("DELETE FROM turn_usage WHERE run_id=?", (run,)))
             self.assertEqual(history.get(run)["executor_tokens"], before)
             history.add_turn_tokens(run, "executor", (first, *refused, later), harness="codex")
             self.assertEqual(history.get(run)["executor_tokens"], 2860)

@@ -1,6 +1,5 @@
 """A receipt sums what its seat's own turns and its done checks used from the owner's request to
-the done, whatever the seat was called or talked in meanwhile.  Each turn of a done check is kept
-as its seat's reviewing (`seat_tokens.checked`), never as its own turns."""
+the done, whatever the seat was called or talked in meanwhile."""
 
 from contextlib import closing, redirect_stderr, redirect_stdout
 import io
@@ -18,12 +17,12 @@ from agentkit.harness import claude
 KINDS = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
 
 
-class DeliveryIntentUsage(Sandbox):
+class SeatUsage(Sandbox):
     said = link.DeliveryIntentLink.said
     done = link.DeliveryIntentLink.done
 
     def setUp(self):
-        Sandbox.setUp(self)     # FinalCheckInThePrices's too
+        super().setUp()
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.seat("fix-api", "a", 5)
@@ -63,6 +62,8 @@ class DeliveryIntentUsage(Sandbox):
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(done_check.check(*config.followed_session(name))[0], int(gap))
 
+
+class DeliveryIntentUsage(SeatUsage):
     def usage(self):
         return [tuple(receipt["usage"][role]["reported_tokens"] for role in ("orchestrator", "checker"))
                 for receipt in history.delivery_receipts(0, 1000)]
@@ -107,15 +108,12 @@ class DeliveryIntentUsage(Sandbox):
         self.assertEqual(self.usage(), [(None, None)])
 
 
-class FinalCheckInThePrices(Sandbox):
-    setUp, seat = DeliveryIntentUsage.setUp, DeliveryIntentUsage.seat
-    said, check = DeliveryIntentUsage.said, DeliveryIntentUsage.check
-
+class FinalCheckInThePrices(SeatUsage):
     def rows(self):
         with closing(sqlite3.connect(history.path())) as db:
-            return [(event.split(":")[0], event.rsplit(":", 1)[1], *row)
+            return [(event.split(":")[0], *row)
                     for event, *row in db.execute(
-                        "SELECT event, at, tokens, account, model, input, cache_write, "
+                        "SELECT event, model, at, tokens, account, input, cache_write, "
                         "cache_read, output, orchestrator, effort, seat, role FROM seat_usage "
                         "ORDER BY model")]
 
@@ -123,11 +121,10 @@ class FinalCheckInThePrices(Sandbox):
         self.said("a", 10)
         self.check("fix-api", 160, {"lead": (10, 20, 30, 40), "helper": (0, 0, 0, 300)})
         self.assertEqual(self.rows(), [
-            ("claude", "helper", 160.0, 300, "second", "helper", 0, 0, 0, 300, "opus", "xhigh",
-             5.0, "reviewer"),
-            ("claude", "lead", 160.0, 100, "second", "lead", 10, 20, 30, 40, "opus", "xhigh",
-             5.0, "reviewer")])
-        self.check("fix-api", 170, {"lead": (1, 0, 0, 0)})      # each check's turns are its own
+            ("claude", "helper", 160, 300, "second", 0, 0, 0, 300, "opus", "xhigh", 5, "reviewer"),
+            ("claude", "lead", 160, 100, "second", 10, 20, 30, 40, "opus", "xhigh", 5, "reviewer")])
+        self.check("fix-api", 170, {"bad": (2 ** 63, 0, 0, 0), "lead": (1, 0, 0, 0)})
+        self.assertIn("WARN history", (config.HOME / "history.log").read_text())
         out = self.root / "turn"
         out.mkdir()
         (out / "events.jsonl").write_text(json.dumps({"type": "result", "modelUsage": {
