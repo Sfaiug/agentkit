@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, hand_in, run, worktrees
+from agentkit import config, gate, gitcall, hand_in, run, worktrees
 
 # the ways a test names the top of the checkout it runs in
 CHECKOUT = {"REPO", "str(REPO)", "config.REPO"}
@@ -464,6 +464,36 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 else:
                     self.assertFalse(wt.exists(), self.logs)
 
+    def assert_commits_staged_tree(self, repo, artifacts=()):
+        staged = run.git(repo, "write-tree")
+        with gitcall.leftover_tree(repo, artifacts) as (tree, _index):
+            self.assertEqual(tree, staged)
+        gitcall.commit_leftovers(repo, self.logs.append, artifacts, {"title": "fix api"})
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+
+    def test_staged_submodule_changes_survive_diff_settings_and_build_output(self):
+        source = self.repo()
+        for ignore in (None, "dirty", "all"):
+            with self.subTest(ignore=ignore):
+                repo = self.repo()
+                if ignore:
+                    run.git(repo, "config", "diff.ignoreSubmodules", ignore)
+                run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                        str(source), "lib")
+                self.assert_commits_staged_tree(repo)
+                artifacts = set()
+                with gate.checkout_artifacts(repo, artifacts):
+                    (repo / "lib/out.o").touch()
+                    (repo / "lib/app.py").write_text("value = 2\n")
+                self.assertEqual(artifacts, set())
+                run.git(repo / "lib", "commit", "--allow-empty", "-m", "release", env=gitcall.STAMP)
+                run.git(repo, "add", "lib")
+                self.assert_commits_staged_tree(repo, artifacts)
+                (repo / "lib/out.o").unlink()
+                run.git(repo / "lib", "restore", "app.py")
+                run.git(repo, "rm", "-q", "lib")
+                self.assert_commits_staged_tree(repo, artifacts)
+
     def test_a_hidden_submodule_move_keeps_both_sides(self):
         source = self.repo()
         run.git(source, "commit", "--allow-empty", "-m", "later")
@@ -544,11 +574,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 before = (run.git(repo, "rev-parse", "ak/save"),
                           gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
                 if case in clean:
-                    staged = run.git(wt, "write-tree")
-                    with gitcall.leftover_tree(wt) as (tree, _index):
-                        self.assertEqual(tree, staged)
-                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+                    self.assert_commits_staged_tree(wt)
                     self.assertEqual(self.committed(wt), [
                         ".gitmodules", *sorted(["guide/doc", f"{origin}/lib", "manual/doc",
                                                 "manual/lib"])])
