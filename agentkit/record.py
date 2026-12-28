@@ -77,6 +77,12 @@ def finite_number(value):
         return False
 
 
+def same_timestamp(left, right):
+    """Reading the same NaN twice must not look like a new attempt."""
+    return left == right or (isinstance(left, float) and isinstance(right, float)
+                             and math.isnan(left) and math.isnan(right))
+
+
 MERGE_SHA = ("merge_sha", "merge_commit", "merge_commit_sha")    # today's name, then older runs'
 
 

@@ -1028,8 +1028,9 @@ def same_attempt(state, record):
     clear would lose the new question.  Whose process it is and when it ended are what tell
     them apart; a record with neither, as an old receipt or a fixture has, is its own attempt.
     """
-    return all(state.get(key) == record.get(key)
-               for key in ("pid", "finished_at", "interrupted_at"))
+    return state.get("pid") == record.get("pid") and all(
+        run_record.same_timestamp(state.get(key), record.get(key))
+        for key in ("finished_at", "interrupted_at"))
 
 
 def _apply_marks(state, marks):

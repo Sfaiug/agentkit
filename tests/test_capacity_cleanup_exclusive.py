@@ -384,6 +384,15 @@ class CleanupExclusive(unittest.TestCase):
         self.drop("true", lambda: worktrees._drop_told(self.state, self.told.append, self.run_dir))
         self.assertFalse(self.wt.exists())
 
+    def test_a_nan_clock_matches_only_an_unchanged_clock(self):
+        for key in ("started_at", "finished_at", "interrupted_at"):
+            with self.subTest(key=key):
+                told = {**self.state, key: float("nan")}
+                self.write(**told)
+                self.assertTrue(worktrees._same_ending(told, record.read_state(self.run_dir)))
+                for changed in (None, 1000, "NaN"):
+                    self.assertFalse(worktrees._same_ending(told, {**told, key: changed}))
+
     def test_an_ending_that_changed_before_the_release_keeps_the_tree(self):
         receipt = self.run_dir / "run.json"
         for name, change in (
