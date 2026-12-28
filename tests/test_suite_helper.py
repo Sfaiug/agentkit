@@ -514,13 +514,24 @@ class HelperMac(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["git", "-C", str(mirror), "cat-file", "-e", tested],
                                            capture_output=True).returncode, 0)
 
-    def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
+    def startable(self, places):
+        """The repository gets what `start` needs to send it, to the Mac with room for `places`."""
         (self.repo / helper.RECIPE).parent.mkdir(parents=True)
         (self.repo / helper.RECIPE).write_text("FROM acme/base\n")
         self.git("-C", str(self.repo), "add", helper.RECIPE)
         self.git("-C", str(self.repo), "commit", "-q", "-m", "recipe")
         self.git("-C", str(self.repo), "symbolic-ref", "refs/remotes/origin/HEAD",
                  "refs/remotes/origin/main")
+        (self.fake / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
+        for context in (patch.object(config, "HOME", self.fake),
+                        patch.object(config, "STATE", self.fake),
+                        patch.object(helper, "room", return_value=((places, 2, 512, places), "")),
+                        patch.object(helper.orch, "agent_programs", return_value={})):
+            context.start()
+            self.addCleanup(context.stop)
+
+    def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
+        self.startable(1)
         known, logs = helper._known, []
 
         def gone(alias, repo):    # another suite deletes the copy once it has answered
@@ -528,10 +539,7 @@ class HelperMac(unittest.TestCase):
             shutil.rmtree(self.root / "mirrors" / repo, ignore_errors=True)
             return answer
 
-        with patch.object(helper.config, "suite_helper", return_value="acme-mac"), \
-                patch.object(helper, "room", return_value=((1, 2, 512, 1), "")), \
-                patch.object(helper.orch, "agent_programs", return_value={}), \
-                patch.object(helper, "_known", side_effect=gone):
+        with patch.object(helper, "_known", side_effect=gone):
             for _ in range(2):
                 away, reason = helper.start(1, 512, self.repo, logs.append, "true")
                 self.assertIsNotNone(away, logs)
@@ -614,6 +622,69 @@ class HelperMac(unittest.TestCase):
                 self.assertEqual(warm(head), 0)
                 shutil.rmtree(mirror)
                 self.assertEqual(warm(head), helper.BROKEN)
+
+    def test_a_warm_probe_is_sent_only_where_its_image_and_commits_are(self):
+        self.startable(3)
+        repo = ("-C", str(self.repo))
+        self.git(*repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        base, only = self.git(*repo, "rev-parse", "HEAD"), {"AK_ONLY": "tests/test_acme.py\n"}
+
+        def commit():
+            self.git(*repo, "commit", "-q", "--allow-empty", "-m", "candidate")
+            return self.git(*repo, "rev-parse", "HEAD")
+
+        def send(commit, **how):
+            """(the heads and AK_ONLY it prepared, or None once declined; the helper's verbs)."""
+            how = {"one": True, "files": only, "warm": True, **how}
+            with patch.object(subprocess, "run", wraps=subprocess.run) as ran, \
+                    patch.object(helper, "_remote", wraps=helper._remote) as asked:
+                away, reason = helper.start(1, 512, self.repo, lambda _: None, "true",
+                                            commit=commit, **how)
+                sent = away and [(self.root / away.key / name).read_text()
+                                 for name in ("heads", "AK_ONLY")]
+                if away:
+                    helper.finish(away)
+            self.assertEqual(bool(reason), away is None)
+            self.assertEqual([*self.root.glob("*/image")], [])    # a refused one leaves nothing
+            self.assertEqual(any("bundle" in call.args[0] for call in ran.call_args_list),
+                             not how["warm"])
+            # without options `_remote` only words the command
+            return sent, [call.args[1] for call in asked.call_args_list if call.kwargs]
+
+        head = commit()
+        declined, sent = (None, ["prepare", "finish"]), [f"{head} {base}\n", only["AK_ONLY"]]
+        self.assertEqual(send(head), declined)    # cold
+        self.assertEqual(send(head, warm=False)[0], sent)
+        image, = self.fake.glob("has-ak-helper-*")
+        unsent = commit()    # and the checkout has moved on from `head`
+        self.assertEqual(send(head), (sent, ["prepare", "finish"]))
+        # not even the exit that has an ordinary suite send its whole history is tried again
+        with patch.object(helper, "LACKS", helper.BROKEN):
+            self.assertEqual(send(unsent), declined)
+        self.assertEqual(send(unsent, warm=False)[0], [f"{unsent} {base}\n", only["AK_ONLY"]])
+        self.assertEqual(send(unsent)[1], ["prepare", "finish"])
+        image.unlink()
+        self.assertEqual(send(head), declined)
+        self.assertFalse(image.exists())
+        image.touch()
+
+        # What is no exact commit, or no lone fresh probe, never reaches the helper.
+        self.git(*repo, "tag", "-a", "-m", "tag", "tagged", head)
+        for name in ("HEAD", "main", head[:12], self.git(*repo, "rev-parse", "tagged"),
+                     "0" * 40, None):
+            with self.subTest(commit=name):
+                self.assertEqual(send(name), (None, []))
+        for how in ({"one": False}, {"trees": {}}, {"turn": lambda tar: None},
+                    {"files": {**only, "AK_TIMES": ""}}):
+            with self.subTest(**how):
+                self.assertEqual(send(head, **how), (None, []))
+        origin = "refs/remotes/origin/HEAD"
+        for change in (("symbolic-ref", origin, "refs/remotes/origin/gone"),
+                       ("update-ref", "--no-deref", origin, base),
+                       ("update-ref", "--no-deref", "-d", origin)):
+            with self.subTest(change=change):
+                self.git(*repo, *change)
+                self.assertEqual(send(head), (None, []))
 
     def test_shadow_verification_gets_four_original_reports_in_one_connection(self):
         away = helper.Away("acme-mac", "key", *[None] * 9)
