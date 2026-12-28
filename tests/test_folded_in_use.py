@@ -39,22 +39,23 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
         shown = ("› Fable 5.1", "orchestrates ▒ xhigh", "builds ■ high, xhigh",
                  "reviews ■ high, xhigh in use")
         for at in (4, 5):
-            self.check_page(screen.through(RIGHT * 2), (at, "■"), *shown)
+            self.check_page(screen.through(DOWN), (at, "■"), *shown)
             away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
             self.check_page(away, None, "Fable 5.1", *shown[1:])
         screen.leave()
 
-    def test_left_keeps_the_status_on_the_following_role(self):
-        for builds, steps in ((WIDE, 2), (TWO, 4)):
+    def test_up_keeps_the_status_on_the_following_role(self):
+        for builds, steps in ((WIDE, 1), (TWO, 2)):
             with self.subTest(steps=steps):
                 screen = self.screen(13, builds)
                 screen.frame()
                 build = "builds ■ " + ("low, high – max" if builds == WIDE else "high, xhigh")
                 review = "reviews ■ xhigh in use"
-                self.check_page(screen.through(RIGHT * 5), (3, "xhigh"), "› Fable 5.1", review)
-                lines = screen.through(LEFT * steps)
-                if steps == 2:
+                self.check_page(screen.through(DOWN * 2 + RIGHT), (3, "xhigh"), "› Fable 5.1", review)
+                lines = screen.through(UP * steps)
+                if steps == 1:
                     self.check_page(lines, (3, "max"), "› Fable 5.1 in use", build)
+                    self.check_page(screen.through(LEFT * 2), (3, "■"), "› Fable 5.1 in use", build)
                 else:
                     self.check_page(lines, (3, "xhigh"), "› Fable 5.1", "orchestrates ▒ xhigh in use")
                 screen.leave()
@@ -62,7 +63,7 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
     def test_meters_scroll_with_the_models_and_only_orch_has_room(self):
         screen = self.screen(16, WIDE, WIDE, meter=True)
         screen.frame()
-        self.check_page(screen.through(RIGHT * 5), (5, "max"), "› Fable 5.1",
+        self.check_page(screen.through(DOWN * 2 + RIGHT), (5, "max"), "› Fable 5.1",
                         "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
         self.assertRegex(screen.through(UP * 9)[2], r"Claude .*75% left")
         screen.leave()
@@ -70,14 +71,14 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
     def test_a_press_turns_the_page_to_the_status_on_its_own_line(self):
         screen = self.screen(12, WIDE, WIDE)
         screen.frame()
-        self.check_page(screen.through(RIGHT * 5), (5, "max"), "› Fable 5.1",
+        self.check_page(screen.through(DOWN * 2 + RIGHT), (5, "max"), "› Fable 5.1",
                         "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
         self.check_page(screen.through(DOWN), None, "› Fable 5.1", "in use", "Opus 5.5", "orchestrates ○")
         screen.leave()
 
     def test_a_list_dropped_open_leaves_the_status_beside_it(self):
         screen = self.screen(30, WIDE, WIDE)
-        lines = screen.through(RIGHT * 3 + ENTER)
+        lines = screen.through(DOWN + RIGHT + ENTER)
         self.assertEqual([line.split() for line in lines if "in use" in line],
                          [["in", "use", "│", "■", "low", "│"]], lines)
         screen.through(ESC)
