@@ -148,7 +148,7 @@ class OnceApproved(Approving):
                 patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)):
             return roundloop.review(self.lp, "work", True, "")
 
-    def test_full_host_starts_all_groups_on_approval_and_keeps_weight_until_parked(self):
+    def test_full_host_starts_all_groups_on_approval_and_a_new_commit_needs_fresh_approval(self):
         full, meet, starts = threading.Event(), threading.Barrier(3, timeout=15), []
         def group(*args, only, **_kw):
             starts.append((only, self.weights[-1]))
@@ -157,7 +157,8 @@ class OnceApproved(Approving):
             return True, ""
         def reviewer(*args, **_kw):
             self.assertTrue(full.wait(15))
-            self.assertEqual(starts, [])
+            self.assertEqual(self.weights[-1], "idle")
+            self.assertFalse(run.weighs_first(record.read_state(self.lp.run_dir)))
             return PASS
         self.assertEqual(self.check(dict.fromkeys("abcd", 10), group, reviewer,
                                     lambda *_: full.set() or 0), "PASS")
@@ -165,6 +166,7 @@ class OnceApproved(Approving):
         self.assertCountEqual(starts, [(["a", "d"], top), (["b"], top), (["c"], top)])
         self.assertEqual(self.weights, ["idle", top])
         lp = self.lp
+        lp.rounds = 3
         lp.state.update(branch="main", base_sha=lp.base_sha, delivery_origin_digest="saved")
         gitcall.git(lp.wt, "checkout", "-b", "target", lp.base_sha)
         gitcall.git(lp.wt, "commit", "--allow-empty", "-m", "advance target")
@@ -174,14 +176,18 @@ class OnceApproved(Approving):
         def verify(loop):
             self.assertEqual(self.weights[-1], top)
             self.assertEqual(gitcall.git(loop.wt, "rev-parse", "HEAD^"), tip)
+            gitcall.git(loop.wt, "commit", "--allow-empty", "-m", "regenerated")
+            loop.validation = gitcall.commit_identity(loop.wt)
             return True, ""
         with patch.object(deliver, "_origin_ready", return_value=True), \
                 patch.object(gitcall, "fetch", return_value=(0, "")), \
-                patch.object(roundloop, "verify_work", side_effect=verify) as checked, \
+                patch.object(roundloop, "verify_work", side_effect=verify), \
+                patch.object(round_tests, "chosen", return_value=None), \
+                patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)), \
                 patch.object(deliver, "_merges_ahead", return_value=(False, "")):
             self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
-        checked.assert_called_once()
-        self.assertEqual((lp.state["state"], self.weights[-1]), ("waiting", "idle"))
+        self.assertEqual(lp.state["state"], "waiting")
+        self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
         self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
 
     def test_one_idle_group_then_only_memory_holds_back_a_sibling_and_red_yields(self):

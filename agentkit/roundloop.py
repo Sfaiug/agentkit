@@ -1782,6 +1782,8 @@ def _reviewed_head(lp, head):
 
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
+    from . import deliver
+    deliver.restore_weight(lp)
     validation = getattr(lp, "validation", None) or {}
     head = None if lp.scratch else validation.get("head_sha")
     base = None if lp.scratch else lp.state.get("base_sha")
@@ -1830,7 +1832,6 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
                                                "reason": preface})["parked"] = True
         lp.save()
         raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
-    from . import deliver
     verdict = None
     try:
         with ExitStack() as checks:
