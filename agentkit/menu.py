@@ -6052,11 +6052,12 @@ def sign_in(cfg, keyboard, picked, key=None):
                                 hint=hint if key else "", cancel_on_interrupt=bool(key),
                                 cfg=cfg, unfinished=f"{label}'s sign-in did not finish"):
         return "" if failed is _CANCELLED else failed
+    stood = time.time()
     # A new request that appeared during sign-in never had its key login opened.
     if key_harness(login) in (None, key):
         _renewed(cfg, *login, label)
         with suppress(Back, config.Error, OSError):
-            waited(lambda: usage.signed_in(cfg, *login), f"config · {label}",
+            waited(lambda: usage.signed_in(cfg, *login, stood), f"config · {label}",
                    doing=f"reading what {label} has left")
     return ""
 

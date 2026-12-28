@@ -24,7 +24,7 @@ from agentkit.harness import load as harness_plugin, muse
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "muse"
 AUTH = CONFIG / "auth.json"
-CACHE_TTL = 600         # one billed request in ten minutes, however often the menu asks
+CACHE_TTL = 600         # one billed request a login in ten minutes, however often the menu asks
 IDLE_TTL = 3 * 3600     # while nothing ran under Muse's session store, a reading holds three hours
 # One of the provider's `accounts`, or "" for the usual login: adapters/muse-usage.sh has
 # pointed XDG_CONFIG_HOME at its login, and its cache, lock and quota record are its own too.
@@ -390,8 +390,8 @@ def cached():
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     cache = state / f"{STEM}-probe.json"
     # Claim before spending a request: a killed probe or a second reader cannot cause a
-    # fresh request inside the TTL. All outcomes, including unknown, use the same cache, and so
-    # does a meter that has reset since: the TTL is between paid requests, and a window that
+    # fresh request of that login inside the TTL. All outcomes, including unknown, use the same
+    # cache, and so does a meter that has reset since: the TTL is between paid requests, and a window that
     # rolls over inside it is dropped by `ak usage` until the next one reads the new window.
     # Past CACHE_TTL, a successful reading with an unreset meter still answers up to IDLE_TTL
     # while the login is unchanged and no file under Muse's shared session store is newer than it.
@@ -409,23 +409,25 @@ def cached():
         saved_at = _number(data.get("fetched_at"))
         meters = data.get("meters")
         age = None if saved_at is None else now - saved_at
-        if age is not None and 0 <= age < IDLE_TTL and isinstance(meters, list):
+        login = _login()
+        # What another login, or none, was answered says nothing of this one.
+        if (age is not None and 0 <= age < IDLE_TTL and isinstance(meters, list)
+                and data.get("login", login) == login):
             taken = _number(data.get("measured_at", data.get("started_at", saved_at)))
             if age < CACHE_TTL or (not data.get("error") and _current(meters, now)
                                    and taken is not None
                                    and isinstance(data.get("login"), str)
-                                   and data["login"] == _login()
                                    and not _used_since(min(taken, saved_at))):
                 fetched = data.pop("fetched_at")
                 data.pop("login", None)
                 # Dated from its request's start, or where it was saved without one, from its save.
                 data.setdefault("measured_at", data.pop("started_at", fetched))
                 return data
-        login = _login()
-        save(cache, result(error="Muse usage probe did not complete within its budget"))
+        save(cache, result(error="Muse usage probe did not complete within its budget",
+                           login=login))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now, **({"login": login} if login is not None else {})})
+        save(cache, {**data, "started_at": now, "login": login})
         return {**data, "measured_at": now}
 
 

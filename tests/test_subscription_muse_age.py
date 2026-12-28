@@ -26,6 +26,7 @@ class MuseAge(Sandbox):
         auth = self.root / ".muse-second/muse/auth.json"
         auth.parent.mkdir(parents=True)
         auth.write_text("{}")
+        asked = auth.stat().st_mtime_ns
 
         def credential():
             clock.return_value += 10
@@ -55,7 +56,9 @@ class MuseAge(Sandbox):
             saved = self.cache.read_bytes()
             # The cache keeps that start where an ak still reading only `started_at` finds it.
             self.assertEqual(json.loads(saved)["started_at"], started)
-            # The lookup and stream must not eat into the cooldown after the response.
+            # The lookup and stream must not eat into that login's cooldown after the response.
+            auth.write_text("{}")
+            os.utime(auth, ns=(asked, asked))
             for at in (started + muse_usage.CACHE_TTL, finished + muse_usage.CACHE_TTL - 1):
                 clock.return_value = at
                 hit = muse_usage.cached()
@@ -63,7 +66,9 @@ class MuseAge(Sandbox):
                 self.assertEqual(self.cache.read_bytes(), saved)
                 self.assertEqual(hit, answer)
                 self.assertEqual(self.measured(hit), started)
-            again = clock.return_value = finished + muse_usage.CACHE_TTL
+            # The replacement is asked at once, inside it.
+            auth.write_text(json.dumps({"providers": {"meta": {"api_key": "replacement"}}}))
+            again = clock.return_value
             self.assertEqual(muse_usage.cached(), {**answer, "measured_at": again})
             self.assertEqual(connection.return_value.request.call_count, 2)
             # The replacement's identical reading, now cached, cannot redate the earlier hit ...

@@ -6,6 +6,7 @@ made stands.  `menu.loop` in-process, its keys scripted, with a fake Claude adap
 """
 
 from contextlib import redirect_stdout
+import fcntl
 import io
 import json
 import os
@@ -15,7 +16,8 @@ from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.subscriptions import number
-from agentkit import config, logins, menu, terminal
+from test_claude_usage_polite import CONFIG
+from agentkit import config, logins, menu, terminal, usage
 
 DAY = 86400
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
@@ -127,10 +129,49 @@ class LoginClick(Sandbox):
         (config.STATE / "anthropic-probe.lock").write_text("9990")
         (config.STATE / "anthropic-probe.retry").write_text("10600")
         (self.fake / "usage").write_text(json.dumps({"meters": [WEEK]}))
+        self.assertEqual(self.left_after_sign_in(), [50])
+
+    def left_after_sign_in(self):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(menu.sign_in(self.cfg, Mock(), ("anthropic", None, "Claude")), "")
-        (_, _, left, _), *_ = [cell for cell in menu.usage_cells(self.cfg) if cell[1] == "Claude"]
-        self.assertEqual(left, 50)
+        return [left for provider, _, left, _ in menu.usage_cells(config.load())
+                if provider == "anthropic"]
+
+    def test_a_refusal_the_replaced_login_was_still_waiting_for_holds_nothing_back(self):
+        (self.fake / "usage").write_text(json.dumps({"meters": [WEEK]}))
+        flock = fcntl.flock
+
+        def refused(file, mode):    # the ask ahead of this one ends as its lock is given up
+            flock(file, mode)
+            if file.name == str(usage._lock("anthropic")):
+                (config.STATE / "anthropic-probe.lock").write_text("9999")
+                (config.STATE / "anthropic-probe.retry").write_text("11200")
+        with patch.object(fcntl, "flock", refused):
+            self.assertEqual(self.left_after_sign_in(), [50])
+        self.assertFalse((config.STATE / "anthropic-probe.retry").exists())
+
+    def test_a_login_another_screen_read_since_is_not_asked_again(self):
+        (self.fake / "usage").write_text(json.dumps({"meters": [WEEK]}))
+        renewed = menu._renewed
+
+        def read_elsewhere(*args):
+            renewed(*args)
+            menu.time.time.return_value = 10001
+            usage._probe_gently(self.cfg, "anthropic")
+            (self.fake / "usage").write_text(json.dumps(
+                {"meters": [], "error": "unknown: HTTP 429", "retry_after": 900}))
+        with patch.object(menu, "_renewed", read_elsewhere):
+            self.assertEqual(self.left_after_sign_in(), [50])
+
+    def test_a_subscription_added_during_the_sign_in_keeps_its_reading(self):
+        (self.fake / "usage").write_text(json.dumps({"meters": [WEEK]}))
+
+        def added(*_a, **_kw):
+            (config.HOME / config.CONFIG_NAME).write_text(CONFIG)
+            usage.record_turn_meters(config.load(), "anthropic", [{**WEEK, "used": 20}], "second")
+            return ""
+        with patch.object(menu, "_adapter_verbs", added):
+            self.assertEqual(self.left_after_sign_in(), [50, 80])
 
 
 if __name__ == "__main__":

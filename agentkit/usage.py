@@ -359,6 +359,14 @@ def _within(path, every, now):
         return False
 
 
+def _asked_since(path, at):
+    """Whether the moment `path` holds is after `at`."""
+    try:
+        return float(path.read_text()) > at
+    except (OSError, ValueError):
+        return False
+
+
 def _logout_at(prov):
     """When a confirmed logout was last established on `prov`, or None."""
     if not isinstance(prov, dict):
@@ -515,7 +523,7 @@ def _meter_asked(prov):
             if isinstance(name, str) and (at := _number(value)) is not None}
 
 
-def _probe_gently(cfg, provider, account=None, turn=False):
+def _probe_gently(cfg, provider, account=None, turn=False, renewed_at=None):
     """`_probe`, but at most once per cadence per provider across this whole host.
 
     Whoever asks -- the tick, an open menu, `ak usage`, a pick, a refused worker, a spent
@@ -539,6 +547,8 @@ def _probe_gently(cfg, provider, account=None, turn=False):
     mark, under the provider: the provider's own fields are then the account a worker turn
     runs on next (`_gate_flags`).  What comes back is the record as the cache holds it, with
     the mark in force on it; with `turn`, inside the cadence, as a turn read it (`_read_by_turn`).
+    With `renewed_at`, when that login was made again, an ask from before it holds nobody back:
+    its cadence and its Retry-After are the replaced login's.
     """
     names = config.accounts(cfg, provider) if account is None else []
     if names:
@@ -564,7 +574,11 @@ def _probe_gently(cfg, provider, account=None, turn=False):
         fcntl.flock(handle, fcntl.LOCK_EX)
         # Whoever we waited for has written their answer by now, and it is this one.
         cached = _cached_provider(provider, account)
-        if not _cooling(provider, account, _probe_every(cfg, provider)):
+        # Judged under the lock: an ask of the replaced login can still be in flight before it.
+        replaced = renewed_at is not None and not _asked_since(lock, renewed_at)
+        if replaced:
+            _retry_file(provider, account).unlink(missing_ok=True)
+        if replaced or not _cooling(provider, account, _probe_every(cfg, provider)):
             now = time.time()
             lock.write_text(repr(now))
             fresh = _ask_probe(cfg, provider, now, account)
@@ -715,14 +729,12 @@ def _without_past(prov, now, name):
     return {**prov, **extra, "meters": meters, "pace": max(paces, default=None), "error": error}
 
 
-def signed_in(cfg, provider, account):
-    """Read `provider`'s `account` login, just made again in ak, at once: when it was last asked,
-    and the not-before it answered, are the login's it replaced, whose `no login` stood for up to
-    a quarter of an hour after the sign-in that ended it."""
-    account = account if config.accounts(cfg, provider) else None
-    _retry_file(provider, account).unlink(missing_ok=True)
-    _lock(provider, account).write_text("0")    # kept, as another may be asking under it
-    return _probe_gently(cfg, provider, account)
+def signed_in(cfg, provider, account, at):
+    """Read `provider`'s `account` login, made again in ak `at` that moment, at once, unless it
+    was asked since. It is kept where config.toml now says (`_on_disk`, `_placed`): another
+    subscription can have been added during the sign-in."""
+    cfg = _on_disk(cfg)
+    return _probe_gently(cfg, provider, _placed(cfg, provider, account), renewed_at=at)
 
 
 def _reread(cfg, provider, cached, now):
