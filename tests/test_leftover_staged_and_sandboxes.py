@@ -286,6 +286,213 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 self.assertEqual(self.committed(wt), ["todo.md", "venv"])
                 self.assertEqual(gitcall.git_bytes(wt, "ls-files", "--stage", "-z"), entries)
 
+    def checkout(self, name, ignore=""):
+        repo = self.repo()
+        if ignore:
+            (repo / ".gitignore").write_text(ignore + "\n")
+            run.git(repo, "add", ".gitignore")
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("old\n")
+        run.git(repo, "add", "-f", "--", name)
+        run.git(repo, "commit", "-m", "track")
+        wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+        run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+        (wt / "app.py").write_text("value = 2\n")
+        state = {"state": "stopped", "repo": str(repo), "worktree": str(wt),
+                 "branch": "ak/save", "title": "fix api", "artifacts": []}
+        return repo, wt, state
+
+    def held(self, repo, wt):
+        return (run.git(repo, "rev-parse", "ak/save"),
+                gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
+
+    def settle(self, state):
+        with patch("agentkit.browser.close_owned"):
+            worktrees.settle_run({**state, "state": "pass", "merged": True},
+                                 self.root, self.logs.append)
+
+    def assert_refused(self, repo, wt, state, settles=False):
+        """No way of saving the checkout touches its branch or index, nor does a merged run's
+        settlement, which only takes what was never staged (`settles`)."""
+        artifacts, before = state["artifacts"], self.held(repo, wt)
+        with self.assertRaises(config.Error):
+            with gitcall.leftover_tree(wt, artifacts):
+                pass
+        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+        self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append, keep_branch=True))
+        if not settles:
+            self.settle(state)
+        self.assertEqual(self.held(repo, wt), before)
+
+    def test_directory_replacements(self):
+        literal = "docs/guide [1]*"
+        raw = os.fsdecode(b"docs/caf\xe9\rguide")
+        cases = (("moved", literal, ""), ("linked", literal, ""), ("loop", literal, ""),
+                 ("file", literal, ""), ("moved", raw, "*.md"), ("linked", raw, "/manual/"),
+                 ("moved", "docs/guide", "/docs/guide/"), ("linked", "docs/guide", "/docs/guide"))
+        for case, root, ignore in cases:
+            for action in ("commit", "remove", "settle"):
+                with self.subTest(case=case, root=root, action=action):
+                    name = root if case == "moved" else f"{root}/api/doc"
+                    repo, wt, state = self.checkout(name, ignore)
+                    guide = wt / root
+                    if case == "moved":
+                        run.git(wt, "mv", root, "draft")
+                        guide.mkdir()
+                        run.git(wt, "mv", "draft", f"{root}/README.md")
+                        output = f"{root}/report.csv"
+                    else:
+                        run.git(wt, "mv", root, "manual")
+                        output = "manual/report.csv"
+                        if case == "file":
+                            guide.write_text("manual")
+                        else:
+                            guide.symlink_to("../manual" if case == "linked" else guide.name)
+                        run.git(wt, "add", "-f", "--", root)
+                    run.git(wt, "add", "app.py")
+                    expected = run.git(wt, "write-tree")
+                    run.git(wt, "reset", "-q", "--", "app.py")
+                    (wt / output).write_text("generated\n")
+                    run.git(wt, "add", "-f", "--", output)
+                    artifacts = state["artifacts"] = [output]
+                    if action == "commit" and case == "moved" and not ignore:
+                        # a removal keeps any checkout holding another repository
+                        for vendor in (os.fsdecode(b"node_modules/caf\xe9"), "generated/vendor"):
+                            run.git(wt, "clone", "-q", str(repo), vendor)
+                            run.git(wt, "add", "-f", "--", vendor)
+                        artifacts.append("generated/vendor")
+                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                        self.assertEqual(tree, expected)
+                    if action == "settle":
+                        self.settle(state)
+                        self.assertFalse(wt.exists(), self.logs)
+                        continue
+                    if action == "remove":
+                        self.assertTrue(worktrees.drop_checkout(state, self.logs.append,
+                                                                keep_branch=True), self.logs)
+                        self.assertFalse(wt.exists())
+                    else:
+                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                        staged = run.git(wt, "diff", "--cached", "--name-only", "-z",
+                                         decode=os.fsdecode)
+                        self.assertCountEqual(staged.split("\0")[:-1], artifacts)
+                    self.assertEqual(run.git(repo, "rev-parse", "ak/save^{tree}"), expected,
+                                     self.logs)
+
+    def test_incomplete_replacements_leave_the_branch_and_index_alone(self):
+        # a link where the directory was, then a directory where the file was
+        linked = ("excluded", "artifact", "staged", "hidden", "conflict", "unstaged", "ignored")
+        for case in (*linked, "new", "untracked", "output", "junk", "unmerged", "absent"):
+            with self.subTest(case):
+                name = "guide/doc" if case in linked else "guide"
+                repo, wt, state = self.checkout("notes" if case in ("hidden", "new") else name,
+                                                "/guide" if case == "ignored" else "")
+                path, guide = wt / name, wt / "guide"
+                if case in ("staged", "hidden", "new"):
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("only in the index\n")
+                    run.git(wt, "add", name)
+                if case in ("unstaged", "ignored", "output"):
+                    run.git(wt, "mv", "guide", "manual")
+                elif case in ("untracked", "junk", "unmerged", "absent"):
+                    run.git(wt, "mv", "guide", "draft")
+                else:
+                    path.unlink()
+                    if case in linked:
+                        guide.rmdir()
+                if case in linked:
+                    guide.symlink_to("manual")
+                else:
+                    guide.mkdir()
+                    (guide / "other").write_text("another file\n")
+                if case in ("excluded", "artifact"):
+                    state["artifacts"].append("guide" if case == "excluded" else name)
+                elif case == "untracked":
+                    (wt / "draft").rename(guide / "README.md")
+                elif case == "output":
+                    (guide / "report.csv").write_text("generated\n")
+                    run.git(wt, "add", "guide/report.csv")
+                    state["artifacts"].append("guide/report.csv")
+                elif case in ("junk", "unmerged", "absent"):
+                    dest = "guide/node_modules/README.md" if case == "junk" else "guide/README.md"
+                    (wt / dest).parent.mkdir(exist_ok=True)
+                    run.git(wt, "mv", "draft", dest)
+                    run.git(wt, "add", "guide/other")
+                if case in ("conflict", "unmerged"):
+                    blob = run.git(wt, "rev-parse", f"HEAD:{name}")
+                    unmerged = "guide" if case == "conflict" else "guide/README.md"
+                    run.git(wt, "update-index", "--force-remove", "--", name, unmerged)
+                    run.git(wt, "update-index", "--index-info",
+                            data=f"100644 {blob} 2\t{unmerged}\n")
+                elif case == "absent":
+                    (guide / "lib").mkdir()
+                    commit = run.git(wt, "rev-parse", "HEAD")
+                    run.git(wt, "update-index", "--add", "--cacheinfo", f"160000,{commit},guide/lib")
+                self.assert_refused(repo, wt, state, case in ("excluded", "artifact", "ignored"))
+
+    def test_a_removal_that_cannot_save_an_unstaged_directory_stages_nothing(self):
+        for ignore in ("", "/guide/"):
+            with self.subTest(ignore=ignore):
+                repo, wt, state = self.checkout("guide", ignore)
+                (wt / "guide").unlink()
+                if ignore:
+                    run.git(wt, "rm", "-q", "guide")
+                (wt / "guide").mkdir()
+                (wt / "guide/README.md").write_text("new\n")
+                before = self.held(repo, wt)
+                self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
+                                                         keep_branch=True))
+                self.assertEqual(self.held(repo, wt), before)
+                gitcall.commit_leftovers(wt, self.logs.append, (), state)
+                self.assertTrue(worktrees.drop_checkout(state, self.logs.append, keep_branch=True),
+                                self.logs)
+                self.assertEqual(
+                    run.git(repo, "ls-tree", "-r", "--name-only", "ak/save").splitlines(),
+                    [".gitignore", "app.py"] if ignore else ["app.py", "guide/README.md"])
+
+    def test_moved_deinitialized_submodule_holds_the_checkout(self):
+        for hidden in (False, True):
+            repo, wt, state = self.checkout("notes" if hidden else "guide/doc")
+            run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                    str(self.repo()), "guide/lib")
+            run.git(wt, "commit", "-m", "track submodule")
+            run.git(wt, "mv", "guide", "manual")
+            if hidden:
+                run.git(wt, "config", "diff.ignoreSubmodules", "all")
+            run.git(wt, "add", "app.py")
+            with gitcall.leftover_tree(wt) as (tree, _):
+                self.assertEqual(tree, run.git(wt, "write-tree"))
+            (wt / "guide").symlink_to("manual")
+            run.git(wt, "add", "guide")
+            run.git(wt, "submodule", "deinit", "-f", "--", "manual/lib")
+            self.assertTrue(run.git(wt, "ls-files", "-s", "manual/lib").startswith("160000 "))
+            self.assert_refused(repo, wt, state)
+
+    def test_a_submodule_moves_below_its_own_name_and_back(self):
+        for old, new in (("guide", "guide/lib"), ("guide/lib", "guide")):
+            for case in ("initialized", "deinitialized", "linked"):
+                with self.subTest(old=old, case=case):
+                    repo, wt, state = self.checkout("notes")
+                    run.git(wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                            str(self.repo()), old)
+                    run.git(wt, "commit", "-m", "track submodule", "--", ".gitmodules", old)
+                    run.git(wt, "mv", old, "draft")
+                    shutil.rmtree(wt / "guide", ignore_errors=True)
+                    (wt / new).parent.mkdir(exist_ok=True)
+                    run.git(wt, "mv", "draft", new)
+                    run.git(wt, "add", "app.py")
+                    if case == "initialized":
+                        self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
+                                                                 keep_branch=True))
+                        self.assert_commits_staged_tree(wt)
+                        continue
+                    if case == "deinitialized":
+                        run.git(wt, "submodule", "deinit", "-q", "-f", "--", new)
+                    else:
+                        (wt / new).rename(wt.parent / "lib")
+                        (wt / new).symlink_to(wt.parent / "lib")
+                    self.assert_refused(repo, wt, state)
+
     def test_worker_deletion_survives(self):
         # A deletion staged beside the file still on disk (a dangling link, a name that is not
         # UTF-8, one added back only with intent), or of a done-when artifact even in a
@@ -296,9 +503,9 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         cases = (("file", "notes.md"), ("link", "latest"), ("bytes", os.fsdecode(b"caf\xe9.md")),
                  ("intent", "notes.md"), ("artifact", "venv/out.csv"), ("removed", "notes.md"),
                  ("moved", "guide"), ("linked", "guide/api/doc"))
-        # what each control commits beside app.py and todo.md; staging below a link fails
-        # in `add_paths` either way, so that one only settles
-        controls = {"removed": [], "moved": ["guide/README.md"], "linked": None}
+        # what each control commits beside app.py and todo.md
+        controls = {"removed": [], "moved": ["guide/README.md"],
+                    "linked": ["guide", "manual/api/doc"]}
         for case, name in cases:
             with self.subTest(case):
                 repo = self.repo()
@@ -332,13 +539,12 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                          "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
                 merged = {**state, "state": "pass", "merged": True}
                 if case in controls:
-                    if controls[case] is not None:
-                        with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
-                            gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                        self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
-                        self.assertEqual(
-                            run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
-                            sorted(["app.py", "todo.md", *controls[case]]))
+                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
+                    self.assertEqual(
+                        run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                        sorted(["app.py", "todo.md", *controls[case]]))
                     with patch("agentkit.browser.close_owned"):
                         worktrees.settle_run(merged, self.root, self.logs.append)
                     self.assertFalse(wt.exists())
