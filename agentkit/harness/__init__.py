@@ -1288,7 +1288,7 @@ class Harness:
         return hook(record, cwd, conversation) if hook else None
 
     def main_activity(self, name, expected, deadline=None):
-        """'idle' or 'active' for the seat's expected main conversation, None if unknown."""
+        """'idle', 'active', or 'asking' its owner, for the seat's expected main conversation, None if unknown."""
         hook = self._hook("read_thread_status")
         return hook(name, expected, deadline=deadline) if hook else None
 

@@ -2981,7 +2981,7 @@ def _clipped_question(name, harness, found, record):
     return (live, " ".join(notify.ALSO.join(by_id[qid] for qid in live).split())) if live else None
 
 
-def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
+def classify(harness, pane, fact, opened_at, previous, now, interrupted=None, main=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
     The hook decides the states its manifest reserves for it, except where a rule positively
@@ -2997,13 +2997,14 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     screen says: what the user reads is one of `session_state`'s three, and this is one of the
     things it reads.  `interrupted` is when the harness recorded the owner interrupting the
     turn, which then ended with no Stop: it ends a turn its hook began before it.
+    `main` is what its harness's server says (`_main_state`), in place of the screen.
     """
     authority = config.manifest(harness).get("authority") or {}
     opened = (opened_at if isinstance(opened_at, (int, float))
               and not isinstance(opened_at, bool) else None)
     hooked, event, spoken, when = hook_state(harness, fact)
-    matched, line = screen_rule(harness, pane)
-    seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
+    matched, line = (None, "its own chat, beside or behind a side chat") if main else screen_rule(harness, pane)
+    seen, rule = (matched["state"], matched["id"]) if matched else (main, "main")
     answerable = bool(matched and matched["answer"])
     hidden_questions = []
     # A current card is still open. Only positive evidence of another view hides it.
@@ -3038,7 +3039,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
-    rule_key = _rule_key(harness, matched) if source == "screen" else None
+    rule_key = _rule_key(harness, matched) if matched and source == "screen" else None
     if source and began is None:
         same = (previous.get("state") == state
                 and (not answerable or (rule_key is not None
@@ -3264,37 +3265,20 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     return found
 
 
-def _resolve_busy_conflict(name, harness, fact, found, record=None):
-    """When a stopped seat's Stop hook and a screen busy indicator disagree, read the verified
-    main conversation's activity under one short local budget.  Status stays separate from
-    permission to type: an idle correction marks `screen_busy` so callers never send keys into
-    an ambiguous pane."""
-    found["screen_busy"] = False
-    if (found["state"] != "working" or found["authority"] != "screen"
-            or found["hooked"] != "at_prompt"
-            or not isinstance(found["hooked_event"], str)
-            or found["hooked_event"].partition("/")[0] != "Stop"):
-        return found
+def _main_state(name, harness, record=None):
+    """What its harness's server says the seat's verified main conversation does, in one short budget, or None."""
     plugin = harness_load(harness)
     if not (hasattr(plugin.module, "result_thread") and hasattr(plugin.module, "read_thread_status")):
-        return found
-    hooked, event, spoken, when = hook_state(harness, fact)
-    if (hooked != "at_prompt" or event.partition("/")[0] != "Stop"
-            or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
-        return found
+        return None
     deadline = time.monotonic() + MAIN_ACTIVITY_WAIT
     seat = record if isinstance(record, dict) else config.session_record(name)
     if not isinstance(seat, dict) or time.monotonic() >= deadline:
-        return found
+        return None
     expected = plugin.queues_on(seat)
     if not isinstance(expected, str) or not expected or time.monotonic() >= deadline:
-        return found
+        return None
     activity = plugin.main_activity(name, expected, deadline=deadline)
-    if activity != "idle" or time.monotonic() >= deadline or seat_fact(name, harness, record) != fact:
-        return found
-    return {**found, "state": "at_prompt", "since": when, "began": when,
-            "authority": "hook", "rule": event, "rule_key": None,
-            "evidence": spoken, "screen_busy": True}
+    return None if time.monotonic() >= deadline else {"idle": "at_prompt", "active": "working"}.get(activity, activity)
 
 
 def observed(name, harness, pane, previous, at, *, saw=None, record=None):
@@ -3313,9 +3297,18 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
             ended = max(at, _stamp(fact.get("at")) or at)
     if ended is not None and seat_fact(name, harness, record) != fact:
         ended = None
-    found = classify(harness, pane, fact, previous.get("opened_at"), previous, at,
-                     interrupted=ended)
-    found = _resolve_busy_conflict(name, harness, fact, found, record)
+    facts = fact, previous.get("opened_at"), previous, at, ended
+    found = drawn = classify(harness, pane, *facts)
+    # What a pane that draws a side chat shows, or a busy row after its Stop, need not be the seat's:
+    # its server says, or beside a side chat the hooks.  Text typed in either chat still shows.
+    side, busy = side_chat(harness, pane), drawn["authority"] == "screen" and drawn["state"] in ("working", "asking")
+    stopped = busy and drawn["state"] == "working" and str(drawn["hooked_event"]).partition("/")[0] == "Stop"
+    main = _main_state(name, harness, record) if side or stopped else None
+    if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
+        return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
+    if side and (drawn["state"], main or drawn["hooked"] or "at_prompt") != ("draft", "at_prompt") or stopped and main == "at_prompt":
+        found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
+    found["screen_busy"] = busy and found["state"] == "at_prompt"
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
