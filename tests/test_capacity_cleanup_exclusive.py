@@ -1,6 +1,6 @@
 """A project's cleanup may leave a different checkout at the path being removed."""
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 import io
 from itertools import count
 import json
@@ -215,13 +215,15 @@ class CleanupExclusive(unittest.TestCase):
         self.assertFalse(self.wt.exists())
         self.assertFalse(self.git("branch", "--list", self.state["branch"]))
 
-    def held_drop(self, during="true", held=lambda: None, **state):
-        """A hand-back's drop under the run's receipt. Its line needs that receipt free, asks for
+    def held_drop(self, during="true", held=lambda: None, locks=(record.recovery_lock,), **state):
+        """A hand-back's drop under the run's locks. Its line needs both free, asks for
         the run's status and only then lets go of what the run's tests reserved."""
         self.state.update(state)
         self.write()
         self.status_line(during)
-        with record.recovery_lock(self.run_dir):
+        with ExitStack() as stack:
+            for lock in locks:
+                stack.enter_context(lock(self.run_dir))
             worktrees._drop_told(self.state, self.told.append, self.run_dir)
             self.assertTrue(self.wt.exists() and self.reserved.exists())
             held()
@@ -232,6 +234,7 @@ class CleanupExclusive(unittest.TestCase):
         self.reserved.touch()
         (self.root / "during").write_text(
             f'set -e\nflock -n "{self.run_dir / record.RECOVERY_LOCK}" true\n'
+            f'flock -n "{self.run_dir / record.DELIVERY_LOCK}" true\n'
             f'"{sys.executable}" "{AK}" run status {NAME}\n{during}\nrm "{self.reserved}"\n')
 
     def write(self, **changes):
@@ -350,6 +353,15 @@ class CleanupExclusive(unittest.TestCase):
             self.held_drop()
         self.assert_line_ran(tree=False)
         self.assertFalse(self.branch())
+
+    def test_a_drop_under_the_delivery_lock_waits_until_no_reap_can_wait_for_it(self):
+        self.held_drop(locks=(handback.delivery_lock,))
+        self.assert_line_ran(tree=False)
+        self.assertFalse(self.branch())
+
+    def test_a_drop_under_both_locks_waits_for_the_outer_one(self):
+        self.held_drop(locks=(record.recovery_lock, handback.delivery_lock))
+        self.assert_line_ran(tree=False)
 
     def test_nested_and_repeated_asks_drop_once_even_when_the_hold_ends_in_an_error(self):
         def again():

@@ -150,8 +150,8 @@ def _drop_told(state, log, run_dir=None, told=None):
     in any case: a run that never pushed holds its only copy there, and only a
     merged run or a deliberate stop says otherwise.
 
-    Under the run's recovery lock the drop waits for its release: the repo's `cleanup:` line may
-    ask `ak run status` about this run, which takes that lock. `told` is then the record as it
+    Under the run's recovery or delivery lock the drop waits for its release: the repo's `cleanup:`
+    line may ask `ak run status` about this run, which takes both. `told` is then the record as it
     was asked about, which the record has to match still, before the line and after it.
     """
     if not isinstance(state, dict):
