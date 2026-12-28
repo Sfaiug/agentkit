@@ -61,6 +61,8 @@ class QuickTests(Approving):
         self.assertEqual(quick.launch(["true"]), ["true"])
 
     def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
+        self.lp.state.update(repo=str(self.lp.wt))    # its checkout reads this repo's costs
+        record.save_state(self.lp.run_dir, self.lp.state)
         path = gate.suite_cost("suite", self.lp.wt, self.lp.run_dir)[0]
         gate.write_suite_cost(path, {"chosen_mb": [700]})
         quick, _home = self.idle(("suite", ["slow", "red"]))
