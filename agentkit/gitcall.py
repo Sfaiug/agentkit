@@ -1305,10 +1305,11 @@ def _refuse_mixed(wt, staged, artifacts, env):
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
     """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
-    submodule move it would split; the paths of such a move, both sides, are the answer.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
-    Junk's own deletions are committed as they are.  `env` is `wt`'s own unless given
-    (`project_env`), as an inherited index is not the checkout's, and git must list every
-    addition and deletion, whatever a caller's `check`."""
+    submodule move it would split; returns the paths of such a move, both sides.  Done-when
+    artifacts are left out, and staging adds some names back (`_restaged`).  Junk's own
+    deletions are committed as they are.  `env` is `wt`'s own unless given (`project_env`), as
+    an inherited index is not the checkout's, and git must list every addition and deletion,
+    whatever a caller's `check`."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
     env = project_env(wt) if env is None else env
@@ -1320,14 +1321,14 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     old_links, new_links = {}, {}
     fields = iter(out.split("\0"))
     for info, path in zip(fields, fields):
-        old_mode, new_mode, old, new, status = info.split()
+        _, _, old, new, status = info.split()
         if status == "D":
             deleted[path] = old
-            if old_mode == ":160000":
+            if info.startswith(":160000 "):
                 old_links[path] = old
         else:
             staged[path] = new
-            if new_mode == "160000":
+            if " 160000 " in info:
                 new_links[path] = new
             if status == "A":
                 added.add(path)
@@ -1393,7 +1394,7 @@ def _real_directory(wt, path):
     try:
         return all(stat.S_ISDIR(os.lstat(Path(wt, part)).st_mode)
                    for part in (path, *Path(path).parents[:-1]))
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
         return False
 
 
