@@ -297,6 +297,18 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                     delta = {"names": direct, "unpriced": unpriced}
                     self.assertIsNone(landing_history._sample(delta, empty, prices))
 
+    def test_last_slot_breaks_alert_ties_by_label_only_for_a_fully_resolved_alert(self):
+        delta = {"names": ["direct"], "unpriced": ["new"]}
+        impact = {"related": ["near"], "patterns": []}
+        prices = {"direct": 1, "near": 1, "a": 3, "b": 3, "bad\u2028name": 4}
+        with (patch.object(verification_patterns, "MAX_OUTPUT", 3),
+              patch.object(verification_repair, "overlap") as overlap):
+            for files, last in ((["b", "a"], "a"), (["a", "bad\u2028name"], "near")):
+                overlap.return_value = tuple(map(digest, files))
+                names, _ = landing_history._sample(delta, impact, prices, commands=(NAMING,),
+                                                   stack=("main", (["first"], 1)))
+                self.assertEqual(names, ("direct", "new", last))
+
     def test_a_sample_that_does_not_fit_leaves_the_original_forecast(self):
         tree = run.git(self.repo, "write-tree")
         impact = {"related": ["base.txt"], "patterns": []}
@@ -311,15 +323,16 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                     self.assertEqual(landing_history._forecast(self.repo, tree, tree, with_names=True),
                                      (expected, None))
 
-    def test_a_change_too_costly_to_sample_retests_its_newest_overlapping_failure(self):
-        names = "again.zz", "flaky.zz", "costly.zz"
-        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", **dict.fromkeys(names, "old")})
+    def test_sample_retests_its_newest_overlapping_failure(self):
+        prices = {"again.zz": 2, "flaky.zz": 1, "costly.zz": 120, "short.zz": 6.7,
+                  "near.zz": 33, "rule.zz": 1}
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", **dict.fromkeys(prices, "old")})
         base = run.git(self.repo, "write-tree")
         (self.repo / "costly.zz").write_text("changed")
+        (self.repo / "new.zz").write_text("new")
         self.commit("change the costly file")
         identity = run.commit_identity(self.repo)
         tree = identity["tree_sha"]
-        prices = {"again.zz": 2, "flaky.zz": 1, "costly.zz": 120}
         # "old" shares the answer but not this decision.
         landing_history.hold("main", "last", tree, (["old", "first", "last"], 2))
 
@@ -363,11 +376,6 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                 self.assertIsNone(offered)
                 self.assertNotIn("sample", forecast)
                 self.assertEqual(forecast["direct"], [digest("costly.zz")])
-        with patch.object(verification_repair, "overlap") as overlap:
-            offered, forecast = ask(prices={**prices, "costly.zz": 3})
-            self.assertIn("costly.zz", offered)
-            self.assertNotIn("scope", forecast["sample"])
-            overlap.assert_not_called()
         for stop in (record.StopRequested, gitcall.Stopped):
             with (patch.object(verification_repair, "overlap", side_effect=stop("stop")),
                   self.assertRaises(stop)):
@@ -380,6 +388,29 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(ask()[0], ("again.zz",))
         check(["first", "later"])
         self.assertIsNone(ask()[0])
+
+        # Both failures fit individually. The split makes the nominally cheaper one cost more.
+        affordable = {**prices, "costly.zz": 22.5}
+        impact = {"related": ["near.zz"], "patterns": ["rule.zz"]}
+        hint = digest("split")
+        ordinary = ("costly.zz", "new.zz", "near.zz", "rule.zz")
+        with (patch.object(verification_patterns, "impact", return_value=impact),
+              patch.object(landing_history, "_split", return_value=(hint, {"again.zz": 33.3}))):
+            check(["first", "red"], "fail", ["again.zz", "short.zz::case", "flaky.zz", "costly.zz"])
+            self.assertEqual(check(["old", "other"], prices=affordable)[0], ordinary)
+            for commands in ((NAMING, SUITE), (SUITE,)):
+                self.assertEqual(ask(commands=commands, prices=affordable)[0], ordinary)
+            missing = affordable.copy()
+            del missing["again.zz"]
+            self.assertEqual(ask(prices=missing)[0], ordinary)
+            with patch.object(verification_repair, "overlap", wraps=verification_repair.overlap) as overlap:
+                offered, forecast = check(["first", "last"], prices=affordable)
+                overlap.assert_called_once()
+            self.assertEqual(offered, ("costly.zz", "new.zz", "short.zz", "rule.zz"))
+            self.assertEqual(forecast["sample"], {"files": sorted(map(digest, offered)),
+                                                  "known_seconds": 30.2, "split_hint": hint})
+            self.assertEqual(forecast["related60"], [digest("near.zz")])
+            self.assertEqual(ask(prices=affordable)[0], ordinary)
 
     def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",

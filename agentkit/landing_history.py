@@ -405,35 +405,73 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _sample(delta, impact, prices, split=None):
-    """Keep every direct and unpriced file, then alternate related and pattern matches. A priced
-    label several pieces of the `split` (_split) shared costs at least what they all spent."""
+def _alert_files(prices, commands, stack):
+    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
+    from . import gate, verification_repair
+    if not stack or len(commands) != 1 or not gate.names_shard(commands[0]):
+        return ()
+    line, (members, size) = stack
+    runs = batch_replay._batch(json.dumps(members), size)
+    if not runs:
+        return ()
+    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
+    if not alerts:
+        return ()
+    known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
+    if not known.keys() >= set(alerts):
+        return ()
+    names = tuple(known[alert] for alert in alerts)
+    return names if all(map(_label, names)) else ()
+
+
+def _sample(delta, impact, prices, split=None, *, commands=(), stack=None):
+    """Keep every direct and unpriced file, then try recent failures before alternating matches.
+    A priced label several pieces of the split shared costs at least what they all spent."""
     hint, shared = split or (None, {})
+    budget = Fraction(str(min(delivery_latency.TARGETS)))
 
     def cost(name):
         # Even a tiny excess over the target must survive summing the decimal prices.
         return Fraction(str(max(prices[name], shared.get(name, 0))))
 
-    budget = Fraction(str(min(delivery_latency.TARGETS)))
+    def required_cost(names):
+        if len(names) > verification_patterns.MAX_OUTPUT:
+            return None
+        total = sum((cost(name) for name in names if name in prices), Fraction(0))
+        return total if total <= budget else None
+
     chosen = dict.fromkeys((*delta["names"], *delta["unpriced"]))
-    if len(chosen) > verification_patterns.MAX_OUTPUT:
-        return None
-    known = sum((cost(name) for name in chosen if name in prices), Fraction(0))
-    if known > budget:
-        return None
-    for name in chain.from_iterable(zip_longest(impact["related"], impact["patterns"])):
-        if len(chosen) == verification_patterns.MAX_OUTPUT:
-            break
-        if name is None or name in chosen:
-            continue
-        if known + (spent := cost(name)) <= budget:
-            chosen[name] = None
-            known += spent
+    known = required_cost(chosen)
+    scope = None
+    if known is None:
+        # Without the change's own files only a complete repair sample is useful.
+        if not all(map(_label, chosen)):
+            return None
+        chosen = dict.fromkeys(_alert_files(prices, commands, stack))
+        known = required_cost(chosen)
+        if known is None:
+            return None
+        scope = "repair"
+    elif impact.get("limited"):
+        scope = "direct"
+    elif len(chosen) < verification_patterns.MAX_OUTPUT:
+        alerts = sorted(_alert_files(prices, commands, stack), key=lambda name: (cost(name), name))
+        matches = zip_longest(impact["related"], impact["patterns"])
+        for name in chain(alerts, chain.from_iterable(matches)):
+            if len(chosen) == verification_patterns.MAX_OUTPUT:
+                break
+            if name is None or name in chosen:
+                continue
+            if known + (spent := cost(name)) <= budget:
+                chosen[name] = None
+                known += spent
     if not chosen or not all(map(_label, chosen)):
         return None
     panel = {"files": _digests(chosen), "known_seconds": float(known)}
     if hint:
         panel["split_hint"] = hint
+    if scope:
+        panel["scope"] = scope
     return tuple(chosen), panel
 
 
@@ -464,30 +502,6 @@ def _split(scratch, base, commands):
             and all(map(_label, (*single, *shared)))):
         return None
     return hashlib.sha256(raw).hexdigest(), {label: cost for label, (_, cost) in shared.items()}
-
-
-def _repair_sample(delta, prices, split, commands, line, batch):
-    """The whole nonflaky alert of the newest failed batch that shared a run with this one, where
-    the change's own files are too many or too costly to sample. It covers nothing of the change."""
-    from . import gate, verification_repair
-    needed = (*delta["names"], *delta["unpriced"])
-    alone = {"related": (), "patterns": ()}
-    if (len(commands) != 1 or not gate.names_shard(commands[0])
-            or not needed or not all(map(_label, needed))
-            or _sample(delta, alone, prices, split) is not None):
-        return None
-    members, size = batch
-    runs = batch_replay._batch(json.dumps(members), size) or ()
-    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
-    if not alerts:
-        return None
-    known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
-    if not known.keys() >= set(alerts):
-        return None
-    names = [known[alert] for alert in alerts]
-    if found := _sample({"names": names, "unpriced": ()}, alone, prices, split):
-        chosen, panel = found
-        return chosen, {**panel, "scope": "repair"}
 
 
 def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):
@@ -527,14 +541,7 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
     split = _split(scratch, base, commands)
-    if limited:
-        sample = _sample(delta, {"related": (), "patterns": ()}, prices, split)
-        if sample is not None:
-            sample = sample[0], {**sample[1], "scope": "direct"}
-    else:
-        sample = _sample(delta, impact, prices, split)
-    if sample is None and stack:
-        sample = _repair_sample(delta, prices, split, commands, *stack)
+    sample = _sample(delta, impact, prices, split, commands=commands, stack=stack)
     data["elapsed"] = time.monotonic() - started
     if sample is not None:
         names, panel = sample
