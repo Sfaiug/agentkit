@@ -33,7 +33,6 @@ import re
 import stat
 import tempfile
 import time
-from types import SimpleNamespace
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
                record, suite_times, verification_delta, verification_patterns, verification_repair)
@@ -45,7 +44,6 @@ WINDOW = batch_replay.WINDOW
 # that met a red in the 21 days before, 78% had within 5 recorded minutes, 91% within 10; what a
 # set leaves out, the whole suite runs.
 LONGEST = 300
-BEHIND_SHARE = 8    # first step of a suite behind merges fits an eighth of recorded time
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _HINT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD_RUN = re.compile(r"\w+")
@@ -305,23 +303,6 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
-def _file_cost(times, key):
-    if key in times:
-        return Decimal(str(times[key])) if math.isfinite(times[key]) else Decimal("Infinity")
-    return sum((Decimal(str(s)) for k, s in times.items()
-                if k.startswith(f"{key}::") and math.isfinite(s)), Decimal(0))
-
-
-def behind(wt, base_sha, repo, upstream, tip):
-    """The likeliest tests for `base_sha...HEAD` in `wt`, as a round would choose (`chosen`),
-    fitting an eighth of the suite's recorded time; `[]` where none fit or `suite_times.unreported`."""
-    if not base_sha or suite_times.unreported(repo):
-        return []
-    lp = SimpleNamespace(wt=wt, base_sha=base_sha, upstream=upstream, scratch=False,
-                         state={"repo": str(repo), "target_sha": tip})
-    return (chosen(lp, share=BEHIND_SHARE) or (None, []))[1]
-
-
 class _Chosen(list):
     """Keep the names added just to fill spare time through the deal into parallel groups."""
 
@@ -330,7 +311,7 @@ class _Chosen(list):
         self.fill = fill
 
 
-def chosen(lp, *, share=None):
+def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
@@ -397,21 +378,8 @@ def chosen(lp, *, share=None):
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
-    if share:
-        remaining = sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)),
-                        Decimal(0)) / share
-        tests = []
-        # Behind merges, edited tests share the eighth budget so edits across merges never grow
-        # the first step toward the whole suite.
-        for name in sorted(edited_in_place | edited_renamed, key=lambda n: (
-                _file_cost(times, renamed[n] if n in edited_renamed else n), n)):
-            cost = _file_cost(times, renamed[name] if name in edited_renamed else name)
-            if cost <= remaining:
-                tests.append(name)
-                remaining -= cost
-    else:
-        remaining = Decimal(LONGEST)
-        tests = sorted(edited_in_place | edited_renamed)
+    remaining = Decimal(LONGEST)
+    tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
@@ -450,13 +418,12 @@ def chosen(lp, *, share=None):
             take(extra, "repair_batch_alert")
         # A whole file can replace a scored part. It still owes proof the part ran.
         required = taken.keys() | _files(taken)
-        if not share:
-            take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
+        take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
     for name, reason in taken.items():
         if "::" not in name or name.partition("::")[0] not in taken:
             tests.append(name)
             proposals.append((name, reason, times[name]))
-    if context is not None and not share:
+    if context is not None:
         try:
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))

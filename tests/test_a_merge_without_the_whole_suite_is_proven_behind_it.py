@@ -18,7 +18,7 @@ import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (behind, deliver, gate, gitcall, handback, history, land, landing_history, orch,
-                      record, round_tests, run, status, suite_times, turns, verification_result, watch)
+                      record, run, status, suite_times, turns, verification_result, watch)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -212,7 +212,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 ("pass", check, ("pass", True, {**alert, "attempts": [1, 1]}))):
             with (self.subTest(name), patch.object(self, "gate_run", ran),
                   patch.object(gate, "derived_heavy_limit", return_value=2),
-                  patch.object(round_tests, "behind", return_value=()),
                   patch.object(land, "_answering", return_value={}),
                   patch.object(land, "_red", return_value=(None, None)),
                   patch.object(land, "_red_tip"), patch.object(land, "_flaked"),
