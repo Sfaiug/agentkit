@@ -24,7 +24,7 @@ import threading
 import time
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
@@ -707,7 +707,12 @@ class _QuickTests:
         if self.home.parent != orch.run_slice_cgroup():
             self.ready.set()
             return
-        group = self.home.parent.parent / f"chosen-{secrets.token_hex(12)}"
+        slices = self.home.parent.parent
+        for left in slices.glob("chosen-*-*"):    # a run stopped in its review leaves its own
+            if not Path("/proc", left.name.split("-")[1]).exists():
+                with suppress(OSError):
+                    left.rmdir()
+        group = slices / f"chosen-{os.getpid()}-{secrets.token_hex(12)}"
         try:
             group.mkdir()
             self.group = group
@@ -715,6 +720,7 @@ class _QuickTests:
             for name, cap in host.memory_caps(self.home).items():
                 (group / name).write_text(cap)
         except OSError:
+            self.close()
             if self.lp.state.get("scope"):
                 return    # cannot yield on this run's host: wait for approval
         self.ready.set()
@@ -723,16 +729,26 @@ class _QuickTests:
         if self.cancelled:
             raise run_record.StopRequested("review ended")
         if group := self.group:
-            # Join before bwrap forks. Promotion can have removed the group meanwhile.
-            return ["/bin/sh", "-c", 'if [ -d "$0" ]; then echo 0 >"$0/cgroup.procs" || '
-                    '[ ! -d "$0" ] || exit 1; fi; exec "$@"', str(group), *argv]
+            # Join before bwrap forks.
+            return ["/bin/sh", "-c", 'echo 0 >"$0/cgroup.procs" && exec "$@"', str(group), *argv]
         return argv
 
     def promote(self):
-        # Put running tests back with the run's ordinary checks. A fork or launch racing
-        # the move keeps rmdir busy until its child too has moved.
+        # An approved change waits for these tests alone, and they take minutes of CPU where a
+        # suite takes hours: from here on they go ahead of all else in the slice. On 18 busy
+        # cores each of 18 threads got 0.27 of one in the run's own scope beside two suites, 0.44
+        # out here at a live check's 100, 0.76 at 1000, which left all else 4 (28 Dec 2026).
         if self.promoted.done():
             return
+        if group := self.group:
+            (group / "cpu.idle").write_text("0")    # an idle group takes no weight
+            (group / "cpu.weight").write_text("1000")
+        self.promoted.set_result(time.monotonic())
+        self.ready.set()
+
+    def close(self):
+        # What a test left running goes back to its run. A fork racing the move keeps rmdir
+        # busy until it too has moved.
         while group := self.group:
             for pid in (group / "cgroup.procs").read_text().split():
                 try:
@@ -746,8 +762,6 @@ class _QuickTests:
             except OSError as exc:
                 if exc.errno != errno.EBUSY:
                     raise
-        self.promoted.set_result(time.monotonic())
-        self.ready.set()
 
 
 def _target_reds(lp, command, tests, base, deadline, log_fn):
@@ -925,7 +939,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion)
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group)
                         else:
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
@@ -2124,7 +2138,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         else:
             quick = _QuickTests(lp, named, at)
             quick.yield_cpu()
-            checks_stack.callback(quick.promote)
+            checks_stack.callback(quick.close)
             join = checks_stack.enter_context(beside_review.check(
                 "chosen", quick.run, run_id=Path(lp.run_dir).name, cancel=quick.cancel))()
 
