@@ -21,6 +21,7 @@ import json
 import math
 import re
 import sqlite3
+from statistics import median
 import time
 from types import SimpleNamespace
 
@@ -375,16 +376,34 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _alert_files(prices, commands, stack):
-    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
-    from . import gate, verification_repair
+def _runs(commands, stack):
+    """The runs a stack's one split-capable command decides, or ()."""
+    from . import gate
     if not stack or len(commands) != 1 or not gate.names_shard(commands[0]):
         return ()
-    line, (members, size) = stack
-    runs = batch_replay._batch(json.dumps(members), size)
-    if not runs:
+    members, size = stack[1]
+    return batch_replay._batch(json.dumps(members), size) or ()
+
+
+def _additions(delta, prices, commands, stack):
+    """Every added file nobody has timed, or None unless they likely fit together. What a typical
+    file took only admits them: the panel gives no time, as none was measured."""
+    names = delta["unpriced"]
+    if (not 0 < len(names) <= verification_patterns.MAX_OUTPUT or not all(map(_label, names))
+            or not _runs(commands, stack)):
+        return None
+    typical = median(Fraction(str(cost)) for cost in prices.values())
+    if typical * len(names) > min(delivery_latency.TARGETS):
+        return None
+    return tuple(names), {"files": _digests(names), "scope": "additions"}
+
+
+def _alert_files(prices, commands, stack):
+    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
+    from . import verification_repair
+    if not (runs := _runs(commands, stack)):
         return ()
-    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
+    alerts = verification_repair.overlap(stack[0], runs, commands[0], time.time(), files=True)
     if not alerts:
         return ()
     known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
@@ -421,8 +440,9 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None, parti
             return None
         chosen = dict.fromkeys(_alert_files(prices, commands, stack))
         known = required_cost(chosen)
-        if known is None:
-            return None
+        if known is None or not chosen:
+            # The impact scan already proved every changed file's blob.
+            return _additions(delta, prices, commands, stack)
         scope = "repair"
     elif impact.get("limited"):
         scope = "direct"
@@ -499,9 +519,15 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     if delta["removed"]:
         # A stale inventory cannot predict coverage. Prove the whole alert before pricing a subset.
         alerts = _alert_files(prices, commands, stack)
-        if not alerts or not verification_patterns._available(scratch, tree, alerts):
+        if not set(alerts).isdisjoint(set(delta["paths"]).difference(delta["names"])):
+            alerts = ()  # The change deleted one. Any other missing file is a broken input.
+        if alerts and not verification_patterns._available(scratch, tree, alerts):
             return none
-        sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        sample = alerts and _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        if not sample:
+            sample = _additions(delta, prices, commands, stack)
+            if sample and not verification_patterns._available(scratch, tree, sample[0]):
+                return none
         data = {"v": 1, "limited": "removed"}
     else:
         impact = verification_patterns.impact(
