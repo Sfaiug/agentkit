@@ -1803,8 +1803,24 @@ def pane_capture(session, *, timeout=None):
     """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
     row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
     extra = {} if timeout is None else {"timeout": timeout}
-    rc, out = orch.tmux_out("capture-pane", "-p", "-e", "-J", "-t", _pane(session),
-                            socket=orch.seat_socket(session), rows=True, **extra)
+    return screen_of(_pane(session), socket=orch.seat_socket(session), **extra)
+
+
+def screen_of(pane, *server, **how):
+    """That pane's whole screen, colours kept, or None, as `orch.tmux_out` asks it.  Wrapped rows
+    come joined, but none of a program on the alternate screen, which places each itself: one it
+    paints wider than a window that just shrank counts as wrapped from then on (28 Dec 2026)."""
+    def ask(rows, *then):
+        return orch.tmux_out(*server, "capture-pane", "-p", "-e", rows, "-t", pane, *then,
+                             rows=True, **how)
+
+    rc, out = ask("-J", ";", "display-message", "-p", "-t", pane,
+                  "<rows #{?alternate_on,#{pane_height},0}>")
+    drawn, _, said = out.rpartition("\n")
+    if rc == 0 and (full := re.fullmatch("<rows ([0-9]+)>", said)):
+        out = drawn.rstrip()
+        if drawn.count("\n") + 1 < int(full[1]):
+            rc, out = ask("-N")
     return out if rc == 0 else None
 
 
