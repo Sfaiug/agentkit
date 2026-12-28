@@ -95,14 +95,14 @@ class AtManyHeights(Sandbox):
         models = self.cfg["models"]
         models.update((label, {**models["opus"], "model": label, "label": label}) for label in MORE)
         for width, utf8, under in ((100, True, ()), (100, False, menu.CONFIG_ROWS), (24, True, ()),
-                                   (40, True, menu.CONFIG_ROWS)):
+                                   (40, True, menu.CONFIG_ROWS), (46, True, menu.CONFIG_ROWS)):
             with mock.patch.object(terminal, "layout_width", return_value=width), \
                     mock.patch.object(terminal, "utf8", return_value=utf8):
                 body, places = menu.config_body(self.cfg, rows=under)
                 rows = {}
                 for line, (row, _) in places.items():
                     rows.setdefault(row, []).append(line)
-                for height in range(menu.page_least(body, places) + 6, 45, 3):
+                for height in range(8, 45, 3):
                     top = 0
                     for here in [*rows, *reversed(rows)]:
                         with self.subTest(width=width, height=height, here=here), \
@@ -115,16 +115,22 @@ class AtManyHeights(Sandbox):
             return menu.matrix_page(body, places, row, top, (), "esc back")
         top, room = page(here, top)
         shown, spots = menu.page_shown(body, places, here, top, room)
-        self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
+        if fits := len(rows[here]) <= room:
+            self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
         whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
         said = [terminal.plain(line, True) for line in shown]
-        self.assertEqual(len(whole) + sum(hidden(said)), len(rows))
-        for row, lines in rows.items():         # no mark whose model's name is out of view
-            self.assertTrue(lines[0] - top in spots or not {line - top for line in lines} & {*spots}, row)
+        if fits:
+            self.assertEqual(len(whole) + sum(hidden(said)), len(rows))
+        else:           # a row taller than the page, its lines out of view counted too
+            self.assertTrue(any(hidden(said)), said)
+        # no mark whose model's name is out of view
+        self.assertLessEqual({row for row, _, _ in spots.values()},
+                             {row for row, _, part in spots.values() if part == 0})
         if isinstance(body[0], menu.Heads) and any(
-                row[0] == "model" and rows[row][0] > top for row in whole):
+                row[0] == "model" and rows[row][0] > top for row in whole) and (
+                room >= menu.page_least(body, places)):
             self.assertEqual(said[0].split()[-3:], NAMES)
-        for row in (whole[0], whole[-1]):       # the rows beside the counts, under the pointer
+        for row in whole[:1] + whole[-1:]:      # the rows beside the counts, under the pointer
             self.assertEqual(page(row, top)[0], top)
         return top
 

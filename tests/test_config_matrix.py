@@ -567,20 +567,21 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
-        screen = Screen(self, rows=9, cols=20, metered=False)
-        lines = screen.frame()
-        self.assertTrue(lines[2].startswith("    o…"), lines)       # Fable's, the page's first
-        col = lines[2].index("○") + 1
-        # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
+        screen = Screen(self, rows=13, cols=20, metered=False)
+        screen.frame()
+        lines = screen.through(DOWN * 12)
+        self.assertTrue(lines[4].startswith("    b…"), lines)       # the last model's
+        col = lines[4].index("□") + 1
+        # Move off first so moving onto its `□` visibly lights it, proving the pointer landed
         # before SIGWINCH arrives.
         screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
-        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};3M".encode(),
+        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};5M".encode(),
                                           lambda lines: lines.lit is not None).lit)
         mark = len(screen.text())
-        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 20, 0, 0))
+        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 20, 0, 0))
         screen.proc.send_signal(signal.SIGWINCH)
         # its name comes under the pointer, which is as on blank space: nothing lit, no `›`
-        screen.frame(lambda lines: lines[2] == "  Fable 5.1" and lines.lit is None
+        screen.frame(lambda lines: lines[4] == "  MiMo V2.6 Pro" and lines.lit is None
                      and not any(line.startswith("›") for line in lines), after=mark)
         screen.leave()
 
@@ -648,6 +649,35 @@ class Matrix(unittest.TestCase):
             screen.leave()
         self.assertIn("Claude Code", lines)               # the harness over the highlight
 
+    def test_a_short_page_counts_what_it_hides_under_its_model_s_name(self):
+        # a worker token 8 days from its end, whose note stands under the page
+        noted = CHILD.replace("with closing(", """import time
+from agentkit import watch
+block = sorted(watch.token_files(shown=True).items())[0][1]
+path = config.SECRETS / block["file"]
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text("x")
+now = time.time()
+os.utime(path, (now, 2 * now - watch.token_ends(now) + 8.5 * 86400))
+with closing(""", 1)
+        for rows, cols, session, child, presses, lit in (
+                (14, 40, "fix-api", CHILD, 0, "› Fable"),       # its meters over the page
+                (16, 40, "fix-api", CHILD, 0, "› Fable"),
+                (12, 40, "fix-api", noted, 1, "› Opus"),
+                (15, 40, None, noted, 1, "› Opus"),
+                (12, 46, None, CHILD, 12, "› Limits"),          # a value taller than the page
+                (15, 44, None, CHILD, 12, "› Limits")):
+            with self.subTest(rows=rows, cols=cols, lit=lit):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
+                                child=child)
+                lines = screen.frame()
+                lines = screen.through(DOWN * presses) if presses else lines
+                self.assertLessEqual(len(lines), rows, lines)
+                self.assertTrue(highlighted(lines).startswith(lit), lines)
+                self.assertRegex("\n".join(lines), "↑ [0-9]+ more")
+                self.assertEqual("worker token expires" in "\n".join(lines), child is noted)
+                screen.leave()
+
     def test_a_short_screen_s_page_holds_the_meter_the_highlight_is_on(self):
         # folded into the page, a meter is one cell of several on its line (terminal.under)
         places = {5: (None, [(3, 35, ("usage", 6), ("usage", 6))]), 9: (("model", "fable"), [])}
@@ -662,7 +692,7 @@ class Matrix(unittest.TestCase):
         haiku_none = HAIKU.replace('effort = "xhigh"', 'effort = "none"')
         folded = Screen(self, text=base.replace('orchestrator = "opus"', 'orchestrator = "haiku"')
                         + haiku_none, session=None, rows=12, cols=26)
-        folded.through(DOWN * 4)      # each model's row is taller than the page: a press turns it
+        folded.through(DOWN * 2)
         after = folded.through(RIGHT)
         self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")

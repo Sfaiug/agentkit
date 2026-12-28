@@ -133,6 +133,7 @@ import sys
 import threading
 import time
 import unicodedata
+from collections import Counter
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -5113,19 +5114,26 @@ def page_room(under, keys, over=(), lead=None):
 
 
 def page_least(body, places):
-    """The lines a page of `body` needs to show any row of it whole between page_said's two."""
-    lines = [row for line in places for row in rows_on(places, line)]
-    return min(len(body), 2 + max(map(lines.count, {*lines}), default=1))
+    """The lines a page of `body` needs to show any row of it whole between page_said's two; 0
+    where no models table is on it.  On fewer the page is a short one: its last line is the
+    counts' alone, and a row taller than the rest of it keeps its first line at the top (page_shown)."""
+    lines = Counter(row for line in places for row in rows_on(places, line))
+    listed = any(isinstance(row, tuple) and row[:1] == ("model",) for row in lines)
+    return min(len(body), 2 + max(lines.values())) if listed else 0
 
 
 def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
-    room), the first line of `body` shown and how many are.  `top` stays where it was while the
+    room), the first line of `body` shown and how many are, a short page's counts (page_least)
+    under them; that one has two at the least, a name and a mark, in lines page_room leaves
+    spare.  `top` stays where it was while the
     page holds every line of `here`, or for a row taller than the page its `keyed`th line (from
     0), or with none any of its lines, clear of page_said where the page has room for both, else
     moves the least that makes it so, never past the last page; where page_said covers the page,
     the pointer lighting a row on it, or leaving rows, never turns it."""
     room = max(1, page_room(under, keys, over, lead))
+    if short := room < page_least(body, places):
+        room = max(2, room - 1)
     # A page too short for every row follows `here` rather than keep its top, which a review of
     # 7 Nov 2026 asked for: on 40×12 no layout of the models screen shows every role's line, so
     # a page kept at its top would hide the role the highlight moves to.
@@ -5140,9 +5148,10 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     if lo > hi:                                   # taller than the page: keep line `keyed` shown
         want = keyed if isinstance(keyed, (tuple, list)) else (keyed,)
         held = [drawn[i] for i in want if i is not None and 0 <= i < len(drawn)] or drawn
-        lo, hi = held[0] - room + 1, held[-1]
+        # a short page's top line is the row's first once that is past, never the one kept shown
+        lo, hi = held[0] - room + 1, max(drawn[0], held[-1] - 1) if short else held[-1]
     tops = range(max(0, lo), min(hi, max(0, len(body) - room)) + 1)
-    clear = [at for at in tops
+    clear = [at for at in tops if not short
              if page_said(body, places, at, room).keys().isdisjoint(line - at for line in drawn)]
     return min(clear or tops, key=lambda at: abs(at - top)), room
 
@@ -5161,41 +5170,47 @@ class Heads(str):
 def page_said(body, places, top, room):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
     `body`, by its line there: on the first the column names (Heads) while a model shows under
-    them and how many rows are out of view above, on the last how many below, `↓ 4 more`, both
-    counts on the last where one line is all a row leaves them (page_least), and nothing on the
-    lines left of a row whose name is out of view."""
-    models = [line for line, (row, _) in places.items()
-              if isinstance(row, tuple) and row[:1] == ("model",)]
-    if not models:
+    them and how many rows have a line out of view above, on the last how many below, `↓ 4 more`,
+    both counts under the last on a short page (page_least), and nothing on the lines left of a
+    row whose name is out of view."""
+    if not (least := page_least(body, places)):
         return {}
+    short, last, end = room < least, top + room - 1, len(body)
 
     def rows(first, end):
         return {row for line in range(first, end) for row in rows_on(places, line)
-                if row[0] not in ("effort", "usage")}
+                if row[0] != "effort"}
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
-                  if isinstance(line, Heads) and models[-1] > top), "")
-    last, end = top + room - 1, len(body)
-    above, below = rows(0, top + bool(names)), rows(last + 1, end) and rows(last, end)
-    one = above and below and room < page_least(body, places)
-    if above and not one:
-        above |= rows(top, top + 1)     # what the count itself covers
+                  if isinstance(line, Heads) and not short
+                  and any(row[0] == "model" for row in rows(top + 1, end))), "")
+    above, below = rows(0, top + bool(names)), rows(last + 1, end)
+    if not short:       # and what the counts themselves cover
+        above |= above and rows(top, top + 1)
+        below |= below and rows(last, end)
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
                 for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (above, below)))
-    if one:
-        names, up, down = "", "", up + down
-    said = {line - top: "" for line in range(top, last) if rows_on(places, line) & above}
-    said.update((at, line) for at, line in ((0, up + names[len(up):]), (room - 1, down)) if line)
+    said = {line - top: "" for line in range(top, last + short) if rows_on(places, line) & above}
+    if short:
+        said[room] = up + down
+    else:
+        said.update((at, line) for at, line in ((0, up + names[len(up):]), (room - 1, down)) if line)
     return {at: terminal.styled(line, "dim") for at, line in said.items()}
 
 
 def page_shown(body, places, here, top, room, over=0):
-    """The `room` lines of a matrix screen's page from `top`, and their places (page_places), what
-    page_said has for them over all but the lines of `here`."""
+    """The lines of a matrix screen's page, `room` from `top` and a short one's counts, and their
+    places (page_places), what page_said has for them over all but the lines of `here`, whose
+    first line leads a short page turned past it."""
     shown, spots = body[top:top + room], page_places(places, top, room, over)
     for at, line in page_said(body, places, top, room).items():
-        if at < len(shown) and here not in rows_on(places, top + at):
+        if at == room:
+            shown.append(line)
+        elif at < len(shown) and here not in rows_on(places, top + at):
             shown[at] = line
             spots.pop(over + at, None)
+        elif at == 0:
+            first = min(line for line in places if here in rows_on(places, line))
+            shown[0], spots[over] = body[first], page_places(places, first, 1, over)[over]
     return shown, spots
 
 
@@ -5281,11 +5296,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     spots = terminal.frame(title, lines, keys, first=lead,
         places={**(over_places or {}), **visible},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
-                                             else first + line - top
+                                             else first + len(shown) + line - len(body)
+                                             if line >= len(body) else first + line - top
                                              if top <= line < top + len(shown)
-                                             and shown[line - top] == body[line] else
-                                             first + len(shown) + line - len(body)
-                                             if line >= len(body) else None, began=began)))
+                                             and shown[line - top] == body[line] else None,
+                                             began=began)))
     if placed is not None:
         placed.clear()
         placed.update(spots or ())
@@ -5333,7 +5348,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     step, drawn = terminal.step(key), [*(over_places or {}).values(), *places.values()]
     if step and rows:
         mine = [line for line, (row, _) in places.items() if row == here]
-        turned = matrix_page(body, places, here, top + step * room, below, sized, over, lead,
+        # a short page's top line is not its own once turned past the row's first (page_shown)
+        turn = room - (room < page_least(body, places))
+        turned = matrix_page(body, places, here, top + step * turn, below, sized, over, lead,
                              keyed)[0]
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
@@ -5517,12 +5534,13 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         # agentkit's build, read under the page so every page shows it, and what was said under it
         going = build.is_alive if build and build.is_alive() else None
-        version_line = ("" if not build or page_room(note_lines("Version"), keys)
+        said = note or (standing if page_room(note_lines(standing), keys) > 0 else "")
+        version_line = ("" if not build or page_room(note_lines(f"Version\n{said}"), keys)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room(note_lines(version_line) or [""], keys)))
-                      if isinstance(note, orch.RoleRefusal) else note) or standing
+                               max(1, page_room(note_lines(version_line) or [""], keys) - 1))
+                      if isinstance(note, orch.RoleRefusal) else said)
         told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
         if sheet:
@@ -5543,10 +5561,11 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
         if on_model and isinstance(keyed, tuple):
-            cell_line = [ln for ln, (row, _) in places.items() if row == here][keyed[0]]
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
                                       over, keyed=keyed)
-            if not (on_page := first <= cell_line < first + room):
+            _, visible = page_shown(body, places, here, first, room)
+            if not (on_page := any(row == here and part == keyed[0]
+                                   for row, _, part in visible.values())):
                 keys, room_keys = make_keys(False, apply), keys
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
