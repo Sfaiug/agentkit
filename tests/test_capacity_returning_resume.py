@@ -138,6 +138,98 @@ class ReturningResume(ResumeSandbox):
                     job_before is not None and self.assertEqual(jobs.receipt_path(job).read_bytes(), job_before)
             moved.exists() and moved.rename(self.target)
 
+    def unstarted(self):
+        self.enterContext(patch.object(run, "_PICKUP_START", "rev2"))
+        self.enterContext(patch.object(run, "installed_head", return_value="rev2"))
+        return {**record.read_state(self.target), "worktree": None, "scope": "none", "judged_on": "rev2",
+                "launch_opts": {"--rounds": "1", "--no-merge": True}}
+
+    def test_the_old_resume_notice_cannot_reach_a_new_launch(self):
+        original, result = self.unstarted(), self.target / "result.md"
+
+        def snapshot():
+            return self.path.read_bytes(), self.log_path.read_bytes(), result.read_bytes() if result.exists() else None
+
+        def replace():
+            self.assertNotIn(str(self.target), getattr(record._RECOVERY_HELD, "paths", ()))
+            self.replace(self.target)
+            self.log_path.rename(self.target / "previous.log")
+            self.log_path.touch()
+            taken.append(snapshot())
+
+        def flush():
+            if line and line in out.getvalue():
+                replace()
+                if failed:
+                    raise OSError("terminal lost")
+
+        cases = ((None, False), ("resume target:", False), ("resume target:", True), ("old launch receipt", False))
+        for marker, (line, failed) in itertools.product((self.counted, ""), cases):
+            taken, out = [], io.StringIO()
+            state = dict(original)
+            if line == "old launch receipt":
+                state.pop("launch_opts")
+            record.save_state(self.target, state)
+            with self.subTest(returning=bool(marker), at=line, failed=failed), patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: marker}), \
+                    patch.object(jobs, "answer_job_line", side_effect=lambda _: None if line else replace()), \
+                    redirect_stdout(out), patch.object(out, "flush", side_effect=flush), patch.object(run, "drive", wraps=run.drive) as launch:
+                self.assertEqual(run.cmd_resume(self.argv), 1)
+                self.assertEqual(taken, [snapshot()])
+                if not line:
+                    self.assertEqual(out.getvalue(), "")
+                launch.assert_not_called()
+                self.untouched(*taken[0][:2])
+
+    def test_detached_notices_are_complete_before_stdout_closes(self):
+        state, opening = self.unstarted(), os.open
+
+        def checked_open(path, flags, *args, **kw):
+            if Path(path) == self.log_path:
+                self.assertIn(str(self.target), getattr(record._RECOVERY_HELD, "paths", ()))
+                self.assertTrue(flags & os.O_NONBLOCK and flags & os.O_NOFOLLOW)
+            return opening(path, flags, *args, **kw)
+
+        state.pop("launch_opts")
+        record.save_state(self.target, state)
+        os.environ.pop(waiter.SLOT_WAIT_ENV)
+        self.log_path.write_bytes(b"")
+        with self.log_path.open("a") as out, redirect_stdout(out), patch.object(run, "drive", return_value=0) as launch:
+            self.assertTrue(gitcall.log_is_stdout(self.target))
+            with patch.object(out, "flush", side_effect=OSError("cannot flush stdout")), patch.object(os, "open", checked_open):
+                self.assertEqual(run.cmd_resume(self.argv), 0)
+            launch.assert_called_once()
+            lines = self.log_path.read_text().splitlines()
+            self.assertEqual([line[11:] for line in lines], [
+                f"resume target: {self.target / 'task.md'}",
+                "old launch receipt has no saved options; recovery keeps work local (--no-merge)"])
+            for line in lines:
+                self.assertRegex(line, r"^\[\d\d:\d\d:\d\d\] ")
+            self.replace(self.target)
+            self.log_path.write_text("")
+        self.assertEqual(self.log_path.read_bytes(), b"")
+
+    def test_an_unreadable_receipt_or_unsafe_log_ends_the_notice(self):
+        original = self.unstarted()
+        for path, kind in itertools.product((self.path, self.log_path), ("link", "fifo")):
+            def swap():
+                saved = path.rename(path.with_suffix(".saved"))
+                if kind == "link":
+                    path.symlink_to(saved)
+                else:
+                    os.mkfifo(path)
+                    # Keep both ends open so even an ordinary open would finish.
+                    self.addCleanup(os.close, os.open(path, os.O_RDWR | os.O_NONBLOCK))
+
+            record.save_state(self.target, original)
+            self.log_path.write_bytes(b"")
+            with self.subTest(path=path.name, kind=kind), redirect_stdout(io.StringIO()) as out, \
+                    patch.object(out, "flush", side_effect=swap), patch.object(run, "drive") as launch:
+                self.assertEqual(run.cmd_resume(self.argv), 1)
+                launch.assert_not_called()
+                path.unlink()
+                path.with_suffix(".saved").rename(path)
+                self.assertEqual(self.log_path.read_bytes(), b"")
+
     def test_a_transfer_at_admission_leaves_the_replacement_queued(self):
         admission, transferred = gate.admission, []
         def transfer(*held):     # after its own queue entry is saved, before it asks for the slot

@@ -16,6 +16,7 @@ import functools
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -2389,6 +2390,33 @@ def resume_args(argv):
     return argv[0], n_rounds
 
 
+def _guarded_logger(run_dir, validate):
+    """Print without holding up a stop. Only the launch still waiting after the flush may append."""
+    def check():
+        with config.open_regular(run_dir / "run.json", nofollow=True) as receipt:
+            validate(run_record._parsed(receipt.read().decode()))
+
+    def log(message):
+        try:
+            if log_is_stdout(run_dir):
+                # Never leave bytes in stdout that a failed flush could retry after handoff.
+                line = f"[{datetime.now():%H:%M:%S}] {message}"
+            else:
+                check()
+                line = say(message)
+            with run_record.recovery_lock(run_dir):
+                check()
+                flags = os.O_NONBLOCK | os.O_NOFOLLOW
+                with open(run_dir / "log.txt", "a", encoding="utf-8", errors="backslashreplace",
+                          opener=lambda path, mode: os.open(path, mode | flags)) as file:
+                    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                        raise run_record.StopRequested
+                    file.write(line + "\n")
+        except (OSError, ValueError, RecursionError):
+            raise run_record.StopRequested from None
+    return log
+
+
 def resume_run(argv, seen=None):
     seen = {} if seen is None else seen     # this process as this resume reads it (`_observed`)
     # back from a lightweight waiter or a head pickup (`pickup_while_queued`), or entering the version its slot
@@ -2772,12 +2800,16 @@ def resume_run(argv, seen=None):
     # past the slot lock: a tick typing the job's line holds the job's lock until it is said
     jobs.answer_job_line(state)
     log = logger(run_dir)
-    log(f"resume {run_dir.name}: {run_dir / 'task.md'}")
-    if not child:
-        # the loop goes on from this copy and saves it: it carries the new scope, not the last
-        state = place_here(run_dir, log) or state
-    if unstarted and not state.get("launch_opts"):
-        log("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
+    notice = _guarded_logger(run_dir, validate) if unstarted and child else log
+    try:
+        notice(f"resume {run_dir.name}: {run_dir / 'task.md'}")
+        if not child:
+            # the loop goes on from this copy and saves it: it carries the new scope, not the last
+            state = place_here(run_dir, log) or state
+        if unstarted and not state.get("launch_opts"):
+            notice("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
+    except run_record.StopRequested:
+        return 1
     if unstarted and judge_queued(run_dir, opts, log, cfg):
         return 2
 
