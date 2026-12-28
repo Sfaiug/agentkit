@@ -148,9 +148,9 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
         self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
 
-    def record_pieces(self, shares, requested=10000):
+    def record_pieces(self, shares, requested=10000, kind="landing"):
         for share in shares:
-            with history.check(("land", None, "landing", "c" * 40), f"AK_SHARD={share} {SUITE}",
+            with history.check(("land", None, kind, "c" * 40), f"AK_SHARD={share} {SUITE}",
                                requested) as ended:
                 ended.update(exit=0, repository_id="a" * 12, split_id="b" * 24)
 
@@ -175,6 +175,87 @@ class DeliveryReceipts(Sandbox):
             self.record_pieces(("2/2", "1/2"))
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]] if evidence else [0, 0]
+
+    def sealed_tip(self, *, evidence=([], [], [[0], [0]]), outcome="pass"):
+        self.pieces("1/3")
+        tree = "b" * 40
+        with landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
+                                   {"tree_sha": tree, "head_sha": "c" * 40}, "behind",
+                                   (["older", "land"], 2), shadow=(tree, tree, (SUITE,))) as result:
+            self.record_pieces(("2/2", "1/2"), kind="tip")
+            result.outcome, result.evidence = outcome, evidence
+            result.marks = [codes[-1] for codes in evidence[2]]
+
+    def test_a_tip_and_a_landing_check_are_each_read_only_from_their_own_rows(self):
+        self.sealed_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            seal, began, ended = db.execute("SELECT verification_shadow, started_at, finished_at "
+                                            "FROM landing_decisions").fetchone()
+            expected = dict(seal=seal, head_sha="c" * 40, outcome="pass", labels=[], flaky=[], files={},
+                            attempts=[1, 1], line="main", started_at=began, finished_at=ended,
+                            members=("older", "land"), clean=True)
+            self.assertEqual(verification_result.tip_reference(1), expected)
+            self.attach_trial(["a" * 64])
+            for read in (verification_result.clean_split, verification_result.reference,
+                         verification_result.split_cost, verification_result.comparison):
+                self.assertIsNone(read(1))
+            for change in ("kind='landing'", "rerun=1", "narrow=1", "exit=1", "run_id='older'",
+                           "tree='" + "d" * 40 + "'", "split_id='" + "d" * 24 + "'",
+                           "command=replace(command, 'landing', 'other')", "requested_at=1"):
+                with self.subTest(change):
+                    db.execute(f"UPDATE checks SET {change} WHERE rowid=3")
+                    db.commit()
+                    self.assertEqual(verification_result.tip_reference(1), dict(expected, clean=False))
+                    db.execute("DELETE FROM checks WHERE rowid=3")
+                    db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=2")
+                    db.execute("UPDATE checks SET command=replace(command, '2/2', '1/2') WHERE rowid=3")
+                    db.commit()
+                    self.assertEqual(verification_result.tip_reference(1), expected)
+            with db:
+                db.execute("UPDATE landing_decisions SET decision='check'")
+            self.assertIsNone(verification_result.tip_reference(1))
+            self.assertIs(verification_result.reference(1)["clean"], False)
+            with db:
+                db.execute("UPDATE checks SET kind='landing'")
+            self.assertIs(verification_result.reference(1)["clean"], True)
+
+    def test_a_red_or_flaky_tip_keeps_its_alert_and_is_never_clean(self):
+        case, file, flaky = "tests/test_api.py::test_get", "tests/test_api.py", "tests/test_ui.py"
+        self.sealed_tip(evidence=([{"tests": [case]}], [flaky], [[0], [1, 1]]), outcome="fail")
+        key, target, other = (hashlib.sha256(name.encode()).hexdigest() for name in (case, file, flaky))
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("DELETE FROM checks")
+            got = verification_result.tip_reference(1)
+            self.assertEqual((got["outcome"], got["labels"], got["files"], got["flaky"], got["attempts"],
+                              got["clean"]), ("fail", [key], {key: target}, [other], [1, 2], False))
+        self.assertIsNone(verification_result.reference(1))
+
+    def test_a_recovered_tip_is_not_clean_even_with_its_whole_split(self):
+        self.sealed_tip(evidence=([], ["tests/test_ui.py"], [[0], [1, 0]]))
+        self.assertIs(verification_result.tip_reference(1)["clean"], False)
+
+    def test_a_tip_needs_its_exact_members_its_own_base_and_a_closed_decision(self):
+        self.sealed_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            seal, = db.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+            for field, value in (
+                    ("members", None), ("members", "{"), ("members", '{"older": 1, "land": 2}'),
+                    ("members", '["land", "land"]'), ("members", '["older", "other"]'),
+                    ("members", '["first", "older", "land"]'), ("members", '["land"]'),
+                    ("members", '[1, "land"]'), ("members", '["", "land"]'),
+                    ("batch_size", 1), ("batch_size", 3), ("batch_size", None), ("run_id", "other"),
+                    ("verification_shadow", seal.replace("b" * 40, "a" * 40, 1)),
+                    ("verification_shadow", None), ("verification_alert", None), ("line", "other\0"),
+                    ("outcome", None), ("finished_at", None), ("through_check", None), ("decision", "check")):
+                with self.subTest(field, value=value):
+                    with db:
+                        other = db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions "
+                                           "WHERE rowid=1").lastrowid
+                        db.execute(f"UPDATE landing_decisions SET {field}=? WHERE rowid=?", (value, other))
+                    self.assertIsNone(verification_result.tip_reference(other))
+        for bad in (None, 0, True, "1"):
+            self.assertIsNone(verification_result.tip_reference(bad))
 
     def measure_pieces(self, db):
         with db:
