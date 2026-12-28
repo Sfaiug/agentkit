@@ -341,11 +341,12 @@ def seat_lines(repo, target, head, limit):
     return read, limit == 0 or (limit != "no limit" and read > limit)
 
 
-def reviewed_lines(repo, base, head="HEAD"):
+def reviewed_lines(repo, base, head="HEAD", majority_of=None):
     """(the lines a diff adds that a reviewer reads, each as its text with whitespace collapsed,
     counted; how many added lines it carries, `carried_lines`): every added line, generated
     files aside, as `diff_lines` counts them, less the carried ones, so what two pull requests
-    share and each one's size are read off the same lines."""
+    share and each one's size are read off the same lines.  With `majority_of`, another change's
+    lines counted alike, None where the diff cannot add more than half of them."""
     # a submodule reads as its commit line: diff_lines never counts its insides
     diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
     added, deleted = {}, {}
@@ -354,6 +355,12 @@ def reviewed_lines(repo, base, head="HEAD"):
             added[new] = [" ".join(line[1:].split()) for line in lines if line[:1] == "+"]
         if old:
             deleted[old] = [" ".join(line[1:].split()) for line in lines if line[:1] == "-"]
+    if majority_of is not None:
+        # generated files and moves only take lines away: short of a majority with them, short without
+        shared = majority_of & Counter(line for lines in added.values() for line in lines
+                                       if line in majority_of)
+        if shared.total() * 2 <= majority_of.total():
+            return None
     generated = _marked(repo, base, sorted(added.keys() | deleted.keys()), "linguist-generated")
     gone = {name: lines for name, lines in deleted.items() if name not in generated}
     # each deleted position is indexed by the run of lines from it that first reaches
@@ -480,7 +487,10 @@ def replacement_refusal(repo, base, head, number, counted, budget, exclude=None)
                                                 f"{sha}^{{commit}}", check=False)
                    for sha in (their_base, their_head)):
             continue
-        theirs = reviewed_lines(repo, their_base, their_head)[0]
+        reviewed = reviewed_lines(repo, their_base, their_head, majority_of=mine)
+        if reviewed is None:
+            continue
+        theirs = reviewed[0]
         shared, size = sum((mine & theirs).values()), sum(theirs.values())
         if shared * 2 > written and counted * 2 > size and (worst is None or shared > worst[1]):
             worst = (url, shared, size, spent)

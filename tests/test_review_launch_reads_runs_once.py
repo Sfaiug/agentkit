@@ -148,9 +148,9 @@ class ReviewLaunchReadsRunsOnce(Sandbox):
 
         diffs = Counter()
         reviewed_lines = transitions.reviewed_lines
-        def counting_diff(repo, base, head="HEAD"):
+        def counting_diff(repo, base, head="HEAD", **kw):
             diffs[base, head] += 1
-            return reviewed_lines(repo, base, head)
+            return reviewed_lines(repo, base, head, **kw)
         mine = self.head("replacement")
         with patch.object(transitions, "reviewed_lines", counting_diff):
             refusal = transitions.replacement_refusal(self.repo, self.base, mine, 9, 40, 3,
