@@ -241,14 +241,15 @@ class SelectionEvidence(Selection):
         times = dict.fromkeys([*tests, removed, "./src", "new", "data"], 1.0)
         paths = gitcall.git_bytes(self.wt, "diff", "--name-only", "--no-renames", "-z", before, after)
         changed = paths.split("\0")[:-1]
-        with patch.object(verification_patterns, "_read_blobs", wraps=verification_patterns._read_blobs) as read:
+        with (patch.object(verification_patterns, "_read_blobs", wraps=verification_patterns._read_blobs) as read,
+              patch.object(verification_patterns, "_stems", side_effect=AssertionError)):
             result = verification_patterns.impact(self.wt, before, after, times, changed)
         self.assertEqual(result, {"patterns": ["guard"],
                                   "related": ["repeat", "move", "deleted", "single", "guard"]})
         # "new" and "move" even share the same blob.
         oids = [oid for call in read.call_args_list for oid in call.args[1]]
         self.assertEqual(len(oids), len(set(oids)))
-        self.assertEqual(result["patterns"], verification_patterns.matches(self.wt, after, times, changed))
+        self.assertEqual(result["patterns"], verification_patterns.matches(self.wt, after, times, changed)["patterns"])
 
     def test_impact_counts_names_for_rarity_and_unique_vocabulary_for_length(self):
         tests = {"first": "half", "second": "half", "third": "half",
@@ -317,9 +318,9 @@ class SelectionEvidence(Selection):
                           "rules/space.py", "recent.py"])
 
     def test_pattern_matches_target_tree_unavailable_discovery_and_stops(self):
-        self._commit({"limit.py": 'check("example_*.js")\n'}, "target rule")
+        self._commit({"limit.py": 'check("example_*.js", whole_edit)\n'}, "target rule")
         target = self.head()
-        self._commit({"recent.py": 'check("example_*.js")\n',
+        self._commit({"recent.py": 'check("example_*.js", whole_edit)\n',
                       "late_rule.py": 'check("example_*.js")\n'}, "post-target edits")
         self.base = self.head()
         self.keep_times({"limit.py": 0.2, "recent.py": 0.1, "late_rule.py": 0.05, "whole_edit.py": 1.5})
@@ -328,14 +329,15 @@ class SelectionEvidence(Selection):
         expected = (LINE, ["whole_edit.py", "late_rule.py", "recent.py", "limit.py"])
         with patch.object(land, "red_tests", return_value=()):
             self.assertEqual(round_tests.chosen(self.loop(target=target)), expected)
-        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["pattern_matches"],
-                         ["limit.py"])
+        data = strict_json(self.round_dir / f"selection-{self.head()}.json")
+        self.assertEqual((data["pattern_matches"], data["reference_matches"]), (["limit.py"], ["limit.py"]))
         for head, override in (("1" * 40, patch.object(verification_patterns, "matches", side_effect=RuntimeError)),
                                ("2" * 40, patch.object(verification_patterns, "MAX_BYTES", 1))):
             with override, patch.object(land, "red_tests", return_value=()):
                 self.assertEqual(round_tests.chosen(self.loop(head=head, target=target)), expected)
             data = strict_json(self.round_dir / f"selection-{head}.json")
-            self.assertEqual((data["tests"][0]["name"], "pattern_matches" in data), ("whole_edit.py", False))
+            self.assertEqual(data["tests"][0]["name"], "whole_edit.py")
+            self.assertTrue(data.keys().isdisjoint(("pattern_matches", "reference_matches")))
         for idx, exc in enumerate((record.StopRequested("stop"), gitcall.Stopped("stopped")), 3):
             with (patch.object(local_objects, "reader", side_effect=exc),
                   patch.object(land, "red_tests", return_value=())):
@@ -348,6 +350,46 @@ class SelectionEvidence(Selection):
         with patch.object(verification_patterns, "MAX_TESTS", 2):
             self.assertIsNone(verification_patterns.matches(self.wt, "1" * 40, counted, ["a.py"]))
         self.assertLessEqual(counted.seen, 3)
+
+    def test_reference_matches_whole_unshared_names_in_eligible_text(self):
+        self._commit({
+            "limit.py": "use(ledger_core, seat_rules)\n", "linked.py": "\u00e9ledger_core\u00e9\n",
+            "recent.py": "import seat_rules as rules\n", "case_edit.py": "ledger_core\n",
+            "part.py": "1ledger_core ledger_core2 my_ledger_core Ledger_Core\n",
+            "dot_edit.py": "\0ledger_core\n", "late.py": "shared_name io two.dots dashed-name caf\u00e9\n",
+        }, "readers")
+        self.base = self.head()
+        self.keep_times({"limit.py": 0.3, "./limit.py": 0.1, "linked.py": 0.2, "recent.py": 0.2,
+                         "case_edit.py": 0.1, "part.py": 0.1, "dot_edit.py": 0.1, "late.py": 0.1})
+        self._commit(dict.fromkeys(("src/ledger_core.rs", "tests/fixtures/seat_rules.py", "a/shared_name.py",
+                                    "b/shared_name.sh", "io.py", "two.dots.py", "dashed-name.py",
+                                    "caf\u00e9.py"), "new\n"), "untimed files")
+        with patch.object(land, "red_tests", return_value=("case_edit.py",)):
+            got = round_tests.chosen(self.loop())
+            with patch.object(verification_patterns, "matches", return_value=None):
+                self.assertEqual(round_tests.chosen(self.loop(head="1" * 40)), got)
+        data = strict_json(self.round_dir / f"selection-{self.head()}.json")
+        self.assertEqual(data.pop("reference_matches"), ["./limit.py", "linked.py", "recent.py", "limit.py"])
+        self.assertEqual(data | {"head_sha": "1" * 40},
+                         strict_json(self.round_dir / f"selection-{'1' * 40}.json"))
+
+    def test_reference_matches_count_paths_not_blobs_or_aliases_for_rarity(self):
+        same = [f"same_{i:02}.py" for i in range(33)]
+        self._commit({**dict.fromkeys(same, "durable_rule\n"), "first.py": "durable_rule first\n",
+                      "last.py": "durable_rule rare_rule\n"}, "readers")
+        tree = self.git(self.wt, "write-tree")
+        # As many changed files as a scan takes, each with a name as long as a file's can be.
+        changed = ["durable_rule.py", "rare_rule.py"]
+        changed += [f"{i:x}".rjust(252, "n") + ".py" for i in range(verification_patterns.MAX_CHANGED - 2)]
+        def references(*names):
+            return verification_patterns.matches(self.wt, tree, dict.fromkeys(names, 1), changed)["references"]
+        aliases = [f"./{name}" for name in same[:32]]
+        self.assertEqual(references(*same[:32], *aliases), aliases + same[:32])
+        self.assertEqual(references(*same[:32], *aliases, f"././{same[0]}"),
+                         [f"././{same[0]}", *aliases, *same[:31]])
+        self.assertEqual(references("first.py", *same[:31]), ["first.py", *same[:31]])
+        for names in (("first.py", *same, "last.py"), (*same[:31], "first.py", "last.py")):
+            self.assertEqual(references(*names), ["last.py"])
 
     def test_integrated_sample_needs_original_rules_and_one_sealed_split_command(self):
         def commit(name, rule=None):
