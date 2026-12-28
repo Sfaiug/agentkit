@@ -746,6 +746,12 @@ def ak_prompt(session, said, notice):
                for sent in typed_since(session, 0))
 
 
+# Told to a seat as it asks, whichever way a message then reaches it: ak cannot tell which
+# questions one leaves open (`answered`), only the seat can.
+AGAIN = ("Any message the owner types counts as the answer to every open question: "
+         "ask again at once any it leaves open.")
+
+
 def answer_context(session, said):
     """The open questions this prompt may answer, read before its background look answers them.
 
@@ -2352,9 +2358,13 @@ def main(argv):
         return 0                          # before the question's shape: a worker asks nothing
     asks_first(rest[0])
     own = config.current_session()
-    if own and (session is None or config.resolve_session(session) == own):
+    own = own if session is None or own and config.resolve_session(session) == own else None
+    if own:
         from .stop import question_refused
         refused = question_refused(own)     # as its question prompt is
         if refused:
             raise config.Error(refused)
-    return shaped(kind, rest[0].strip(), session=session, dry_run=dry_run)
+    failed = shaped(kind, rest[0].strip(), session=session, dry_run=dry_run)
+    if own and not dry_run:
+        print(AGAIN)
+    return failed

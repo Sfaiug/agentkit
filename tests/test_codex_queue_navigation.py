@@ -121,7 +121,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
                                                         "native_turn": ["acme", turn]})
 
         def ask(**change):
-            self.assertIsNone(codex.ask(dict(event, **change)))
+            self.assertNotIn("decision", codex.ask(dict(event, **change)))
             return watch.AskOrigins(SEAT).active()
 
         prompt("first")
@@ -167,7 +167,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         self.status, short = "delivered", (4, "\n".join(clipped))
         config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "first"]})
         ask = lambda call: codex.ask(dict(CALL, session_id="acme", turn_id="first", tool_use_id=call,
-                                          tool_input={"questions": asks}))
+                                          tool_input={"questions": asks})).get("decision")
         reply = lambda *qs: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=list(qs))
         look = lambda rows=clipped: self.looked("clipped", rows)[0]
 
