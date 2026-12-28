@@ -81,6 +81,7 @@ PANES = {
                     "  └ sleep 600", QUEUED[0], "  ? 1 question", QUEUED[2], *BARE],
     "open": [WORKING, *OPEN, HINT + "   shift+← next question"],
     "open-last": [WORKING, *OPEN, HINT],
+    "open-four-rows": [" ", "  \x1b[38;5;75mWhich shape?", "\x1b[39m  \x1b[1;7m› 1. Circle      ", "\x1b[0m "],
     "open-styled": [WORKING, *OPEN, "\x1b[0m  \x1b[1menter\x1b[0;2m submit   ^] skip"
                     "   shift+→ main prompt"],
     "open-narrow": [WORKING, *OPEN, "  enter submit   ^] skip", "  shift+→ main prompt"],
@@ -191,6 +192,31 @@ class CodexLiveQuestions(Sandbox):
                     self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
                 self.looked("worked-on")
                 self.posts.clear()
+
+    def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status, launch, calls = "delivered", codex.prepare(SEAT, self.root, None), iter(range(9))
+        prompt = lambda turn: config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", turn]})
+        def ask(title):
+            watch.keep(SEAT, f"{title} Options: 1. Small · 2. Large", question_id=(qid := codex.question_id("call", next(calls))))
+            return qid
+        def skip(*ids):
+            with codex._locked_receipt(launch) as receipt:
+                receipt["skipped_questions"] = list(ids)
+        def looked(drawn, word, alerts):
+            self.assertEqual(([self.looked(drawn)[0] for _ in "ab"], len(self.posts)), ([word] * 2, alerts), drawn)
+
+        prompt("one"), (way := ask("Which way?")), ask("Which size?"), looked("queued", "needs you", 1)
+        skip(way), notify.settled(), (size := ask("Which size?")), looked("queued", "needs you", 2)     # only the new one is asked
+        pane = [QUEUED[0], "  1 of 2", "  \x1b[38;5;75mWhich size?\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", "    2. Large", "    3. Other", HINT]
+        self.assertIsNone(codex.skip_observer(SEAT, lambda: "\n".join(pane), launch)())     # the old one's skip, though it reads the same
+        skip(size), looked("counting", "working", 2)
+        ask("Which color?"), notify.settled(), prompt("one")        # as a reply to a card dates the prompt anew
+        for drawn in ("queued", "counting", "streaming", "open", "open-last", "open-four-rows"):
+            looked(drawn, "working", 2)
+        self.assertEqual(watch._cut_line(self.cfg, SEAT), watch.MIDTURN_LINE)
+        prompt("two"), notify.record(SEAT, "needs", "Which port?"), notify.settled()        # none of the cards drawn now
+        self.assertEqual(self.looked("queued")[0], "needs you")
 
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))

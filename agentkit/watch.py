@@ -770,7 +770,7 @@ def _cut_line(cfg, name):
     if looked is None:
         return None
     # asked on its card, whatever a look found since
-    if (looked.get("state") == "asking" or seat_read(name).get("unasked")
+    if (looked.get("state") == "asking" and cards_left(name, looked) or seat_read(name).get("unasked")
             or owner_question(notify.last(name))):
         return ASKED_LINE
     if _turn_in_flight(harness, looked)[0] or refusal_left(cfg, name, harness):
@@ -2909,12 +2909,25 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
+def turn_key(name):
+    """That seat's current turn: its native id, which a reply to a card leaves as it is, else its prompt's time."""
+    turn, native = _prompt_turn(name)
+    return turn if native is None else native
+
+
+def cards_left(name, found=None):
+    """How many of the cards its harness draws that seat still asks, where it took some back in its current
+    turn (`notify.settled`), as those are drawn until the turn ends; else, or where `found` is no card, all."""
+    # a window of four rows cuts an opened card off as it does a dialog that stops the turn
+    card = not found or (rule := found.get("rule")) == notify.QUEUED_RULE or (rule, found.get("hooked")) == ("asking.choice", "working")
+    return len(_turn_questions(name)) if card and seat_read(name).get("taken_back") == [turn_key(name)] else math.inf
+
+
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
     not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
     nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
-    turn, native = _prompt_turn(name)
-    current = native if native is not None else turn
+    (turn, native), current = _prompt_turn(name), turn_key(name)
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
             if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
@@ -4576,7 +4589,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
+        source = (None if not cards_left(name, found)
+                  else screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
         if source is not None and not closes:
