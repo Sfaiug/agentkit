@@ -2475,8 +2475,8 @@ def _receipt_stamp(run_dir):
         found = os.lstat(run_dir / "run.json")
     except OSError:
         return None
-    return stat.S_ISREG(found.st_mode) and (
-        found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns) or None
+    return ((found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns)
+            if stat.S_ISREG(found.st_mode) else None)
 
 
 def _guarded_logger(run_dir, validate, *, ending=False):
