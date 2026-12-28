@@ -54,10 +54,10 @@ def _kind(path):
     return path.parent, path.suffix
 
 
-def _git(repo, env, *args, input=b""):
-    # Git's whole output, or None past LIMIT bytes or local_cap seconds, at its first byte of
-    # diagnostics or on a failing exit. Read as it arrives, no amount of either is ever held.
-    deadline = time.monotonic() + gitcall.local_cap()
+def _git(repo, env, *args, input=b"", cap=None):
+    # Git's whole output, or None past LIMIT bytes or `cap` seconds (else local_cap), at its first
+    # byte of diagnostics or on a failing exit. Read as it arrives, no amount of either is ever held.
+    deadline = time.monotonic() + (gitcall.local_cap() if cap is None else cap)
     with subprocess.Popen(["git", *args], cwd=repo, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
