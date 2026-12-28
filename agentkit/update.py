@@ -83,11 +83,11 @@ FRESH_FAULTS = "fresh-gate-faults"  # under config.STATE: the fresh-install gate
 # take its repository away. The shell's fd 3 outlives the Python that takes the lock,
 # but git gets no fd 3, so nothing it leaves running keeps it.
 # This script is the only writer of both files; the tick only creates the directory and reads it.
-# A pass that left nothing behind then becomes the install's own `ak watch --go-live`, by exec, as
+# A pass whose group and tree are gone then becomes the install's `ak watch --go-live`, by exec, as
 # one started beside it would find this process's marker and count the check as running. That only
 # saves the wait for the next tick, which decides the same wherever this stops short.
 LIVE_RUN = r'''import os, signal, stat, subprocess, sys, time
-check, repo, commit, cap, grace, versions, log = sys.argv[1:]
+check, repo, commit, cap, grace, versions, log, marker = sys.argv[1:]
 os.makedirs(versions, exist_ok=True)
 os.chdir(check)
 os.environ["AK_LIVE_FAILED"] = f"{check}/failed"
@@ -139,7 +139,8 @@ os.replace("output.tmp", "output")
 with open("exit.tmp", "w") as out:
     out.write(f"{code}\n")
 os.replace("exit.tmp", "exit")
-if code or not clean:
+ak = f"{repo}/bin/ak"
+if code or not clean or not os.path.isfile(ak):
     sys.exit()
 try:
     # go-live says a failed install only once, so it needs the log. Look at what was opened, not at
@@ -150,13 +151,13 @@ try:
     os.dup2(out, 1)
     os.dup2(out, 2)
     os.chdir(os.path.expanduser("~"))   # go-live may delete the check's directory
-    for name in ("AGENTKIT_RUN", "AGENTKIT_ACCEPTANCE_REQUIRED", "AGENTKIT_SMOKE_LIVE",
+    for name in (marker, "AGENTKIT_ACCEPTANCE_REQUIRED", "AGENTKIT_SMOKE_LIVE",
                  "AK_LIVE_FAILED", "AK_LIVE_FAILED_FINAL", "AK_LIVE_NO_MODEL_CALLS"):
         os.environ.pop(name, None)
     # as `_exit` reads it, and last: all above can take until the cap, where the tick stops a check
     if (os.stat(f"{check}/exit").st_mtime < float(cap) and not os.path.exists(f"{check}/stopped")
             and time.time() < float(cap)):
-        os.execv(sys.executable, [sys.executable, f"{repo}/bin/ak", "watch", "--go-live"])
+        os.execv(sys.executable, [sys.executable, ak, "watch", "--go-live"])
 except OSError:
     pass
 '''
@@ -1555,7 +1556,7 @@ def live_tick(log, now, fetched, pushes=None):
     orch.start_in_slice(
         [sys.executable, "-c", LIVE_RUN, str(check), str(agentkit_dir()), tip,
          str(int(now) + LIVE_CAP), str(worker.MARK_KILL_GRACE), str(config.HOME / versions.VERSIONS),
-         str(watch.log_path())],
+         str(watch.log_path()), worker.RUN_MARKER],
         f"agentkit-live-{check.name}",
         {**config.child_env(), **PINS, "AGENTKIT_ACCEPTANCE_REQUIRED": "1",
          # set either way: a caller's export must leave no check out of a pass origin's `live` gets
