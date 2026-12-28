@@ -1,6 +1,6 @@
 """One checked worker channel for every harness: append evidence and close turns."""
 
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 import fcntl
 import json
@@ -622,12 +622,17 @@ def failed_checks(turn, commands):
 
 
 def check_fixer_proofs(turn, records):
+    from . import gitcall
     disputed = {(row["path"], row["line"]) for row in records if row["kind"] == "dispute"}
-    failed = failed_checks(turn, [
-        (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
-        for finding in turn.get("findings", [])
-        if (command := finding["evidence"].get("run"))
-        and (finding["path"], finding["line"]) not in disputed])
+    proofs = [(f"{finding['path']}:{finding['line']} - {finding['what']}", command)
+              for finding in turn.get("findings", [])
+              if (command := finding["evidence"].get("run"))
+              and (finding["path"], finding["line"]) not in disputed]
+    checks = turn.get("checks", {})
+    # a test file a proof writes would be committed with the change (7 runs in Dec 2026)
+    with (gitcall.undone(turn["workspace"], checks.get("artifacts", ()))
+          if proofs and checks.get("base") and not checks.get("scratch") else nullcontext()):
+        failed = failed_checks(turn, proofs)
     if failed:
         raise config.Error("done refused: earlier findings still fail:\n" + "\n".join(failed)
                            + '\nFix the code or dispute the finding with '

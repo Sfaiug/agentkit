@@ -1098,6 +1098,29 @@ def leftover_tree(wt, artifacts=(), directory=None):
         yield tree, index
 
 
+@contextmanager
+def undone(wt, artifacts=()):
+    """Put HEAD's commit, the index and the working files back as the body found them, so that `wt`
+    commits what it would have.  What git ignores stays as the body left it."""
+    head = git(wt, "rev-parse", "HEAD")
+    index = Path(wt, git(wt, "rev-parse", "--git-path", "index", env=OWN_INDEX))
+    with leftover_tree(wt, artifacts) as (before, _):
+        staged = index.read_bytes()
+    try:
+        yield
+    finally:
+        git(wt, "reset", "-q", "--soft", head)
+        index.write_bytes(staged)     # before the next read, which a deletion the body staged would refuse
+        with leftover_tree(wt, artifacts) as (after, _):
+            pass
+        added, others = (git(wt, "diff-tree", "-r", "-z", "--name-only", "--no-renames", f"--diff-filter={kind}",
+                             before, after, decode=probe_decode).split("\0")[:-1] for kind in "Aa")
+        for path in (Path(wt, path) for path in added):
+            with suppress(OSError):     # what will not go stays, and the work comes back either way
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        _edit_index(wt, "restore", f"--source={before}", "--worktree", paths=others, env=None)
+
+
 def _selects(checkout, own, wt, env):
     """Does the `.git` of `checkout`, a directory, a link or a file naming separate storage, select
     the git directory `own` as git reads it?  Read from `wt`, as every write is: a variable

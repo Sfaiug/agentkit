@@ -109,6 +109,24 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         result = self.cli("done")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_what_a_proof_does_to_the_checkout_is_undone(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=F", "-c", "user.email=f@example.invalid", *args],
+                                  cwd=self.workspace, capture_output=True, text=True, check=True).stdout
+        (self.workspace / "old.py").write_text("old\n")
+        for args in (("init", "-qb", "main"), ("add", "."), ("commit", "-qm", "Base")):
+            git(*args)
+        (self.workspace / "api.py").write_text("answer = 1\n")
+        (self.workspace / "new.py").write_text("new\n")
+        for code in ("1", "0"):     # refused, then accepted
+            self.findings = [self.finding(
+                "echo > test_probe.py; git add test_probe.py; git worktree add -q --detach old; "
+                f"git checkout -q api.py; git rm -q old.py; rm new.py; exit {code}")]
+            self.start(checks={"base": git("rev-parse", "HEAD").strip()})
+            self.assertEqual(self.cli("done").returncode, 2 * int(code))
+            self.assertEqual(git("status", "--short"), " M api.py\n?? new.py\n")
+            self.assertEqual((self.workspace / "api.py").read_text(), "answer = 1\n")
+
     def test_quotes_and_other_roles_do_not_replay_proofs(self):
         for role in ("executor", "executor-scratch", "reviewer", "reviewer-pr", "reviewer-scratch"):
             with self.subTest(role=role):
