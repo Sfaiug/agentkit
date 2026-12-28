@@ -167,14 +167,16 @@ class RepairArrivalRules(Sandbox):
         for name in ("ahead", "own", "shares"):
             (config.RUNS / name).mkdir()
         own, state = config.RUNS / "own", {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
-        def answer(stopped, checks=checks):
+        def answer(stopped, checks=checks, **landed):
             for name in ("ahead", "own", "shares"):
-                (config.RUNS / name / "run.json").write_text(json.dumps({"run_id": name, "state": "stopped" if name == stopped else "waiting"}))
+                (config.RUNS / name / "run.json").write_text(json.dumps({"run_id": name, "state": "stopped" if name == stopped else "waiting", **landed}))
             with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
                   patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=checks), patch("agentkit.run.git_out", return_value=(0, ""))):
                 return land._check_tree(own, state, self.root, "b" * 40, [SUITE], lambda _: None, SUITE, batch=(["ahead", "own", "shares"], 3))
         self.assertEqual([answer(name) for name in ("ahead", "own")], [None, None])
         self.assertTrue(all("fix" in answer(name) for name in ("shares", None)))
+        # one on the target already still stands under the stack: ended, its check would only start again
+        self.assertTrue(all("fix" in answer("ahead", **{key: True}) for key in ("merged", "on_target")))
         with self.assertRaises(record.StopRequested):     # the lander's own stop is no answer
             answer("own", checks=record.StopRequested("stopped"))
 

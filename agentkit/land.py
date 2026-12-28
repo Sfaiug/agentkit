@@ -1688,7 +1688,7 @@ class _Obsolete(Exception):
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
                 target_tree=None, checked_target=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
-    (`red_part`), {} where it ran out of memory again, or None where a run in the stack was
+    (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
     land, so the check ends there, interrupted in history, its runs' rows kept."""
     log_path = directory / f"lander-{tree}.log"
@@ -1701,12 +1701,17 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
     included = names[:names.index(directory.name) + 1]
 
     def still_wanted():
-        try:
-            for name in included:
+        for name in included:
+            try:
                 record.stop_check(directory.parent / name)
-        except record.StopRequested as exc:
-            log(f"{exc} during its check: the stack's red pieces do not run whole again")
-            raise _Obsolete from exc
+            except record.StopRequested as exc:
+                # one already on the target holds its place under the stack, as the pass
+                # reads it (`publish`): its stop leaves the tree as wanted as before
+                stopped = record.read_state(directory.parent / name) or {}
+                if stopped.get("merged") or stopped.get("on_target"):
+                    continue
+                log(f"{exc} during its check: the stack's red pieces do not run whole again")
+                raise _Obsolete from exc
 
     with suppress(_Obsolete), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
