@@ -71,7 +71,7 @@ Screens read single keys.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **Pointer:** clicks do what keys do, and press main's options on a seat's own bar. The
+- **Pointer:** clicks do what keys do, and press the buttons of a seat's own bar. The
   pointer lights what a click acts on, never a second highlight; a page whose body is the lit
   row's keeps one lit off its rows. A meter opens its subscription.
 

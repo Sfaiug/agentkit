@@ -587,7 +587,7 @@ class LiveStatus(unittest.TestCase):
         why = statusbar.whys({"word": "needs you", "sentence": reason, "tasks": []})[0]
         self.assertEqual(statusbar.lines("herdr", "needs you", "", why)[1],
                          "  " + reason.replace("#", "##"))
-        self.assertIn("/…:" + statusbar.WHY, statusbar.FORMATS[1])
+        self.assertIn("/…:" + statusbar.WHY, statusbar._left())
         statusbar.dress("herdr")
         self.assertNotIn("status-left-length", self.options)
 

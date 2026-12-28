@@ -129,7 +129,7 @@ class AsWritten(Sandbox):
                 self.assertIn("! needs you", top)
                 self.assertNotIn(question, bottom)
                 self.assertIn("■□□", bottom)
-                self.assertTrue(bottom.rstrip().endswith("Ctrl-b m  menu"), bottom)
+                self.assertTrue(bottom.rstrip().endswith("  menu"), bottom)
                 notify.answered("fix-api", at=10001)
                 self.assertEqual(watch.announce_state(seat, cfg=self.cfg)["word"], "working")
                 top, bottom = self.screen("working")

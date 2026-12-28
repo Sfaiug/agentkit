@@ -1,6 +1,6 @@
 """On a client too narrow for anything beside them, a bar's right ends stay whole.
 
-Line two's key, `Ctrl-b m  menu`, and line one's `! 1 needs you` are what a narrow client keeps:
+Line two's last button, `menu`, and line one's `! 1 needs you` are what a narrow client keeps:
 where not one cell of what stands to their left is left, nothing of it is drawn, not a `…`
 pushing into their first cell.  Black-box: gh is logged out, as a tick leaves it found, so both
 seats of tests/fixtures/akseat.py need you; `AK_BIN`'s `ak orch why` writes their bars, read
@@ -19,7 +19,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
-KEY = "Ctrl-b m  menu"
+KEY = " menu"
 OTHER = "! 1 needs you"     # line one's right end, folded: beta needs you too
 
 
@@ -40,7 +40,7 @@ class RightEndsStayWhole(unittest.TestCase):
         for name in ("beta", "acme"):     # acme last, so its bar counts beta's word
             written = home.ak("orch", "why", name)
             assert written.code == 0, written.err
-        # A wide terminal shows why beside the key: a bar without that reason has nothing to
+        # A wide terminal shows why beside it: a bar without that reason has nothing to
         # cut, and the narrow terminals below would pass on it.  It is acme's by its name, all
         # beta's bar draws otherwise.
         Terminal(home, "orch", "acme", size=(100, 24)).wait(
@@ -48,7 +48,7 @@ class RightEndsStayWhole(unittest.TestCase):
             and bar(screen)[1].endswith(KEY) and "GitHub is logged out" in bar(screen)[1],
             bound=OPENS)
 
-    def test_17_and_16_columns_keep_the_key_and_who_else_needs_you_whole(self):
+    def test_17_and_16_columns_keep_menu_and_who_else_needs_you_whole(self):
         for width in (17, 16):
             with self.subTest(width):
                 # A terminal of its own, opened this narrow: one resized down to it may still

@@ -8,16 +8,15 @@ its state as a chip -- its glyph and word on its colour in the text that reads o
 lets it be.  Its right end, while another seat on ak's own server needs you, says so in its yellow,
 `! 2 other seats need you`, a click away from the first of them; where it does not fit beside
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
-cut.  After it, on a client as wide as the main screen gets, stand the options that screen has at
-this seat's name, a click away too (`seat_options.on_bar`), and nothing said before them
-moves them.  Line two is each task in flight as its squares, then what
+cut.  Line two is each task in flight as its squares, then what
 the seat needs you for where its chat cannot say it: an expired login, a parked run,
-a failed move (`whys`); its question is the chat's last message or card.  At its right end is
-`Ctrl-b m  menu`, after `Ctrl-b ↑↓  sessions` where there is room: the bar is in the seat, where
-`x` is a letter typed.  The seat is where the owner reads and types, so the bar moves at one
-moment alone, and only its right end: when a seat's word turns `needs you`, every other bar's
-right end on ak's server is lit twice, as that word's cell pulses on the `ak` screen (`retell`;
-the owner, 24 Nov 2026).
+a failed move (`whys`); its question is the chat's last message or card.  At its right end stand
+its buttons, a click away (`seat_options.on_bar`): the options the main screen has at this seat's
+name, `↑`, `↓` and `menu`, as many whole ones from the right as fit; the owner, 25 Dec 2026: "we
+replace the control B menu, etc, with buttons".  The seat is where the owner reads and types, so
+the bar moves at one moment alone, and only line one's right end: when a seat's word turns `needs
+you`, every other bar's on ak's server is lit twice, as that word's cell pulses on the `ak` screen
+(`retell`; the owner, 24 Nov 2026).
 
 The bar sets a background on its state's chip alone, never tmux's green: the rest of it stands on
 the terminal's own, as the pane where the harness draws does, and its plain text is in the
@@ -26,8 +25,8 @@ theme a menu kept last as it is drawn (`layout`, terminal.kept), so each write a
 another draws it in that one.
 
 The text is data: each write puts it in the session's own options (`@ak_top` at each bar
-width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the keys), and
-two fixed formats draw them, so nothing a reason says is ever read as a format and each client
+width, `@ak_need` and `@ak_fold` and each lit, `@ak_why` and its folded versions, the buttons), and
+fixed formats draw them, so nothing a reason says is ever read as a format and each client
 picks what fits its own width.  Only ak's own tmux server is written to.
 
 What a bar shows is named on the bar: each write sets a digest of what it told (`TOLD`, and
@@ -37,7 +36,7 @@ left out (`_tell`).
 Who else needs you is drawn in a `range=right`, which nothing else on a bar draws and no key of
 tmux's own is bound to, and the one key ak binds there is a click (CLICK): `@ak_hit` is the
 seat it leads to while the pointer is on it, and the click switches that client there.  Each
-option, and line two's key, is a `range=user` of its word, and a click there does what it says
+button is a `range=user` of its word, and a click there does what it says
 (`_clicks`).  The wheel and every other click over them do what they do anywhere else on the bar,
 which is nothing.
 """
@@ -46,25 +45,20 @@ import fcntl
 import hashlib
 import os
 
-from . import config, look, motion, orch, seat_options, terminal, update
+from . import config, look, motion, orch, seat_options, seat_switch, terminal, update
 
-HINT = "Ctrl-b m  menu"            # line two's right end
-TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
-# ... and what stands before that key, as a UTF-8 client draws it and as any other can.
-MOVES = {option: f"Ctrl-b {arrows[0]}  sessions"
-         for option, arrows in zip(("@ak_move", "@ak_move_ascii"), terminal.ARROWS)}
+HINT = "Ctrl-b m  menu"            # line two's right end where no click tells its word (`_TELLS`)
+TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and that key
+LEFT = "@ak_left"   # the format that picks line two's left part (`_left`), whose width it reads
 NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other seats need you,
                                       # and the same short, where it would cut this seat's name
 LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
 NEWS = "@ak_news"   # the server's: the name of a seat turning `needs you`, while it lights the rest
-OPTIONS = "@ak_options"   # the seat's own options, after that
+OPTIONS = "@ak_buttons"   # line two's right end: its buttons
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
-# The options stand on a client with the room, of a tmux that tells which one a click is on (3.4).
-_OFFERED = "#{&&:#{e|>=:#{client_width}," + str(seat_options.BAR) + "},#{>=:#{version},3.4}}"
-# Line one up to them, and where the pointer is: its cells counted back from there.
-WIDTH = "#{e|-:#{client_width},#{?" + _OFFERED + ",#{w:" + OPTIONS + "},0}}"
-AT = "#{e|-:" + WIDTH + ",#{mouse_x}}"
+_TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
+AT = "#{e|-:#{client_width},#{mouse_x}}"    # where the pointer is, in cells from the right edge
 CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + HIT + "}",
          # a target is not a format, and the command run-shell -C runs is
          "run-shell -C \"switch-client -t '#{E:" + HIT + "}'\"")
@@ -98,49 +92,60 @@ def _end(option):
 
 def _clicks():
     """What a click on a seat's bar does, bound with every write of one (`_tell`): on who else
-    needs you, CLICK; on a word of the seat's own that is a mark, a job turns it (`press`); on any
-    other of them, what Ctrl-b m does, which hears the word (`orch.left_seat`).  Elsewhere it goes
-    to the window clicked, tmux's own way in a session no seat is in.  The owner, 25 Dec 2026: "do
-    it in both ways like inside of the session, be able to press the buttons"."""
-    return [CLICK, (
-        "bind-key", "-n", "MouseDown1Status", "if-shell", "-F",
-        "#{m/r:^(pause|play|first)$," + _ON + "}", orch.job("press #{q:session_name} " + _ON),
-        "if-shell -F '#{m/r:^(models|stop|close|menu)$," + _ON + "}' { " + orch.menu_key()
-        + " } { switch-client -t = }")]
+    needs you, CLICK; on a word of the seat's own that is a mark, a job turns it (`press`); on an
+    arrow, what its key does (`seat_switch.steps`); on any other of them, what Ctrl-b m does, which
+    hears the word (`orch.left_seat`).  Elsewhere it goes to the window clicked, tmux's own way in
+    a session no seat is in.  The owner, 25 Dec 2026: "do it in both ways like inside of the
+    session, be able to press the buttons"."""
+    does = "switch-client -t ="
+    actions = {seat_options.SCREENS: orch.menu_key(), **seat_switch.steps(),
+               seat_options.MARKS: orch.job("press #{q:session_name} " + _ON)}
+    for words, command in actions.items():
+        does = f"if-shell -F '#{{m/r:^({words})$,{_ON}}}' {{ {command} }} {{ {does} }}"
+    return [CLICK, ("bind-key", "-n", "MouseDown1Status", does)]
 
 
 def _line_one():
     """The widest progress line beside who else needs you that fits the client, drawn whole,
     then beside its short count; else the narrowest cut a space short of that."""
-    room = "#{e|-:" + WIDTH + ",#{e|+:#{w:" + FOLD + "},2}}"
+    room = "#{e|-:#{client_width},#{e|+:#{w:" + FOLD + "},2}}"
     found = "#[align=left]" + _cut(TOPS[-1], room) + " #[align=right]" + _end(FOLD)
     for left, right in reversed([(left, right) for right in (NEED, FOLD) for left in TOPS]):
-        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}}," + WIDTH + "}"
+        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}},#{client_width}}"
         whole = "#[align=left]#{" + left + "} #[align=right]" + _end(right)
         found = "#{?" + fits + "," + whole + "," + found + "}"
-    return found + "#{?" + _OFFERED + ",#{" + OPTIONS + "},}"
+    return found
+
+
+def _left():
+    """Line two's left part, up to `menu`, or the key in its place, so that stays whole on every
+    client, a phone's included: the most squares that fit, then the reason -- whole where it fits,
+    else cut where the three cells after the squares and one of its own fit, so its `…` never
+    reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
+    end = "#{?" + _TELLS + "," + str(seat_options.runs()[0]) + ",#{e|+:#{w:" + KEY + "},1}}"
+    room = "#{e|-:#{client_width}," + end + "}"
+    short = "#{e|-:" + room + ",1}"     # a cut's, its `…` after it
+    found = _cut(WHYS[-1], short)
+    for reasoned, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
+        found = ("#{?#{e|<=:#{w:" + reasoned + "}," + room + "},#{" + reasoned + "},"
+                 "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + short + "}," + _cut(reasoned, short)
+                 + ",#{?#{e|<=:#{w:" + alone + "}," + room + "},#{" + alone + "}," + found + "}}}")
+    return found
 
 
 def _line_two():
-    """Line two a space short of the key, so the key stays whole on every client, a phone's
-    included: the most squares that fit, then the reason -- whole where it fits, else cut where
-    the three cells after the squares and one of its own fit, so its `…` never reads as a cut
-    square, else not drawn; the fewest squares cut where not even they fit.  Before the
-    key, the client's of `MOVES` where all of the line fits whole beside both."""
-    room = "#{e|-:#{client_width},#{e|+:#{w:" + KEY + "},2}}"
-    found = _cut(WHYS[-1], room)
-    for reasoned, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
-        found = ("#{?#{e|<=:#{w:" + reasoned + "}," + room + "},#{" + reasoned + "},"
-                 "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + room + "}," + _cut(reasoned, room) + ","
-                 "#{?#{e|<=:#{w:" + alone + "}," + room + "},#{" + alone + "}," + found + "}}}")
-    utf8, ascii_ = ("#{?#{e|<=:#{e|+:#{w:" + WHY + "},#{w:" + move + "}}," + room + "},"
-                    "#{" + move + "},}" for move in MOVES)
-    return ("#[align=left]" + found + " #[align=right]"
-            "#{?#{client_utf8}," + utf8 + "," + ascii_ + "}#[range=user|menu]#{" + KEY + "}#[norange]")
+    """The left part, then the longest run of whole buttons that fits beside it."""
+    left = "#{e|-:#{client_width},#{w;E:" + LEFT + "}}"
+    cells, *longer = map(str, seat_options.runs())
+    for run in longer:
+        cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
+    buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
+    return ("#[align=left]#{E:" + LEFT + "}#[align=right]"
+            "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "},#{" + KEY + "}}")
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the
-# client drawing it (`_line_one`, `_line_two`).  tmux cuts by cells and steps over the styles.
+# client drawing it (`_line_one`, `_left`).  tmux cuts by cells and steps over the styles.
 # An option is drawn as it is and never expanded again, so its doubled `#` is one escape: a
 # second pass would halve `##` again and draw `## heading` as `# heading`.
 FORMATS = (_line_one(), _line_two())
@@ -156,7 +161,7 @@ def layout():
     return (("set-titles", "on"), ("status", "2"), ("status-style", "default"),
             ("mode-style", orch.look_options()["mode-style"]),
             ("message-style", "default"), ("message-command-style", "default"),
-            ("status-format[0]", FORMATS[0]), ("status-format[1]", FORMATS[1]))
+            (LEFT, _left()), ("status-format[0]", FORMATS[0]), ("status-format[1]", FORMATS[1]))
 
 
 def chip(word):
@@ -195,7 +200,7 @@ def whys(info):
     (`menu.squares`) -- then, where it needs you, the
     reason no chat shows, alone where no task is in flight -- then those squares alone; and
     again with them cut to six, then to one and the count of the rest, so a narrow client still
-    sees its tasks (`_line_two`).  The owner picked the squares first, 17 Nov 2026.  A question
+    sees its tasks (`_left`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
@@ -471,5 +476,4 @@ def _write(name, word=None, lasts=None, versions=(), every=False):
           [(f"={name}:", option, value)
            for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
                                  _options(name, word),
-                                 *((move, _hint(text) + "  ") for move, text in MOVES.items()),
                                  ("set-titles-string", title))])
