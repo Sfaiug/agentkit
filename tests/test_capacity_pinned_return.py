@@ -59,10 +59,16 @@ class PinnedReturn(ReturningResume):
                               "other slot start": dict(slot_started_at=state["slot_started_at"] + 1)}[case])
         self.seen.append((self.path.read_bytes() if self.path.exists() else None, self.log_path.read_bytes()))
 
-    def rival(self):
-        """A replacement in another process waits on the receipt's lock while the checkout is obtained."""
-        with (self.target / record.RECOVERY_LOCK).open("a") as lock, self.assertRaises(BlockingIOError):
+    def try_lock(self):
+        with (self.target / record.RECOVERY_LOCK).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def rival(self):
+        self.assertRaises(BlockingIOError, self.try_lock)
+
+    def work(self, *args, **kwargs):
+        self.try_lock()
+        return super().work(*args, **kwargs)
 
     def test_a_slot_taken_before_its_pin_is_left_as_found(self):
         for case in REPLACEMENTS:
@@ -71,13 +77,59 @@ class PinnedReturn(ReturningResume):
                 self.untouched(*self.seen[0])
                 self.assertEqual((self.obtained, self.pins), ([], []))
 
+    @contextmanager
+    def locked_ending(self):
+        def locked(call):
+            def check(*args, **kwargs):
+                self.rival()
+                return call(*args, **kwargs)
+            return check
+
+        run.announce.side_effect = lambda *_a, **_kw: self.rival()
+        with patch.object(run, "mark_state", locked(run.mark_state)), \
+                patch.object(run, "record_result", locked(run.record_result)), \
+                patch.object(run.history, "close_step", locked(run.history.close_step)), \
+                patch.object(run.worktrees, "settle_run", side_effect=locked(run.worktrees.settle_run)) as settle:
+            yield
+        settle.assert_called_once()
+        run.announce.assert_called_once()
+        self.assertEqual([s["pid"] for s in self.stops], [os.getpid()])
+        self.try_lock()
+
     def test_its_own_checkout_failure_is_reported_and_releases_the_slot(self):
-        with self.assertRaisesRegex(config.Error, "cannot check out ak"):
-            self.resume(obtaining=self.rival, failure=config.Error("cannot check out ak 0123456789ab: fatal"))
+        def obtaining():
+            self.rival()
+            # Even a release followed by immediate reacquisition would let a successor in.
+            self.assertTrue(record.after_release(self.target, run.announce.assert_called_once))
+
+        with self.locked_ending(), self.assertRaisesRegex(config.Error, "cannot check out ak"):
+            self.resume(obtaining=obtaining, failure=config.Error("cannot check out ak 0123456789ab: fatal"))
         state = record.read_state(self.target)
-        self.assertEqual((state["state"], state["slot_waiting"], "ak_checkout" in state, len(self.stops), self.pins),
-                         ("error", False, False, 1, []))
+        self.assertEqual((state["state"], state["slot_waiting"], "ak_checkout" in state, self.pins),
+                         ("error", False, False, []))
         self.assertIn("cannot check out ak", (self.target / "result.md").read_text())
+
+    def failed_final_save(self, checkout=None):
+        save = record.save_state
+        def full(directory, state):
+            if directory == self.target and state.get("peak_rss_mb") == 17:
+                self.rival()
+                raise OSError("final sample failed")
+            return save(directory, state)
+
+        with self.locked_ending(), patch.object(run.history, "sample_rss", return_value=17), \
+                patch.object(record, "save_state", full), \
+                self.assertRaisesRegex(OSError, "final sample failed"):
+            self.resume(failure=checkout)
+
+    def test_a_failed_final_save_cannot_skip_the_checkout_error_notice_or_cleanup(self):
+        self.failed_final_save(OSError("cannot create checkout"))
+        self.assertIn("cannot create checkout", (self.target / "result.md").read_text())
+
+    def test_a_worker_error_holds_the_receipt_through_a_failed_final_save(self):
+        with patch.object(run, "loop", side_effect=config.Error("git diff failed")):
+            self.failed_final_save()
+        self.assertIn("git diff failed", (self.target / "result.md").read_text())
 
     def test_its_own_slot_is_pinned_through_freeze_and_thaw(self):
         now = float(self.counted.split()[1])
