@@ -92,7 +92,8 @@ class Keys(unittest.TestCase):
         for keys, word in ((DOWN + RIGHT * 3 + ENTER, "xhigh"), (DOWN * 9, "max"), (UP * 9, "low")):
             lines = screen.through(keys)
             self.assertIn(f"│ {lines.lit[1]} {word} ", lines[lines.lit[0]])
-            self.assertIn(list(orch.ROLE_HEADS), [line.split() for line in lines])
+            # a count of the rows above may lead the heads on their line
+            self.assertIn(list(orch.ROLE_HEADS), [line.split()[-3:] for line in lines])
         for at, mark in ((b"99;9", "■"), (b"40;1", "□")):    # the pointer off it, on the header
             lines = screen.press(b"\x1b[<35;%bM" % at)      # too: its light stays, and Space acts
             self.assertIn(f"│ {lines.lit[1]} low ", lines[lines.lit[0]])

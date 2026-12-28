@@ -3686,8 +3686,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     log(line)
                 return joined or began + probed >= deadline
 
-            if probe and elsewhere():
-                return joined
+            if probe:
+                if elsewhere():
+                    return joined
+                if reason and log is not None:  # before its wait, as a leading suite's (gate_turn)
+                    log(f"suite runs here: {reason}")
             hold = _GATE_HELD.hold = _GATE_HELD.home(
                 command, elsewhere=elsewhere if waiting else None, keep_log=True)
             queued = max(0.0, time.monotonic() - began - probed)
