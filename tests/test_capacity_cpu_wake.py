@@ -1,6 +1,7 @@
 """A CPU-starved ordinary launch at the front rechecks at most once per SLOT_POLL when
 `host.idle_reading` averages at least a tenth of nominal CPU idle across one probe step, and one
 refused for load above a pinned maximum when `os.getloadavg` reads at or below that maximum.
+One refused for memory rechecks once the launches whose growth is in its way have aged out.
 Offline: fake clocks, temporary Sandbox home, real gate admission and history accounting."""
 
 import json, os, sqlite3, sys, unittest
@@ -8,7 +9,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, history, host, record, run, waiter
+from agentkit import config, gate, history, host, record, run, waiter, worker
 
 START, TICKS, BOOT = 10_000.0, 100, 3600 * 10**9
 SMALL = {"free_mb": 1433.6, "mem_total_mb": 2048, "cpus": 2, "load": 0.2, "slice_memory_pressure": 0}
@@ -16,6 +17,10 @@ LARGE = {"free_mb": 50_000.0, "mem_total_mb": 65_536, "cpus": 64, "load": 4.0, "
 HOST = {"free_mb": 8192.0, "mem_total_mb": 16_384, "cpus": 8, "load": 1.0, "slice_memory_pressure": 0}
 STARVED = {**HOST, "building_cpu_used": 1, "building_cpu_waited": 4}
 LOADED = {**HOST, "load": 10.0}
+# Two runs that may each take 200 more leave neither the reserve nor the unit room for a third.
+AMPLE = {"free_mb": 4000, "mem_total_mb": 5000, "cpus": 2, "load": 0.2, "slice_memory_pressure": 0}
+SHORT, ROOMY = {**AMPLE, "free_mb": 1250}, {**AMPLE, "free_mb": 90_000, "mem_total_mb": 100_000}
+UNIT = {**AMPLE, "slice_memory_used_mb": 2750, "slice_memory_high_mb": 3000}
 FAST = lambda c, s: c.advance(s, idle_ticks=int(s * TICKS * 4))
 
 
@@ -43,6 +48,7 @@ class CapacityCpuWake(Sandbox):
         for var in ("AK_MAX_RUNS", "AK_MIN_FREE_MB", "AK_MAX_LOAD", "AK_HOST_READINGS", gate._CPU_RETRY_ENV):
             os.environ.pop(var, None)
         self.enterContext(patch.object(gate, "SLOT_POLL", 30.0))
+        self.enterContext(patch.object(gate, "STARTING", 180.0))
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=200.0))
 
     def queued(self, name, clock, **extra):
@@ -54,8 +60,9 @@ class CapacityCpuWake(Sandbox):
                                       "queued_at": clock.wall, "run_depth": 0, **record.process_owner(), **extra})
         return directory
 
-    def finish(self, directory):
-        record.save_state(directory, {**record.read_state(directory), "state": "pass", "slot_waiting": False})
+    def finish(self, *directories):
+        for directory in directories:
+            record.save_state(directory, {**record.read_state(directory), "state": "pass", "slot_waiting": False})
 
     def wait_kinds(self, run_id):
         with closing(sqlite3.connect(history.path())) as db:
@@ -343,7 +350,8 @@ class CapacityCpuWake(Sandbox):
             while record.read_state(directory)["state"] == "queued":
                 try:
                     self.run_wait(directory, clock, lambda c: (
-                        polls.append(c.mono - START), busy if c.mono < START + 30.0 else HOST)[1], between=pickup)
+                        polls.append(c.mono - START), HOST if c.mono >= START + 30.0 else
+                        busy(c) if callable(busy) else busy)[1], between=pickup)
                 except EOFError as replaced:
                     if waiter.__file__ in (argv := replaced.args[0]):
                         with self.assertRaises(EOFError):
@@ -357,6 +365,129 @@ class CapacityCpuWake(Sandbox):
             for seen in ("before", "during"):
                 with self.subTest(kind=kind, seen=seen):
                     self.assertEqual(self.waiter_trip(f"{kind}-{seen}", busy, seen), [0.0, 12.0, 30.0])
+        for seen in ("before", "during"):
+            with self.subTest(kind="memory", seen=seen):
+                holders = self.growing(f"memory-{seen}", (6,))
+                self.assertEqual(self.waiter_trip(f"memory-{seen}", lambda c: (
+                    SHORT if c.mono == START else {**SHORT, "free_mb": 900}), seen), [0.0, 12.0, 30.0])
+                self.finish(*holders)
+
+    def growing(self, tag, ends, *, went_in=START - 900, peak=None):
+        """Runs holding a slot since `went_in`, `peak` MiB their most so far, whose last launch ages
+        out of its reservation each of `ends` seconds from START; None launched nothing."""
+        holders = [self.queued(f"{tag}-holds-{at}", FakeClock(), state="running", slot_waiting=False,
+                               slot_started_at=went_in) for at in range(len(ends))]
+        for holder, end in zip(holders, ends):
+            end is None or self.launch(holder, end)
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("UPDATE runs SET peak_rss_mb=? WHERE run_id=?", (peak, holder.name))
+        return holders
+
+    def launch(self, holder, end):
+        (holder / worker.LAUNCHED).touch()
+        os.utime(holder / worker.LAUNCHED, (START + end - gate.STARTING,) * 2)
+
+    def memory_wait(self, name, readings, ends=(6, 14), *, on_sleep=FAST, holds={}, until=30.0, **kw):
+        """A wait while runs hold growth until each of `ends`, on `readings` before `until` and with
+        room for everything from then: (its sleeps, its polls)."""
+        def look(clock):
+            looks.append(clock.mono)
+            self.assertLess(len(looks), 9, "it polls without end")
+            return (ROOMY if clock.mono >= START + until else
+                    readings(clock) if callable(readings) else readings)
+
+        looks, holders = [], self.growing(name, ends, **holds)
+        clock = FakeClock(lambda c, s: (self.assertLess(len(c.sleeps), 9, "it sleeps without end"),
+                                        on_sleep(c, s)))
+        try:
+            _, polls, self.pickups, idles = self.run_wait(self.queued(name, clock), clock, look, **kw)
+        finally:
+            self.finish(*holders)
+        self.assertEqual((idles, self.looks), ([], []))     # it samples no CPU and no load
+        self.assertEqual(history.get(name)["slot_wait_seconds"], polls[-1])
+        return clock.sleeps, polls
+
+    def test_expiring_reservations_recheck_the_whole_start(self):
+        for cpus, scale in ((2, 1), (32, 16)):
+            sized = lambda r: {key: value * scale if key.endswith("_mb") else value for key, value in r.items()}
+            for gate_, kind, short in (
+                    ("host", "memory", SHORT), ("unit", "unit memory", UNIT),
+                    ("group", "unit memory", {**AMPLE, "memory_groups": [["/acme.slice", 250 * scale, 3000 * scale]]})):
+                short, name = {**sized(short), "cpus": cpus}, f"{gate_}-{cpus}"
+                with self.subTest(gate=gate_, cpus=cpus), \
+                        patch.object(history, "recent_peak_rss_mb", return_value=200.0 * scale), \
+                        patch.object(gate, "_shows_nothing_yet", wraps=gate._shows_nothing_yet) as aged:
+                    self.assertEqual(self.memory_wait(name, short), ([14.0], [0.0, 14.0]))
+                    self.assertEqual(aged.call_count, 4)    # each holder's stamp, once a poll
+                    self.assertEqual(self.pickups, [(14.0, None)])
+                    self.assertEqual(self.wait_kinds(name), [(START, START + 14.0, kind)])
+
+                    # Launched again meanwhile, to age out before the poll ends: no second early look.
+                    again = lambda c, s: (FAST(c, s), self.launch(config.RUNS / f"{name}-again-holds-1", 20))
+                    self.assertEqual(self.memory_wait(f"{name}-again", short, on_sleep=again),
+                                     ([14.0, 16.0], [0.0, 14.0, 30.0]))
+                    self.assertEqual(self.wait_kinds(f"{name}-again"), [(START, START + 30.0, kind)])
+
+                    starved = lambda c: short if c.mono == START else {
+                        **short, "building_cpu_used": 1, "building_cpu_waited": 4}
+                    self.assertEqual(self.memory_wait(f"{name}-cpu", starved), ([14.0, 16.0], [0.0, 14.0, 30.0]))
+                    self.assertEqual(self.wait_kinds(f"{name}-cpu"), [
+                        (START, START + 14.0, kind), (START + 14.0, START + 30.0, "cpu")])
+
+    def test_memory_no_expiry_clears_waits_the_full_poll(self):
+        # With no peak measured nothing is reserved, so nothing expires; the first poll admits where
+        # there is room and only spaces the next start from it.
+        with patch.object(history, "recent_peak_rss_mb", return_value=None):
+            self.assertEqual(self.memory_wait("unmeasured-short", {**UNIT, "free_mb": 1250}), ([30.0], [0.0, 30.0]))
+            self.assertEqual(self.memory_wait("unmeasured", ROOMY), ([], [0.0]))
+            self.assertEqual(self.memory_wait("spaced", ROOMY), ([30.0], [0.0, 30.0]))
+        for name, readings, ends, kw in (
+                ("later", SHORT, (6, 30), {}),
+                ("inadequate", {**SHORT, "free_mb": 999}, (6, 14), {}),
+                ("another-gate", {**UNIT, "free_mb": 1250, "slice_memory_used_mb": 2801}, (6, 14), {}),
+                ("stale", SHORT, (6, 14), {"holds": {"went_in": START - 100}}),
+                ("future", SHORT, (6, 200), {}),
+                ("missing", SHORT, (6, None), {}),
+                ("measured", {**UNIT, "slice_memory_used_mb": 2801}, (6, 14), {"holds": {"peak": 200}}),
+                ("pressure", {**SHORT, "slice_memory_pressure": 15}, (6, 14), {}),
+                ("swap", {**SHORT, "slice_memory_used_mb": 2000, "slice_memory_high_mb": 3000,
+                          "runs_memory_swap_mb": 1600}, (6, 14), {}),
+                ("no-between", SHORT, (6, 14), {"between": None}),
+                ("validate", SHORT, (6, 14), {"validate": lambda _: None})):
+            with self.subTest(case=name):
+                self.assertEqual(self.memory_wait(name, readings, ends, **kw), ([30.0], [0.0, 30.0]))
+
+    def test_a_memory_wake_keeps_its_clocks_its_deadline_and_its_owner(self):
+        # A launch ages by the wall clock, which may lag the sleep or be set back during it.
+        slew = lambda c, s: (FAST(c, s), len(c.sleeps) == 1 and setattr(c, "wall", c.wall - 0.25))
+        self.assertEqual(self.memory_wait("slew", SHORT, on_sleep=slew), ([14.0, 0.25], [0.0, 14.25]))
+        back = lambda c, s: (FAST(c, s), setattr(c, "wall", c.wall - 60.0))
+        self.assertEqual(self.memory_wait("set-back", SHORT, on_sleep=back), ([14.0, 16.0], [0.0, 30.0]))
+        # Past the poll's end it is that poll, so a refusal then waits a whole one.
+        late = lambda c, s: FAST(c, 35.0 if len(c.sleeps) == 1 else s)
+        self.assertEqual(self.memory_wait("overslept", lambda c: SHORT if c.mono == START else {
+            **SHORT, "free_mb": 900}, on_sleep=late, until=60.0), ([14.0, 30.0], [0.0, 35.0, 65.0]))
+
+        # A pickup's exec carries the deadline, though the growth it meets ages out before that.
+        clock, holders = FakeClock(), self.growing("picked", (6, 14))
+        directory = self.queued("picked", clock)
+        with self.assertRaises(EOFError):
+            self.run_wait(directory, clock, SHORT, done=False, between=lambda _: (
+                self.launch(holders[1], 20), (_ for _ in ()).throw(EOFError)))
+        _, polls, _, _ = self.run_wait(directory, clock, lambda c: SHORT if c.mono < START + 30.0 else ROOMY)
+        self.assertEqual((clock.sleeps, polls), ([14.0, 16.0], [14.0, 30.0]))
+        self.assertEqual(self.wait_kinds("picked"), [(START, START + 30.0, "memory")])
+        self.finish(*holders)
+
+        for name, change in (("stopped", {"state": "stopped", "slot_waiting": False}),
+                             ("replaced", {"pid": os.getpid() + 99})):
+            with self.subTest(owner=name):
+                taken = lambda c, s: (FAST(c, s), record.save_state(
+                    config.RUNS / name, {**record.read_state(config.RUNS / name), **change}))
+                with self.assertRaises(record.StopRequested):
+                    self.memory_wait(name, SHORT, on_sleep=taken, done=False)
+                self.assertEqual(history.get(name)["slot_wait_seconds"], 14.0)
+                self.assertLessEqual(change.items(), record.read_state(config.RUNS / name).items())
 
 
 if __name__ == "__main__":
