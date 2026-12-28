@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_codex_live_questions import BARE, COMPOSER, CodexLiveQuestions, PANES, SEAT, WORKING
-from test_codex_question_cards import ASKS, CALL
+from test_codex_question_cards import ALLOWED, ASKS, CALL
 from agentkit import config, looker, notify, orch, watch
 from agentkit.harness import codex
 
@@ -121,7 +121,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
                                                         "native_turn": ["acme", turn]})
 
         def ask(**change):
-            self.assertNotIn("decision", codex.ask(dict(event, **change)))
+            self.assertEqual(codex.ask(dict(event, **change)), ALLOWED)
             return watch.AskOrigins(SEAT).active()
 
         prompt("first")
@@ -167,7 +167,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         self.status, short = "delivered", (4, "\n".join(clipped))
         config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "first"]})
         ask = lambda call: codex.ask(dict(CALL, session_id="acme", turn_id="first", tool_use_id=call,
-                                          tool_input={"questions": asks})).get("decision")
+                                          tool_input={"questions": asks}))
         reply = lambda *qs: notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=list(qs))
         look = lambda rows=clipped: self.looked("clipped", rows)[0]
 
@@ -185,7 +185,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 patch.object(watch, "_pane_frame", return_value=short) as frame, \
                 patch.object(watch, "hook_facts", side_effect=lambda _n: self.fact):
             self.assertEqual((look(), seen()), ("working", False))
-            self.assertIsNone(ask(CALL["tool_use_id"]))
+            self.assertEqual(ask(CALL["tool_use_id"]), ALLOWED)
             self.assertEqual((watch.unseen(SEAT, "codex", drawn), look(), look(), self.posts, self.card_event()["question_ids"]),
                              (True, "needs you", "needs you", ["🙋 Needs you · " + SEAT], ids))
             self.assertFalse(seen())
@@ -206,7 +206,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual((state(), seen(), look(), len(self.posts)), (("working", None), False, "working", 1))
             # A second call's questions cleared at full height before any look retire there; a resize revives none.
             later = [codex.question_id("call-later", n) for n in range(3)]
-            self.assertEqual((seen(), ask("call-later")), (False, None))
+            self.assertEqual((seen(), ask("call-later")), (False, ALLOWED))
             frame.return_value = (9, "\n".join(COMPOSER))
             self.assertEqual((watch.unseen(SEAT, "codex", drawn), watch._first_asks(SEAT, watch.seat_read(SEAT))),
                              (True, [["acme", "first"], later]))
