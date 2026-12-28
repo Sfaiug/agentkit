@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import (config, delivery_latency, gate, gitcall, helper, machines, record,
+from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machines, record,
                       verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
@@ -178,6 +178,45 @@ class SuiteHelper(unittest.TestCase):
         heads = subprocess.run(["git", "bundle", "list-heads", "parcel/repo.bundle"], cwd=self.fake,
                                capture_output=True, text=True).stdout.split()
         self.assertEqual(heads[1::2], ["HEAD", "refs/remotes/origin/main"])
+
+    def test_a_plain_prefix_does_not_prepare_a_later_suite_early(self):
+        prefix, log = "echo prefix", self.root / "live.log"
+        calls, boxed, home = self.fake / "calls", worker.boxed, gate._acquire_gate_turn
+        state = {"repo": str(self.repo), "base": "main",
+                 "waiting_on": {"joined": 1, "line": ".merge-acme"}}
+        commands = [prefix, SUITE]
+        gate.write_suite_cost(gate.suite_cost(SUITE, self.repo, None)[0], {"cpus": 4})
+
+        def plain(*args, **kwargs):
+            result = boxed(*args, **kwargs)
+            self.assertEqual(calls.read_text(), "")
+            return (worker.TIMEOUT, "", True) if stopped else result
+
+        for landing, stopped in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(landing=landing, stopped=stopped), \
+                    patch.object(worker, "boxed", plain):
+                calls.write_text("")
+                self.turns.clear()
+                home.reset_mock()
+                if landing:
+                    ok, text, _ = land._check(self.root, state, self.repo, commands, log,
+                                              lambda _: None, suite=SUITE)
+                else:
+                    ok, text = gate.run_done_when(commands, self.repo, log, set(), limit=30,
+                                                  heavy=True)
+                self.assertEqual(ok, not stopped, text)
+                self.assertIn("\nprefix\n", text)
+                self.assertEqual([turn[3] for turn in self.turns], [prefix])
+                self.assertEqual([call.args[3] for call in home.call_args_list],
+                                 [prefix] if stopped else commands)
+                verbs = calls.read_text().split()
+                if stopped:
+                    self.assertEqual(verbs, [])
+                    continue
+                self.assertEqual([v for v in verbs if v in ("prepare", "run", "finish")],
+                                 ["prepare", "run", "run", "finish"])
+                for shard in ("1/2", "2/2"):
+                    self.assertIn(f"helper ran {shard}\npiece {shard}", text)
 
     def test_commands_sharing_a_tree_size_their_own_vms_and_split(self):
         sizes = self.fake / "sizes"

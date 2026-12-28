@@ -2617,7 +2617,18 @@ def _first_turn(command):
 
 
 @contextmanager
-def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None):
+def list_turn(run_dir, log_path, log, cmds, cwd, *, heavy=True, shard=None, context=None):
+    """Reserve a leading suite before a spare check can take its turn. A later one may never run."""
+    suite = next(filter(names_shard, cmds), None) if shard is None else None
+    with (gate_turn(run_dir, log_path, log, suite, cwd, context=context,
+                    defer=suite is not None and suite != cmds[0])
+          if heavy or suite else nullcontext()):
+        yield suite
+
+
+@contextmanager
+def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None,
+              defer=False):
     """One host-wide heavy-suite turn for a list, or a placement per sharded command.
 
     Only the heavy suite -- the `# once` line, the repository's `tests:` suite --
@@ -2672,9 +2683,13 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         _GATE_HELD.home = lambda command, path=log_path, **kw: _acquire_gate_turn(
             run_dir, path, log, command, cwd, context=context, **kw)
         sharded = command and cwd and names_shard(command)
-        hold = _GATE_HELD.hold = _first_turn(command) if sharded else None
+        hold = _GATE_HELD.hold = _first_turn(command) if sharded and not defer else None
         if sharded:    # even a helper joining later shares the list's AK_TIMES
             _, times = record.enter_context(_record(cwd))
+            if defer:
+                _GATE_HELD.first = ()    # between commands until the suite is reached
+                yield
+                return
             cost = hold.cost if hold else suite_cost(command, cwd, run_dir)[1:]
             _GATE_HELD.first = command, cost
         if sharded and not hold:
@@ -4612,11 +4627,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     command is not re-run: it spent the silence window or ceiling, which a second go would
     only spend again.
 
-    When `heavy` the list runs on one host-wide heavy-suite turn (`gate_turn`),
-    taken before its first command and let go however the list ends; the ceiling
-    counts from the turn, not the wait.  Otherwise it runs without one.  A heavy
-    command that exits `SUITE_BUSY` never ran: it is no failure and no re-run, it gives
-    its turn back for a poll (`busy_turn`) and runs again.
+    A sharded list places each suite as it starts and takes a local turn for each plain
+    command when `heavy`. Other heavy lists share one turn. The ceiling excludes waits
+    for turns. A heavy command that exits `SUITE_BUSY` never ran: it is no failure and no
+    re-run, it gives its turn back for a poll (`busy_turn`) and runs again.
 
     `marks`, a list, gets each command's exit as the runner saw it, in order -- None for one
     killed at the limit or never run, and none for those after a kill: what decides a proof,
@@ -4697,11 +4711,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     clean = ({} if clean_timings is not None
              and _landing_clean_eligible(checked, blamed, chosen, shard, only, known) else None)
     counts = Counter(cmds) if clean is not None else None
-    suite = next((cmd for cmd in cmds if split(cmd)), None)
     asked = time.time()     # the first command's wait holds the heavy-suite turn's; a later
                             # one is asked for as the one before it ends
-    with (gate_turn(run_dir, log_path, log, suite, cwd)
-          if heavy or suite else nullcontext()):
+    with list_turn(run_dir, log_path, log, cmds, cwd, heavy=heavy, shard=shard):
         clock = getattr(gitcall._RUN_CONTEXT, "check", time).monotonic
         deadline = clock() + limit
         def waited(seconds):
