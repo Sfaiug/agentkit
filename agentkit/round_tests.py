@@ -35,7 +35,8 @@ import tempfile
 import time
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
-               record, suite_times, verification_delta, verification_patterns, verification_repair)
+               record, suite_times, verification_coedit, verification_delta, verification_patterns,
+               verification_repair)
 
 WINDOW = batch_replay.WINDOW
 # The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
@@ -222,8 +223,19 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, proposals, observed):
-    """Keep the first proposal unless a retry adds repair alerts missing from its receipt."""
+def _observed(read, *args):
+    """What an optional observation finds, None where it fails: only a stop reaches the selection."""
+    try:
+        return read(*args)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return None
+
+
+def _publish(context, decided_at, repository_id, line, proposals, observe):
+    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
+    `observe` reads the optional observations, only for a receipt about to be written."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at = _finite(decided_at)
     if (at is None
@@ -247,6 +259,7 @@ def _publish(context, decided_at, repository_id, line, proposals, observed):
             previous = json.loads(config.read_regular(dest, verification_patterns.MAX_BYTES))
             if all(item in previous["tests"] for item in alerts):
                 return
+        observed = observe()
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
@@ -424,26 +437,16 @@ def chosen(lp):
             tests.append(name)
             proposals.append((name, reason, times[name]))
     if context is not None:
-        try:
+        def observe():
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))
-            matches = _path_matches(times, origins.keys(), excluded)
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            matches = ()
-        try:
-            head = context[4]
-            ready = (tree and isinstance(context[0], str) and context[0]
-                     and isinstance(head, str) and _HEX_SHA.fullmatch(head)
-                     and (extra or not os.path.lexists(Path(context[0]) / f"selection-{head}.json")))
-            found = (verification_patterns.matches(
-                lp.wt, tree, times, origins.keys(), held | moved) if ready else None) or {}
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            found = {}
-        _publish(context, decided_at, repository_id, line, proposals, {
-            "path_matches": matches, "pattern_matches": found.get("patterns"),
-            "reference_matches": found.get("references"), "basename_matches": found.get("basenames")})
+            found = _observed(verification_patterns.matches,
+                              lp.wt, tree, times, origins.keys(), held | moved) or {}
+            return {
+                "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
+                "pattern_matches": found.get("patterns"), "reference_matches": found.get("references"),
+                "basename_matches": found.get("basenames"),
+                "coedit_matches": _observed(verification_coedit.matches,
+                                            lp.wt, lp.base_sha, times, files, excluded)}
+        _publish(context, decided_at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, taken.keys() - required)) if tests else None
