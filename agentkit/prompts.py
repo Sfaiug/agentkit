@@ -228,23 +228,12 @@ def record_findings(lp, review_dir, submitted, verdict=None):
 
 
 TARGET_RED = "target red on "
-_TARGET_RED_TAILS = ("not held against this change",
-                     "the target fails these without this change; leave them alone")
 
 
 def target_red_record(commit, tests, *, excused_all=False):
-    return "\n".join([f"{TARGET_RED}{commit}: {_TARGET_RED_TAILS[not excused_all]}",
-                      *(f"  {test}" for test in tests)])
-
-
-def target_red(text):
-    """`{"commit": sha, "tests": [...]}` from `target_red_record` at the end of `text`, else None."""
-    lines = (text or "").rstrip().rsplit("\n\n", 1)[-1].splitlines()
-    if not lines or not lines[0].startswith(TARGET_RED):
-        return None
-    commit, sep, tail = lines[0].removeprefix(TARGET_RED).partition(": ")
-    tests = [line[2:] for line in lines[1:] if line.startswith("  ") and line[2:].strip()]
-    return {"commit": commit, "tests": tests} if sep and tail in _TARGET_RED_TAILS and commit_sha(commit) and tests else None
+    note = ("not held against this change" if excused_all else
+            "the target fails these without this change; leave them alone")
+    return "\n".join([f"{TARGET_RED}{commit}: {note}", *(f"  {test}" for test in tests)])
 
 
 def overridden_section(state, *, with_log=False):

@@ -675,6 +675,7 @@ class _QuickTests:
         self.lp, self.named, self.head = copy.copy(lp), named, head
         self.lp.quick, self.lp.artifacts = self, None
         self.cancelled, self.reds = False, {}
+        self.target_red = None
         self.group, self.ready = None, threading.Event()
         self.promoted = None
         self.kills, self.lock = 0, threading.Lock()
@@ -973,6 +974,9 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
             break
         target = _target_reds(lp, command, failed, base, deadline, log_fn)
         all_target.extend(t for t in target if t not in all_target)
+        if quick and target:
+            # A failed review discards the return value and can cancel the remaining groups.
+            quick.target_red = {"commit": base, "tests": all_target}
         if not (target and all(dec.get("explained") for dec in reds) and set(failed) <= set(target)):
             break
         if quick:
@@ -2221,7 +2225,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
     overridden_log = None
-    target_red = None
     if code != 0 and verdict == "PASS":
         verdict = "FAIL"
         overridden = f"the reviewer said PASS but {turns.killed_word(code) or f'exited {code}'}"
@@ -2265,7 +2268,6 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         elif quick:
             quick.promote()
             passed, more = join()
-            target_red = prompts.target_red(more)
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):
@@ -2285,6 +2287,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             path = lp.round_dir / "chosen.log"
             path.write_text("\n\n".join(quick.reds[i] for i in sorted(quick.reds)))
             overridden_log = str(path)
+    target_red = quick.target_red if quick and not checkout_changed else None
     if checkout_changed:
         verdict = "FAIL"
         overridden = "the checkout changed after verification"

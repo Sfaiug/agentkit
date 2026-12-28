@@ -67,8 +67,8 @@ class TargetRedQuickTests(Sandbox):
         with closing(sqlite3.connect(history.path())) as db:
             return [r[0] for r in db.execute("SELECT test FROM test_reds WHERE run_id=? AND kind='chosen' AND flaky=0", (self.run_id,))]
 
-    def review_with(self, lp, tests, *, places=1):
-        with patch.object(roundloop.turns, "call_retrying", side_effect=submitting((0, "VERDICT: PASS", None, False))), \
+    def review_with(self, lp, tests, *, places=1, reviewer=(0, "VERDICT: PASS", None, False)):
+        with patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)), \
                 patch.object(round_tests, "chosen", return_value=("bash suite.sh", tests)), \
                 patch.object(gate, "places", return_value=places), patch.object(gate, "_piece_fits", return_value=True):
             return roundloop.review(lp, "work", True, "$ true\n[exit 0]")
@@ -98,7 +98,29 @@ class TargetRedQuickTests(Sandbox):
         suite_times.keep(self.repo, log)
         lp = self.make_lp()
         self.assertEqual(self.review_with(lp, ["test_sums", "test_rows"], places=2), "FAIL")
-        self.assertEqual((lp.state["review"]["target_red"], self.red_rows()), ({"commit": self.base, "tests": ["test_sums"]}, ["test_sums", "test_rows"]))
+        self.assertEqual(self.red_rows(), ["test_sums", "test_rows"])
+        self.assert_mixed_fix(lp)
+
+    def test_reviewer_fails_after_mixed_reds_are_known(self):
+        self.commit({"t/test_rows": "exit 1\n"}, "breaks-rows")
+        lp, judged, chosen = self.make_lp(), threading.Event(), roundloop.chosen_tests
+
+        def finish(*args, **kw):
+            result = chosen(*args, **kw)
+            judged.set()
+            return result
+
+        def reviewer(*args, **kw):
+            self.assertTrue(judged.wait(60))
+            return 0, "## Findings\n- t/test_rows:1 - wrong answer - breaks callers\n\nVERDICT: FAIL", None, False
+
+        with patch.object(roundloop, "chosen_tests", side_effect=finish):
+            self.assertEqual(self.review_with(lp, ["test_sums", "test_rows"], reviewer=reviewer), "FAIL")
+        self.assert_mixed_fix(lp)
+
+    def assert_mixed_fix(self, lp):
+        for result in (lp.state["review"], lp.state["round_summaries"][-1]):
+            self.assertEqual(result.get("target_red"), {"commit": self.base, "tests": ["test_sums"]})
         seen = []
         with patch.object(roundloop, "execute", side_effect=lambda _l, _r, body, _n: seen.append(body) or "fixed"), \
                 patch.object(roundloop, "verify_work", return_value=(True, "$ true\n[exit 0]")), patch.object(roundloop, "review", return_value="PASS"):
