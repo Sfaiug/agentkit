@@ -1709,9 +1709,11 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
             # the user is taking over the watcher's recovery, which they cannot do for a login
-            # that keeps refusing: its answer or its runs' ending takes that card down
+            # that keeps refusing: its answer or its runs' ending takes that card down.  Nor has one
+            # who only looked in gone on with a turn left to them (`safety_held`)
             theirs = (opening and last and last.get("watcher") is True
-                      and not login_refusing(name))
+                      and not login_refusing(name)
+                      and (state["stalls"].get(name) or {}).get("kind") != "safety")
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:
@@ -3775,8 +3777,8 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
       notify needs` that nothing has answered, whatever turn runs and paused or not; so is a
       move to another account that failed, whatever its runs do;
     * the owner paused it (`paused`), whatever of it still runs out;
-    * a safety check refused its last turn and ak left that to him (`safety_held`), whatever its
-      runs and its usage do;
+    * a safety check refused its last turn and ak asked him to get it going (`safety_held`,
+      `health`), whatever its runs and its usage do;
     * a run it launched is unfinished and resumes itself, so the seat is working;
     * a harness turn is in flight, so the seat is working (a turn past three hours says so
       in its reason and keeps the word) -- parked run or not;
@@ -4546,9 +4548,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         return {"word": "needs you", "reason": clipped[1] or "waiting for you", "since": found.get("began"),
                 "question": True, **({"question_source": "clipped", "question_rule": notify.QUEUED_RULE,
                                       "question_ids": clipped[0]} if card else {})}
-    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`) is over,
-    # and its last, until a hook is heard later than any was by then (`config.heard_at` only grows).
-    refused = (_stamp(found.get("hooked_at")) or 0) <= (stalls.get(name) or {}).get("heard", -1)
+    # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`, `health`)
+    # is over, and its last, until a hook is heard later than any was by then (`config.heard_at`
+    # only grows).  What they were told is then of no turn any more, before a look takes it back.
+    heard = (stalls.get(name) or {}).get("heard")
+    refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
+    if heard is not None and not refused and last and last.get("watcher"):
+        last = None
 
     def turn():
         """2b. a turn in flight, which only a seat somebody is still in has a screen to show"""
@@ -8907,6 +8913,9 @@ def health(cfg, state, dry_run, log, names=None):
                             log(f"WARN {name}: notification was not accepted; retry required")
                             continue
                         entry["told"] = now
+                        if mark == SAFETY_REFUSAL:      # the one told error a later look takes back
+                            entry["heard"] = _stamp(live.get("hooked_at")) or 0
+                        _write_state(state)     # its row is drawn before this pass has ended, too
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
                 if (continued or (entry.get("reset_nudged_at") and not after_reset) or

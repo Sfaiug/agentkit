@@ -133,6 +133,22 @@ class Health(seats.SeatErrorRecord):
             for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened
                 self.assertIn("stalled on Declined", asked(after))
 
+    def test_once_asked_about_a_refusal_it_needs_its_owner(self, shaped=watch.notify.shaped):
+        def row(after):
+            """Its row as anything draws it once that look has ended."""
+            self.look(after)
+            return watch.session_state(self.name)["word"]
+
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.answer = "unsent"
+        for kind, asked in ("cyber_policy", "needs you"), ("server_overloaded", "working"):
+            self.seat_refused(kind=kind)
+            config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+            self.assertEqual([row(0), row(watch.GIVE_UP), row(60)], ["working", asked, asked])
+            self.assertIn("for an hour", watch.notify.last(self.name)["text"])
+            self.records(seats.started("turn-2"))       # its goal's, which runs no hook as it begins
+            self.assertEqual(row(60), "working")
+
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
         # Lines went in as the refused turn ended: two were done within its window of two seconds.
