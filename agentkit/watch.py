@@ -748,9 +748,12 @@ def waits_behind(name, line):
     a move's owed it (`switch`), as the turn begun before that runs on the model it leaves; else
     the one a relaunch marked for it (`marked_line`), dropped as told after any other
     (`continue_turns`), the turn it goes on with left cut off.  One owed and begun before that
-    move is ahead of it (`owe_line`), and behind a relaunch's."""
+    move is ahead of it (`owe_line`), and behind a relaunch's.  A move typed UNSEEN_FOR ago and
+    owed still holds none back: it may never go in."""
     first, owed = marked_line(name), seat_read(name).get("owed_lines") or ()
-    if any(each.get("switch") for each in owed) and (first is None or owed[0].get("switch")):
+    move = next((each for each in owed if each.get("switch")), None)
+    if (move and (first is None or move is owed[0])
+            and clock("AK_OWED_CLOCK") - move.get("typed_at", math.inf) < UNSEEN_FOR):
         first = terminal_mod.keyed(owed[0]["line"])
     return first not in (None, line)
 
@@ -6352,9 +6355,10 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
                   receipt_fields=None):
     """Under the seat's send lock: the line in through ak's editor, which sets aside what else the
     composer holds (`aside_editor`), its Enter once the composer shows the line alone, and the
-    text kept given back into the composer that Enter emptied, never into a question its turn
-    put up there, whose own field the editor's keys open too.  `receipt` has the mark, with the
-    pane, once the line is in; what is left undone is that mark's pass's (`_line_left`)."""
+    text kept given back (`_text_back`) into the composer that Enter emptied, never into a
+    question its turn put up there, whose own field the editor's keys open too.  `receipt` has
+    the mark, with the pane, once the line is in; what is left undone is that mark's pass's
+    (`_line_left`)."""
     text = mark["line"]
     if not (_send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
                        source=source, put=lambda: _edit(session, where, "line", text) == "line",
@@ -6365,7 +6369,17 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
     _send_enter(session, log)
     return (_wait_ready(lambda name: composer_holds(name, session, text, cfg) == "empty", held)
             and _editor_read(session, where, cfg)
-            and _edit(session, where, "back", text) == "sent" and not pane_unread(session))
+            and _text_back(session, where, held, text) == "sent" and not pane_unread(session))
+
+
+def _text_back(session, where, held, text):
+    """What ak's editor answers of that line of ak's after its Enter (`aside_editor`), the text
+    kept given back once it is `sent` -- or left set aside while the line a relaunched seat goes
+    on with waits (`marked_line`), as `_draft_back` leaves it: back, it would keep that line out."""
+    if marked_line(held) is None:
+        return _edit(session, where, "back", text)
+    word = _edit(session, where, "line")    # no line in its place, as `carry_draft` asks
+    return "sent" if word == "line" else word
 
 
 def _line_left(session, text, log, cfg, stale, answered=None):
@@ -6377,7 +6391,7 @@ def _line_left(session, text, log, cfg, stale, answered=None):
         where = (not stale(held) and not (answered and _asks(session, held, text, log, cfg,
                                                              answered))
                  and seat_editor(session, cfg))
-        word = where and _editor_read(session, where, cfg) and _edit(session, where, "back", text)
+        word = where and _editor_read(session, where, cfg) and _text_back(session, where, held, text)
         if word == "unsent":
             kept_asked_first(dict(session, name=held))
             _send_enter(session, log)

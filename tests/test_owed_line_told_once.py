@@ -123,6 +123,19 @@ class OwedLineToldOnce(Seats):
                 self.assertEqual(self.typed, [watch.MIDTURN_LINE, "acme update", "/model opus"] if ahead
                                  else ["/model opus", watch.MIDTURN_LINE])
 
+    def test_a_move_its_harness_never_takes_holds_other_lines_back_no_longer_than_unseen_for(self):
+        nudge = lambda: watch.type_into(self.seat, "continue", lambda _: None)
+        for since, went in (watch.UNSEEN_FOR - 1, []), (watch.UNSEEN_FOR, ["continue"]):
+            with self.subTest(since=since):
+                watch.seat_write(SEAT, owed_lines=[{"line": "/model opus", "switch": True, "typed_at": NOW - since}])
+                nudge()
+                self.assertEqual(self.typed, went)
+        # a line begun as long ago lets none past the move behind it
+        watch.seat_write(SEAT, owed_lines=[{"line": "acme update", "typed_at": NOW - watch.UNSEEN_FOR},
+                                           {"line": "/model opus", "switch": True}])
+        nudge()
+        self.assertEqual(self.typed, ["continue"])
+
     def test_late_switch_teller_writes_no_switched_mark_and_logs_nothing(self):
         log, first, second = [], "/model claude-fable-5-1", "/effort xhigh"
         pin = watch.pinned(self.seat)

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.editor_seat import PANE, EditorSeat
-from fixtures.seats import LINE, REPO
+from fixtures.seats import LINE, NOW, REPO, SEAT
 from agentkit import aside_editor, config, watch
 
 DRAFT = "and add these posts"
@@ -105,6 +105,26 @@ class LinePastOwnersText(EditorSeat):
         self.assertEqual((self.sent, self.told()), ([LINE], False))
         self.tick()                     # the text back into the composer it emptied
         self.assertEqual((self.sent, self.composer, self.told()), ([LINE], DRAFT, True))
+
+    def test_text_a_move_set_aside_stays_so_until_the_line_a_reopened_seat_goes_on_with_is_in(self):
+        move, tell = "/model opus", lambda: watch.tell_owed(SEAT, lambda _: None, self.cfg)
+        for enter in watch._send_enter, lambda *_a: False:      # the move in at once, or by its mark
+            with self.subTest(at_once=enter is watch._send_enter):
+                self.sent.clear()
+                self.buffers.clear()
+                self.show(DRAFT)
+                watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, launched=False)
+                watch.owe_line(SEAT, None, {"line": move, "switch": True})
+                with patch.object(watch, "_send_enter", enter):
+                    tell()
+                tell()
+                tell()
+                watch.drafts_back(self.cfg)
+                self.assertEqual((self.sent, self.composer, watch.seat_read(SEAT).get("owed_lines")),
+                                 ([move], "", None))
+                watch.continue_turns(self.cfg, lambda _: None)
+                watch.drafts_back(self.cfg)
+                self.assertEqual((self.sent, self.composer), ([move, watch.MIDTURN_LINE], DRAFT))
 
     def test_a_line_its_enter_left_unsent_gets_it_in_its_pane_while_the_owner_selects_another(self):
         marks = []
