@@ -41,9 +41,7 @@ darwin() {
     echo "load $(sysctl -n vm.loadavg | awk '{print $2}')"
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # A Mac takes every suite. Its VMs share it by `left`.
-  admit() { :; }
-  started() { :; }
+  hold_cpus() { :; }    # a Mac shares its VMs by memory alone
   preparing() { :; }    # only a machine ak rents is asked how long it has held nothing
   # left: the MiB ak's VMs here may still be given. Together they get at most half of what would
   # be free without them, so the Mac stays its owner's: half of what macOS calls free and what
@@ -212,6 +210,34 @@ held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f
 # names it its own way.
 named() { echo "$1"; }
 awake() { :; }
+# reservations [TREE]: CPUs and, on newer prepares, the first VM's MiB. A piece can spend its
+# own tree's reservation. A first probe may find no helper directory yet.
+reservations() {
+  [ -d "$ROOT" ] || return 0
+  OWN="$1/reserved" find "$ROOT" -mindepth 2 -maxdepth 2 -name reserved -type f -mmin -2 \
+    -exec awk 'FILENAME != ENVIRON["OWN"]' {} +
+}
+# room [TREE]: the machine prices running VMs, then we deduct the ones still to start.
+room() (
+  set -o pipefail
+  available=$(left) && [[ $available =~ ^-?[0-9]+$ ]] || exit 1
+  reservations "$1" | awk -v mb="$available" '
+    NF > 1 && $2 !~ /^[0-9]+$/ {exit 1}
+    {mb -= $2} END {print mb}'
+)
+# admit KEY CPUS KIND MEMORY_MB, under suites.lock. A retry (exit 3) replaces its own quote.
+admit() {
+  rm -f "$ROOT/$1/reserved" || exit 253
+  held=$(hold_cpus "$2" "$3") || exit
+  if [ -n "$4" ]; then
+    [[ $4 =~ ^[0-9]+$ ]] && available=$(room) || exit 253
+    [ "$4" -le "$available" ] || exit 252
+  fi
+  [ -n "$held$4" ] || return 0
+  mkdir -p "$ROOT/$1" && echo "${held:-0}${4:+ $4}" >"$ROOT/$1/reserved" || exit 253
+}
+# Only once the VM is visible or ended, still under vms.lock, can its quote go.
+started() { [ ! -e "$D/reserved" ] || locked "$ROOT/suites.lock" rm -f "$D/reserved"; }
 # admitted START ARGS..., from `run` and `turn`: START ARGS, container $name, once $memory MiB fit.
 admitted() {
   session=$PPID
@@ -223,7 +249,7 @@ admitted() {
   flag=$D/$name.admit
   : >"$flag" && { locked "$ROOT/vms.lock" held "$flag" $$ </dev/null >/dev/null 2>&1 & }
   while [ -e "$flag" ]; do kill -0 $! 2>/dev/null || exit 253; sleep 0.1; done
-  room=$(left) || exit 253
+  room=$(room "$D") || exit 253
   [ "$memory" -le "$room" ] || exit 252
   "$@" &
   vm=$!
@@ -504,7 +530,10 @@ case $(uname) in Darwin) darwin ;; Linux) linux ;; *) false ;; esac || exit 253
 case "$1" in
 probe)     # what helper.room reads
   on_power || exit 251
-  readings=$(probe) && room=$(left) || exit 253
+  readings=$(probe) || exit 253
+  # Never read both a VM and its quote, or miss both as it starts.
+  if [ -e "$ROOT/vms.lock" ]; then room=$(locked "$ROOT/vms.lock" room)
+  else room=$(room); fi || exit 253
   echo "$readings"
   echo "room_mb $room" ;;
 known)     # REPO: the commit its history here reaches, if any
@@ -547,10 +576,13 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS [quote|warm]], the parcel on stdin
-  # Suites are admitted one at a time, before anything of theirs is unpacked.
+prepare)   # KEY IMAGE REPO [CPUS [quote|warm [MEMORY_MB]]], the parcel on stdin
+  # A VM starting may be larger than its quote. Wait for it before pricing memory, in the
+  # same lock order as `started`. Neither lock waits for the parcel.
   mkdir -p "$ROOT" || exit 253
-  locked "$ROOT/suites.lock" admit "$2" "${@:5}" && preparing "$2" || exit
+  wait_vm=()
+  [ -z "$7" ] || wait_vm=(locked "$ROOT/vms.lock")
+  "${wait_vm[@]}" locked "$ROOT/suites.lock" admit "$2" "${@:5}" && preparing "$2" || exit
   # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has. `run` and
   # `turn` use the image named here, so a suite prepared before an update keeps its image.
   image=$(named "$3") && mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" &&

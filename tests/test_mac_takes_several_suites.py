@@ -3,6 +3,8 @@ get at most half of what would be free without them. Offline: test_suite_helper.
 8 GiB free and 9 spare CPUs, where each VM holds half the memory it was given.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import os
 import subprocess
 import time
 import unittest
@@ -17,10 +19,45 @@ class SeveralSuites(unittest.TestCase):
     def setUp(self):
         fixture.HelperMac.setUp(self)
         # Each suite as its `prepare` left it, before any of its pieces runs.
-        for path in ("first/image", "second/image", "mirrors/acme"):
-            (self.root / path).mkdir(parents=True)
+        self.git("init", "--bare", str(self.root / "mirrors/acme"))
         for key in ("first", "second"):
+            (self.root / key / "image").mkdir(parents=True)
             (self.root / key / "image/name").write_text(f"{fixture.NEW}\n")
+
+    def prepare(self, key, mib):
+        return fixture.HelperMac.prepare(self, key, known=[], holds=("", "", mib))[0]
+
+    def room(self):
+        probe = helper._remote("acme-mac", "probe", text=True, timeout=30)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        return int(dict(line.split() for line in probe.stdout.splitlines())["room_mb"])
+
+    def test_suites_reserve_only_their_first_vms(self):
+        for second, expected, left in ((3072, [0, helper.FULL], 1024), (1024, [0, 0], 0)):
+            with self.subTest(second=second), ThreadPoolExecutor() as pool:
+                suites = [pool.submit(self.prepare, key, mib)
+                          for key, mib in (("a", 3072), ("b", second))]
+                codes = [suite.result() for suite in suites]
+                self.assertCountEqual(codes, expected)
+                self.assertEqual(self.room(), left)
+                winner = "a" if codes[0] == 0 else "b"
+                self.assertEqual(self.prepare(winner, 3072), 0)
+                self.assertEqual(self.room(), left)
+                for claim in self.root.glob("*/reserved"):
+                    os.utime(claim, (0, 0))
+                self.assertEqual(self.room(), 4096)
+
+    def test_only_the_owner_can_spend_its_quote(self):
+        self.assertEqual(self.prepare("first", 3072), 0)
+        self.assertEqual(self.piece("second", "ak-second-1-1", 3072).wait(30), helper.FULL)
+        owner = self.piece("first", "ak-first-1-1", 3072)
+        running = self.up("ak-first-1-1")
+        try:
+            self.assertEqual(self.room(), 1792)    # half of 8192 + 1536, less 3072
+        finally:
+            running.unlink()
+            self.assertEqual(owner.wait(30), 0)
+        self.assertEqual(self.room(), 4096)
 
     def piece(self, key, name, memory):
         """`run` of a piece of suite `key` in a VM `name` of `memory` MiB, started."""

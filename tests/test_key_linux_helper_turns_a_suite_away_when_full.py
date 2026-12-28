@@ -24,7 +24,7 @@ OTHER = "ak-helper-widgets:ba9876543210"
 
 # docker, as tools/helper/linux.sh asks it: images and containers are files under the machine's
 # `docker`, a container's holding the CPUs and bytes it was given; one `run` leaves `asked`,
-# starts once `starting` is gone and ends as it starts; with `together`, a build ends once another
+# starts once `starting` is gone and runs while `live`; with `together`, a build ends once another
 # has started.
 DOCKER = r"""#!/bin/bash
 cd "$(dirname "$0")/../docker" || exit 1
@@ -34,7 +34,16 @@ build)    # build -q -t IMAGE -f RECIPE CONTEXT
   while [ -e together ] && [ "$(ls started-* | wc -l)" -lt 2 ]; do sleep 0.1; done
   touch "images/$4" ;;
 image) [ "$2" != inspect ] || [ -e "images/$3" ] ;;
-run) : >asked; while [ -e starting ]; do sleep 0.1; done ;;
+run) : >asked; while [ -e starting ]; do sleep 0.1; done
+  if [ -e live ]; then
+    while [ "$#" -gt 0 ]; do
+      case $1 in --name) name=$2 ;; --cpus) cpus=$2 ;; --memory) mib=${2%m} ;; esac
+      shift
+    done
+    echo "${cpus}000000000 $((mib * 1048576))" >"containers/$name"
+    while [ -e live ]; do sleep 0.1; done
+    rm "containers/$name"
+  fi ;;
 ps) ls containers ;;
 inspect)    # inspect --format FORMAT NAME...: an unknown container fails it, as docker's does
   : >inspected
@@ -68,6 +77,7 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-linux-helper-")
         self.addCleanup(tmp.cleanup)
         self.machine = Path(tmp.name)
+        self.root = self.machine / "home/.agentkit-helper"
         for directory in ("home", "bin", "docker/images", "docker/containers", "repo"):
             (self.machine / directory).mkdir(parents=True)
         for name, text in MACHINE.items():
@@ -116,6 +126,83 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def running(self, name, cpus, gib=1):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
         (self.machine / "docker/containers" / name).write_text(f"{cpus}000000000 {gib << 30}\n")
+
+    def test_two_suites_keep_memory_for_their_first_pieces(self):
+        def together(second):
+            with ThreadPoolExecutor() as pool:
+                suites = [pool.submit(self.prepare, key, "", "", mib)
+                          for key, mib in (("a", "32768"), ("b", second))]
+                return [suite.result() for suite in suites]
+
+        codes = together("32768")
+        self.assertCountEqual(codes, [0, 252])
+        winner, loser = ("a", "b") if codes[0] == 0 else ("b", "a")
+        self.assertFalse((self.root / loser / "heads").exists())
+        self.assertEqual(self.readings()["room_mb"], "26214")
+        self.assertEqual(self.prepare(winner, "", "", "32768"), 0)
+        self.assertEqual(self.readings()["room_mb"], "26214")
+        self.assertEqual(self.helper("finish", winner).returncode, 0)
+        self.assertEqual(self.readings()["room_mb"], "58982")
+        self.assertEqual(together("24576"), [0, 0])
+        self.assertEqual(self.readings()["room_mb"], "1638")
+        for key in ("a", "b"):
+            os.utime(self.root / key / "reserved", (0, 0))
+        self.assertEqual(self.readings()["room_mb"], "58982")
+
+    def piece(self, key):
+        return self.helper("run", key, IMAGE, f"ak-{key}-1-1", "2", "32768", "acme")
+
+    def test_only_a_suites_own_regular_file_reserves_room(self):
+        self.assertEqual(self.prepare("a", "1", "", "32768"), 0)
+        claim = self.root / "a/reserved"
+        (self.root / "b").mkdir()
+        (self.root / "b/reserved").symlink_to(claim)
+        (self.root / "a/image/reserved").write_bytes(claim.read_bytes())
+        self.assertEqual(self.readings()["room_mb"], "26214")
+        self.assertEqual(self.prepare("c", "", "", "24576"), 0)
+
+    def test_a_failed_memory_reading_neither_reserves_nor_starts_a_piece(self):
+        self.assertEqual(self.prepare("a", "", "", "1024"), 0)
+        self.running("other", 1)
+        (self.machine / "docker/Memory").write_text("?\n")
+        self.assertEqual(self.prepare("b", "", "", "1024"), 253)
+        self.assertEqual(self.piece("a").returncode, 253)
+        (self.machine / "docker/Memory").unlink()
+        self.assertEqual(self.readings()["room_mb"], "56934")
+
+    def test_only_the_owner_can_spend_its_quote(self):
+        self.assertEqual(self.prepare("a", "3", "quote", "32768"), 0)
+        self.assertEqual(self.prepare("b", "1"), 0)
+        self.assertEqual(self.piece("b").returncode, 252)
+        self.assertEqual(self.piece("a").returncode, 0)
+        self.assertEqual(self.readings()["room_mb"], "58982")
+        self.assertEqual(self.piece("b").returncode, 0)
+
+    def test_prepare_prices_a_starting_piece_at_its_actual_limit(self):
+        self.assertEqual(self.prepare("a", "2", "", "1024"), 0)
+        state = self.machine / "docker"
+        (state / "starting").touch()
+        (state / "live").touch()
+        with ThreadPoolExecutor() as pool:
+            run = pool.submit(self.piece, "a")
+            try:
+                deadline = time.monotonic() + 30
+                while not (state / "asked").exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                # Let Docker publish the container as the new prepare waits for its launch.
+                flock = self.machine / "bin/flock"
+                flock.write_text('#!/bin/sh\n[ "$1" != "$ROOT/vms.lock" ] || '
+                                 'rm -f "$HOME/../docker/starting"\nexec /usr/bin/flock "$@"\n')
+                flock.chmod(0o755)
+                self.assertEqual(self.prepare("b", "", "", "32768"), 252)
+                self.assertEqual(self.readings()["room_mb"], "26214")
+                self.assertEqual(self.prepare("b", "", "", "24576"), 0)
+                self.assertEqual(self.readings()["room_mb"], "1638")
+            finally:
+                (state / "starting").unlink(missing_ok=True)
+                (state / "live").unlink()
+            self.assertEqual(run.result().returncode, 0)
 
     def test_pieces_ending_one_after_another_leave_the_probe_the_rest(self):
         state = self.machine / "docker"

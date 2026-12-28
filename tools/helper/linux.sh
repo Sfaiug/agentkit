@@ -40,14 +40,15 @@ linux() {
   # may take most of the machine (one took 47 of 72 cores beside 45 pieces, 31 Oct 2026); less
   # those each `reserved` says it holds, of what was admitted in the last two minutes and has not
   # started, which neither counts yet.
-  spare() {
+  spare() (
     given=$(given NanoCpus) && idle=$(uptime | awk -v cores="$(nproc)" '{
       print 2 * (cores - $(NF - 2)) }') && [ -n "$idle" ] || return
-    find "$ROOT" -mindepth 2 -maxdepth 2 -name reserved -mmin -2 -exec cat {} + 2>/dev/null |
+    set -o pipefail
+    reservations |
       awk -v cpus="$(cpus)" -v given="$given" -v idle="$idle" '{held += $1} END {
         spare = cpus - given / 1e9; if (idle < spare) spare = idle
         spare -= held; print (spare > 0 ? spare : 0) }'
-  }
+  )
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
   probe() {
@@ -56,24 +57,19 @@ linux() {
       half /= 2; print "cpus " half; print "load " (spare < half ? half - spare : 0) }'
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS [quote|warm]], from `prepare` under the suites lock. A suite normally needs a
+  # hold_cpus [CPUS [quote|warm]], from `admit` under the suites lock. A suite normally needs a
   # quarter spare and holds half until its first piece runs or two minutes pass. A single
   # place holds its full quote, which can include spare CPUs beyond what the piece needs.
   # A turn, stack probe or warm suite needs and holds exactly its CPUs so several can start side
   # by side.
-  admit() {
-    rm -f "$ROOT/$1/reserved"    # a suite preparing again (exit 3) is weighed without its own
+  hold_cpus() {
     spare=$(spare) || exit 253
-    awk -v cpus="$(cpus)" -v spare="$spare" -v need="$2" -v kind="$3" 'BEGIN {
+    awk -v cpus="$(cpus)" -v spare="$spare" -v need="$1" -v kind="$2" 'BEGIN {
       quarter = cpus / 4
       if (need == "" || (kind == "quote" && need > quarter)) need = quarter
       exit spare < need }' || exit 252
-    mkdir -p "$ROOT/$1" && echo "${2:-$(( $(cpus) / 2 ))}" >"$ROOT/$1/reserved" || exit 253
+    echo "${1:-$(( $(cpus) / 2 ))}"
   }
-  # started, from `run` once its piece runs or has ended: the suite's reservation ends, under the
-  # lock `admit` reads by, so no suite comes in while neither it nor the container holds the
-  # machine.
-  started() { [ ! -e "$D/reserved" ] || locked "$ROOT/suites.lock" rm -f "$D/reserved"; }
   # left: the MiB ak's containers here may still be given: all the machine's memory but a tenth
   # its system keeps, less what the running ones were given. A limit counts whole, though a piece
   # holds less at first: it may grow to it once running, and together they must fit the machine.
