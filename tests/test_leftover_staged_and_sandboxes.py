@@ -348,6 +348,86 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                                   gitcall.git_bytes(wt, "ls-files", "--stage", "-z")), before)
                 self.assertEqual(os.path.lexists(wt / name), kept)
 
+    def test_settlement_keeps_an_excluded_replacement(self):
+        def snapshot():
+            self.assertTrue(wt.is_dir(), self.logs)
+            files = {p.relative_to(wt): p.readlink() if p.is_symlink() else p.read_bytes()
+                     for p in wt.rglob("*") if p.is_symlink() or p.is_file()}
+            return (run.git(repo, "rev-parse", "ak/save"),
+                    gitcall.git_bytes(wt, "ls-files", "-v", "--stage", "-z"), files)
+
+        cases = (("link", "guide", None), ("link", "manual/doc", None),
+                 ("file", "guide", None), ("directory", "guide/README.md", None),
+                 ("directory", None, "edited"), ("file", None, "edited"), ("file", None, "missing"),
+                 ("file", None, "assume-unchanged"), ("file", None, "skip-worktree"),
+                 ("link", None, None), ("file", None, None), ("directory", None, None))
+        for replacement, excluded, edit in cases:
+            with self.subTest(replacement=replacement, excluded=excluded, edit=edit):
+                repo = self.repo()
+                old = "guide" if replacement == "directory" else "guide/doc"
+                (repo / old).parent.mkdir(exist_ok=True)
+                (repo / old).write_text("original\n")
+                run.git(repo, "add", old)
+                run.git(repo, "commit", "-m", "track guide")
+                wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
+                run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
+                if replacement == "directory":
+                    dest = "guide/README.md"
+                    run.git(wt, "mv", "guide", "draft")
+                    (wt / "guide").mkdir()
+                    run.git(wt, "mv", "draft", dest)
+                    (wt / "guide/other").write_text("another file\n")
+                else:
+                    dest = "manual/doc"
+                    run.git(wt, "mv", "guide", "manual")
+                    if replacement == "link":
+                        (wt / "guide").symlink_to("manual")
+                    else:
+                        (wt / "guide").write_text("replacement\n")
+                if edit:
+                    (wt / dest).write_text("only in the index\n")
+                artifacts = [excluded] if excluded else []
+                if not (excluded or edit):
+                    (wt / "report.csv").write_text("generated\n")
+                    artifacts.append("report.csv")
+                (wt / "app.py").write_text("value = 2\n")
+                run.git(wt, "add", ".")
+                if edit in ("assume-unchanged", "skip-worktree"):
+                    run.git(wt, "update-index", f"--{edit}", dest)
+                if edit == "missing":
+                    (wt / dest).unlink()
+                elif edit:
+                    (wt / dest).write_text("on disk\n")
+                state = {"state": "pass", "merged": True, "repo": str(repo), "worktree": str(wt),
+                         "branch": "ak/save", "title": "fix api", "artifacts": artifacts}
+                if excluded or edit:
+                    before = snapshot()
+                    # A later add can fail below a link even when the guard missed the loss.
+                    with self.assertRaises(config.Error):
+                        gitcall.refuse_undone_deletions(wt, artifacts)
+                    with self.assertRaises(config.Error):
+                        with gitcall.leftover_tree(wt, artifacts):
+                            pass
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(snapshot(), before)
+                    self.assertFalse(worktrees.drop_checkout(dict(state), self.logs.append,
+                                                             keep_branch=True))
+                    self.assertEqual(snapshot(), before)
+                elif replacement != "link":
+                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), tree)
+                    moved = [dest, "guide/other"] if replacement == "directory" else ["guide", dest]
+                    self.assertEqual(run.git(wt, "ls-tree", "-r", "--name-only", "HEAD").splitlines(),
+                                     ["app.py", *moved])
+                    self.assertEqual(run.git(wt, "status", "--porcelain"), "A  report.csv")
+                with patch("agentkit.browser.close_owned"):
+                    worktrees.settle_run(state, self.root, self.logs.append)
+                if excluded or edit:
+                    self.assertEqual(snapshot(), before)
+                else:
+                    self.assertFalse(wt.exists(), self.logs)
+
     def test_the_callers_pathspec_settings_commit_exactly_the_work(self):
         (self.root / "fold").touch()
         if (self.root / "FOLD").exists():

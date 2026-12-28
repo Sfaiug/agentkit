@@ -1287,10 +1287,14 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
     defaults to `project_env(wt)`, and all listings are checked so a read error holds."""
     call_env = project_env(wt) if env is None else env
     staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
+    _refuse_mixed(wt, staged, artifacts, call_env)
+
+
+def _refuse_mixed(wt, staged, artifacts, env):
     if not staged:
         return
-    unstaged = set(_diff_paths(wt, env=call_env, check=True))
-    unstaged |= hidden_edits(wt, call_env, (set(staged) - unstaged).__contains__)
+    unstaged = set(_diff_paths(wt, env=env, check=True))
+    unstaged |= hidden_edits(wt, env, (set(staged) - unstaged).__contains__)
     mixed = [path for path in staged if path in unstaged
              and (path in artifacts or not leftover_junk(wt, path))]
     if mixed:
@@ -1299,25 +1303,57 @@ def refuse_mixed_staged(wt, artifacts=(), env=None):
 
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
-    """Refuse every staged deletion a cleanup would undo: of a done-when artifact, which is left
-    out as output, or of a name staging adds back (`_restaged`).  Junk's own deletions are
-    committed as they are; an artifact's never reach that commit.  `env` is `wt`'s own unless
-    given (`project_env`), as an inherited index is not the checkout's, and git must list
-    every deletion, whatever a caller's `check`."""
+    """Refuse a staged deletion a cleanup would undo or a file/directory replacement it would
+    split.  Done-when artifacts are left out, and staging adds some names back (`_restaged`).
+    Junk's own deletions are committed as they are.  `env` is `wt`'s own unless given
+    (`project_env`), as an inherited index is not the checkout's, and git must list every
+    addition and deletion, whatever a caller's `check`."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
+    env = project_env(wt) if env is None else env
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
-                   "--ignore-submodules=none", "--no-renames", "--diff-filter=D", "--name-only",
-                   "-z", "HEAD", "--", check=True, env=project_env(wt) if env is None else env)
+                   "--ignore-submodules=none", "--no-renames", "--diff-filter=AD", "--raw",
+                   "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
+    added, deleted = {}, {}
+    fields = iter(out.split("\0"))
+    for info, path in zip(fields, fields):
+        _, _, old, new, status = info.split()
+        if status == "A":
+            added[path] = new
+        else:
+            deleted[path] = old
     undone = []
-    for path in filter(None, out.split("\0")):
+    for path in deleted:
         if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
             undone.append(path)
     if undone:
         raise config.Error("a cleanup would undo the staged deletion of "
                            f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
                            "commit the deletion")
+    if not added or not deleted:
+        return
+
+    def file_parents(files, children):
+        for path in children:
+            for parent in map(str, Path(path).parents[:-1]):
+                if parent in files:
+                    yield parent, path
+
+    # The index proves which names replaced directories and which additions carry an
+    # identical object. With changed content any addition could hold the moved work.
+    replaced_oids = {deleted[parent] for parent, _ in file_parents(deleted, added)}
+    new_parents = set()
+    for parent, path in file_parents(added, deleted):
+        new_parents.add(parent)
+        replaced_oids.add(deleted[path])
+    if not replaced_oids:
+        return
+    for path in artifacts:
+        if path in new_parents or added.get(path) in replaced_oids:
+            raise config.Error(f"a cleanup would omit staged {shown(path)} as done-when output "
+                               "during a file/directory replacement")
+    _refuse_mixed(wt, added, artifacts, env)
 
 
 def _restaged(wt, path):
