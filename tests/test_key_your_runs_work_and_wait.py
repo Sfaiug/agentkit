@@ -92,7 +92,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
             marked)
         # On 80 cells too, work and wait stay together on one line of the note
         term.resize(80, 44)
-        narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "week on its plan" in s)))
+        narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "adds its own changes" in s)))
         self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", narrow)
 
     def test_folded_rows_show_work_and_wait_and_in_all_for_zero_live(self):
