@@ -554,7 +554,7 @@ def _write(fn, log=None):
                 return result
             finally:
                 connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+    except Exception as exc:    # opening an old one recounts its tokens from any saved output
         try:
             if log is not None:
                 log(f"WARN history: {exc}")
@@ -772,14 +772,18 @@ def rolled_back(repo, sha, restored, at, *, log=None):
     """Keep when a completed automatic rollback of `repo` from `sha` to `restored` was confirmed,
     once, on the one run observed merging `sha` there; with none, several or times out of order,
     nothing. It says neither that the run caused the failure nor that `restored` is healthy."""
-    if sha == restored or not all(re.fullmatch("(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", str(commit))
-                                  for commit in (sha, restored)):
+    if not (type(sha) is type(restored) is str and sha != restored and len(sha) == len(restored)
+            and all(re.fullmatch("(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
+                    for commit in (sha, restored))
+            and type(at) in (int, float) and at < math.inf):
         return
     observed = "repo=:repo AND merge_sha=:sha AND merge_observed_at IS NOT NULL"
     _write(lambda connection: connection.execute(
         f"UPDATE runs SET rolled_back_at=:at, restored_sha=:restored WHERE {observed} "
         f"AND (SELECT COUNT(*) FROM runs WHERE {observed})=1 "
-        "AND rolled_back_at IS NULL AND restored_sha IS NULL AND started_at <= merge_observed_at "
+        "AND rolled_back_at IS NULL AND restored_sha IS NULL "
+        "AND started_at BETWEEN 0 AND merge_observed_at "
+        "AND COALESCE(finished_at, started_at) BETWEEN started_at AND :at "
         "AND COALESCE(live_at, merge_observed_at) BETWEEN merge_observed_at AND :at",
         {"repo": _repo_name(repo), "sha": sha, "restored": restored, "at": at}), log)
 

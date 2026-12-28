@@ -67,9 +67,10 @@ class TwoWriters(unittest.TestCase):
         self.assertEqual(rows, ["mine", "other"])
         self.assertFalse((config.HOME / "history.log").exists())
 
-    def merge(self, run_id, sha, repo="acme", started=10, observed=20, live=25):
+    def merge(self, run_id, sha, repo="acme", started=10, observed=20, live=25, finished=23):
         history.start_run(run_id, repo=repo, started_at=started)
-        history.update_run(run_id, merge_sha=sha, live_at=live, broke_after_merge="tip")
+        history.update_run(run_id, merge_sha=sha, live_at=live, finished_at=finished,
+                           broke_after_merge="tip")
         history.observed_merge(run_id, observed)
 
     def rollbacks(self):
@@ -84,9 +85,12 @@ class TwoWriters(unittest.TestCase):
         self.merge("elsewhere", bad, repo="other")
         self.merge("unmerged", bad, observed=None)
         for sha, restored, at in ((bad, bad, 30), (bad, "b" * 7, 30), (bad, None, 30), (bad, "0" * 40, 30),
-                                  ("c" * 40, good, 30), (bad, good, 24)):
+                                  (bad, "b" * 64, 30), (bad, 10**39, 30), (10**39, good, 30),
+                                  ("c" * 40, good, 30), (bad, good, 24), (bad, good, "19"),
+                                  (bad, good, float("inf")), (bad, good, float("nan"))):
             history.rolled_back("acme", sha, restored, at)
-        for n, times in enumerate(({"started": 21}, {"live": 19}, {"observed": 31, "live": None})):
+        for n, times in enumerate(({"started": 21}, {"live": 19}, {"observed": 31, "live": None},
+                                   {"finished": 35}, {"finished": 9})):
             self.merge(f"disordered{n}", str(n + 1) * 40, **times)
             history.rolled_back("acme", str(n + 1) * 40, good, 30)
         for run_id in ("twin", "twin2"):
@@ -113,10 +117,11 @@ class TwoWriters(unittest.TestCase):
                 self.assertEqual(back.regression(bad, good, [], "", lambda _line: None),
                                  None if refused else True)
             self.assertEqual(len(self.rollbacks()), kept)
-        with patch.object(versions, "switch", return_value=""), \
-                patch.object(back, "_restored", return_value=0), \
-                patch.object(history, "_connect", side_effect=sqlite3.OperationalError("locked")):
-            self.assertTrue(back.regression(bad, good, [], "", lambda _line: None))
+        for error in (sqlite3.OperationalError("locked"), RecursionError("a deeply nested saved event")):
+            with patch.object(versions, "switch", return_value=""), \
+                    patch.object(back, "_restored", return_value=0), \
+                    patch.object(history, "_connect", side_effect=error):
+                self.assertTrue(back.regression(bad, good, [], "", lambda _line: None))
 
 
 if __name__ == "__main__":
