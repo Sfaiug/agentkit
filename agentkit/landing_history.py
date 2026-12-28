@@ -234,37 +234,6 @@ def spend(db, line, repository, command, since, until):
     return _streak(rows, repository, suite)
 
 
-def closed_spend(db, line, repository, command, until, member):
-    """Only consecutive clean checks back from the newest decision on the line."""
-    try:
-        if not (suite := _suite(line, repository, command, 0, until)):
-            return {}
-        with closing(db.execute(
-                "SELECT decision, outcome='pass', CAST(members AS BLOB), "
-                f"CASE typeof(batch_size) WHEN 'integer' THEN batch_size END, {_EVIDENCE} "
-                "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-                f"WHERE line=? AND {REPLAY} ORDER BY rowid DESC LIMIT ?",
-                (line, batch_replay.LIMIT))) as rows:
-            return _streak(_closed(rows, until, member), repository, suite)
-    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
-        return {}
-
-
-def _closed(rows, until, member):
-    boundary = until
-    for i, (decision, passed, members, size, started, finished, *evidence) in enumerate(rows):
-        if i and decision == "hold":
-            continue
-        if decision != "check" or not passed or not batch_replay._in_order(finished, boundary):
-            break
-        if not i:
-            batch = batch_replay._batch(_text(members, "utf-8"), size)
-            if finished == until or not batch or batch[-1] != member:
-                break
-        yield (started, finished, *evidence)
-        boundary = started
-
-
 def _streak(rows, repository, suite):
     found, counted, roles = {}, 0, {}
     for started, finished, rowid, probe, after, through, tree, head, raw in rows:
