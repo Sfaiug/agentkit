@@ -477,7 +477,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids)
             skip("A?", full=True)
             self.looked("queued", attached=True)
-            self.assertEqual(watch.seat_read(SEAT)["queued_group"], {"question_ids": ids, "drawn": 2})
+            self.assertEqual(watch.seat_read(SEAT)["queued_questions"], ids[1:])     # drawn and kept agree
             check_clip(["B?", "C?"], ids[1:])
 
             watch.seat_write(SEAT, unasked=None)

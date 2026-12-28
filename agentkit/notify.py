@@ -625,14 +625,18 @@ def answer_written(name, at=None, wait=0):
     from . import watch
     seat = None
     native_answered = False
-    if last(name) or watch.seat_read(name).get("unasked"):
+    kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
+    if last(name) or kept:
         seat = conversation_of(name)
         # A long conversation takes seconds to read, and every look and tick of its seat asks.
         if seat and seat[3] and seat[0].names_answered:
             for message in owner_messages(name, seat):
-                if "replies" in message:
+                # A message that replies to no card puts away every card asked before it.
+                replies = message.get("replies", [
+                    q["id"] for q in kept if q["id"] and q.get("at", math.inf) < message["at"]])
+                if replies:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
-                                                   replies=message["replies"])) or native_answered
+                                                   replies=replies)) or native_answered
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
@@ -1213,7 +1217,7 @@ class _PendingIds(list):
 
     def single_from(self, session):
         """Which calls could supply a draw of fewer than these ids. Named for its first case,
-        one drawn, under which delivered cards record it. Skips leave the ids kept for Stop."""
+        one drawn, under which delivered cards record it. One skipped meanwhile is still kept."""
         from . import watch
         unasked = self.record.get("unasked")
         try:
@@ -1257,7 +1261,7 @@ def _skipped(record, unasked):
 
 def _queue_asked(session, event, *, retry=True):
     """Does the seat or its unresolved Stop notice still ask one of the queue's ids?
-    Skipped ids stay kept for Stop, so only retries consult the launch receipt.
+    One skipped since the last look is still kept, so only retries consult the launch receipt.
     Return None for other events. An unreadable file raises config.Error so a later read decides."""
     if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
             or not event.get("question_ids")):
@@ -1440,14 +1444,20 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     identical pending ids before and after the capture.  With `recheck`, return None unless a
     fresh capture still draws queued controls (and, for prior ids, on the launch pane with an id
     still pending); without ids or a launch pane, an unconfirmed recheck confirms controls only.
+    Every look asks here, so what the owner skipped by then leaves the record first: it is drawn
+    no more, and the alert that named it stands for none asked since.
     """
+    from . import orch, questions, watch
+    with suppress(OSError, ValueError, RecursionError, config.Error):
+        if skipped := _skipped(config.session_record(session), watch.seat_read(session).get("unasked")):
+            with session_lock(session, wait=holds_session(session)) as locked:
+                locked and questions.drop(locked, skipped)
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
     if answer.get("question_source") != "screen" or answer.get("question_rule") != QUEUED_RULE:
         return [], [], 0
     unconfirmed = None if recheck else ([], [], 0)
     if not seat_harness or not isinstance(decided_seat, dict):
         return unconfirmed
-    from . import orch, watch
     before = _pending_question_ids(session)
     if before and before_capture:
         before_capture(before.record)

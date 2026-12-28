@@ -542,6 +542,7 @@ class CodexLiveQuestions(Sandbox):
         self.assertNotIn("question_ids", self.mismatch_episode(4))
         keep(a, a2, a3)
         self.assertNotIn("question_ids", self.mismatch_episode(5))
+        self.assertIsNone(self.mismatch_episode(5, "queued"))
         self.looked("worked-on"), self.looked("counting")
         tick(lambda _: skip(a)), stale(5)
         self.assertNotIn("question_ids", self.mismatch_episode(6))
@@ -550,9 +551,8 @@ class CodexLiveQuestions(Sandbox):
             tick(PANES["counting"]), stale(6)
             receipt["skipped_questions"] = [a, a2]
         tick(PANES["counting"])
-        self.assertNotIn("question_ids", self.card_event())
+        self.assertEqual(self.card_event()["question_ids"], [a3])       # the one left, drawn alone
         self.assertIsNone(self.mismatch_episode(7))
-        self.assertIsNone(self.mismatch_episode(7, "queued"))
         path.write_text("{")
         keep(a, a2)
         for posts in (8, 9):   # an unreadable receipt could have missed a skip
@@ -613,6 +613,48 @@ class CodexLiveQuestions(Sandbox):
         self.fact["event"] = "UserPromptSubmit"
         kept(8)                         # that card came from the chat, not from a queue
         look(7), look(7)
+
+    def test_one_asked_right_after_a_skip_gets_a_card_of_its_own(self):
+        """A card skipped, or put away by a message the owner typed, holds back no later question's
+        alert, though no look came between.  A reply to one card leaves the others standing."""
+        said, ids = [], [codex.question_id("call", n) for n in range(6)]
+        path, seat = codex.prepare(SEAT, self.root, None), (orch.harness_plugin("codex"), {}, "", "acme")
+        for of, name, how in ((orch, "launch_pane", {"return_value": "%7"}),
+                              (notify.time, "time", {"side_effect": lambda: self.now}),
+                              (notify, "conversation_of", {"return_value": seat}),
+                              (notify, "owner_messages", {"side_effect": lambda *_a: said})):
+            self.stack.enter_context(patch.object(of, name, **how))
+        self.status = "delivered"
+
+        def ask(*numbers):
+            watch.keep_questions(SEAT, [(f"Which option {n}?", ids[n]) for n in numbers])
+
+        def skip(n):
+            rows = [QUEUED[0], "", f"  \x1b[38;5;75mWhich option {n}?\x1b[39m", "",
+                    "  \x1b[1;7m› 1. Yes\x1b[0m", "    2. No", "", HINT]
+            codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", path)()()
+
+        def types(**reply):
+            self.now += 1
+            said.append({"at": self.now, "text": "words", **reply})
+            self.now += 1
+
+        def look(posts, name="counting"):
+            notify.answer_typed(log=str)
+            self.assertEqual((self.looked(name)[0], len(self.posts)), ("needs you", posts))
+
+        def chat(posts):
+            with notify.session_lock(SEAT):
+                notify._said(SEAT, "needs", "Which port?")
+            look(posts, "worked-on"), look(posts + 1, "worked-on")
+
+        ask(0, 1), look(0, "queued"), look(1, "queued")
+        types(replies=ids[:1]), look(1), look(1)
+        skip(1), ask(2), look(1), look(2)
+        skip(2), ask(3), look(2), look(3)
+        types(), ask(4), look(3), look(4)
+        skip(4), chat(4), notify.clear(SEAT), self.looked("worked-on")
+        ask(5), look(5), look(6), types(), chat(6)
 
     def test_case_sensitive_queue(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))

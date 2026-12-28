@@ -62,11 +62,17 @@ def moved(name, skipped, kept):
     to answer stays, standing or kept back for a turn's end, but those `skipped`, `dismissed` as
     read before the launch that recorded it was replaced.  Unless its conversation goes on
     (`kept`), the watcher's own alert goes."""
-    from . import config, notify, watch
+    from . import notify, watch
     if not kept:
         notice = notify.last(name)
         if notice and not watch.owner_question(notice):
             notify.clear(name, notice=notice["text"])
+    drop(name, skipped)
+
+
+def drop(name, skipped):
+    """Those `skipped` are off the screen for good: that seat keeps them no longer."""
+    from . import config, watch
     with suppress(OSError, config.Error), watch.seat_lock(name):
         data = watch.seat_read(name)
         unasked = watch.questions_kept(data.get("unasked"))
