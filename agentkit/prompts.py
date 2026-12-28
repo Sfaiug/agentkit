@@ -759,6 +759,17 @@ def replay_section(replayed, left, since):
                "A new finding blocks wherever it is in the change."))
 
 
+def left_section(rows):
+    """What the change's last finished review left broken, for one that follows no fix: the task of a run
+    `from:` its branch may have dropped one.  9 of 31 still failed in what merged (Dec 2026)."""
+    return ("\n\n## Found by an earlier review of this change, each proof still failing here\n"
+            + "\n".join(f"- {row['what']} (stood at {row['path']}:{row['line']} on {row['evidence']['commit']})\n"
+                        f"  proof: {row['evidence']['run']}" for row in rows)
+            + "\nHand each in again, with its proof and where it stands now, unless the task leaves it "
+              "out or its proof fails for another reason by now."
+            if rows else "")
+
+
 def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     """The reviewer's editable copy cannot decide what blocks the reviewed commit.
 

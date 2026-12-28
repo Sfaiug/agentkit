@@ -106,6 +106,30 @@ class FromABranch(unittest.TestCase):
         self.assertEqual(self.fakes["claude"].n + self.fakes["codex"].n, self.turns)
 
 
+class AfterUnfinishedReviews(unittest.TestCase):
+    def test_what_the_last_finished_review_left_is_heard(self):
+        """Its run's next review never answered, nor did the next run's only one."""
+        with Home() as home:
+            rig = Rig(home, "widgets", files={"README.md": "widgets\n"})
+            akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"])
+            fakes, branch = fakeadapter.install(home, claude="work", codex="pass"), None
+            for title, builds, reviews, ended in (
+                    ("Add retry file", ["work", "dispute"], ["fail", "silent"], ("exhausted", 1)),
+                    ("Redo retry file", ["pass"], ["silent"], ("exhausted", 0)),
+                    ("Finish retry file", ["pass"], ["pass"], ("pass", 1))):
+                fakes["claude"].behave(*builds)
+                fakes["codex"].behave(*reviews)
+                front = {"rounds": len(builds), **({"from": branch} if branch else {})}
+                home.ak("run", str(taskfile.write(home, rig.path, title, front=front)), "--no-merge",
+                        timeout=300)
+                run = max(taskfile.runs(home), key=lambda made: made.stat().st_mtime)
+                state = json.loads((run / "run.json").read_text())
+                self.assertEqual((state["state"], len(state["round_summaries"])), ended, title)
+                branch = state["branch"]
+            self.assertRegex((run / "round-1/reviewer/prompt.md").read_text(),
+                             r"\n- fixture defect \(stood at \S+ on \w{40}\)\n  proof: .+\nHand each in")
+
+
 class OwnPullRequest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

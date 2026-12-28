@@ -1724,6 +1724,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
+        elif lp.state.get("left"):
+            work += prompts.left_section([row for row, now, _ in prompts.replay_findings(
+                lp, lp.state["left"], at) if hand_in.proof_failed(now)])
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.
@@ -2187,6 +2190,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"overridden": overridden} if overridden else {}),
                           **({"overridden_log": overridden_log} if overridden_log else {})}
     lp.state.pop("review_pending", None)
+    lp.state["left"] = [row for row in submitted.findings if "commit" in (row.get("evidence") or {})]
     transitions.drop_error_retry(lp.state, episode=True)
     fixed_from = lp.state.get("reviewed_sha") if lp.rnd > 1 else None     # round 1 judges a build, not a fix
     if validation.get("head_sha"):
