@@ -237,6 +237,26 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["working"] * 2)
         self.assertEqual(len(self.posts), 2)
 
+    def test_skipping_one_taken_back_leaves_the_same_asked_again(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        launch = codex.prepare(SEAT, self.root, None)
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "one"]})
+
+        def skip(footer, *position):    # the owner's Ctrl+] on the card drawn open
+            pane = [QUEUED[0], *position, "  \x1b[38;5;75mWhich size?\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m",
+                    "    2. Other", footer]
+            if save := codex.skip_observer(SEAT, lambda: "\n".join(pane) + "\n", launch)():
+                save()
+
+        for index, title in enumerate(("Which size?", "Which shape?", "Which size?")):
+            notify.settled()            # the second take-back leaves the first one's words on record
+            watch.keep(SEAT, title, question_id=codex.question_id("call", index))
+        self.assertEqual(self.looked("queued")[0], "needs you")
+        skip(HINT + "   shift+← next question", "  1 of 2")
+        self.assertEqual((self.looked("counting")[0], questions.pending(SEAT)), ("needs you", ["Which size?"]))
+        skip(HINT)                      # the last one drawn: none is left to ask
+        self.assertEqual((self.looked("worked-on")[0], questions.pending(SEAT)), ("working", []))
+
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
 

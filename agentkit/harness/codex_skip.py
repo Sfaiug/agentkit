@@ -5,7 +5,7 @@ pane, match one single-line blue title against kept questions, and store its id 
 """
 import contextlib, json, os, re
 from pathlib import Path
-from .. import config, watch
+from .. import config, notify, watch
 from . import codex
 
 KEY = "skipped_questions"
@@ -158,10 +158,15 @@ def observer(seat, capture, receipt=None):
         unasked = (state := watch.seat_read(name)).get("unasked")
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
-        title, clipped, detail = _visible_title(capture()) if kept else (None, False, None)
+        title, clipped, detail = _visible_title(pane := capture()) if kept else (None, False, None)
         if not title:
             return None
         matched = [q for q in kept if _matches_title(q["text"], title)]
+        # One asked again in the words of a card taken back: this may be either, unless it is the last drawn.
+        if (any(_matches_title(text, title) for q in matched
+                for text in watch.taken_back(state, q.get("native_turn", q.get("prompted_at"))))
+                and notify._visible_queued(pane, "enter") != 1):
+            return None
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and detail:
             matches = _match_option(matched, title, detail)

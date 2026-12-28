@@ -880,7 +880,9 @@ def settled():
         for question in dict.fromkeys([*taken, *(q["text"] for q in kept)]):
             clear(name, prefix=question)
         if cards:
-            watch.seat_write(name, taken_back=[watch.turn_key(name)])
+            turn = watch.turn_key(name)
+            watch.seat_write(name, taken_back=[turn, *watch.taken_back(watch.seat_read(name), turn),
+                                               *(q["text"] for q in cards)])
         if taken:
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:

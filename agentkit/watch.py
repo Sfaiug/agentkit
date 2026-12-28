@@ -2893,11 +2893,17 @@ def turn_key(name):
     return native if native is not None else turn
 
 
+def taken_back(data, turn):
+    """The words of each card of its harness's that a seat's record says it took back in that turn
+    (`notify.settled`): it stays drawn until the turn ends."""
+    noted, *words = data.get("taken_back") or [None]
+    return words if noted == turn else []
+
+
 def cards_left(name):
     """How many of its harness's cards that seat still asks, where it took one back in its
-    current turn (`notify.settled`), else None: one taken back stays drawn until the turn ends."""
-    return (len(_turn_questions(name))
-            if seat_read(name).get("taken_back") == [turn_key(name)] else None)
+    current turn, else None."""
+    return len(_turn_questions(name)) if taken_back(seat_read(name), turn_key(name)) else None
 
 
 def _turn_questions(name, data=None):
