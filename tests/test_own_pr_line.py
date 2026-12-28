@@ -515,6 +515,18 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 self.review(directory, url)
 
+    def test_a_risky_pr_keeps_its_pass_when_interrupted_during_recheck(self):
+        rules = "---\nusers: real\ntests: true\n---\n"
+        self.on_main(lambda: (self.repo / "AGENTS.md").write_text(rules), "use the new release kit")
+        directory, url = self.own_pr("billing", 1)
+        self.review(directory, url)
+        land.check_line(self.turn)
+        self.advance()
+        with patch.object(roundloop, "verify_work", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.review(directory, url)
+        with patch.object(gitcall, "gh", return_value=(0, "")):
+            self.assertTrue(self.review(directory, url)["merged"])
+
     def test_killed_after_its_rebase_lands_on_resume(self):
         directory, url = self.own_pr("first", 1)
         self.killed_after_its_rebase(directory, url)
