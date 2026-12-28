@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, look, notify, orch, record, watch
+from agentkit import config, history, look, notify, orch, questions, record, watch
 from agentkit.harness import codex
 
 SEAT = "fix-api"
@@ -191,6 +191,29 @@ class CodexLiveQuestions(Sandbox):
                     self.assertEqual(self.posts, ["🙋 Needs you · " + SEAT])
                 self.looked("worked-on")
                 self.posts.clear()
+
+    def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status = "delivered"
+
+        def prompt(turn):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", turn]})
+
+        def took_back():
+            self.assertEqual((notify.settled(), questions.pending(SEAT)), (0, []))
+
+        prompt("one"), watch.keep(SEAT, "Which size?", question_id=codex.question_id("size", 0))
+        self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["needs you"] * 2)
+        took_back()
+        # another asked before a tick saw it work: two drawn, one of them open
+        watch.keep(SEAT, "Which shape?", question_id=(shape := codex.question_id("shape", 0)))
+        self.assertEqual([self.looked("queued")[0] for _ in "ab"], ["needs you"] * 2)
+        self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (2, [shape]))    # one alert for each
+        took_back(), prompt("one")      # a reply to a card dates the prompt anew, in the same turn
+        for drawn in ("queued", "counting", "streaming", "open", "open-last"):
+            self.assertEqual([self.looked(drawn)[0] for _ in "ab"], ["working"] * 2, drawn)
+        prompt("two")                   # what Codex draws from here on it asked since
+        self.assertEqual((self.looked("queued")[0], len(self.posts)), ("needs you", 2))
 
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))

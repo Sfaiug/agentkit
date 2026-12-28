@@ -2886,11 +2886,23 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
+def turn_key(name):
+    """That seat's current turn: its native id when available, which a reply to one of its cards
+    leaves as it is, else when its prompt came."""
+    turn, native = _prompt_turn(name)
+    return native if native is not None else turn
+
+
+def took_back(name):
+    """Whether that seat took back a card of its harness's in its current turn
+    (`notify.settled`): one stays drawn until the turn ends."""
+    return seat_read(name).get("taken_back") == [turn_key(name)]
+
+
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else
     `prompted_at`), not yet replied to or explicitly skipped."""
-    turn, native = _prompt_turn(name)
-    current = native if native is not None else turn
+    current = turn_key(name)
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
             if isinstance(q.get("id"), str) and q["id"]
@@ -4523,7 +4535,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         # Carry the decided source only for card confirmation so notify never re-queries state.
-        source = (screen_question(harness, session, found) if card and found.get("authority") == "screen"
+        source = (None if found.get("rule") == notify.QUEUED_RULE and took_back(name)
+                  and not notify._pending_question_ids(name)
+                  else screen_question(harness, session, found) if card and found.get("authority") == "screen"
                   else _current_question(name, harness, found, asked)
                   if card and found.get("authority") == "hook" else {})
         if source is not None and not closes:
