@@ -6588,8 +6588,8 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     can draw it late, until UNSEEN_FOR after it: by then an Enter not the caller's took it, or
     it was lost, and it is typed again, as a first pass types it.  With a `receipt` and no `entered`
     that time is the line's own receipt's (`_unprompted`).  A composer holding anything else, or
-    one that cannot be read, says nothing yet: a line wrapped past the bottom rows still sits
-    there.  Given `answered`, a `switch` line (`orch.switch_lines`) its harness asks about in
+    one that cannot be read, says no more; a line wrapped past the bottom rows still sits there,
+    and ak's editor, reading it whole, leaves it as it is.  Given `answered`, a `switch` line (`orch.switch_lines`) its harness asks about in
     the composer's place, however it went in, is first answered yes off that capture (`_asks`),
     `answered` told so that its caller gives it no more for that mark: a harness that has read
     the yes can draw its composer back after the next pass reads the card, and a second yes
@@ -6655,7 +6655,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                 kept_asked_first(dict(session, name=held))
                 if _send_enter(session, log) and entered:
                     entered()
-            if holds != "empty" or pane_unread(session):
+            if holds == "line" or pane_unread(session):
                 return False    # the next pass reads whether that Enter sent it
             # measured on 9 Dec 2026 at a prompt after a refused turn: the harness read a line's
             # keys within 5-70 ms yet drew its composer empty for 100-240 ms at 100x30, past
@@ -6664,10 +6664,11 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if receipt and not entered:
                 unseen = _unprompted(held, text)
             if unseen is None:
-                return True
+                return holds == "empty"
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
-        # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+        # an Enter not the caller's took it, or it was lost, or the owner's words joined it: typed
+        # again, as a first pass types it, past text left standing too (`_past_text`)
     text, overtaken = line, stale
 
     def stale(held):    # a move's line begins no turn, so it waits for no relaunch's

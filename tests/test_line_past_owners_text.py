@@ -126,6 +126,31 @@ class LinePastOwnersText(EditorSeat):
                 watch.drafts_back(self.cfg)
                 self.assertEqual((self.sent, self.composer), ([move, watch.MIDTURN_LINE], DRAFT))
 
+    def test_a_move_typed_and_given_no_enter_is_typed_again_past_the_owner_s_words_then_what_waits(self):
+        move = "/model opus"
+        typed = watch._mark(watch.pinned(self.seat), move)
+        for left in f"{move} {DRAFT}", DRAFT:       # their words joined it, or came once it was lost
+            for since, sent in (watch.UNSEEN_FOR - 1, []), (watch.UNSEEN_FOR, [move, LINE]):
+                with self.subTest(left=left, since=since):
+                    self.sent.clear()
+                    self.buffers.clear()
+                    self.show(left)
+                    self.wait_line()
+                    watch.seat_write(SEAT, owed_lines=[
+                        {"line": move, "switch": True, "typed": typed, "typed_at": NOW - since}])
+                    for _ in range(2):
+                        self.tick()
+                        watch.tell_owed(SEAT, lambda _: None, self.cfg)
+                    self.assertEqual((self.sent, self.composer), (sent, left))
+
+    def test_a_line_still_whole_in_a_composer_the_screen_crops_is_not_typed_again(self):
+        self.show(LINE)
+        with patch.object(watch, "composer_holds", return_value="other"):
+            typed = watch._mark(watch.pinned(self.seat), LINE)
+            self.assertFalse(watch.type_at_prompt(self.seat, LINE, lambda _: None, cfg=self.cfg, typed=typed,
+                                                  entered=lambda: None, unseen=NOW - watch.UNSEEN_FOR))
+        self.assertEqual((self.composer, self.sent, self.typed), (LINE, [], []))
+
     def test_a_line_its_enter_left_unsent_gets_it_in_its_pane_while_the_owner_selects_another(self):
         marks = []
         with patch.object(watch, "_send_enter", return_value=False):
