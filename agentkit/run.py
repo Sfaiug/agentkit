@@ -1166,8 +1166,9 @@ def yield_cpu(unit, log):
 
 
 def weighs_first(state):
-    """Whether a run has a line check's weight: a green delivery, or one of a seat marked first."""
-    return landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state)
+    """A seat marked first, an approved change in this process, or a green delivery."""
+    return (state.get("priority_pid") == (state.get("pid") or 0)
+            or landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state))
 
 
 def weigh(unit, state, log):

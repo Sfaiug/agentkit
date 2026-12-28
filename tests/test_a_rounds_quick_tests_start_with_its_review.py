@@ -121,8 +121,10 @@ class QuickTests(Approving):
 class OnceApproved(Approving):
     def setUp(self):
         super().setUp()
-        self.lp.state.update(repo=str(self.lp.wt), scope="acme")
-        record.save_state(self.lp.run_dir, self.lp.state)
+        self.lp.state.update(repo=str(self.lp.wt), scope="acme", **record.process_owner())
+        self.lp.write = lambda: record.save_state(self.lp.run_dir, self.lp.state)
+        self.enterContext(patch.object(deliver.landing, "start_line"))
+        self.lp.write()
         self.weights = ["idle"]
         def weigh(unit, name, value, log):
             self.assertEqual((unit, name), ("acme.scope", "CPUWeight"))
@@ -150,6 +152,7 @@ class OnceApproved(Approving):
         full, meet, starts = threading.Event(), threading.Barrier(3, timeout=15), []
         def group(*args, only, **_kw):
             starts.append((only, self.weights[-1]))
+            self.assertTrue(run.weighs_first(record.read_state(self.lp.run_dir)))
             meet.wait()
             return True, ""
         def reviewer(*args, **_kw):
@@ -170,21 +173,23 @@ class OnceApproved(Approving):
             self.lp.state["delivery_origin_digest"] = "saved"
             self.assertFalse(deliver.join_line(self.lp, self.lp.upstream, self.fail))
         self.assertEqual((self.lp.state["state"], self.weights[-1]), ("waiting", "idle"))
+        self.assertFalse(run.weighs_first(record.read_state(self.lp.run_dir)))
 
     def test_one_idle_group_then_only_memory_holds_back_a_sibling_and_red_yields(self):
         self.memory.return_value = {"free_mb": 1002}
-        first, second, third = (threading.Event() for _ in range(3))
+        first, second, third, finished = (threading.Event() for _ in range(4))
         def group(*args, only, **_kw):
             if only == ["a"]:
                 self.assertEqual(self.weights[-1], "idle")
                 first.set()
                 self.assertTrue(second.wait(15))
+                finished.set()
             elif only == ["b"]:
                 self.assertEqual(self.weights[-1], host.CPU_WEIGHT_MAX)
                 second.set()
                 self.assertTrue(third.wait(15))
             else:
-                self.assertTrue(second.is_set())
+                self.assertTrue(finished.is_set())
                 third.set()
             return only != ["b"], "failed"
         def reviewer(*args, **_kw):

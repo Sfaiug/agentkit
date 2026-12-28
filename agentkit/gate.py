@@ -2860,7 +2860,7 @@ def _a_cost(value):
 def chosen_peaks(path):
     """Peak MiB of the last 20 chosen groups run here, oldest first."""
     peaks = read_suite_cost(path).get("chosen_mb")
-    return [p for p in peaks if _a_cost(p)][-20:] if isinstance(peaks, list) else []
+    return [p for p in peaks if _a_cost(p)] if isinstance(peaks, list) else []
 
 
 def keep_chosen_peak(path, peak):

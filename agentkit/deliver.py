@@ -1599,7 +1599,7 @@ def land_from_line(lp, upstream, deliver):
             return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
                                   failed=True)
         try:
-            weight = nullcontext() if getattr(lp, "landing_unit", None) else landing_weight(lp)
+            weight = nullcontext() if lp.state.get("priority_pid") == os.getpid() else landing_weight(lp)
             with weight, merge_lock(lp, upstream):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
@@ -1799,16 +1799,19 @@ def merge_lock(lp, upstream):
 def prioritize(lp):
     """Keep the check's CPU weight from approval through integration and delivery."""
     from . import host, run  # here, not at the top: run imports this module
-    if not getattr(lp, "landing_unit", None) and (unit := run.own_unit(lp.state)):
+    if lp.state.get("priority_pid") != os.getpid() and (unit := run.own_unit(lp.state)):
+        # Publish before raising the weight: front.once also weighs running units.
+        lp.state["priority_pid"] = os.getpid()
+        lp.write()
         run.set_property(unit, "CPUWeight", host.CPU_WEIGHT_MAX, lp.log)
-        lp.landing_unit = unit
 
 
 def restore_weight(lp):
     from . import run
-    if unit := getattr(lp, "landing_unit", None):
-        lp.landing_unit = None
-        if not lp.state.get("merged") and not transitions.launched_first(lp.state):
+    if lp.state.pop("priority_pid", None) == os.getpid():
+        lp.write()
+        if (not lp.state.get("merged") and not transitions.launched_first(lp.state)
+                and (unit := run.own_unit(lp.state))):
             run.yield_cpu(unit, lp.log)
 
 

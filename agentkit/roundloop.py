@@ -840,8 +840,10 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     stop_check()
     budget = max(0.0, deadline - clock())
     times = suite_times.handed(lp.wt)
-    path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
-    cost = cpus, max(gate.chosen_peaks(path), default=mem) if not heavy else mem
+    cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
+    if not heavy:
+        mem = max(gate.chosen_peaks(cost_path), default=mem)
+    cost = cpus, mem
     away = helper.places(*cost, lp.wt)
     deadline = clock() + budget
     room = host.cpu_count if quick else lambda: gate.places(*cost) + away
@@ -918,7 +920,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
                 checked=group_checked, **common, **extra)
             if not heavy:
-                gate.keep_chosen_peak(path, decidings[index].get("peak_mb"))
+                gate.keep_chosen_peak(cost_path, decidings[index].get("peak_mb"))
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
@@ -933,18 +935,21 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         running[pool.submit(run_group, i, True)] = i
                 while pending or running:
                     stop_check()
-                    if promotion and promotion.done():
-                        promotion, next_fit = None, 0.0
-                    while pending and time.monotonic() >= next_fit:
-                        # Groups launched together have not yet taken their memory.
-                        starting = sum(at > time.monotonic() - gate.GATE_POLL for at in here.values())
+                    while pending:
+                        if promotion and promotion.done():
+                            promotion, next_fit = None, 0.0
+                        now = time.monotonic()
+                        if now < next_fit:
+                            break
                         if quick:
+                            # As for held pieces, a poll can pass before a start shows in live use.
+                            starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
-                                cpus, cost[1] * (1 + starting), None, waited=not promotion)
+                                cpus, mem * (1 + starting), None, waited=not promotion)
                         else:
                             fits = not here or gate._piece_fits(*cost, None)
-                        if not fits and clock() < deadlines[pending[0]]:
-                            next_fit = time.monotonic() + gate.GATE_POLL
+                        if not fits and (left := deadlines[pending[0]] - clock()) > 0:
+                            next_fit = time.monotonic() + min(gate.GATE_POLL, left)
                             break
                         index = pending.popleft()
                         future = pool.submit(run_group, index)
@@ -2851,6 +2856,7 @@ def integrate(lp, upstream, *, tip=None):
     A stopped fetch, merge or rebase propagates after aborting integration, so the
     run stays retryable rather than spending a conflict round on a tool failure.
     """
+    from . import deliver
     # Delivery may already have fetched the exact commit that conflicted. A narrow
     # clone's ordinary fetch need never update the tracking branch to that commit.
     if tip is None:
@@ -2902,7 +2908,6 @@ def integrate(lp, upstream, *, tip=None):
         abort_stopped_integration(lp, how)
         raise
     if rc != 0:
-        from . import deliver
         deliver.restore_weight(lp)
         with released_gate_turn():
             resolved = resolve_conflicts(lp, upstream, out, how, tip)
@@ -3001,7 +3006,6 @@ def integrate(lp, upstream, *, tip=None):
                     else:
                         # The target moved under work that already passed: fix the
                         # gate before reviewing it, without spending task rounds.
-                        from . import deliver
                         deliver.restore_weight(lp)
                         lp.rnd = old_rnd
                         reason = f"Re-review after the {how} of {upstream}."
@@ -3194,6 +3198,8 @@ def final_check(lp, upstream):
             prompts.record_flakes(lp.state, text)
             lp.write()
             return True
+        from . import deliver
+        deliver.restore_weight(lp)
         failing = prompts.first_failure(text)
         lp.log("final check: FAILED")
         lp.state["final_check"] = {"outcome": "failed", "sha": sha, "where": "landing",
