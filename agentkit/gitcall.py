@@ -1098,7 +1098,6 @@ def leftover_tree(wt, artifacts=(), directory=None):
     deleted = git(wt, "diff", "--cached", "--ignore-submodules=none", "--name-only", "--no-renames",
                   "--diff-filter=D", "-z", "HEAD", "--", env=OWN_INDEX, decode=probe_decode)
     gone = sorted({*real, *sandbox} & set(deleted.split("\0")))
-    real = [path for path in real if path not in gone]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _stage_work(wt, real, gone, index)
@@ -1194,7 +1193,6 @@ def commit_leftovers(wt, log, artifacts, state):
         staged = dict(zip(status[1::2], status[::2]))
         gone = sorted(p for p in {*real, *sandbox} if staged.get(p) == "D")
         unstage = sorted(p for p in set(sandbox) - set(gone) if p in staged)
-        real = [path for path in real if path not in gone]
         sandbox = sorted(set(sandbox) | set(ignored_sandbox_paths(wt, artifacts, env)))
         if sandbox:
             log(f"left {len(sandbox)} untracked sandbox files uncommitted: "
@@ -1218,7 +1216,7 @@ def commit_leftovers(wt, log, artifacts, state):
     except config.Error as exc:
         log(f"WARN could not commit the executor's uncommitted changes: {exc}")
         return
-    log("WARN committed uncommitted executor changes: " + ", ".join(real + gone))
+    log("WARN committed uncommitted executor changes: " + ", ".join(dict.fromkeys(real + gone)))
 
 
 def committable_paths(wt, artifacts=(), env=None, check=False):
@@ -1349,11 +1347,10 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                            f"{shown(', '.join(undone[:3]))}: still on disk or done-when output; "
                            "commit the deletion")
     # A submodule may move and change its commit, and its old name may hold something else by
-    # now: with one at a new name, every staged one is taken as a side of the move.
+    # now: where submodules changed at two names or more, each is taken as a side of the move.
     moved = []
-    if old_links and any((path not in old_links or oid in old_links.values())
-                         and (path in artifacts or not leftover_junk(wt, path))
-                         for path, oid in new_links.items()):
+    if old_links and len({*old_links, *new_links}) > 1 and any(
+            path in artifacts or not leftover_junk(wt, path) for path in new_links):
         moved = [*old_links, *new_links]
         for path in filter(staged.__contains__, moved):
             if leftover_junk(wt, path):

@@ -4,6 +4,7 @@ import ast
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -129,6 +130,21 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         self.assertEqual(run.git(repo, "status", "--porcelain"), "?? venv")
         self.assertTrue(any(line.startswith("WARN committed") and "venv" in line
                             for line in self.logs), self.logs)
+
+    def test_a_deletion_left_as_intent_to_add_is_cleared(self):
+        # The entry would keep the checkout dirty after the commit, and git refuse to rebase it.
+        repo = self.repo()
+        (repo / "old.json").write_text("{}\n")
+        run.git(repo, "add", "old.json")
+        run.git(repo, "commit", "-m", "track")
+        run.git(repo, "rm", "-q", "--cached", "old.json")
+        run.git(repo, "add", "-N", "old.json")
+        (repo / "old.json").unlink()
+        with gitcall.leftover_tree(repo) as (tree, index):
+            self.assertEqual(run.git(repo, "ls-files", env=index), "app.py")
+        gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), tree)
+        self.assertEqual(run.git(repo, "status", "--porcelain"), "")
 
     def test_other_staged_work_stays_staged(self):
         repo = self.repo()
@@ -456,7 +472,8 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         run.git(other, "commit", "--allow-empty", "-m", "another library")
         # `old ...` is what is at the old name after the move; `from ...` is another old name
         clean = ("moved", "changed", "old directory", "changed, old directory", "old link", "old file",
-                 "old submodule", "changed, old submodule", "from vendor", "from node_modules")
+                 "old submodule", "changed, old submodule", "changed, over another", "from vendor",
+                 "from node_modules")
         # a plain `mv` leaves the submodule's core.worktree stale, so git cannot read it there
         cases = (*clean, "plain mv", "deinitialized", "deinitialized, old link", "empty", "missing",
                  "link", "parent link", "second version", "artifact", "from node_modules, old link")
@@ -470,6 +487,9 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 origin = re.search(r"from (\w+)|$", case)[1] or "guide"
                 run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-f",
                         str(source), f"{origin}/lib")
+                if "over another" in case:
+                    run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                            str(other), "manual/lib")
                 run.git(repo, "commit", "-m", "track guide")
                 wt = Path(tempfile.mkdtemp(dir=self.root)) / "wt"
                 run.git(repo, "worktree", "add", "-b", "ak/save", str(wt), "main")
@@ -482,6 +502,9 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                     run.git(wt, "rm", "-rq", "--cached", "guide")
                     run.git(wt, "add", "manual")
                 else:
+                    if "over another" in case:
+                        run.git(wt, "rm", "-qf", "manual/lib")
+                        shutil.rmtree(wt / "manual", ignore_errors=True)
                     run.git(wt, "mv", "guide", "manual")
                     if origin != "guide":
                         run.git(wt, "mv", f"{origin}/lib", "manual/lib")
