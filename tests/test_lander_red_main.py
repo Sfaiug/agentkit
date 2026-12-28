@@ -29,7 +29,7 @@ class RedMain(unittest.TestCase):
     assert_cleaned = fixture.Lander.assert_cleaned
 
     def setUp(self):
-        fixture.Lander.setUp(self)
+        fixture.LanderFixture.setUp(self)
         (self.repo / "AGENTS.md").write_text(f"---\ntests: {SUITE}\n---\n")
         self.commit("declare target suite")
         run.git(self.repo, "push", "origin", "main")
