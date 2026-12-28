@@ -19,11 +19,12 @@ sys.path[:0] = [str(TESTS), str(TESTS.parent)]
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
-from agentkit import config, turns, worker
+from agentkit import change_rules, config, turns, worker
 
 SAID = "A first review takes at most"
 # the count is the hand-in's own (`hand_in.oversize`), whatever it leaves out
 COUNTED = "40 added lines as `ak hand-in done` counts them before you finish, tests included"
+PROSE, CEILING = "`ak hand-in done` refuses prose that grows: ", "refuses more test files than the change takes out"
 
 
 class DeliveryBuildBudget(unittest.TestCase):
@@ -49,6 +50,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         self.assertEqual(sorted(role for role, _ in said), ["executor", "fixer", "reviewer", "reviewer"])
         for role, prompt in said:
             with self.subTest(role=role):
+                self.assertEqual((PROSE in prompt, CEILING in prompt), (role != "reviewer", False))
                 if role == "executor":
                     for text in (f"{SAID} {COUNTED}", "formatted as the project",
                                  "drops no asked-for behaviour"):
@@ -86,11 +88,14 @@ class DeliveryBuildBudget(unittest.TestCase):
         with patch.object(worker, "call", side_effect=call):
             turns.call_retrying(config.load(), "opus", turns.host_ended_prompt({}), root,
                                 root / "run/round-1/executor", "executor", "lost-sid", lambda _line: None,
-                                fresh_body="Build the widgets.", checks={"lines": 40})
+                                fresh_body="Build the widgets.",
+                                checks={"lines": 40, "base": "HEAD", "at_ceiling": True})
         self.assertEqual([session for session, _ in bodies], ["lost-sid", None])
         self.assertIn("Build the widgets.", bodies[1][1])
         for _session, body in bodies:
-            self.assertIn(f"{SAID} {COUNTED}", body)
+            for text in (f"{SAID} {COUNTED}", PROSE, CEILING):
+                self.assertIn(text, body)
+        self.assertNotIn(CEILING, change_rules.told({"at_ceiling": True, "reverts": "HEAD"}))
 
 
 if __name__ == "__main__":

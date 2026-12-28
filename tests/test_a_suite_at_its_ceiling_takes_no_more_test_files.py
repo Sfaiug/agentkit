@@ -172,6 +172,12 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.assertIn("web/cart.test.js into web/login.spec.js", note)
         self.assertNotIn("cart_test.go", note)
 
+    def test_a_test_named_as_java_or_swift_do_is_one(self):
+        base = self.commit({"CartTest.java": CASES, "CartTests.swift": CASES})
+        note = self.check(base, {"SumTest.java": CASES, "SumTests.swift": CASES, "Latest.java": CASES,
+                                 "web/LabTests.js": CASES})
+        self.assertIn("adds 2 and takes out 0", note)
+
     def test_a_file_whose_name_holds_a_newline_is_compared_too(self):
         name = "tests/test_two\nlines.py"
         self.assertIn(f"{name!r} into {LOGIN}", self.check(self.base, {name: (self.repo / LOGIN).read_text()}))

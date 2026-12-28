@@ -61,6 +61,18 @@ def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
     return "outside files: " + ", ".join(outside) if outside else ""
 
 
+def told(checks):
+    """What `rules_check` refuses most, said before a turn with those `checks` writes: in 14 days of
+    December 2026 53 of 3,549 wrote it first and heard that from their `ak hand-in done`.  A revert
+    brings back the test files its release took out, so it hears of no ceiling."""
+    return (f"`ak hand-in done` refuses prose that grows: AGENTS.md past {BODY_WORDS} words, README.md "
+            f"past {README_WORDS}, any other {', '.join(PROSE)} file outside the project's `content:`. "
+            + ("The suite is at its ceiling, so it refuses more test files than the change takes out, a "
+               "language's first aside: new cases go into existing ones. "
+               if checks.get("at_ceiling") and not checks.get("reverts") else "")
+            + "What no check can hold goes into a comment at the code it is about.\n\n")
+
+
 def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None, at_ceiling=False,
                 reverts=None):
     """Refuse a branch that grows prose (`prose_grown`) or, `at_ceiling`, its suite (`tests_grown`), or changes
