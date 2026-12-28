@@ -901,6 +901,32 @@ def _took_turn(turn, held, members, tests=None, over=()):
         _keep_passes(turn, held.start)
 
 
+def _let_go(directory, state, log):
+    """Whether a member no check has taken up left its line, as it now merges ahead of the suite:
+    its project's `users:` line or ak's rule changed since it joined.  Fifty harmless changes sat
+    up to a day behind checks that newer ones no longer waited for (28 Dec 2026).  It resumes as
+    after any wait for a merge: integrated afresh, its own checks run again."""
+    from . import deliver, watch
+    if (state.get("state") != "waiting" or not unchecked(state["waiting_on"])
+            or not state.get("worktree")):
+        return False
+    upstream = _upstream(state)
+    lp = SimpleNamespace(state=state, run_dir=directory, wt=state["worktree"],
+                         base_sha=state.get("base_sha"))
+    if not deliver._merges_ahead(lp, upstream)[0]:
+        return False
+    with record.recovery_lock(directory):
+        if record.read_state(directory) != state or record.process_active(state):
+            return False
+        with record.record(directory) as current:
+            # Should this start fail, the tick resumes it after the next merge (`watch.resume_waiting`).
+            current.update(finished_at=time.time(),
+                           waiting_on={"ref": upstream, "sha": state.get("target_sha")})
+    log(f"{directory.name} leaves the line: it merges ahead of the suite")
+    watch.launch_resume(directory.name, log)
+    return True
+
+
 def check_line(turn, log=lambda _: None):
     """Check ready stacks from the first member without a verdict, under the singleton flock.
 
@@ -932,7 +958,8 @@ def check_line(turn, log=lambda _: None):
         # left out tests that then failed: the best 8 of 78 on one project, 10 of 189 on another.
         # Read once, as each stack is built on those ahead of it: a name marked first, or a
         # change that joins, during the pass orders the next one.
-        members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
+        members = [(directory, state) for directory, state in copy.deepcopy(line(turn))
+                   if not _let_go(directory, state, log)]   # its own: it writes its answers into them
         if yielded := held.start.get("yielded"):
             waiting = {m.name: yielded[m.name] for m, s in members
                        if unchecked(s["waiting_on"]) and yielded.get(m.name) == _waiting_work(s)}

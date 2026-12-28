@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run, watch
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -61,7 +61,7 @@ class JoinBench(unittest.TestCase):
         if files:
             run.git(wt, "add", ".")
             run.git(wt, "commit", "-m", "change")
-        lp, directory, _ = step.make_loop(self.root, wt)
+        lp, directory, _ = step.make_loop(config.RUNS, wt)
         (directory / "task.md").write_text(
             f"# Work\n\n## Done when\n```bash\ntest -f work.txt\n{once}  # once\n```\n")
         return lp
@@ -75,6 +75,13 @@ class JoinBench(unittest.TestCase):
         self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.fail("delivered")))
         self.assertEqual(lp.state["state"], "waiting")
         self.assertTrue(land.unchecked(lp.state["waiting_on"]))
+
+    def resumed(self, lp):
+        """The runs one pass of the lander over `lp`'s line lets go."""
+        run.git(lp.wt, "fetch", "origin")
+        with patch.object(watch, "launch_resume") as resume, patch.object(land, "_check_members", return_value={}):
+            land.check_line(deliver.turn_path(lp, lp.upstream))
+        return [call.args[0] for call in resume.call_args_list]
 
     def merge(self, lp):
         return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
@@ -149,6 +156,18 @@ class Join(JoinBench):
         self.assertTrue(lp.state["merge_failed"])
         self.assertIn(lp.state["waiting_on"]["line"], lp.state["merge_note"])
         self.assertNotEqual(gitcall.git_out(lp.wt, "cat-file", "-e", tip)[0], 0)
+
+    def test_a_parked_change_leaves_the_line_once_the_rule_lets_it_go(self):
+        lp = self.passed(users="unsaid")
+        self.parked(lp)
+        self.assertEqual(self.resumed(lp), [])
+        (self.owner / "AGENTS.md").write_text("---\nusers: none\ntests: true\n---\n")
+        self.advance()
+        self.assertEqual(self.resumed(lp), [lp.run_dir.name])
+        lp.state = record.read_state(lp.run_dir)
+        self.assertEqual(land.line(deliver.turn_path(lp, lp.upstream)), [])
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
@@ -266,6 +285,7 @@ class RealUsers(JoinBench):
         lp = self.approved(**{"app/billing/tax.py": "tax"})
         self.parked(lp)
         self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or access (app/billing/tax.py)")
+        self.assertEqual(self.resumed(lp), [])
 
     def test_database_changes(self):
         lp = self.approved(**{"migrations/0012_tax.py": "table"})
