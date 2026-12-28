@@ -1533,17 +1533,13 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     A sent queue's delivery says it came from one by its rule: a Stop notice may hold the same ids.
     One not out yet gives way only once none of its ids is asked (`_queue_asked`).
     The pane is read only where the kept ids leave none of the delivered ones.
-    Where only the seat's notice asks, `card` stands for each question its alert named, and each
-    asked on a card or in other words before it (its two dates lie either side): one that joined
-    them since gets an alert of its own once none of them is open.
+    Of the questions in the seat's notice, `card` stands for each its alert named, and each asked
+    on a card or in other words before it (its two dates lie either side): one that joined them
+    since gets an alert of its own once none of them is open. So does a dialog that shows no id,
+    where the owner answered one since that alert.
     """
+    from . import watch
     event = _read_event(_card_key(card["episode"])) or {}
-    if event and answer.get("question_source") == "chat":
-        notice, went = notice or last(session) or {}, event["created_at"]
-        named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
-        return not _queue_card_open(session, card, notice=notice) and not any(
-            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
-            for key in map(question_key, questions(notice)))
     if event.get("form_ids") and (forms := _form_ids(answer)):
         return set(event["form_ids"]).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
@@ -1558,6 +1554,14 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
             when = _question_at(answer)
             return when is not None and when >= installed_at()
         return False
+    chat = answer.get("question_source") == "chat"
+    if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
+        notice, went = notice or last(session) or {}, event["created_at"]
+        named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
+        return not _queue_card_open(session, card, notice=notice) and not any(
+            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
+            for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
+            chat or _dialog_answered(session, went))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
             or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
         return False
@@ -2236,6 +2240,18 @@ def owner_messages(name, seat=None):
     except (OSError, ValueError) as exc:
         harness.unread(exc)
         return []
+
+
+def _dialog_answered(name, since):
+    """Whether the owner answered a dialog in that seat after `since`, as its conversation tells and
+    not every hook does. A reply to a queued card, dated as its message is, answers that card alone,
+    and a harness that lists its open dialogs (`forms`) says itself which are left."""
+    seat = conversation_of(name)
+    with suppress(OSError, ValueError), harness.one_read():
+        if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
+            queued = {m["at"] for m in owner_messages(name, seat) if "replies" in m}
+            return any(a["at"] > since and a["at"] not in queued for a in seat[0].answers(*seat[1:]))
+    return False
 
 
 def _intent(name, done_at):
