@@ -159,6 +159,39 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         self.assertEqual(run.git(repo, "show", "HEAD:new.txt"), "work")
         self.assertEqual(run.git(repo, "status", "--porcelain"), "")
 
+    def test_skip_worktree_never_turns_a_staged_edit_into_a_deletion(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                repo = self.repo()
+                (repo / "app.py").write_text("value = 2\n")
+                run.git(repo, "add", "app.py")
+                run.git(repo, "update-index", "--skip-worktree", "app.py")
+                if not present:
+                    (repo / "app.py").unlink()
+                with self.assertRaises(config.Error):
+                    with gitcall.leftover_tree(repo):
+                        pass
+                gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+                self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 1")
+                self.assertEqual(run.git(repo, "show", ":app.py"), "value = 2")
+
+    def test_link_replaces_directory_holding_a_tracked_dependency(self):
+        repo = self.repo()
+        dependency = repo / "web/node_modules/a"
+        dependency.parent.mkdir(parents=True)
+        dependency.touch()
+        run.git(repo, "add", "web")
+        run.git(repo, "commit", "-m", "track dependency")
+        (repo / "web").rename(self.root / "old")
+        (repo / "front").mkdir()
+        (repo / "web").symlink_to("front")
+        (repo / "app.py").write_text("value = 2\n")
+        with gitcall.leftover_tree(repo) as (tree, _index):
+            gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), tree)
+        self.assertEqual(run.git(repo, "show", "HEAD:web"), "front")
+        self.assertEqual(run.git(repo, "show", "HEAD:app.py"), "value = 2")
+
     def test_missing_diff_order_file_cannot_hide_a_staged_edit_at_hand_in(self):
         repo = self.repo()
         (repo / "order").write_text("app.py\n")
