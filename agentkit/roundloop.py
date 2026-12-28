@@ -1786,9 +1786,11 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts a first build as the gate after it will
+                                                                     # done counts as the gate before the first review will: a first
+                                                                     # build and the repair of its own checks, no other fixer's turn
                                                                      "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if role == "executor" and first_review_due(lp)
+                                                                               if (role == "executor" or name.startswith("fixer"))
+                                                                               and first_review_due(lp)
                                                                                else "no limit"),
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},

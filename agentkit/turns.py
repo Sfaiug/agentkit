@@ -17,7 +17,7 @@ import stat
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -1141,7 +1141,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     finds them in its private copy as the commit `rules_at` has them, never as the branch wrote
     them, and may cite the branch's.  With no commit to take them from, its box hides them.
     """
-    from . import usage     # here, not at the top: usage reaches turns
+    from . import transitions, usage     # here, not at the top: both reach turns
     limit = 60 * run_record.SILENCE_MINUTES if limit is None else limit
     out_dir = Path(out_dir)
     run_dir = out_dir.parent.parent
@@ -1151,18 +1151,26 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # the number `ak hand-in done` refuses a first build above (`hand_in.oversize`), said before
     # it writes: builders never told it reached the size gate at 511 and 1089 lines (Dec 2026).
     # What the count leaves out stays the hand-in's to say: a summary here would promise more or less.
-    lines = (checks or {}).get("lines", "no limit")
-    budget = "" if lines == "no limit" else (
-        f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
-        "you finish, tests included, each formatted as the project formats code. "
-        "A change drops no asked-for behaviour to fit.\n\n")
-    if (checks or {}).get("base"):
-        budget += change_rules.told(checks)
+    # What its commits add by then is said at each attempt: of 272 tasks `from:` a branch 28 began
+    # over the limit (Dec 2026). Half of those were cut to fit and merged, so none is refused for it.
+    def budget():
+        lines, base, held = (checks or {}).get("lines", "no limit"), (checks or {}).get("base"), 0
+        said = change_rules.told(checks) if base else ""
+        if lines == "no limit":
+            return said
+        if base:
+            with suppress(config.Error):        # without a count the limit alone is said
+                base = gitcall.integrated_base(workspace, base, checks.get("upstream"))
+                held, _ = transitions.seat_lines(workspace, base, "HEAD", lines)
+        return (f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
+                "you finish, tests included, each formatted as the project formats code. "
+                + f"This branch's commits already add {held}. " * bool(held)
+                + "A change drops no asked-for behaviour to fit.\n\n" + said)
 
     def opened(text):
         # the executor and fixer bodies already carry the note in the context header; the
         # reviewer body is built from the task text, so it gets it here, said once either way
-        return budget + (text if note in text else f"{note}\n\n{text}")
+        return text if note in text else f"{note}\n\n{text}"
     body = opened(body)
     entry = config.model(cfg, name)
     # Mark only the worker child; the loop itself still tells its seat how the run ended.
@@ -1189,6 +1197,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         """
         nonlocal account, span, last_dir, last_sid
         run_record.stop_check(run_dir)
+        text = budget() + text
         account = usage.account(cfg, entry["provider"], model=name)[0]
         began = time.time()
         named = env if account is None else {**env, **config.account_env(account)}

@@ -1,14 +1,16 @@
 """A first build is told, before it writes, the added lines its `ak hand-in done` counts to.
 
 Black-box through AK_BIN and fakeadapter, reading the prompt each harness was handed: with
-`executor_lines = 40` the executor's says 40 and the fixer's and reviewers' no number, nor does
-an executor's under `no limit` or in a scratch workspace.  In-process, an interrupted first build
+`executor_lines = 40` the executor's says 40, with what its branch's commits already add, and so does a fixer's
+before the first review; a later fixer's and the reviewers' say no number, nor does an executor's under `no limit`
+or in a scratch workspace.  In-process, an interrupted first build
 whose session is gone starts fresh told the same number.
 """
 
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -28,19 +30,26 @@ PROSE, CEILING = "`ak hand-in done` refuses prose that grows: ", "refuses more t
 
 
 class DeliveryBuildBudget(unittest.TestCase):
-    def prompts(self, limit, repo=True, claude="work", codex="pass"):
-        """Every turn's (role, prompt), once a run under `executor_lines = limit` has passed."""
+    def prompts(self, limit, repo=True, claude="work", codex="pass", held=None):
+        """Every turn's (role, prompt), once a run under `executor_lines = limit` has passed: where
+        given, from a branch that adds the text `held` to a target that went on since its base."""
         home = Home()
         self.addCleanup(home.close)
         akconfig.write(home, ["opus", "astra"], settings={"executor_lines": limit})
         fakes = fakeadapter.install(home, claude=claude, codex=codex)
-        task = taskfile.write(home, Rig(home, "widgets").path if repo else "none")
+        rig, front = repo and Rig(home, "widgets"), {}
+        if held:
+            rig.git("push", "origin", "main:stable")
+            rig.commit({"other.txt": "landed\n" * 50})
+            rig.branch("started", {"started.txt": held})
+            front = {"from": "started", "base": "stable", "target": "main"}
+        task = taskfile.write(home, rig.path if repo else "none", front=front)
         done = home.ak("run", str(task), "--no-merge", timeout=300)
         self.assertEqual(done.code, 0, done.out + done.err)
         return [(turn["role"], Path(turn["argv"][3]).read_text())
                 for fake in fakes.values() for turn in fake.runs()]
 
-    def test_the_executor_alone_is_told_the_configured_number(self):
+    def test_the_executor_is_told_the_configured_number_and_the_fixer_after_its_review_none(self):
         fixed = {"write": {"fixed.txt": "x\n"}, "commit": "fix", "final": "## Summary\nfixed",
                  "hand_in": [["done"]]}
         finding = {"final": "Found one.", "hand_in": [
@@ -55,8 +64,16 @@ class DeliveryBuildBudget(unittest.TestCase):
                     for text in (f"{SAID} {COUNTED}", "formatted as the project",
                                  "drops no asked-for behaviour"):
                         self.assertIn(text, prompt)
+                    self.assertNotIn("already add", prompt)
                 else:
                     self.assertNotIn(SAID, prompt)
+
+    def test_each_attempt_of_a_first_build_is_told_what_its_branch_adds_by_then(self):
+        part = {"write": {"part.txt": "row\n" * 35}, "commit": "first part", "exit": -9}
+        red = {"write": {"more.txt": "row\n"}, "commit": "its check still fails", "final": "## Summary\nmore"}
+        said = self.prompts(40, claude=[part, red, "work"], held="a\nb\nc\n")
+        self.assertEqual([(role, re.findall("commits already add ([0-9]+)[.] ", prompt)) for role, prompt in said],
+                         [("executor", ["3"]), ("executor", ["38"]), ("fixer", ["39"]), ("reviewer", [])])
 
     def test_no_limit_and_scratch_say_no_number(self):
         for limit, repo in (("no limit", True), (40, False)):
