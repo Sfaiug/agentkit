@@ -2079,8 +2079,7 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_c
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
     if limits := readings.get("inherited_cpu"):
-        # Only the holder's own use can account for its turns. Other work can
-        # fill the same parent quota or affinity mask while they are pending.
+        # Only CPU use in the holder's own group can offset its reservation.
         own = limits[0][0]
         held = Counter({own: mine * job_cpus})
         for cost in others:
