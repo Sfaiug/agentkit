@@ -375,7 +375,8 @@ def seat_runs(prefetch, select, census, seat, damaged):
         needed.update(mine)
 
 
-_NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at")
+_NAMED_FIELDS = ("repo", "branch", "run_id", "change", "pr", "review_pr", "state", "error_retry_at",
+                 "followup", "split_suite")
 _NAMED_HINT_FILE = "named-runs.json"
 _NAMED_LIMIT = 64 << 20   # A long repo name repeated through the archive can exceed 16 MiB.
 _PRIMED_NAMED = set()
@@ -393,6 +394,12 @@ def _named(state):
     named = {key: state[key] for key in _NAMED_FIELDS if key in state}
     if _bad_retry_stamp(named):
         del named["error_retry_at"]  # A malformed stamp could keep a whole history.
+    if "followup" in named:
+        followup = named["followup"]
+        parent = followup.get("run") if isinstance(followup, dict) else None
+        named["followup"] = {"run": parent} if isinstance(parent, str) else bool(followup)
+    if "split_suite" in named:
+        named["split_suite"] = bool(named["split_suite"])
     return named
 
 

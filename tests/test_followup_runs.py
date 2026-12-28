@@ -18,9 +18,10 @@ import test_review_gate as gate
 import test_proof_weighed as proof
 from agentkit import (browser, config, deliver, gc, gitcall, hand_in, handback, host, job as jobs, menu, notify,  # noqa: E402
                       orch, run, staffing, stop, task, transitions, watch, worker)
-from agentkit import plan, record, roundloop
+from agentkit import parsed, plan, record, roundloop
 from fixtures.hand_in import stateful
 from fixtures.landing import landing
+from fixtures.sandbox import parses
 
 
 DEFECT = "broken.py:1 - empty input crashes - base abc123: `first([])` raises IndexError"
@@ -714,6 +715,39 @@ class FollowupRuns(unittest.TestCase):
         ended = record.read_state(directory)
         self.assertTrue(ended["reported"])
         self.assertNotIn("handback_pending", ended)
+
+    @patch.object(parsed, "FRESH", 0)
+    def test_an_ending_keeps_unrelated_runs_compact_when_it_hands_on_a_fix(self):
+        directory, state = self.source()
+        earlier = {"run": "earlier", "text": DEFECT, "check": CHECK}
+        fix, _ = self.source("fix", followup=earlier, notes=[OTHER])
+        split, _ = self.source("split", split_suite=CHECK)
+        path = fix / "run.json"
+
+        self.assertIsNone(handback.started_by(directory, DEFECT))
+        with parses() as opened:
+            self.assertIsNone(handback.open_followup(state, DEFECT))
+            self.assertIsNone(handback.started_by(directory, OTHER))
+        self.assertEqual(opened, [])
+        self.assertIsNone(parsed.kept(path, record._state))
+        self.assertEqual(parsed.current(path, record._named)["followup"], {"run": "earlier"})
+        self.assertIs(parsed.current(split / "run.json", record._named)["split_suite"], True)
+        record.prewarm_unended()
+        names = (config.TMP / record._NAMED_HINT_FILE).read_text()
+        for evidence in (DEFECT, CHECK, OTHER):
+            self.assertNotIn(evidence, names)
+        self.assertEqual(handback.open_followup(state, DEFECT, split=CHECK), split.name)
+        self.assertIsNone(handback.open_followup(state, DEFECT, split="another suite"))
+
+        child = {"run_id": fix.name, "repo": state["repo"], "launched_session": "seat"}
+        stopped = dict(child, state="stopped", followup={"run": directory.name, "text": DEFECT})
+        orch.replace_file(path, json.dumps(stopped).encode())
+        self.assertEqual(handback.started_by(directory, DEFECT), fix.name)
+        self.assertIsNone(handback.started_by(directory, DEFECT + " more"))
+        running = dict(child, state="running", followup=earlier)
+        orch.replace_file(path, json.dumps(running).encode())
+        self.assertEqual(handback.open_followup(state, DEFECT), fix.name)
+        self.assertIsNone(handback.started_by(directory, DEFECT))
 
     def test_open_followup_only_while_running_queued_live_or_self_resuming(self):
         directory, state = self.source("parent")

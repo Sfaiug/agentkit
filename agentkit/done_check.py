@@ -636,7 +636,8 @@ def gaps(cfg, name, launch, *, asks_only=False):
             created = launch.get("created") if isinstance(launch, dict) else None
             dated = type(created) in (int, float)
             included, runs = [], {}
-            for directory, state in record.runs():
+            # A check can last hours. Don't pin the whole archive through its turns.
+            for directory, state in record.sweep_records():
                 launched = transitions.launched_at(state)
                 if (transitions.launched_session(state) == name
                         and not (dated and launched is not None and launched < created)):
