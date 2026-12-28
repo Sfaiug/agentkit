@@ -23,7 +23,8 @@ SUITE = ': "$AK_SHARD"; sh suite.sh'
 RUNNER = f"""if [ -n "${{AK_ONLY:-}}" ]; then
   : "${{AK_RAN:?}}"
   while read -r test; do
-    printf 'PASS  %s (%ss)\\n' "$test" "$(cat "$test")"; echo "$test" >>"$AK_RAN"
+    [ -f "$AK_TIMES" ] && printf 'PASS  %s (%ss)\\n' "$test" "$(cat "$test")"
+    echo "$test" >>"$AK_RAN"
   done <"$AK_ONLY"
   exit
 fi
