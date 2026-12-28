@@ -61,16 +61,11 @@ class QuickTests(Approving):
         self.assertEqual(quick.launch(["true"]), ["true"])
 
     def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
-        self.lp.state.update(repo=str(self.lp.wt))    # its checkout reads this repo's costs
-        record.save_state(self.lp.run_dir, self.lp.state)
-        path = gate.suite_cost("suite", self.lp.wt, self.lp.run_dir)[0]
-        gate.write_suite_cost(path, {"chosen_mb": [700]})
         quick, _home = self.idle(("suite", ["slow", "red"]))
-        (quick.group / "memory.max").write_text(str(1000 << 20))
-        def usage(mb):
-            (quick.group / "memory.current").write_text(str(mb << 20))
-            (quick.group / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
-        usage(0)
+        # Full throughout: rewriting these beside the check would let it read an empty file.
+        for name in ("memory.max", "memory.current"):
+            (quick.group / name).write_text(str(1000 << 20))
+        (quick.group / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
         quick.promote()
         decided, seen = threading.Event(), []
         def fits(*args, **kw):
@@ -82,9 +77,7 @@ class QuickTests(Approving):
             seen.append("start")
             if len(seen) > 1:
                 decided.set()
-            usage(700)
             self.assertTrue(decided.wait(15))
-            usage(0)
             seen.append("end")
             return True, ""
         with patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
