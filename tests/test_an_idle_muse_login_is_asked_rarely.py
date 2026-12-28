@@ -212,11 +212,60 @@ class IdleMuseLogin(unittest.TestCase):
         self.assertEqual((self.ask(t3, "second")["meters"][1]["used"], self.meta.requests),
                          (3, ["key-default", "key-second", "key-new", "key-second-new"]))
 
-        # Switching META_API_KEY refreshes past ten minutes too.
-        self.assertEqual(self.ask(t3 + 1200, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
-        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
+        # A login where there was none is asked at once, another META_API_KEY past ten minutes.
+        self.assertEqual(self.ask(t3 + 1, META_API_KEY="key-env-1")["measured_at"], t3 + 1)
+        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-1")["measured_at"], t3 + 1)
         self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-2")["measured_at"], t3 + 2400)
         self.assertEqual(self.meta.requests[-2:], ["key-env-1", "key-env-2"])
+
+    def test_an_exported_key_beside_an_unreadable_login_is_asked_once_in_ten_minutes(self):
+        auth = self.home.path / ".config/muse/auth.json"
+        auth.unlink()
+        auth.symlink_to(auth)       # opened by nobody, root included
+        for at in (NOW, NOW + 60, NOW + muse_usage.CACHE_TTL - 1):
+            self.assertEqual(self.ask(at, META_API_KEY="key-env")["measured_at"], NOW)
+        self.assertEqual(self.meta.requests, ["key-env"])
+
+    def test_a_sign_in_in_ak_is_read_past_what_the_login_before_left(self):
+        akconfig.write(self.home, ["spark"], providers={"meta": {
+            "mode": "subscription", "usage_model": "spark", "usage_effort": "minimal",
+            "accounts": ["default", "second"]}})
+        spent = {"meters": [{"name": "quota", "used": 100, "resets_at": FUTURE + 5 * 86400,
+                             "window_secs": 604800}]}
+        state = self.home.path / ".agentkit/state"
+        with patch.dict(os.environ, self.home.env, clear=True), \
+                patch.object(config, "HOME", state.parent), patch.object(config, "STATE", state):
+            cfg = config.load()
+            # the login before: refused, another account's, one whose spent week a turn recorded;
+            # and whether another screen has asked, and been told of it, since the sign-in ended
+            for account, stem, status, quota, asked in (
+                    ("default", "usage-meta", 401, None, False),
+                    ("second", "usage-meta.second", 200, None, True),
+                    ("default", "usage-meta", 200, spent, True)):
+                with self.subTest(account=account, status=status, quota=quota, asked=asked):
+                    for kept in state.glob("*meta*"):
+                        kept.unlink()
+                    self.status, self.weekly["used_percent"] = status, 90
+                    path = ".muse-second" if account == "second" else ".config"
+                    login = lambda key: self.home.write(
+                        f"{path}/muse/auth.json", {"providers": {"meta": {"api_key": key}}})
+                    login("key-before")
+                    usage._probe_gently(cfg, "meta", account)
+                    if quota:
+                        self.home.write(f".agentkit/state/{stem}.json", quota)
+                    login("key-after")
+                    ended = time.time()
+                    self.status, self.weekly["used_percent"] = 200, 10
+                    if asked:
+                        (state / f"meta.{account}-probe.lock").unlink()
+                        usage._probe_gently(cfg, "meta", account)
+                    self.assertEqual(self.meta.requests[-1], "key-before")
+                    # read at once, and once: its own answer then stands, for whoever asks next
+                    for _ in range(2):
+                        got = usage.signed_in(cfg, "meta", account, ended)
+                        self.assertEqual({m["name"]: m["used"] for m in got["meters"]},
+                                         {"window": 5, "weekly": 10})
+                    self.assertEqual(self.meta.requests[-2:], ["key-before", "key-after"])
 
 
 if __name__ == "__main__":

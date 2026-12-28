@@ -325,6 +325,12 @@ def record_turn(out, state_dir, account):
     report.unlink()
 
 
+def signed_in(state_dir, account):
+    """Drop the login before's quota record and probe cache, which the adapter answers from first."""
+    for kept in (f"{_stem(account)}.json", f"{_stem(account)}-probe.json"):
+        (state_dir / kept).unlink(missing_ok=True)
+
+
 def usage_extra(out, data, state_dir):
     """Muse's adapter answers from its cache and its quota record, so the ask's time is not its
     age: the answer says when it was measured, and one that does not stays unmeasured.
