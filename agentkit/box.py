@@ -463,11 +463,12 @@ def _frozen_bytes(frozen_times, offline):
 def _scratch(out):
     from . import record, retention
     run = record.containing_run(out)
-    # A check's output is already scratch. Keep one lifetime when the same process owns both.
-    if run is None or (out.parent == run and
-                       retention.read_json(out / record.SCRATCH) == record.process_owner()):
-        return tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out)
-    return record.scratch(run, prefix=SCRATCH)
+    # Inside a reviewer's box the run is read-only and our pid belongs to that box.
+    if run is not None and os.access(run, os.W_OK | os.X_OK):
+        # A check's output is already scratch when the same process owns both.
+        if out.parent != run or retention.read_json(out / record.SCRATCH) != record.process_owner():
+            return record.scratch(run, prefix=SCRATCH)
+    return tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out)
 
 
 @contextmanager
