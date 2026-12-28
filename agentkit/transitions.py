@@ -1544,13 +1544,7 @@ def change_name(state):
 
 
 def change_on(branch, repo, exclude=None):
-    """The change a launch `from:` that branch continues (`branch_run`), None where it is a new one."""
-    owner = branch_run(branch, repo, exclude)
-    return change_of(owner) if owner else None
-
-
-def branch_run(branch, repo, exclude=None):
-    """The run a launch `from:` that branch goes on from: the newest run of that
+    """The change a launch `from:` that branch continues: the change of the newest run of that
     repository that ak cut the branch for and whose branch is still there, or None when the
     name is free and the launch is a new change.  A branch name is not a change: a merge, a
     stop without `--keep` or a session's end takes the branch (`record.branch_gone`) and the
@@ -1566,7 +1560,7 @@ def branch_run(branch, repo, exclude=None):
                 and not run_record.branch_gone(state)
                 and (owner is None or run_dir.name > owner["run_id"])):
             owner = {**state, "run_id": run_dir.name}
-    return owner
+    return change_of(owner) if owner else None
 
 
 def rounds_spent(state, reserved=True):

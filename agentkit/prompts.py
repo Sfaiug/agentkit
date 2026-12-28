@@ -635,6 +635,24 @@ def earlier_findings(state):
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
+def left_broken(state):
+    """What the last finished review before a run `from:` a branch proved: that of the newest run
+    of its change on that branch, or, where that one finished none, what it took over itself."""
+    while state.get("from") and not state.get("reviewed_sha"):
+        # by start, as run ids of one minute sort by title
+        before = [run for run in transitions.runs_on(change=transitions.change_of(state))
+                  if run.get("branch") == state["from"]
+                  and (run.get("started_at") or 0) < (state.get("started_at") or 0)]
+        if not before:
+            break
+        state = max(before, key=lambda run: run.get("started_at") or 0)
+        if "left" in state:
+            return state["left"]
+        if rows := [row for row in earlier_findings(state) if "commit" in (row.get("evidence") or {})]:
+            return rows
+    return []
+
+
 def dispute_rows(lp):
     """The disputes the round's fixer handed in, each once."""
     rows = []

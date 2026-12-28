@@ -18,7 +18,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO, Sandbox
 from types import SimpleNamespace
 
-from agentkit import config, record, run, transitions
+from agentkit import config, prompts, record, run, transitions
 
 URL = "https://github.com/acme/widget/pull/7"
 OTHER = "https://github.com/acme/widget/pull/8"
@@ -96,6 +96,29 @@ class RoundsPerPr(Sandbox):
         other = self.root / "widget"
         other.mkdir()
         self.assertIsNone(run.change_on("ak/fix-parser", other))
+
+    def test_what_a_change_left_broken_is_what_its_last_finished_review_proved(self):
+        def found(what):
+            return {"kind": "finding", "path": "a.py", "line": 1, "what": what, "why": "it matters",
+                    "evidence": {"run": "false", "commit": "a" * 40, "returncode": 1}}
+
+        def on(n, **fields):
+            """The change's nth run, its branch cut from the one before; ids of one minute sort by title."""
+            self.earlier(f"20260101-0100-{'zyxw'[n]}", 0, branch=f"ak/{n}", started_at=n + 1,
+                         change="20260101-0100-z", **({"from": f"ak/{n - 1}"} if n else {}), **fields)
+
+        new = {"run_id": "20260101-0100-a", "change": "20260101-0100-z", "from": "ak/2", "started_at": 9}
+        silent = {"review_records": [], "review_pending": {"round": 1, "earlier": []}}
+        on(0, reviewed_sha="a" * 40, review_records=[found("first"), {"kind": "done"}])
+        on(1, **silent)
+        on(2, **silent)
+        self.assertEqual(prompts.left_broken(new), [found("first")])
+        # what a run took over stands, whatever a resume of the run before proved since
+        on(1, **silent, left=[found("taken over")])
+        self.assertEqual(prompts.left_broken(new), [found("taken over")])
+        # a finished review that found nothing ends it
+        on(1, reviewed_sha="b" * 40, review_records=[{"kind": "done"}])
+        self.assertEqual(prompts.left_broken(new), [])
 
     def test_a_run_in_the_repository_itself_is_its_own_change(self):
         repo = self.root / "acme"
