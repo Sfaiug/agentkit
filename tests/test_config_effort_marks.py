@@ -86,8 +86,8 @@ class SessionMarks(Lists):
         self.click_on(screen, "builds         ■ high", "builds □ low □ medium ■ high □ xhigh", 17)
         both = "builds □ low □ medium ■ high ■ xhigh"
         self.click_on(screen, "□ xhigh", both, 3)
-        self.click_on(screen, "high, xhigh", "", 8)        # folded, and open again
-        self.click_on(screen, "high, xhigh", both)
+        self.click_on(screen, "high, xhigh", "", 8)        # folded, and open again: by a key, as
+        self.shows(screen, ENTER, both)     # a second click on a page just drawn only lights
         self.click_on(screen, "□ low", "builds ■ low □ medium ■ high ■ xhigh")
         self.assertEqual(set(screen.record()["role_choices"]["executor"]["opus"]),
                          {"low", "high", "xhigh"})

@@ -880,6 +880,7 @@ GIVE = "\033[?1006l\033[?1003l\033[?25h\033[?1049l"
 # its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane too.
 HOLD, RELEASE = "\033[?2026h", "\033[?2026l"
 CLICK = 2.0        # the longest the screen stands still for a button to come up (`_click`)
+MEANT = 0.5        # how long what a draw puts under a still pointer takes no click (`_LAID`)
 FRAME = "AK_MENU_FRAME"   # the descriptor a menu starting itself again leaves its last frame on
 _TAKEN = None      # the Keyboard that has the terminal now, or None
 _GIVEN = False     # one gave it back, and no screen is ak's: what is written keeps its colours
@@ -907,6 +908,7 @@ _UP = None         # while a `Keyboard` has the terminal, its rows as written, t
                    # one written over since (`over`); empty, nothing on it is known
 _UP_OF, _WHOLE = None, 0.0     # ... the screen and theme they are of, and when all went last
 _MOVED = 0.0       # when a move of the pointer was last answered
+_LAID = Spot(), 0.0     # what a draw last put under the still pointer in another's place, and when
 _HELD = None       # a move read and not answered yet, and when the first of them was
 _NEXT = None       # a key read past a move, answered after it, and what it was on
 _REPORT = re.compile(r"\x1b\[<\d+;\d+;\d+[Mm]")   # a mouse report, as mode 1006 sends one
@@ -1367,7 +1369,9 @@ def read_key(timeout=None, wake=None):
     rest is already there when its Esc is read, and a lone Esc is answered without waiting for
     more, as crossterm and Bubble Tea answer it.  A click is read whole, the button down and up
     again (`_click`), whatever `timeout` and `wake` say meanwhile, so no draw comes between and
-    what it opens is never handed the rest of it.
+    what it opens is never handed the rest of it.  What a draw has just put under the pointer in
+    another's place (`_LAID`) it only lights, for MEANT: so the second press of a double click
+    never answers what the first one asked, nor picks what came in as the button went down.
 
     The pointer is answered, `point`, only once it is on another spot of the screen up than it
     was when that was drawn (`lit`): another row, another cell, off what it was on, or off rows
@@ -1449,6 +1453,10 @@ def read_key(timeout=None, wake=None):
         _point(key)
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
+    if (_POINTER and spot == _LAID[0] == under(_POINTER, _SPOTS) != Spot()
+            and 0 <= motion.moment() - _LAID[1] < MEANT):
+        _point(key)     # a double click's second press, or one meant for what stood there before
+        return key._replace(name="point")
     _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
     if key.name == "click" and spot == Spot():
         # on nothing: one the keys hold stays theirs, so the next move takes it wherever it goes;
@@ -1847,9 +1855,13 @@ def lit(lines, spots):
     cell -- is the pointer moved off it, held for `read_key` to answer, and `show` draws that;
     till then the pointer is on nothing drawn, so no move within one spot lets that one go.
     """
-    global _SPOTS, _SPOT_WIDTH, _SHOWN, _PAINTED, _HELD, _POINTER
+    global _SPOTS, _SPOT_WIDTH, _SHOWN, _PAINTED, _HELD, _POINTER, _LAID
     on = pointer_spot(_SPOTS).what
     was = _SPOTS.get(_POINTER.row, ())[2:] if _POINTER else ()
+    if _POINTER:            # a row's own words, come up as it is lit, are what the pointer went to
+        laid, there = under(_POINTER, spots), under(_POINTER, _SPOTS)
+        if laid not in (there, _POINTED, Spot()) and there[:2] != (laid.what, None):
+            _LAID = laid, motion.moment()
     _SHOWN = _PAINTED = lines = list(lines)
     _SPOTS, _SPOT_WIDTH = spots, layout_width()
     pointed = pointer_spot()

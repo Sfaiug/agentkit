@@ -59,10 +59,12 @@ class Lists(unittest.TestCase):
                 screen.saved()["defaults"].get("role_choices", {}).items()}
 
     def click_on(self, screen, text, shown, at=0):
-        """A click on cell `at` of `text`, on the first line showing it, and the list then."""
+        """A click on cell `at` of `text`, on the first line showing it, and the list then; the
+        pointer from elsewhere, so it is never the second press of a double click."""
         col, number = next((line.index(text) + 1 + at, number)
                            for number, line in enumerate(screen.frame(), 1) if text in line)
-        return self.shows(screen, f"\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m".encode(), shown)
+        press = f"\x1b[<35;1;1M\x1b[<0;{col};{number}M\x1b[<0;{col};{number}m"
+        return self.shows(screen, press.encode(), shown)
 
 
 class OpenConfigEfforts(Lists):

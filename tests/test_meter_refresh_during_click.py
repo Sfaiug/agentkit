@@ -82,6 +82,7 @@ class MeterRefreshDuringClick(unittest.TestCase):
                 (True, COL, COL, 3, [ACME, EXAMPLE, DEMO], "click")):
             with self.subTest(lit=lit, to=to, col=col, after=after):
                 self.draw(ACME, EXAMPLE, DEMO, lit=lit)
+                terminal._LAID = terminal.Spot(), 0.0      # there long before the pointer is
                 move, click = f"\x1b[<35;{to};{row}M", f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"
                 self.assertEqual(self.read((move + click).encode()), terminal.Key("point", "", to, row))
                 self.draw(*after)      # the row lit, its options where its state was
