@@ -266,7 +266,7 @@ def cmd_clean(argv):
         print(f"{argv[0]}: ran with --no-worktree; nothing to remove")
         return 0
     told = []
-    if not worktrees.stop_checkout(state, told.append, keep_branch=True):
+    if not worktrees.stop_checkout(state, told.append, keep_branch=True, run_dir=run_dir):
         raise config.Error(f"{argv[0]}: " + "; ".join(line.removeprefix("WARN ") for line in told))
     print(f"{argv[0]}: removed worktree {wt}; branch {state.get('branch', '?')} kept")
     return 0

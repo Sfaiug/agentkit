@@ -201,16 +201,19 @@ class CleanupExclusive(unittest.TestCase):
         the run's status and only then lets go of what the run's tests reserved."""
         self.state.update(state)
         self.write()
+        self.status_line(during)
+        with record.recovery_lock(self.run_dir):
+            worktrees._drop_told(self.state, self.told.append, self.run_dir)
+            self.assertTrue(self.wt.exists() and self.reserved.exists())
+            held()
+
+    def status_line(self, during):
         shutil.copy(AK.parents[1] / "config.default.toml", config.HOME / "config.toml")
         self.reserved = self.root / "reserved"
         self.reserved.touch()
         (self.root / "during").write_text(
             f'set -e\nflock -n "{self.run_dir / record.RECOVERY_LOCK}" true\n'
             f'"{sys.executable}" "{AK}" run status {NAME}\n{during}\nrm "{self.reserved}"\n')
-        with record.recovery_lock(self.run_dir):
-            worktrees._drop_told(self.state, self.told.append, self.run_dir)
-            self.assertTrue(self.wt.exists() and self.reserved.exists())
-            held()
 
     def write(self, **changes):
         (self.run_dir / "run.json").write_text(json.dumps({**self.state, **changes}))
@@ -222,6 +225,100 @@ class CleanupExclusive(unittest.TestCase):
 
     def branch(self):
         return self.git("branch", "--list", self.state["branch"])
+
+    def claim(self):
+        code = subprocess.run(["flock", "-n", self.run_dir / record.RECOVERY_LOCK, "true"]).returncode
+        self.assertIn(code, (0, 1))
+        return code == 0
+
+    def test_a_new_launch_cannot_write_into_the_commit_of_the_attempt_being_cleaned(self):
+        self.state.update(state="stopped", merged=False)
+        self.write()
+        self.status_line("echo cleaned > result")
+        note = self.wt / "note"
+        note.write_text("finished")
+        add = gitcall.add_paths
+        git_out = run.git_out
+
+        def compete(*args, **kw):
+            if self.claim():
+                self.write(state="queued", pid=None, finished_at=None)
+                note.write_text("successor")
+            return add(*args, **kw)
+
+        def remove(repo, *args, **kw):
+            if args[:2] == ("worktree", "remove"):
+                self.assertFalse(self.claim())
+            return git_out(repo, *args, **kw)
+
+        with (patch.object(gitcall, "add_paths", compete), patch.object(run, "git_out", remove),
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(stop.cmd_clean([NAME]), 0)
+        self.assertEqual(self.git("show", f"{self.state['branch']}:note"), "finished")
+        self.assertEqual(self.git("show", f"{self.state['branch']}:result"), "cleaned")
+        self.assertEqual(record.read_state(self.run_dir)["state"], "stopped")
+        self.assert_line_ran(tree=False)
+
+    def test_a_replacement_keeps_its_checkout_even_when_no_line_ran(self):
+        self.state.update(state="error", merged=False)
+        tip = self.git("rev-parse", self.state["branch"])
+
+        def launch(*_args):
+            with record.recovery_lock(self.run_dir, wait=False):
+                self.write(state="queued", pid=None, finished_at=None)
+                (self.wt / "note").write_text("successor")
+            return cleaned
+
+        for cleaned in (None, True):
+            self.write()
+            (self.wt / "note").unlink(missing_ok=True)
+            with (self.subTest(cleaned=cleaned), patch.object(worktrees, "run_repo_cleanup", launch),
+                  patch.object(gc, "unremovable", return_value=True)):
+                self.assertIsNone(gc.drop_tree(self.state, self.wt, self.told.append))
+                self.assertEqual((self.wt / "note").read_text(), "successor")
+                self.assertEqual(self.git("rev-parse", self.state["branch"]), tip)
+                self.assertNotIn("checkout_kept", record.read_state(self.run_dir))
+
+    def test_clean_claims_the_receipt_it_read_even_without_a_run_id(self):
+        self.state.pop("run_id")
+        self.write(merged=False, state="stopped")
+        (self.wt / "note").write_text("finished")
+        restored = config.RUNS / "restored"
+        restored.mkdir()
+        link = config.WT / restored.name
+        link.symlink_to(self.wt)
+        for path in (self.wt, link):
+            (restored / "run.json").write_text(json.dumps({**self.state, "worktree": str(path)}))
+            with self.assertRaises(config.Error):
+                stop.cmd_clean([restored.name])
+        with (self.run_dir / record.RECOVERY_LOCK).open("a") as other:
+            record.fcntl.flock(other, record.fcntl.LOCK_EX)
+            with self.assertRaises(config.Error):
+                stop.cmd_clean([NAME])
+        self.assertFalse((self.run_dir / "cleanup.log").exists())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(stop.cmd_clean([NAME]), 0)
+        self.assertEqual(self.git("show", f"{self.state['branch']}:note"), "finished")
+
+    def test_only_the_finished_attempt_can_stage_work(self):
+        self.state.update(state="stopped", merged=False)
+        (self.wt / "note").write_text("successor")
+        receipt = self.run_dir / "run.json"
+        for change in ({"started_at": 900}, {"process_identity": {"boot": "b", "ticks": 1}},
+                       {"worktree": str(self.root)}, {"branch": "ak/other"}, {"run_id": "other"},
+                       {"state": "queued", "pid": None}, {"launch_pending": True}, {"slot_waiting": True},
+                       None, {}):
+            with self.subTest(change=change):
+                if change:
+                    self.write(**change)
+                elif change is None:
+                    receipt.unlink()
+                else:
+                    receipt.write_text("{")
+                self.assertIsNone(worktrees.drop_checkout(self.state, self.told.append))
+                self.assertFalse((self.run_dir / "cleanup.log").exists())
+                self.assertEqual(self.git("status", "--porcelain", at=self.wt), "?? note")
+                self.assertNotIn("checkout_kept", record.read_state(self.run_dir) or {})
 
     def test_cleanup_can_ask_for_its_status_after_release(self):
         self.held_drop()
