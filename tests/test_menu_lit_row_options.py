@@ -144,10 +144,8 @@ class Drawn(Sandbox):
                                f" ║  models  {mark}  stop  ")
                     top, model = rest.index("acme"), rest[at].index("Opus")
                     if -1 < rest[at].find("! needs you") < model - 1 + len(options):
-                        # it goes on saying so, till ← and → go along them
-                        self.assertEqual((lit_at, lit[top:-6]), (at, rest[top:-6]))
-                        lit, lit_at = self.row(width, name, option="pause", **how)
-                        options = re.sub("^ (║( pause)?) ", r"[\1]", options)
+                        # said where its count would stand (below)
+                        lit[at:at + 2] = [line.replace("! needs you", "").rstrip() for line in lit[at:at + 2]]
                     line = lit.pop(at).ljust(min(width, 120))
                     self.assertEqual((lit_at, len(line)), (at, min(width, 120)))
                     before, there, after = line.partition(options)
@@ -189,19 +187,26 @@ class Drawn(Sandbox):
                                                      terminal._SPOTS).cell for col in (25, 32, 39)],
                                      [None, *[said.split()[0]] * 2])
 
-    def test_a_seat_that_needs_its_owner_says_so_until_the_pointer_is_where_they_stand(self):
-        for width in (40, 60, 80):
-            rest, at = self.row(width, "checkout-redesign", pointing=False)
-            model, spots = rest[at].index("Opus") + 1, {}
-            # the last as after a draw that moved the option it was on from under it
-            for col, was in (model - 3, None), (model, None), (model + 18, None), (model - 3, "pause"):
-                on = terminal.Key("point", "", col, at + 1)
-                with self.subTest(width=width, col=col, was=was), patch.object(terminal, "pointer", return_value=on):
-                    # a move between the two is told to the screen (`terminal.read_key`)
-                    spots[col] = terminal.under(on, terminal._SPOTS)[:2]
-                    line = self.row(width, "checkout-redesign", option=was)[0][at]
-                    self.assertEqual(("! needs you" in line, "models" in line), (col < model, col >= model))
-            self.assertNotEqual(spots[model - 3], spots[model])
+    def test_one_that_needs_its_owner_says_so_in_its_counts_place_where_they_reach_its_state(self):
+        with patch.dict(self.SEATS, {"checkout-redesign": ("needs you", (3, 8))}):
+            for width in range(40, 131, 2):
+                with self.subTest(width=width):
+                    rest, at = self.row(width, "checkout-redesign", pointing=False)
+                    lit, _ = self.row(width, "checkout-redesign")
+                    self.assertIn("  stop  ", lit[at])
+                    at += "3 of 8" not in rest[at]      # a phone's second line
+                    count, wide = rest[at].index("3 of 8"), len(terminal.NO_PLAN)
+                    said = "3 of 8" if width > 113 else "! needs you"
+                    self.assertEqual(lit[at][count:].rstrip(),
+                                     (said.ljust(wide) + rest[at][count + wide:]).rstrip())
+
+    def test_pausing_a_seat_at_rest_moves_no_row_on_a_phone(self):
+        name, rows = "acme-web", []
+        for word in "idle", "paused":
+            with patch.dict(self.SEATS, {name: (word, None)}):
+                lines, _ = self.row(60, name, names=(name, "acme-api"))
+                rows.append([row(lines, each) for each in (name, "acme-api")])
+        self.assertEqual(*rows)
 
     def test_a_press_is_none_once_a_draw_changed_what_it_acts_on(self):
         both = "acme-api", "acme-billing-export-2026"
