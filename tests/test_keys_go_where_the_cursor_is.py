@@ -99,20 +99,23 @@ class KeysGoWhereTheCursorIs(unittest.TestCase):
         self.assertEqual(self.keys, [])
 
     def test_a_side_chat_on_the_screen_takes_no_key(self):
-        """Codex's `/side`: over the seat's own chat, or beside it.  Its tabs off a real 0.180.0 capture."""
+        """Codex's `/side`: over the seat's own chat, or beside it.  Its tabs off real 0.180.0 captures:
+        one's, then of several that do not all fit, with more to the right, on both sides, to the left."""
         config.save_session(config.load(), SEAT["name"], "astra", ["astra"], {"cwd": "/"})
         self.shown("codex-covered", None)
-        tabs = self.pane.split("\n")[0]
+        strips = (self.pane.split("\n")[0], "   hi         ×   two        ×  › +  ›",
+                  "‹  two   ×  › +  ›", "‹  two        ×   a longer … ×    +  ›")
         for name, key in ("codex-prompt", "Enter"), ("codex-limit-chooser", "Escape"):
             self.shown(name, None)
             own = self.pane
-            over = tabs + "\n" + own
-            beside = "\n".join("  Worked for 3s • 00:42   │" + row for row in over.split("\n"))
-            for self.pane, goes in (over, []), (beside, []), ("", []), (own, [(key,)]):
+            over = [tabs + "\n" + own for tabs in strips]
+            beside = ["\n".join("  Worked for 3s • 00:42   │" + row for row in pane.split("\n"))
+                      for pane in over]
+            for self.pane in *over, *beside, "", own:
                 with self.subTest(name, pane=self.pane):
                     self.keys = []
                     watch._send_enter(SEAT, print) if key == "Enter" else watch.dismiss(SEAT, "codex")
-                    self.assertEqual(self.keys, goes)
+                    self.assertEqual(self.keys, [(key,)] if self.pane == own else [])
 
     def test_a_harness_keeping_no_cursor_there_is_never_asked(self):
         config.save_session(config.load(), SEAT["name"], "opus", ["opus"], {"cwd": "/"})
