@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, notify, record, watch
+from agentkit import config, harness, notify, orch, record, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -85,6 +85,33 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
                 if busy:    # a turn that ended since was no refused one, before a look says so
                     self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+
+    def test_its_process_gone_it_stays_closed_for_its_owner_to_open(self):
+        def back(on=False, paused=False):
+            """How many bring it back, of its pane's end, the tick and a boot."""
+            cfg, self.now = {**self.cfg, "continue_safety_pause": on}, self.now + 60
+            with (patch.object(orch, "resume", return_value=False) as resume, patch.object(orch, "ensure", resume),
+                  patch.multiple(config, load=lambda: cfg, paused=lambda _name: paused),
+                  patch.object(watch, "boot_id", return_value=f"boot {self.now}")):
+                orch.main(["ended", self.name, str(self.now)])
+                watch.revive_seats(cfg, self.lines.append)
+                with patch.object(orch, "sessions", list):
+                    watch.resume_after_boot(cfg, log=self.lines.append)
+            return resume.call_count
+
+        self.refused()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        watch.resume_after_boot(self.cfg)       # this boot's
+        self.enterContext(patch.dict(self.seat, exited=True))
+        self.enterContext(patch.multiple(orch, listing=lambda **_kw: [self.seat], find=lambda _name: self.seat))
+        self.assertEqual((back(paused=True), self.lines), (0, []))
+        self.assertEqual([back(), back(), back(on=True), back()], [0, 0, 3, 0])
+        rollout = next(self.root.glob("rollout-*"))
+        rollout.rename(self.root / "kept")
+        rollout.mkdir()     # its record cannot be read
+        self.assertEqual((back(), sum("asked the user" in line for line in self.lines)), (0, 2))
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.assertTrue(back())     # that prompt's turn is another
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

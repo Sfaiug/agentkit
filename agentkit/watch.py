@@ -58,7 +58,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
-                      load as harness_load, says)
+                      load as harness_load, says, strictly)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -784,6 +784,7 @@ def resume_after_boot(cfg, dry_run=False, log=print):
 
     The watch lock is shared with the menu. Claims survive a killed recovery pass; the boot
     is complete only after all candidates were considered. No run is launched or retried.
+    A seat left to its owner stays closed until they open it (`left_closed`).
     A seat the owner closed stays closed, and so does one that owes nothing (`owes_work`) and
     was cut off owing nothing (`cut_off`) when the host went down: it reopens with its number,
     like any closed seat. A seat that died owing and came back on its own conversation is marked
@@ -819,7 +820,7 @@ def resume_after_boot(cfg, dry_run=False, log=print):
         index, now = transitions.supersession_index(records), time.time()
         for name, record in sorted(config.session_records().items()):
             if (name in present or name in attempted or not orch.resumable(record)
-                    or seat_closed_by_owner(name)):
+                    or seat_closed_by_owner(name) or left_closed(cfg, name)):
                 continue
             owed, line = cut_off(cfg, name)   # read before the relaunch writes anything
             if not owed and not owes_work(name, own_runs(name, records), index, now):
@@ -8423,12 +8424,13 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     # its hooks' own word, which no look may have written down yet; and before its record, which has
     # a line before its hook runs
     heard = (last_look(name, harness) or {}).get("hooked_at") or 0
-    try:
-        found = None if on else safety_refusal(orch.harness_plugin(harness), name)
-    except OSError:
-        return False        # says nothing of a safety check, nor that one is over
     entry = state["stalls"].get(name) or {}
     told = entry.get("kind") == "safety"
+    try:
+        with strictly(check_lines=False):
+            found = None if on else safety_refusal(orch.harness_plugin(harness), name)
+    except (OSError, ValueError):       # unread: what its owner was told of this turn stands
+        return told and entry.get("heard") == heard
     if not found:
         if told and not dry_run:
             forget(name, acknowledge=False, notice=entry["notice"])
@@ -8454,6 +8456,14 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         else:
             log(f"WARN {name}: notification was not accepted; retry required")
     return True
+
+
+def left_closed(cfg, name, log=None):
+    """Whether that seat, its process gone, waits for its owner (`safety_held`) to open it, which gets
+    it going (`orch.reopen`).  With `log` they are told, unless they paused it."""
+    silent = not log or config.paused(name)
+    return safety_held(cfg, {"name": name}, seat_model(cfg, name)[0], load_state(), silent,
+                       (lambda _line: None) if silent else log)
 
 
 def safety_continued(cfg, session, harness, dry_run, log):
@@ -10353,6 +10363,7 @@ def revive_seats(cfg, log):
     each death since the seat was last seen live, written before the launch so one that fails
     is not repeated every tick: one still dead DEAD_BACKOFF after the last is a new death, and
     the third inside DEAD_WINDOW is not reopened but asked of the owner, once, as runs are bounded.
+    One left to its owner stays closed, and they are told so (`left_closed`).
     A seat the owner stopped stays stopped.  The owner hears only when the reopen fails or the
     seat keeps dying.  tmux is asked only with something to do: a run going, a seat not
     closed that died owing, or a marker to clear.  Every tick files a seat with
@@ -10397,6 +10408,8 @@ def revive_seats(cfg, log):
         if closed or name not in going and name not in cut:
             if (failed := marks.get("unopened")) and (closed or failed["run"]):
                 seat_write(name, unopened=None)
+            continue
+        if left_closed(cfg, name, log):
             continue
         died, deaths = time.time(), marks.get("reopened_at") or []
         deaths = deaths if isinstance(deaths, list) else [deaths]   # an older install kept one
