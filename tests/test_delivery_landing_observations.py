@@ -412,6 +412,93 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
             self.assertEqual(forecast["related60"], [digest("near.zz")])
             self.assertEqual(ask(prices=affordable)[0], ordinary)
 
+    def test_priced_removal_keeps_only_a_proven_partial_alert(self):
+        prices = {"gone.zz": 1, "edit.zz": 1, "shared.zz": 1, "slow.zz": 70, "fast.zz": 2,
+                  "a.zz": 9, "b.zz": 9, "flake.zz": 0}
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", **dict.fromkeys(prices, "x")})
+        base = run.git(self.repo, "write-tree")
+        state = {"waiting_on": {"line": "main"}}
+        landing_history.hold("main", "first", base, (["first"], 1))
+        with landing_history.check(self.root / "first", state, run.commit_identity(self.repo), "check",
+                                   (["first"], 1), shadow=(base, base, (NAMING,))) as prior:
+            prior.outcome, prior.marks = "fail", [1]
+            red = ["shared.zz", "slow.zz", "b.zz", "a.zz", "fast.zz::case", "flake.zz"]
+            prior.evidence = ([{"tests": red}], ["flake.zz"], [[1, 1]])
+        (self.repo / "gone.zz").unlink()
+        (self.repo / "edit.zz").write_text("edit")
+        (self.repo / "new.zz").write_text("new")
+        self.commit("remove an unrelated check")
+        identity = run.commit_identity(self.repo)
+        tree = identity["tree_sha"]
+        (self.repo / "fast.zz").unlink()
+        batch = ["first", "last"], 2
+        hint = digest("split")
+        with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+              patch.object(landing_history, "_split", return_value=(hint, {"shared.zz": 61, "fast.zz": 3})),
+              patch.object(verification_patterns, "impact", side_effect=AssertionError),
+              patch.object(verification_patterns, "_contents", side_effect=AssertionError)):
+            for line, size, commands in (("elsewhere", 2, (NAMING,)), ("main", 1, (NAMING,)),
+                                         ("main", 2, (NAMING + " ",)), ("main", 2, (NAMING, SUITE)),
+                                         ("main", 2, (SUITE,))):
+                with self.subTest(line=line, size=size, commands=commands):
+                    self.assertIsNone(landing_history._forecast(
+                        self.repo, base, tree, commands, stack=(line, (batch[0], size))))
+            with patch.object(verification_patterns, "MAX_OUTPUT", 2):
+                _, chosen = landing_history._forecast(self.repo, base, tree, (NAMING,),
+                                                      stack=("main", batch), with_names=True)
+                self.assertEqual(chosen, ("fast.zz", "a.zz"))
+            with landing_history.check(self.root / "last", state, identity, "check", batch,
+                                       shadow=(base, tree, (NAMING,)), scratch=self.repo) as attempt:
+                row, at, seal, raw = self.rows(
+                    "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                    "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")[0]
+                names = ("fast.zz", "a.zz", "b.zz")
+                self.assertEqual(attempt.sample, (row, at, seal, digest(raw), names))
+                self.assertEqual(json.loads(raw), {
+                    "v": 1, "limited": "removed",
+                    "sample": {"scope": "partial", "files": sorted(map(digest, names)),
+                               "known_seconds": 21, "split_hint": hint}})
+                attempt.outcome, attempt.marks = "fail", [1]
+                attempt.evidence = ([{"tests": ["fast.zz"]}], [], [[1]])
+        columns = self.rows("PRAGMA table_info(landing_decisions)")
+        self.assertNotIn("verification_comparison", {c[1] for c in columns})
+
+    def test_priced_removal_requires_every_candidate_even_before_budgeting(self):
+        (self.repo / "link.zz").symlink_to("keep.zz")
+        (self.repo / "dir.zz").mkdir()
+        self.advance(**{"dir.zz/test": "x", "gone.zz": "x", "keep.zz": "kept", "bad\u2028name": "x"})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "gone.zz").unlink()
+        self.commit("remove a priced file")
+        tree = run.git(self.repo, "write-tree")
+        (self.repo / "gone.zz").write_text("restored outside the tree")
+        prices = {"gone.zz": 70, "keep.zz": 1, "link.zz": 70, "dir.zz": 70, "bad\u2028name": 70, "*.zz": 70}
+
+        def observe(*names, times=prices):
+            with (patch.object(suite_times, "handed", return_value=json.dumps(times)),
+                  patch.object(verification_repair, "overlap", return_value=tuple(map(digest, names)))):
+                return landing_history._forecast(self.repo, base, tree, (NAMING,), with_names=True,
+                                                 stack=("main", (["first"], 1)))
+
+        self.assertEqual(observe("keep.zz")[1], ("keep.zz",))
+        for bad in ("gone.zz", "link.zz", "dir.zz", "bad\u2028name", "*.zz", "unpriced.zz"):
+            with self.subTest(bad=bad):
+                self.assertEqual(observe("keep.zz", bad), (None, None))
+        for extra in ({"invalid": -1}, {"keep.zz": 61}):
+            self.assertEqual(observe("keep.zz", times={**prices, **extra}), (None, None))
+        for refusal in (patch.object(verification_patterns, "MAX_BYTES", 3),
+                        patch.object(verification_delta, "direct", return_value=None),
+                        patch.object(landing_history, "_PAYLOAD_BYTES", 64)):
+            with refusal:
+                self.assertEqual(observe("keep.zz"), (None, None))
+        for stop in (record.StopRequested, gitcall.Stopped):
+            with (patch.object(verification_patterns, "_blob_sizes", side_effect=stop("stop")),
+                  self.assertRaises(stop)):
+                observe("keep.zz")
+        blob = run.git(self.repo, "rev-parse", f"{tree}:keep.zz")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.assertEqual(observe("keep.zz"), (None, None))
+
     def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
                         "repeat.zz": "w", "also.zz": "z", "flaky.zz": "y", "costly.zz": "x"})
