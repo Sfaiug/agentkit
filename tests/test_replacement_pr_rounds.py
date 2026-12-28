@@ -232,6 +232,98 @@ class ReplacementRounds(Sandbox):
         with patch.object(gitcall, "git", side_effect=stalled), self.assertRaises(gitcall.Stopped):
             self.refusal(again)
 
+    def many_failed(self):
+        """A head re-adding lines of three of 25 failed pull requests, half of them branched before
+        the base they record: 20 of its 30 lines are in one late in the list, all in the next two."""
+        lines = [f"def f{n}(): return {n}" for n in range(40)]
+        old = self.base
+        (self.repo / "later.py").write_text("later\n")
+        self.git("add", "."); self.git("commit", "-qm", "Later")
+        new = self.git("rev-parse", "HEAD")
+        shares = {20: lines[:20], 21: lines, 22: [*lines, "tie"]}
+        for n in range(25):
+            self.base = old if n % 2 else new
+            head = self.head(f"failed{n}", shares.get(n, [f"def other{n}(): return {n}", "caf\u00e9"]),
+                             moved=range(n % 3), into=f"a file {n}.py")
+            self.base = new
+            self.failed_review(f"20260101-09{n:02}-review", head, pr=f"{FAILED}{n:02}")
+        return self.head("again", lines[:30])
+
+    def compared(self, head):
+        """The refusal, the patches it compared and the Git commands it asked."""
+        with (patch.object(gitcall, "git", wraps=gitcall.git) as ask,
+              patch.object(gitcall, "patch_files", wraps=gitcall.patch_files) as read):
+            refusal = transitions.replacement_refusal(self.repo, self.base, head, 9, 30, 3)
+        return refusal, [c.args[0] for c in read.call_args_list], [
+            c.args[3 if c.args[1] == "-c" else 1] for c in ask.call_args_list]
+
+    def test_many_failed_heads_share_git_calls(self):
+        again = self.many_failed()
+        refusal, patches, calls = self.compared(again)
+        self.assertRegex(refusal, rf"re-adds 30 of its 30 lines .* from {FAILED}2[12], ")
+        self.assertEqual((calls.count("diff"), calls.count("diff-tree")), (1, 3))
+        self.assertLess(len(calls), 25)
+        # a setting only `diff` obeys has each patch asked for alone; this one changes none here
+        self.git("config", "diff.algorithm", "myers")
+        alone = self.compared(again)
+        self.assertEqual(alone[:2], (refusal, patches))
+        self.assertEqual((alone[2].count("diff"), alone[2].count("diff-tree")), (26, 0))
+        self.git("config", "--unset", "diff.algorithm")
+        # a branch holding a merge is asked for alone too: no single line of parents shows its merge base
+        self.git("checkout", "-q", "failed0")
+        self.git("merge", "-q", "--no-edit", "failed1")
+        self.failed_review("20260101-0930-review", self.git("rev-parse", "HEAD"), pr=FAILED + "30")
+        merged, _, calls = self.compared(again)
+        self.assertEqual((merged, calls.count("diff")), (refusal, 2))
+
+    def test_attributes_only_the_index_holds_hide_no_line_from_a_batch(self):
+        (self.repo / ".gitattributes").write_text("*.py -diff\n")
+        self.git("add", "."); self.git("commit", "-qm", "Attributes")
+        self.base = self.git("rev-parse", "HEAD")
+        again = self.many_failed()
+        # Git reads the index itself for a changed submodule: that one is asked for alone
+        self.git("checkout", "-q", "failed0")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},sub")
+        self.git("commit", "-qm", "Submodule")
+        self.failed_review("20260101-0930-review", self.git("rev-parse", "HEAD"), pr=FAILED + "30")
+        self.git("checkout", "-q", "main")
+        (self.repo / ".gitattributes").unlink()     # as a sparse checkout leaves it out
+        refusal, patches, calls = self.compared(again)
+        self.assertIn("re-adds 30 of its 30 lines", refusal)
+        self.assertEqual((calls.count("diff"), calls.count("diff-tree")), (2, 3))
+        self.git("config", "diff.algorithm", "myers")
+        self.assertEqual(self.compared(again)[:2], (refusal, patches))
+
+    def test_a_batch_git_answers_badly_is_compared_one_by_one(self):
+        again = self.many_failed()
+        expected = self.compared(again)[:2]
+        git = gitcall.git
+
+        def answering(command, change):
+            def ask(repo, *args, **kw):
+                out = git(repo, *args, **kw)
+                return change(out) if command in args else out
+            return patch.object(gitcall, "git", side_effect=ask)
+
+        def failing(error):
+            def fail(_out):
+                raise error("git said no")
+            return fail
+
+        for command, change in (
+                ("config", lambda out: ""), ("config", failing(config.Error)),
+                ("rev-list", lambda out: out[:len(out) // 2]), ("rev-list", lambda out: "unclear"),
+                ("rev-list", failing(config.Error)),
+                ("diff-tree", lambda out: ""), ("diff-tree", lambda out: out[:out.rindex("\0")]),
+                ("diff-tree", lambda out: out + "\0"), ("diff-tree", lambda out: out.replace("+", "+\0", 1)),
+                ("diff-tree", failing(config.Error))):
+            with self.subTest(command=command), answering(command, change):
+                self.assertEqual(self.compared(again)[:2], expected)
+        for command in ("config", "rev-list", "diff-tree"):
+            with (self.subTest(stopped=command), answering(command, failing(gitcall.Stopped)),
+                  self.assertRaises(gitcall.Stopped)):
+                self.compared(again)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
