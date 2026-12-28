@@ -912,7 +912,8 @@ def helper_costs(pieces):
             "AND helper_cpu_seconds IS NULL AND helper_peak_mb IS NULL AND rowid=("
             "SELECT MIN(rowid) FROM checks INDEXED BY checks_run_id "
             "WHERE run_id=? AND round IS ? AND kind=? AND tree IS ? AND command=? AND place=? "
-            "AND split_id=? AND repository_id=? AND exit=? HAVING COUNT(*)=1)", rows))
+            "AND split_id=? AND repository_id=? AND exit=? "
+            "GROUP BY run_id HAVING COUNT(*)=1)", rows))
 
 
 def _started(connection, values):
