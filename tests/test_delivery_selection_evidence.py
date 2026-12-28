@@ -313,9 +313,10 @@ class SelectionEvidence(Selection):
                  "rules/spec_check.py", "rules/space.py"]
         self.assertCountEqual(initial[1], ["linked.py", "part.py", "whole_edit.py", "recent.py", *rules])
         self.assertEqual(got, (LINE, ["moved_rule.py", "whole_edit.py", "recent.py", *rules]))
-        self.assertEqual(strict_json(self.round_dir / f"selection-{head}.json")["pattern_matches"],
-                         ["./rules/dots.py", "rules/plus.py", "limit.py", "rules/spec_check.py",
-                          "rules/space.py", "recent.py"])
+        data = strict_json(self.round_dir / f"selection-{head}.json")
+        self.assertEqual(data["pattern_matches"], ["./rules/dots.py", "rules/plus.py", "limit.py",
+                                                   "rules/spec_check.py", "rules/space.py", "recent.py"])
+        self.assertEqual(data["basename_matches"], ["rules/local_only.py"])
 
     def test_pattern_matches_target_tree_unavailable_discovery_and_stops(self):
         self._commit({"limit.py": 'check("example_*.js", whole_edit)\n'}, "target rule")
@@ -390,6 +391,52 @@ class SelectionEvidence(Selection):
         self.assertEqual(references("first.py", *same[:31]), ["first.py", *same[:31]])
         for names in (("first.py", *same, "last.py"), (*same[:31], "first.py", "last.py")):
             self.assertEqual(references(*names), ["last.py"])
+
+    def test_basename_matches_observe_rare_patterns_across_directories_only(self):
+        self._commit({
+            "flows/page.rs": 'pages("*.html", "*.html")\n', "flows/part.rs": 'pages("part-*.html")\n',
+            "web/local.ts": 'read("*.html", "*.css")\n', "flows/nested.js": 'find("web/*.html", "*.css")\n',
+            "flows/case.rs": 'pages("*.HTML", "Page*.html")\n', "flows/short.rs": 'units("*.c")\n',
+            "flows/open.rs": 'any("page.*", "*.htm*", "*html.")\n', "flows/held.rs": 'pages("*.html")\n',
+            "flows/style.rs": 'sheets("*.css")\n', "flows/other.rs": 'images("*.svg")\n'}, "checks")
+        self.base = self.head()
+        self.keep_times({"flows/page.rs": 390, "./flows/page.rs": 380, "flows/part.rs": 370, "web/local.ts": 420,
+                         "flows/nested.js": 460, "flows/case.rs": 310, "flows/short.rs": 310, "flows/open.rs": 310,
+                         "flows/held.rs": 310, "flows/style.rs": 380, "flows/other.rs": 310, "whole_edit.py": 1.5})
+        self._commit({"web/page.html": "new\n", "docs/part-a.html": "new\n", "web/unit.c": "new\n",
+                      "web/site.css": "new\n", "whole_edit.py": "changed\n"}, "pages")
+        (self.wt / "flows/page.rs").write_text("nothing here\n")
+        def receipt(head, **bounds):
+            with (patch.multiple(verification_patterns, **bounds),
+                  patch.object(land, "red_tests", return_value=("flows/held.rs",))):
+                self.assertEqual(round_tests.chosen(self.loop(head=head)), (LINE, ["whole_edit.py"]))
+            data = strict_json(self.round_dir / f"selection-{head}.json")
+            self.assertEqual(data.pop("head_sha"), head)
+            return data
+        data = receipt("1" * 40, MAX_OUTPUT=64)
+        self.assertEqual(data["pattern_matches"], ["web/local.ts", "flows/nested.js"])
+        self.assertEqual(data.pop("basename_matches"),
+                         ["flows/part.rs", "./flows/page.rs", "flows/style.rs", "flows/page.rs"])
+        # Six rare patterns against five changed basenames; the existing signals compare under ten times.
+        for head, bounds in (("2" * 40, {"MAX_NAME_PATTERNS": 5}), ("3" * 40, {"MAX_COMBINATIONS": 29})):
+            with self.subTest(bounds=bounds):
+                self.assertEqual(receipt(head, **bounds), data)
+
+    def test_basename_matches_count_paths_not_blobs_or_aliases_for_rarity(self):
+        same = [f"same_{i:02}.py" for i in range(32)]
+        self._commit({**dict.fromkeys(same, "'*.html'\n"), "first.py": "'*.html' first\n",
+                      "last.py": "'*.html' 'page*.html'\n", "web/local.py": "'*.html'\n"}, "checks")
+        tree = self.git(self.wt, "write-tree")
+        def matches(*names):
+            found = verification_patterns.matches(self.wt, tree, dict.fromkeys(names, 1), ["web/page.html"])
+            return found["patterns"], found["basenames"]
+        aliases = [f"./{name}" for name in same]
+        self.assertEqual(matches(*same, *aliases), ([], aliases + same))
+        self.assertEqual(matches(*same, *aliases, f"././{same[0]}"), ([], [f"././{same[0]}", *aliases, *same[:-1]]))
+        self.assertEqual(matches(*same[1:], "web/local.py"), (["web/local.py"], same[1:]))
+        for names in (("first.py", *same, "last.py"), (*same[1:], "first.py", "last.py")):
+            self.assertEqual(matches(*names), ([], ["last.py"]))
+        self.assertEqual(matches(*same, "web/local.py"), (["web/local.py"], []))
 
     def test_integrated_sample_needs_original_rules_and_one_sealed_split_command(self):
         def commit(name, rule=None):
