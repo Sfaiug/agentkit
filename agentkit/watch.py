@@ -3947,7 +3947,7 @@ def announce_state(session, cfg=None, look=False, **facts):
 RECORD_WAIT = 5
 
 
-def hook_look(launched, answered_at=None, said="", prompt=False, card=None, records=None):
+def hook_look(launched, answered_at=None, said="", prompt=False, card=None, records=None, took=()):
     """Look at that one seat again and publish what it is: its own hook's word, at once.
 
     hooks/seat-state.sh starts this in the background on every event it hears -- a turn
@@ -3968,8 +3968,9 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     question tool, is the owner's only where the seat's conversation says so
     (`notify.answer_written`), which every other look also asks: the owner's message reaches it
     after their prompt hook ran.  An answer on the harness's own question `card` names the
-    questions it answers, and answers only those (`notify.answered`).  All it decides from is
-    one read of the runs, `records`: the warm looker's, else its own.
+    questions it answers, and answers only those (`notify.answered`), besides the kept ones it
+    `took` as its hook heard it (`notify.card_replied`).  All it decides from is one read of the
+    runs, `records`: the warm looker's, else its own.
 
     Each of its starts starts it unmarked, in a session of its own: it marks itself.
     """
@@ -3982,7 +3983,7 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if session is None:
         return None
     if answered_at is not None and card is not None:
-        notify.answered(name, answered_at, replies=card)
+        notify.answered(name, answered_at, replies=card, took=took)
     elif answered_at is not None and not notify.ak_prompt(name, said, notify.last(name)):
         if not prompt or notify.answer_written(name, answered_at, notify.PROMPT_WRITTEN) is None:
             notify.answered(name, answered_at)

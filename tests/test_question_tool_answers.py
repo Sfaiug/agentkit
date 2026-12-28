@@ -16,7 +16,7 @@ from unittest.mock import patch
 from fixtures.left import pipe
 from fixtures.sandbox import REPO, Sandbox
 from test_answer_closes_question import PYTHON   # records how the hook's look ended, unbounded
-from agentkit import config, notify, questions, watch
+from agentkit import config, notify, questions, turn_end, watch
 
 SEAT = "acme"
 QUESTION = "Which schema should acme use?"
@@ -111,11 +111,49 @@ class QuestionToolAnswers(Sandbox):
                 self.hook(**payload)
                 self.assertEqual(questions.pending(SEAT), left)
 
+    def test_a_turn_ending_before_the_look_goes_on_as_answered(self):
+        """A delivery holds the notice's lock, which the look waits for and the harness does not."""
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": 1, "blocks": 0})
+        (config.STATE / f"plan-{SEAT}.md").write_text(
+            "- [ ] the parser parses · check: `false` · acme · written 2026-10-09 12:00\n")
+        for ask in (watch.keep, lambda seat, question: notify.record(seat, "needs", question)):
+            ask(SEAT, QUESTION)
+            with notify.session_lock(SEAT):
+                self.hook(wait=False, **GROK)
+                self.assertEqual(questions.pending(SEAT), [])
+                back = turn_end.judge(SEAT, json.dumps({
+                    "hook_event_name": "Stop", "lastAssistantMessage": "Using Red."}), records=[])
+            self.assertIn("work open and nothing recorded", back)
+            self.wait_look()
+            self.assertIsNone(notify.last(SEAT))
+
+    def test_of_two_questions_in_the_same_words_the_choices_tell_which_is_answered(self):
+        python, node = (f"Which version? Options: {shown}." for shown in ("3.11, 3.12", "20, 22"))
+        for question in (python, node):
+            watch.keep(SEAT, question)
+        payload = copy.deepcopy(GROK)
+        payload["tool_input"]["questions"] = [
+            {"question": "Which version?", "options": [{"label": label} for label in labels]}
+            for labels in (["3.11", "3.12"], ["20", "22"])]
+        payload["tool_response"]["UserAnswered"]["answers"] = [
+            {"question": "Which version?", "options": ["20", "22"], "picked": ["22"]}]
+        self.hook(**payload)
+        self.assertEqual(questions.pending(SEAT), [python])
+
     def test_an_answer_counts_for_its_own_question_alone(self):
-        for asked, told in (("Should report.csv go?", True), ("**Should `report.csv` go?**", True),
-                            ("*Should report.csv go?*", True), ("Should report*.csv go?", False)):
+        for card, asked, told in (
+                ("Should report.csv go?", "**Should `report.csv` go?**", True),
+                ("Should report.csv go?", "*Should report.csv go?*", True),
+                ("Should report*.csv go?", "*Should `report*.csv` go?*", True),
+                ("Should report*.csv go?", "***Should report*.csv go?***", True),
+                ("Should **/*.log go?", "**Should `**/*.log` go?**", True),
+                ("Should report.csv go?", "Should report*.csv go?", False),
+                ("Should tmp go?", "Should tmp* go?", False),
+                ("Should `cache` go?", "Should `*cache*` go?", False),
+                ("Should /*.log go?", "Should **/*.log go?", False),
+                ("Should `README.md` go?", "Should `readme.md` go?", False)):
             with self.subTest(asked):
-                self.assertEqual(notify.replied([["Should report.csv go?", "Yes", "No"]], asked, None), told)
+                self.assertEqual(notify.replied([[card, "Yes", "No"]], asked, None), told)
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)

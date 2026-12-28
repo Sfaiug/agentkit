@@ -216,7 +216,7 @@ def told(seat, turn):
     note = notify.last(seat) or {}
     when = moment(note.get("time"))
     return (when is not None and when >= turn
-            and bool(questions.own(notify.questions(note))))
+            and bool(questions.own(questions.unanswered(seat, note))))
 
 
 def parked_reason(found):

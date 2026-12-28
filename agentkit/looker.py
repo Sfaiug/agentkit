@@ -80,7 +80,8 @@ def _behind():
 def take(seat, owner, event, said, fact, say, go, records=None):
     """That event as hooks/seat-state.sh hears it: one handed over with its `fact` is heard first
     -- a prompt by `prompted`, which `say`s the hook's output, any other by `record` --, the
-    owner's word answering at that moment, and `go()` lets the hook go on; then the look.
+    owner's word answering at that moment, on a card at once (`notify.card_replied`), and `go()`
+    lets the hook go on; then the look.
     hooks/orchestrator-stop.sh's `judge` is judged instead, and its answer `say`d, and the
     `publish` of a run's step (`handback.redress_seat`) shown on the seat's bar, with no look."""
     if event == "judge":
@@ -96,14 +97,18 @@ def take(seat, owner, event, said, fact, say, go, records=None):
         handback.publish_seat(seat, None if records is None else
                               lambda: menu.run_records(cache=False, strict=True))
         return
-    answered = ""
+    answered, took = "", ()
     if fact:
         mine = owner == "true"
         at = (prompted(seat, said if mine else None, *fact, say, records)
               if event == "UserPromptSubmit" else record(seat, event, *fact, said))
         answered = at if mine else ""
+        if mine and event == "PostToolUse":
+            import json
+            from . import notify
+            took = notify.card_replied(seat, at, json.loads(said))
         go()
-    look(seat, answered, event, said, records)
+    look(seat, answered, event, said, records, took)
 
 
 def prompted(seat, said, kind, pid, text, payload, say, records=None):
@@ -194,15 +199,15 @@ def record(seat, event, kind, text, said=""):
     return at
 
 
-def look(seat, answered, event, said, records=None):
+def look(seat, answered, event, said, records=None, took=()):
     """`watch.hook_look` for that event as hooks/seat-state.sh hears it, on `records`: a card's
-    answer is the owner's word only where they gave one."""
+    answer is the owner's word only where they gave one, and `took` the kept questions it closed."""
     import json
     from . import watch
     card = event == "PostToolUse" and bool(said)
     watch.hook_look(seat, float(answered) if answered else None, "" if card else said,
                     prompt=event == "UserPromptSubmit", card=json.loads(said) if card else None,
-                    records=records)
+                    records=records, took=took)
 
 
 def serve(listener, ino, reader=None, server=None):

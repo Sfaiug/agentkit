@@ -12,7 +12,8 @@
 # the seat's record and its status bar say what the event means now rather than at the next
 # menu draw or tick.  The look also records the owner's answer to a question. It runs in the
 # background, in a session of its own, holding nothing of the harness's: the harness never
-# waits on it, even while a notice's lock is held for delivery.  Every event but a Stop is heard
+# waits on it, even while a notice's lock is held for delivery.  So an answer on a card counts
+# before the look, as the event is heard (`notify.card_replied`).  Every event but a Stop is heard
 # where it is looked at (agentkit/looker.py): its moment, its fact and its look in one hand-over
 # to the warm looker, which has its imports done, else in the client, cold.
 #
@@ -206,18 +207,20 @@ main() {
   # The owner's answer to the harness's own question tool is their word as a prompt is, and
   # answers only the questions it names: by their words, or by an id its call gives the words
   # of, each beside the choices the card showed with it (`notify.replied`).  A harness may list
-  # its answers instead, each with what was picked and typed.  A card cancelled or left empty,
-  # any other event, and a sub-agent's tool say nothing of theirs.
+  # its answers instead, each with its question, choices, and what was picked and typed.  A card
+  # cancelled or left empty, any other event, and a sub-agent's tool say nothing of theirs.
   elif [[ $event != PostToolUse || $sub = true ]] ||
-    ! said=$("$jq" -ec '. as $call | (.tool_input.answers // .tool_response.answers
-                          // (.tool_response.UserAnswered.answers
-                              | map({key: .question, value: [.picked, .typed]}) | from_entries))
-                        | objects | [to_entries[] | select([.value | .. | strings
-                                                           | select(test("\\S"))] != [])
-                          | .key as $id
-                          | (first($call.tool_input.questions[]?, $call.tool_response.questions[]?
-                                   | objects | select(.id == $id or .question == $id)) // {})
-                          | [(.question | strings) // $id, (.options[]? | .label? // . | strings)]]
+    ! said=$("$jq" -ec '. as $call
+                        | [((.tool_input.answers // .tool_response.answers) | objects | to_entries[]
+                            | .key as $id
+                            | {question: $id}
+                              + (first($call.tool_input.questions[]?, $call.tool_response.questions[]?
+                                       | objects | select(.id == $id or .question == $id)) // {})
+                              + {given: .value}),
+                           (.tool_response.UserAnswered?.answers? | arrays[]
+                            | .given = [.picked, .typed])
+                           | select([.given | .. | strings | select(test("\\S"))] != [])
+                           | [(.question | strings), (.options[]? | .label? // . | strings)]]
                         | select(. != [])' <<<"$payload" 2>/dev/null); then
     owner=false
   fi

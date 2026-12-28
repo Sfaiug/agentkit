@@ -5,6 +5,7 @@ The question records remain notify/watch's; delivery compares their words, never
 intent from prose or counts a tool result as the assistant speaking.
 """
 
+import math
 import re
 from contextlib import suppress
 
@@ -12,9 +13,18 @@ from contextlib import suppress
 def pending(name):
     from . import notify, watch
     notice = notify.last(name)
-    standing = notify.questions(notice) if watch.owner_question(notice) else []
+    standing = unanswered(name, notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
     return list(dict.fromkeys([*standing, *(q["text"] for q in kept)]))
+
+
+def unanswered(name, notice):
+    """The questions that notice asks, less each a native card answered since it was said: marked as
+    its hook heard it (`notify.card_replied`), as the look that ends it there may wait for its lock."""
+    from . import notify, watch
+    marked = watch.seat_read(name).get("card_answered") or {}
+    return [q for q in notify.questions(notice)
+            if notify.said(notice, q) >= marked.get(notify.question_key(q), -math.inf)]
 
 
 def own(items):
@@ -74,12 +84,17 @@ def moved(name, skipped, kept):
 
 
 def words(text):
+    # Markup is no question content: backticks, and stars in pairs around words of one paragraph.
+    # Any other star is the question's own: each in code (NUL holds its place) and a glob's,
+    # `**/*.log` or `report*.csv`.
+    text = re.sub(r"`[^`]*`", lambda code: code[0].replace("*", "\0"), text or "").replace("`", "")
+    inside = r"((?:.|\n(?!\s*\n))+?)"
+    text = re.sub(rf"(?<!/)\*\*(?!\s|/\*){inside}(?<!\s)\*\*(?!/)", r"\1", text)
+    text = re.sub(rf"(?<![\w/*])\*(?![\s.*]){inside}(?<![\s*])\*(?!\*|\.?\w)", r"\1", text)
     # The model may draw the same choices as a Markdown list instead of the recorded inline
     # list. Neither its numbering nor the generated "Options:" label is question content.
-    text = re.sub(r"\bOptions:\s*", "\n", (text or "").replace("·", "\n"))
+    text = re.sub(r"\bOptions:\s*", "\n", text.replace("\0", "*").replace("·", "\n"))
     text = re.sub(r"(?m)^\s*(?:[-*+]\s+|\d+[.)]\s+)", "", text)
-    # A star that marks up no words is the question's own, as in `report*.csv`.
-    text = re.sub(r"(?<!\w)\*(\S|\S[^*]*\S)\*(?!\w)", r"\1", re.sub(r"\*\*|`", "", text))
     return " ".join(text.split())
 
 

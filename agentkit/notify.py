@@ -371,9 +371,46 @@ def resolved(data):
                 for n in stamps) and stamps[0] <= stamps[1] < stamps[2])
 
 
+def _renewed(session):
+    """The newest native card each question kept back was asked on, and when, by its words: a
+    standing question asked again under one is that card's now, as its turn's end will record it
+    (`_said`)."""
+    from . import watch
+    renewed, renewed_at = {}, {}
+    for q in watch.questions_kept(watch.seat_read(session).get("unasked")):
+        if q.get("id"):
+            key = question_key(q["text"])
+            if not renewed.get(key) or q.get("at", math.inf) >= renewed_at.get(key, -math.inf):
+                renewed[key] = q["id"]
+                if "at" in q:
+                    renewed_at[key] = q["at"]
+                else:
+                    renewed_at.pop(key, None)
+    return renewed, renewed_at
+
+
+def card_replied(launched, at, replies):
+    """The owner answered a native card at `at`, heard before its harness goes on: the turn can end
+    before the look that settles its notice (`answered`) has that lock.  What the `replies` answer
+    of the questions kept back is answered now, and returned for that look; what they answer of the
+    notice is marked, for the turn's end to leave out (`questions.unanswered`)."""
+    from . import questions as asked, watch
+    session = config.resolve_session(launched)
+    renewed, renewed_at = _renewed(session)
+    took = _answered_kept(session, replies, at, renewed, renewed_at)
+    notice = last(session) or {}
+    matched = card_answered(notice, replies, at, renewed, again(took), renewed_at)
+    if matched:
+        still = [q for q in asked.unanswered(session, notice) if q not in matched]
+        watch.seat_write(session, card_answered={question_key(q): at for q in questions(notice)
+                                                 if q not in still})
+    return took
+
+
 def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
     """Answer kept questions matching `replies`, keeping each exact wording's latest native card
-    even when a trailing plain copy follows it, and record waits not covered by the notice."""
+    even when a trailing plain copy follows it, and record waits not covered by the notice.
+    `after` is the stack of a caller holding the notice's lock, which the card's record needs."""
     from . import watch
     with watch.seat_lock(name):
         data = watch.seat_read(name)
@@ -396,7 +433,7 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
-    if _prune_delivered(name, removed) and after is not None:
+    if after is not None and _prune_delivered(name, removed):
         after.callback(_prune_delivered, name, removed)
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
@@ -444,7 +481,7 @@ def _prune_delivered(session, removed):
     return False
 
 
-def answered(session, at, typed=None, replies=None):
+def answered(session, at, typed=None, replies=None, took=()):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
@@ -458,24 +495,15 @@ def answered(session, at, typed=None, replies=None):
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
     it answers only what was asked before it (`asked_at`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
-    only those, and those one takes the place of (`again`).  True once one was answered.
+    only those, and those one takes the place of (`again`), besides the kept ones they `took` as
+    the hook heard them (`card_replied`).  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
-        # a standing question asked again, kept back under a newer card, is that card's now,
-        # as its turn's end will record it (`_said`)
-        renewed, renewed_at = {}, {}
-        for q in watch.questions_kept(watch.seat_read(session).get("unasked")):
-            if q.get("id"):
-                key = question_key(q["text"])
-                if not renewed.get(key) or q.get("at", math.inf) >= renewed_at.get(key, -math.inf):
-                    renewed[key] = q["id"]
-                    if "at" in q:
-                        renewed_at[key] = q["at"]
-                    else:
-                        renewed_at.pop(key, None)
+        renewed, renewed_at = _renewed(session)
         reply_at = typed or at
-        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, after=after) if replies is not None else []
+        _prune_delivered(session, {q["id"] for q in took if q.get("id")})
+        took = [*took, *_answered_kept(session, replies, reply_at, renewed, renewed_at, after=after)] if replies is not None else []
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
@@ -542,7 +570,8 @@ def replied(replies, question, card):
     said = {title for title, *_ in cards} | {
         f"{title} Options: {sep.join(shown)}{end}" for title, *shown in cards if shown
         for sep in (", ", "; ", " · ") for end in ("", ".")}
-    return words(question).casefold() in {words(text).casefold() for text in said}
+    # a change of case can name a different file
+    return words(question) in {words(text) for text in said}
 
 
 def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=None):
@@ -573,6 +602,12 @@ def spoken_at(notice):
     """The latest moment any question that notice asks was said: when the seat said one it kept
     back for its turn's end, else when it was asked."""
     return notice.get("said_at", notice["time"])
+
+
+def said(notice, question):
+    """When that question its notice asks was last said: one never dated, after every message."""
+    dated = notice.get("question_times") or notice.get("asked_at") or {}
+    return dated.get(question_key(question), notice.get("said_at", notice.get("time", math.inf)))
 
 
 def asked_at(session):

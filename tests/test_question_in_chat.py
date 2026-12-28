@@ -75,6 +75,14 @@ class QuestionInChat(unittest.TestCase):
             with self.subTest(choices=choices):
                 self.assertIsNone(self.stop("Which account should acme use?\n\n" + choices))
 
+    def test_a_question_marked_up_around_its_own_stars_is_visible(self):
+        for question, said in (("Delete `report*.csv`?", "*Delete `report*.csv`?*"),
+                               ("Delete src/**/a?", "Tests *pass*.\n\n**Delete `src/**/a`?**"),
+                               (SECOND, SECOND.replace("Options:", "**Options:**"))):
+            with self.subTest(said=said):
+                self.kept(question)
+                self.assertIsNone(self.stop(said))
+
     # A turn ending with unanswered questions repeats them. Reason: a recorded
     # question hidden in tool output left nothing to answer. [21 Oct 2026]
     def test_a_later_turn_repeats_a_question_still_waiting_for_an_answer(self):
