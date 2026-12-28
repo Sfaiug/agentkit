@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
+from test_codex_question_cards import ALLOWED
 from agentkit import config, notify, stop, watch
 from agentkit.harness import codex
 
@@ -40,7 +41,7 @@ class CodexQuestion(Sandbox):
         return kept["text"] if isinstance(kept, dict) else None
 
     def test_the_question_is_recorded_and_its_native_card_is_allowed(self):
-        self.assertIsNone(self.hook(CALL))
+        self.assertEqual(self.hook(CALL), ALLOWED)
         self.assertEqual(self.kept(), TITLE + " Options: 1. Keep v1 · 2. Move to v2")
 
     def test_a_question_ak_refuses_goes_back_to_the_model(self):
@@ -66,7 +67,7 @@ class CodexQuestion(Sandbox):
             self.assertIsNone(self.kept())
             self.assertNotEqual(watch.hook_state("codex", watch.hook_facts(SEAT))[0], "asking")
         with patch.object(notify, "owner_said", return_value=[done + 60]):
-            self.assertIsNone(self.hook(CALL))
+            self.assertEqual(self.hook(CALL), ALLOWED)
 
     def test_only_a_seats_question_is_taken(self):
         self.assertIsNone(self.hook(dict(CALL, tool_name="Bash")))

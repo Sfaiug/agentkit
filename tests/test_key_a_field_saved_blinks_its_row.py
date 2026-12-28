@@ -1,14 +1,14 @@
 """A field typed and saved with Enter on a `c` page blinks its row where the save changed its
 setting (the owner, 28 Nov 2026: "Build it per screen"; "A press that changes nothing blinks
-nothing"): Money's `VAT` and a machine's `runs at once`, each typed a new value and Enter, that
-row on the accent over the columns a mark's blink covers (column 1 to the layout's last) once the
-page is drawn again with the value saved, while the clock stands; past motion.FADE, the page as
-opened afresh with the new value.  Typing the same value again, and Esc, blink nothing.
+nothing"), a subscription's price its cell alone, once the page is drawn again with the value
+saved, while the clock stands; past motion.FADE, the page as opened afresh with the new value.
 Black-box: `AK_BIN` in tmux (tests/fixtures/akterm.py), the clock in AK_MOTION_CLOCK, reusing
 tests/test_key_a_press_that_changes_a_value_flashes.py's helpers."""
 
+import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,6 +16,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
 from fixtures.akterm import Terminal
 import test_key_a_press_that_changes_a_value_flashes as value_flashes
+from test_key_one_highlight import SELECTION
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -30,18 +31,14 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
     def terminal(self):
         """`self.page` opened through `AK_BIN`'s `c` screen on the held clock."""
         self.home.env.pop("AK_MAX_RUNS", None)      # the suites' own, over the file under test
+        self.fakes["claude"].answer("usage", json.dumps({"error": None, "meters": [
+            {"name": "weekly", "used": 16, "window_secs": 604800}]}))
+        self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {
+            "email": None, "ends": None, "plan": "max 20x", "checked_at": time.time()}}})
         term = Terminal(self.home, size=(100, 30), env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
-        term.wait("esc leave")
-        term.keys("c")
-        term.wait("› Fable 5.1")
-        if self.page == "config_money":
-            term.keys(*["Down"] * 10, "Up")
-            term.wait("› Money")
-            term.keys("Enter")
-            term.wait("Currency")
-        else:
-            raise AssertionError(f"unexpected page: {self.page!r}")
+        term.open("Subscriptions")
+        term.wait("a month")
         return term
 
     def afresh(self, reach):
@@ -84,34 +81,21 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
         self.assertIn(shown, plain(after[row]))
         return after
 
-    def test_money_vat_saved_blinks_its_row(self):
-        first = self.opened("config_money")
-        vat = next(n for n, row in enumerate(first) if "VAT" in plain(row))
-
-        def reach(term):
-            term.keys("Down")
-            term.wait("› VAT")
-
-        reach(self.term)
-        self.settled()
-        after = self.save_and_check(vat, "19", "19% · added to list prices", reach)
-
-        # typing the same value again blinks nothing
-        self.term.keys("Enter")
-        self.term.wait("⏎ save")
-        self.term.type("19")
-        self.term.keys("Enter")
-        self.unlit(after, vat)
-
-        # Esc blinks nothing
-        self.term.keys("Enter")
-        self.term.wait("⏎ save")
-        self.term.type("25")
-        self.term.keys("Escape")
-        self.unlit(after, vat)
-
-        # clearing a set VAT blinks its row too
-        self.save_and_check(vat, "", "none", reach)
+    def test_a_subscriptions_price_saved_blinks_its_cell(self):
+        self.opened("config_subscriptions")
+        self.shows(lambda rows: self.at(self.now + 1) or "84%" in plain(rows[3]))    # its meter up
+        row, cell = 3, [at for at, (_, look) in enumerate(self.settled()[3]) if SELECTION in look]
+        for typed, saved in (("BSpace", "5"), "205"), (["BSpace"] * 3, "200"):   # emptied: the list
+            self.term.keys("Enter", *typed, "Enter")
+            self.shows(lambda rows: plain(rows[row])[cell[0]:cell[-1] + 1].strip() == saved
+                       and "⏎ change the price" in "".join(map(plain, rows)))
+            rest = self.afresh(lambda term: None)
+            self.blinks(rest, row, cell)
+            self.past(row)
+            self.term.keys("Enter")
+            self.term.wait("⏎ save")
+            self.term.keys("Enter")                             # as it was
+            self.unlit(rest, row)
 
 
 if __name__ == "__main__":

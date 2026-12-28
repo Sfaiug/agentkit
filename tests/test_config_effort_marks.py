@@ -11,7 +11,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 import test_key_new_session_efforts as new_session
-from test_config_matrix import DOWN, ENTER, ESC, LEFT, RIGHT, SPACE, highlighted, row
+from test_config_matrix import DOWN, ENTER, ESC, RIGHT, SPACE, UP, highlighted, row
 from test_open_config_efforts import KEPT, Lists, listed
 from agentkit import config
 
@@ -31,7 +31,7 @@ class SessionMarks(Lists):
                                 "given": [one for one in given if "high" in levels or one != [role, "opus", "high"]]}
         self.assertIn("⏎ efforts", screen.through(DOWN + RIGHT * right)[-1])
         self.assertEqual(listed(screen.through(ENTER)), f"{head} □ low □ medium ■ high □ xhigh")
-        self.shows(screen, RIGHT + SPACE, f"{head} □ low □ medium ■ high ■ xhigh")
+        self.shows(screen, DOWN + SPACE, f"{head} □ low □ medium ■ high ■ xhigh")
         self.assertEqual(screen.record(), held("high", "xhigh"))        # at once
         self.assertEqual({config.launched_effort(config.run_marks(
             screen.saved(), screen.record()), "opus", role) for _ in range(60)}, {"high", "xhigh"})
@@ -60,12 +60,12 @@ class SessionMarks(Lists):
         stepped = "builds □ low □ medium □ high ■ xhigh"
         self.assertEqual(listed(screen.through(DOWN + RIGHT * 3 + SPACE + ENTER)), stepped)
         refuse.touch()
-        lines = screen.press(LEFT * 3 + SPACE, lambda lines: "  refused" in lines)
+        lines = screen.press(UP * 3 + SPACE, lambda lines: "  refused" in lines)
         self.assertEqual((listed(lines), screen.session.read_bytes()), (stepped, before))
         refuse.unlink()
         self.shows(screen, SPACE, "builds ■ low □ medium □ high ■ xhigh")
         self.assertEqual(set(screen.record()["role_choices"]["executor"]["opus"]), {"low", "xhigh"})
-        self.shows(screen, RIGHT * 3 + SPACE, "builds ■ low □ medium □ high □ xhigh")
+        self.shows(screen, DOWN * 3 + SPACE, "builds ■ low □ medium □ high □ xhigh")
         ticked = screen.record()
         self.assertEqual(ticked["role_choices"]["executor"]["opus"], ["low"])
         screen.through(ESC)
@@ -110,17 +110,18 @@ class NewSessionMarks(unittest.TestCase):
                              ("low, high", *["Right"] * 3), ("␣ efforts   ⏎ start", "Space")):
             self.menu.wait(shown)
             self.menu.keys(*keys)
-        lists = lambda shown: self.menu.wait(lambda screen: shown in " ".join(screen.split()))
+        lists = lambda shown: self.menu.wait(lambda screen: shown in listed(screen.split("\n")))
         lists("builds [■]low □ medium ■ high")
         self.menu.keys("Space")                 # low, the first ticked
         screen = lists("builds [□]low □ medium ■ high").split("\n")
         at = next(at for at, line in enumerate(screen) if "low" in line and "Opus 5.5" in line)
         place = f"{screen[at].rindex('low') + 1};{at + 1}"
+        self.menu.keys("Escape")                # the list closed first
         self.menu.type(f"\033[<0;{place}M\033[<0;{place}m")     # one ticked: a click opens it
         lists("reviews [■]low □ medium")
-        self.menu.keys("Right", "Space")
+        self.menu.keys("Down", "Space")
         self.menu.wait("low, medium")
-        self.menu.keys("Enter")                 # in the list too, the session starts
+        self.menu.keys("Enter", "Enter")        # the list closed, the session starts
         self.assertEqual(self.started()["role_choices"],
                          {"executor": {"opus": ["high"]}, "reviewer": {"opus": ["low", "medium"]}})
         self.assertEqual(path.read_bytes(), before)

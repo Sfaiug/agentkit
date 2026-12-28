@@ -40,8 +40,8 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
-        # git's answer landed: past here only a key changes the screen
-        screen = term.wait(lambda now: "› Alpha" in now and "Version " in now)
+        # git's answer landed, where a page is tall enough to say it: only a key changes the screen
+        screen = term.wait(lambda now: "› Alpha" in now and ("Version " in now or size[1] < 40))
         # a key at a time, as a row taller than the page turns its pages before ↓ leaves it
         for _ in range(16):
             if any(line.startswith(f"› {ROW} ") for line in lines(screen)):
@@ -61,11 +61,11 @@ class ContinueSafetyPauseSetting(unittest.TestCase):
         term.wait(shows(rf"› {ROW} +○ off"))
         self.assertIs(akconfig.read(self.home)["continue_safety_pause"], False)
 
-    def test_a_flip_on_the_lines_under_the_row_brings_its_label_back(self):
-        term = self.c((40, 12))     # too short for the row whole: ↓ turns to the lines under it
+    def test_the_label_stays_over_the_lines_under_the_row_and_says_a_flip_there(self):
+        term = self.c((40, 11))     # too short for the row whole: ↓ turns to the lines under it
         term.wait(shows(rf"› {ROW} +○ off"))
-        term.keys("Down")
-        term.wait(lambda screen: "waits for you." in screen and "○ off" not in screen)
+        term.keys("Down", "Down")
+        term.wait(lambda screen: "waits for you." in screen and "○ off" in screen)
         term.keys("Space")
         term.wait(shows(rf"› {ROW} +● on"))
         self.assertIs(akconfig.read(self.home)["continue_safety_pause"], True)

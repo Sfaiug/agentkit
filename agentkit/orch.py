@@ -4199,7 +4199,7 @@ def rename(old, new, log=print, *, auto=False):
     """
     new = session_name(new)
     from . import notify, watch
-    with watch.state_lock(), ExitStack() as locks:
+    with watch.state_lock(), ExitStack() as moved, ExitStack() as locks:
         old, record = config.followed_session(old)
         session = find(old)
         if not session:
@@ -4224,7 +4224,6 @@ def rename(old, new, log=print, *, auto=False):
         if rc != 0:
             raise config.Error(f"tmux could not rename {old} to {new}: {out}")
         # marked once its records moved too, before any bar is told, or as a failure unwinds
-        moved = locks.enter_context(ExitStack())
         moved.callback(live_sync.touch_seats_moved)
         # A window inheriting the new name before its record exists launches as seatless.
         def publish():
@@ -4246,6 +4245,9 @@ def rename(old, new, log=print, *, auto=False):
         stamp = max(time.time(), math.nextafter(max(state["seen_at"].values(), default=0), math.inf))
         state["seen_at"].update({old: stamp, new: stamp})
         watch._write_state(state)
+        # Keep the lifecycle lock until the old name is off the receipts. A run can
+        # need the send lock to report its ending while it holds its receipt.
+        locks.close()
         for run_dir in run_record.run_dirs():
             try:
                 record = run_record.read_state(run_dir)
@@ -6217,6 +6219,7 @@ def cmd_ended(argv):
     finds it closed.  It is left as it is with no record, closed by the owner, live again or
     gone, or ended inside its warm-up, so a harness that cannot start never loops.  A launch
     under way writes its moment under the seat's lock: it is read under that lock too.
+    One left to its owner is left as it is too (`watch.left_closed`).
     """
     if len(argv) != 2:
         raise config.Error("usage: ak orch ended NAME WHEN")
@@ -6231,7 +6234,8 @@ def cmd_ended(argv):
             record = config.session_records().get(name)
         session = find(name)
         if (not record or watch.seat_closed_by_owner(name) or not (session and session["exited"])
-                or died - (record.get("launched") or 0) < watch.INBOX_WARMUP):
+                or died - (record.get("launched") or 0) < watch.INBOX_WARMUP
+                or watch.left_closed(cfg, name)):
             return 0
         reopen(cfg, name)
     return 0

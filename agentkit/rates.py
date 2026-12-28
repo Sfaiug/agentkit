@@ -73,6 +73,7 @@ def counted(rise, tokens, fit):
     """The share of a plan's meter rise its tokens account for at the fitted rates."""
     # Asked when to see the comparison, the owner, 17 Nov 2026: "When I look".
     # Asked about one figure per plan, 16 Dec 2026: "Bring it back on Money".
+    # That page went (`money.vat`): it is `counted` in `ak models --json` alone.
     if not rise or not fit:
         return None
     return sum(points(counts, fit[model]) for model, counts in tokens.items()) / rise

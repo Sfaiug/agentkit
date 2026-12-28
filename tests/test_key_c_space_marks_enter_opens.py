@@ -94,9 +94,10 @@ class ConfigKeys(unittest.TestCase):
     def test_space_steps_an_effort_once_and_enter_opens_its_list(self):
         self.term.keys("Right", "Right", "Right")
         self.term.wait(lambda screen: key_line(screen) == STEP_KEYS)
-        self.term.keys("Space", "Enter")
-        self.term.wait(lambda screen: "xhigh                   ■ max " in screen
-                       and "Fable 5.1  builds" in screen)
+        self.term.keys("Space")
+        self.term.wait("■ max")         # saved: a key typed at a save on a busy host is let go
+        self.term.keys("Enter")
+        self.term.wait(lambda screen: "│[■]max" in screen)      # its list dropped open
         until(lambda: akconfig.read(self.home)["models"]["fable"].get("exec_effort") == "max")
 
     def test_space_on_models_does_nothing_and_enter_opens_it(self):

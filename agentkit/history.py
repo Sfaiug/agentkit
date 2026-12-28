@@ -140,7 +140,8 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # elsewhere, run in ak's own process, or never reaped, and `narrow`, 1 for a narrowed re-run that
 # hands back to the whole set if it passes. A helper's first passing piece keeps its
 # prepare_seconds, separate from both the queue wait and execution. Pieces share a repository_id
-# across worktrees and a split_id only within one invocation.
+# across worktrees and a split_id only within one invocation. A helper's CPU seconds and peak MiB
+# cover the piece's whole cgroup, checkout included, and arrive only when its tree is removed.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -158,7 +159,8 @@ CREATE TABLE IF NOT EXISTS checks (
 """
 CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
                     ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
-                    ("box_cpu_seconds", "REAL"))
+                    ("box_cpu_seconds", "REAL"), ("helper_cpu_seconds", "REAL"),
+                    ("helper_peak_mb", "INTEGER"))
 _SHARD_TIMES = "command GLOB 'AK_SHARD=*' AND finished_at>=started_at"
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
@@ -861,7 +863,7 @@ def gate_holds():
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None, narrow=False):
+def check(checked, command, requested_at, place=None, narrow=False, changes=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
@@ -870,25 +872,54 @@ def check(checked, command, requested_at, place=None, narrow=False):
     `checked` is its `(run directory, round, kind, tree)`, optional `split_id` last (written on insert), None for a check that leaves none,
     `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
     the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
-    A run with no row keeps no checks."""
+    With `changes`, a live probe's, the row comes as it ends, and only where its answer is new
+    (`_changed`): a merge is asked every 15 seconds until it is live and well, which was 47,506
+    of a day's 56,703 rows, 432 of them with something new to say (28 Dec 2026).
+    A run with no row keeps no checks. After the write, `check` identifies the recorded row
+    for measurements that arrive later (`helper_costs`)."""
     ended, row = {}, None
     if checked is not None:
         run_dir, *rest = checked
         split_id = rest[3] if len(rest) > 3 else None
         ended["split_id"] = split_id
-        values = (Path(run_dir).name, *rest[:3], command, place or socket.gethostname(),
-                  requested_at, time.time(), int(bool(narrow)), split_id)
-        row = _write(lambda connection: _started(connection, values))
+        identity = Path(run_dir).name, *rest[:3], command, place or socket.gethostname()
+        started = time.time()
+        values = (*identity, requested_at, started, int(bool(narrow)), split_id)
+        if not changes:
+            row = _write(lambda connection: _started(connection, values))
     try:
         yield ended
     finally:
+        if checked is not None and changes:
+            row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
         if row:
-            _write(lambda connection: connection.execute(
-                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
-                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
-                                  "repository_id", "split_id", "box_cpu_seconds")),
-                 time.time(), row)))
+            def finish(connection):
+                finished = time.time()
+                saved = connection.execute(
+                    "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
+                    "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
+                    (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
+                                      "repository_id", "split_id", "box_cpu_seconds")),
+                     finished, row))
+                if saved.rowcount:
+                    return row, started, finished, *identity
+            ended["check"] = _write(finish)
+
+
+def helper_costs(pieces):
+    """Keep a parcel's measurements only on the same completed checks. A rowid can be reused
+    and a retry can have the same command, tree and machine."""
+    rows = [(*cost, *ended["check"], ended["split_id"], ended["repository_id"], ended["exit"])
+            for ended, cost in pieces if ended.get("check")]
+    if rows:
+        _write(lambda db: db.executemany(
+            "UPDATE checks SET helper_cpu_seconds=?, helper_peak_mb=? "
+            "WHERE rowid=? AND started_at=? AND finished_at=? "
+            "AND helper_cpu_seconds IS NULL AND helper_peak_mb IS NULL AND rowid=("
+            "SELECT MIN(rowid) FROM checks INDEXED BY checks_run_id "
+            "WHERE run_id=? AND round IS ? AND kind=? AND tree IS ? AND command=? AND place=? "
+            "AND split_id=? AND repository_id=? AND exit=? "
+            "GROUP BY run_id HAVING COUNT(*)=1)", rows))
 
 
 def _started(connection, values):
@@ -902,6 +933,19 @@ def _started(connection, values):
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
     return cursor.lastrowid if cursor.rowcount else None
+
+
+def _changed(connection, values, exit):
+    """The new row's id, or None where the run's last such probe ended in `exit` too. One that can
+    prove no merge live (`delivery_latency.PROVEN`: begun once its run had finished, its times in
+    order) hides none that can."""
+    run, _, kind, tree, command, *_ = values
+    last = connection.execute(
+        "SELECT exit FROM checks INDEXED BY checks_run_id WHERE run_id=?1 AND kind IS ?2 "
+        "AND tree IS ?3 AND command IS ?4 AND started_at<=finished_at "
+        "AND started_at>=(SELECT finished_at FROM runs WHERE run_id=?1) ORDER BY rowid DESC LIMIT 1",
+        (run, kind, tree, command)).fetchone()
+    return None if last == (exit,) else _started(connection, values)
 
 
 def check_passed(run_id, kind, tree):

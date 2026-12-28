@@ -119,9 +119,8 @@ class MeterGlidesOnConfig(MovingMeters, unittest.TestCase):
         term = self.opened(home)
         term.keys("Up", "Up")                   # onto Claude I's meter, which a short page keeps
         term.wait(lambda screen: any(line.strip() == "Claude I" for line in screen.splitlines()))
-        term.resize(100, 7)                     # as tall as the terminal: nothing moves
-        term.wait(lambda screen: "20% left" in screen and "Version " in screen
-                  and "Fable" not in screen)
+        term.resize(100, 5)                     # as tall as the terminal: nothing moves
+        term.wait(lambda screen: "20% left" in screen and "Fable" not in screen)
         self.at(home, 1002)
         self.written(home, term, 80)
         self.at(home, 1002 + GLIDE / 2)

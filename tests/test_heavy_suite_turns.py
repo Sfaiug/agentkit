@@ -217,14 +217,14 @@ class HeavySuiteTurns(unittest.TestCase):
             gate.suite_cost(command, self.root, None)[0].write_text('{"cpus": 1.6, "mem_mb": 600}')
             with self.readings(check_cpu_limit=2):
                 with self.spare(command):    # one turn at its price, even for a suite in pieces
-                    self.assertEqual(gate._heavy_held(), [(1.6, 600, None)])
+                    self.assertEqual(gate._heavy_held(), [(1.6, 600, None, 0)])
                 # beside 0.7 cores it fits at 0.7 and not at 1.6
                 for asked, fits in ((None, True), (command, False)):
                     with self.ordinary():
                         self.assertEqual(self.spare_elsewhere(asked), fits)
                 with gate.gate_lock(ACME, 0).open("a") as older:    # its price is a dead holder's
                     fcntl.flock(older, fcntl.LOCK_EX)
-                    self.assertEqual(gate._heavy_held(), [(0.7, 410, None)])
+                    self.assertEqual(gate._heavy_held(), [(0.7, 410, None, 0)])
                     self.assertFalse(self.spare_elsewhere())
                 full = OSError(errno.ENOSPC, "full")
                 with patch.object(os, "write", side_effect=full):    # its own price unsaid
@@ -356,7 +356,7 @@ class HeavySuiteTurns(unittest.TestCase):
         self.assertTrue(finishing.closed)
         self.assertEqual(len(gate._heavy_held()), 2)
 
-    def test_red_pieces_going_again_whole_hold_a_turn_each_then_one(self):
+    def test_red_pieces_going_again_whole_hold_a_turn_each_then_none(self):
         # three fit, so six pieces; two fail their first go, naming no test, and go again whole
         directory = self.record("reds", ACME)
         command = ': "$AK_SHARD"'
@@ -377,7 +377,7 @@ class HeavySuiteTurns(unittest.TestCase):
                 gate.gate_turn(directory, directory / "gate.log", None, command, self.root):
             code = gate.run_suite(command, 30, cwd=self.root, activity=directory / "live.log",
                                   output=BytesIO(), run_dir=directory)[0]
-            self.assertEqual((code, held, len(gate._heavy_held())), (0, [2, 2], 1))
+            self.assertEqual((code, held, len(gate._heavy_held())), (0, [2, 2], 0))
 
     def test_a_second_go_that_raises_ends_the_suite_at_once(self):
         # as above, but 2/6's second go raises, as starting a process can with none left, once

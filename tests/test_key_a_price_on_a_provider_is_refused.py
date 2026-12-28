@@ -16,7 +16,7 @@ class PriceOnProvider(unittest.TestCase):
             done = home.ak("usage")
             self.assertEqual(done.code, 2, done.err)
             self.assertEqual(done.err, f"ak usage: {path}: remove price from [providers.acme]. "
-                                       "A price is kept per plan on config · money.\n")
+                                       "A price is kept per plan on config · subscriptions.\n")
 
 
 if __name__ == "__main__":

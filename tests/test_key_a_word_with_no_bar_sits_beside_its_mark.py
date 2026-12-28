@@ -65,9 +65,9 @@ class WordWithNoBar(unittest.TestCase):
         term.wait(lambda screen: not any(line.startswith("›") for line in screen.split("\n")))
         column = bars[1] + 1
         term.type(f"\x1b[<0;{column};{haiku_row}M\x1b[<0;{column};{haiku_row}m")
-        term.wait("builds   □ none  [■]xhigh")
+        term.wait("│[■]xhigh")             # its list
         term.keys("Escape")
-        term.wait(lambda screen: "builds   □ none" not in screen)
+        term.wait(lambda screen: "│" not in screen)
         term.keys("Space")
         stepped = term.wait(lambda screen: "xhigh" not in model_row(screen, "Haiku 4.5")[0])
         self.assertEqual([word.start() for word in re.finditer(

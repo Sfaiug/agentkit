@@ -268,7 +268,7 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
             return path.read_text().split() if which == "failed" and path.exists() else []
 
         piece = ["bash", "-c", f'AK_FAILED="{failed}${{AK_SHARD%/*}}"; {SUITE}']
-        away = SimpleNamespace(alias="acme-helper", most=1, count=1)
+        away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
         with patch.object(gate, "derived_heavy_limit", return_value=1), \
                 patch.object(helper, "start", return_value=(away, "")), \
                 patch.object(helper, "finish"), patch.object(helper, "piece", return_value=piece), \

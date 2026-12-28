@@ -7,7 +7,8 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 A `behind` decision uses the same bounds for the whole default branch suite's
 `tip` pieces. It lists the merges owed a check before the fetch. The result
-applies only to the commit checked.
+applies only to the commit checked. Its seal and alert keep what that run saw,
+with the tip as both base and subject. No reader of a `check` counts them.
 """
 
 from collections.abc import Mapping, Set
@@ -20,6 +21,7 @@ import json
 import math
 import re
 import sqlite3
+from statistics import median
 import time
 from types import SimpleNamespace
 
@@ -94,8 +96,8 @@ def _checks_mark():
 
 
 _CHECK_ROW = ("WHERE rowid=? AND line IS ?{0} AND run_id IS ?{0} AND tree_sha IS ?{0} AND members IS ?{0} "
-              "AND batch_size IS ? AND head_sha IS ?{0} AND decision='check'{0} AND started_at=? ")
-_CHECK = _CHECK_ROW.format("")
+              "AND batch_size IS ? AND head_sha IS ?{0} AND decision='{1}'{0} AND started_at=? ")
+_CHECK = _CHECK_ROW.format("", "check")
 _OPEN = _CHECK_ROW + "AND finished_at IS NULL AND outcome IS NULL AND through_check IS NULL "
 _BOUNDS = "AND after_check=? AND through_check=? AND after_check<=through_check"
 
@@ -233,37 +235,6 @@ def spend(db, line, repository, command, since, until):
     return _streak(rows, repository, suite)
 
 
-def closed_spend(db, line, repository, command, until, member):
-    """Only consecutive clean checks back from the newest decision on the line."""
-    try:
-        if not (suite := _suite(line, repository, command, 0, until)):
-            return {}
-        with closing(db.execute(
-                "SELECT decision, outcome='pass', CAST(members AS BLOB), "
-                f"CASE typeof(batch_size) WHEN 'integer' THEN batch_size END, {_EVIDENCE} "
-                "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-                f"WHERE line=? AND {REPLAY} ORDER BY rowid DESC LIMIT ?",
-                (line, batch_replay.LIMIT))) as rows:
-            return _streak(_closed(rows, until, member), repository, suite)
-    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
-        return {}
-
-
-def _closed(rows, until, member):
-    boundary = until
-    for i, (decision, passed, members, size, started, finished, *evidence) in enumerate(rows):
-        if i and decision == "hold":
-            continue
-        if decision != "check" or not passed or not batch_replay._in_order(finished, boundary):
-            break
-        if not i:
-            batch = batch_replay._batch(_text(members, "utf-8"), size)
-            if finished == until or not batch or batch[-1] != member:
-                break
-        yield (started, finished, *evidence)
-        boundary = started
-
-
 def _streak(rows, repository, suite):
     found, counted, roles = {}, 0, {}
     for started, finished, rowid, probe, after, through, tree, head, raw in rows:
@@ -300,7 +271,7 @@ def _shadow_identity(line, tree, head, base, candidate):
 
 
 def _shadow_payload(line, tree, head, shadow):
-    """Compact JSON {v:1,base,tree,commands} for an ordinary whole check, or None on invalid input."""
+    """Compact JSON {v:1,base,tree,commands} for a whole check, or None on invalid input."""
     if type(shadow) is not tuple or len(shadow) != 3:
         return None
     base, candidate, checks = shadow
@@ -331,9 +302,9 @@ def shadow_digest(raw, line, tree, head):
         return data["commands"]
 
 
-def _record_verification_shadow(db, row, stack, head, started, payload):
+def _record_verification_shadow(db, row, stack, head, started, payload, decision):
     """Attach planned check inputs in a nonwaiting transaction under the start writer lock."""
-    where = _OPEN.format("") + "AND after_check IS NOT NULL"
+    where = _OPEN.format("", decision) + "AND after_check IS NOT NULL"
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
@@ -405,16 +376,34 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _alert_files(prices, commands, stack):
-    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
-    from . import gate, verification_repair
+def _runs(commands, stack):
+    """The runs a stack's one split-capable command decides, or ()."""
+    from . import gate
     if not stack or len(commands) != 1 or not gate.names_shard(commands[0]):
         return ()
-    line, (members, size) = stack
-    runs = batch_replay._batch(json.dumps(members), size)
-    if not runs:
+    members, size = stack[1]
+    return batch_replay._batch(json.dumps(members), size) or ()
+
+
+def _additions(delta, prices, commands, stack):
+    """Every added file nobody has timed, or None unless they likely fit together. What a typical
+    file took only admits them: the panel gives no time, as none was measured."""
+    names = delta["unpriced"]
+    if (not 0 < len(names) <= verification_patterns.MAX_OUTPUT or not all(map(_label, names))
+            or not _runs(commands, stack)):
+        return None
+    typical = median(Fraction(str(cost)) for cost in prices.values())
+    if typical * len(names) > min(delivery_latency.TARGETS):
+        return None
+    return tuple(names), {"files": _digests(names), "scope": "additions"}
+
+
+def _alert_files(prices, commands, stack):
+    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
+    from . import verification_repair
+    if not (runs := _runs(commands, stack)):
         return ()
-    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
+    alerts = verification_repair.overlap(stack[0], runs, commands[0], time.time(), files=True)
     if not alerts:
         return ()
     known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
@@ -451,8 +440,9 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None, parti
             return None
         chosen = dict.fromkeys(_alert_files(prices, commands, stack))
         known = required_cost(chosen)
-        if known is None:
-            return None
+        if known is None or not chosen:
+            # The impact scan already proved every changed file's blob.
+            return _additions(delta, prices, commands, stack)
         scope = "repair"
     elif impact.get("limited"):
         scope = "direct"
@@ -510,7 +500,8 @@ def _split(scratch, base, commands):
 
 def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):
     """Price independent comparisons before any command can change the timing record.
-    With `stack`, the (line, batch) being checked, a repair can stand in for a sample too large."""
+    With `stack`, the (line, batch) being checked, a repair or all unpriced additions can
+    stand in when the direct sample is too large or a priced file was removed."""
     started = time.monotonic()
     none = (None, None) if with_names else None
     raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
@@ -527,11 +518,19 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     if not delta or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
     if delta["removed"]:
-        # A stale inventory cannot predict coverage. Prove the whole alert before pricing a subset.
+        # Every alert file is priced, so a changed one absent from names was deleted.
         alerts = _alert_files(prices, commands, stack)
-        if not alerts or not verification_patterns._available(scratch, tree, alerts):
+        deleted = set(alerts).intersection(delta["paths"]).difference(delta["names"])
+        survivors = tuple(name for name in alerts if name not in deleted)
+        if survivors and not verification_patterns._available(scratch, tree, survivors):
             return none
-        sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        sample = None
+        if alerts and not deleted:
+            sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        if not sample:
+            sample = _additions(delta, prices, commands, stack)
+            if sample and not verification_patterns._available(scratch, tree, sample[0]):
+                return none
         data = {"v": 1, "limited": "removed"}
     else:
         impact = verification_patterns.impact(
@@ -614,7 +613,7 @@ def _record_comparison(db, forecast, alert, labels, flaky, where, args):
 
 
 def _record_verification_alert(db, result, row, stack, head, started, finished, seal, after, through,
-                               forecast):
+                               forecast, decision):
     """Only the runner's returned names and attempt counts, before any isolation."""
     from . import gate
     outcome = result.outcome
@@ -652,7 +651,8 @@ def _record_verification_alert(db, result, row, stack, head, started, finished, 
             projected = json.dumps({**base, "v": 2, "files": files}, separators=(",", ":"))
             if len(projected) <= _PAYLOAD_BYTES:
                 payload = projected
-    where = _CHECK + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS
+    where = (_CHECK_ROW.format("", decision)
+             + "AND finished_at=? AND outcome=? AND verification_shadow=? " + _BOUNDS)
     args = row, *stack, head, started, finished, outcome, seal, after, through
     alert = _attach(db, "verification_alert", payload, where, args)
     if alert and forecast and (labels or flaky):
@@ -698,15 +698,17 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
         rowid = row.lastrowid
         seal = stored = sample = None
         if shadow is not None:
-            seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow)
+            seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow,
+                             decision)
         if seal and forecast:
             where = _OPEN + "AND verification_shadow=?{0} AND after_check=?"
             args = rowid, *stack, head, now, seal, after
-            stored = _optional(db, _attach, "verification_forecast", forecast, where.format(""), args)
+            stored = _optional(db, _attach, "verification_forecast", forecast,
+                               where.format("", "check"), args)
 
             def confirm(db):
                 # Only confirmation needs byte equality. Decoding can hide a trigger's UTF-16 rewrite.
-                exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY")
+                exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY", "check")
                 if db.execute(f"SELECT 1 FROM landing_decisions {exact}", (*args, forecast)).fetchone():
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
 
@@ -737,10 +739,10 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
     line, tree, head = state["waiting_on"]["line"], identity["tree_sha"], identity["head_sha"]
     batch = batch or ([directory.name], 1)
     payload = forecast = names = None
-    if type(decision) is str and decision == "check" and shadow is not None:
+    if type(decision) is str and decision in ("check", "behind") and shadow is not None:
         try:
             payload = _shadow_payload(line, tree, head, shadow)
-            if payload and scratch is not None:
+            if payload and decision == "check" and scratch is not None:
                 forecast, names = _forecast(scratch, shadow[0], tree, shadow[2], with_names=True,
                                             stack=(line, batch))
         except (gitcall.Stopped, record.StopRequested):
@@ -785,7 +787,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                     (finished, result.outcome, upper, row)).rowcount
                 if updated == 1 and normal and seal:
                     _optional(db, _record_verification_alert, result, row, stack, head,
-                              started_at, finished, seal, lower, upper, forecast)
+                              started_at, finished, seal, lower, upper, forecast, decision)
                 return updated
 
             updated = history._write(finish)

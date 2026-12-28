@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import REAL_TMUX
-from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, Sessions
+from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, SEATS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line, lines
 
 ONLY_FABLE = "Choose sessions  2 of 3 selected · Fable 5.1 only"
@@ -44,21 +44,23 @@ class InlineSessionSelector(Sessions):
         for press, shown in ((("Opus 5.5 ", "−"),
                               lambda s: "■" in next(l for l in lines(s) if "Opus 5.5 " in l)),
                              (("Opus 5.5 ", "−"), "■ reviews"),
-                             (("Opus 5.5 ", "□", 0), "■ orchestrates"),
-                             (("Fable 5.1 ", "xhigh", 1), "Fable 5.1  builds"),
-                             (("6 Astra ", "medium"), "6 Astra  reviews")):
+                             (("Opus 5.5 ", "□", 0), "■ orchestrates")):
             self.click(*press)
             self.term.wait(shown)
+        for press, shown in ((("Fable 5.1 ", "xhigh", 1), "│[■]xhigh"),
+                             (("6 Astra ", "medium"), "│[■]medium")):
+            self.click(*press)                  # its list, closed again
+            self.term.wait(shown)
+            self.term.keys("Escape")
+            self.term.wait(lambda screen: "│" not in screen)
         # each click changed the draft alone, never config.toml or any session
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.unwritten()
         self.term.keys("Space")
         self.assertIn("  ■ All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions  All 3 selected")))
-        self.term.keys("Escape")                # folds sessions first, effort list still open
-        self.assertIn("6 Astra  reviews", self.term.wait("› ▸ Choose sessions  All 3 selected"))
-        self.term.keys("Escape")                # folds the effort list
-        self.term.wait(lambda screen: "6 Astra  reviews" not in screen)
+        self.term.keys("Escape")                # folds sessions
+        self.term.wait("› ▸ Choose sessions  All 3 selected")
         self.term.keys("Escape")                # leaves Apply, back to the cell on `c`
         left = self.term.wait(lambda screen: key_line(screen) == key_line(grid))
         self.assertEqual(lines(left)[3:], lines(grid)[3:])
@@ -108,13 +110,26 @@ class InlineSessionSelector(Sessions):
         self.term.keys("Space")
         self.term.wait("› ↓ Choose sessions")
         self.term.resize(40, 16)
-        self.term.wait(lambda s: "  − All (3)" in s and "Claude" in s)
+        self.term.wait(lambda s: "  − All (3)" in s and "effort: xhigh" in s)
         self.click("Choose sessions", "Choose")
         self.term.wait("› ▸ Choose sessions")
         self.click("Choose sessions", "Choose")
         # opened, the page turns to the list, not to a heading with the list below the screen
         self.assertIn("  − All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions")))
         self.unwritten()
+
+    def test_a_page_of_one_line_over_the_question_takes_every_press(self):
+        self.up({f"acme-{n}-tools-of-a-long-name": SEATS["acme-docs"] for n in range(6)}, size=(80, 9))
+        self.term.keys("a")
+        self.term.wait("apply to 6")
+        self.term.keys("Right", "Right")
+        self.term.wait("› □ reviews")
+        self.click("orchestrates", "□")
+        self.term.wait("■ builds")
+        self.term.keys("Up", "Right")
+        self.term.wait("[−]")
+        self.term.keys("Space")
+        self.term.wait("[■]")
 
 
 if __name__ == "__main__":

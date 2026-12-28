@@ -26,7 +26,7 @@ import tarfile
 import tempfile
 import time
 
-from . import config, gitcall, machines, orch, verification_delta
+from . import config, gitcall, machines, orch, turns, verification_delta
 
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
@@ -209,26 +209,31 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
-          prepared=None, useful=None, trees=None, commit=None, warm=False):
+          prepared=None, useful=None, trees=None, commit=None, warm=False, retire=None):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
     length, each piece reading one from the file piece.sh names in its variable. With `turn`, a
     model turn's (agentkit/machine_turn.py), it goes to a machine that takes turns, holding
     `piece_cpus` of it until it starts, not half, `turn(tar)` adding its own files to the parcel.
-    When only one piece fits, prepare holds its CPU quote. With `one` (land._probe), the
-    piece needs all its CPUs free so the other probes of its round can share the machine.
+    A new suite reserves memory for its first VM. When only one piece fits, prepare also
+    holds its CPU quote. With `one` (land._probe), the piece needs all its CPUs free so the
+    other probes of its round can share the machine.
     A running suite asks `useful(alias)` after probing, just before sending its tree.
-    `prepared` gets the seconds to send and prepare it, by the key all its pieces share.
+    `prepared`, a list's, gets the seconds to send and prepare it, by the key all its pieces
+    share, and by (alias, image) what broke there: until when no suite of the list is prepared
+    there again, and how many times in a row it broke.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
     tree one prepared on a machine serves the next there, each asking for room anew; the list
     finishes them, those of a machine that had no room or role for a command too.
+    `retire` takes over finishing a replaced tree, whose pieces may still be running.
     `warm` is for an optional probe that must take seconds: `one` piece of `commit`, a full commit
     ID, sent only where the image, that commit and origin's default branch's are already. It
     declines rather than build an image or send any history."""
     if warm and (not one or turn or trees is not None or set(files or ()) - {"AK_ONLY"}):
         return None, "a warm probe is one fresh piece with no file but AK_ONLY"
     work, trees = "turns" if turn else "tests", {} if trees is None else trees
+    broke = {} if prepared is None or turn or warm else prepared
     try:
         aliases = _takers(work)
     except config.Error:  # a config.toml mid-edit fails no run's suite: it runs here
@@ -306,12 +311,20 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         elapsed = 0.0
         if not kept and alias in _takers(work):
             began = time.monotonic()
+            until, times = broke.get((alias, image), (began, 0))
+            if began < until:
+                rooms[alias] = None, failure(BROKEN)
+                continue
             sent, known = LOST, [] if warm else _known(alias, repo)
-            holds = [piece_cpus] if turn else [away.cpus] if one else []
-            if warm:
-                holds = [away.cpus, "warm"]
-            elif not holds and away.count == 1:
-                holds = [away.cpus, "quote"]
+            if turn:
+                holds = [piece_cpus]
+            else:
+                cpus, kind = "", ""
+                if one:
+                    cpus, kind = away.cpus, "warm" if warm else ""
+                elif away.count == 1:
+                    cpus, kind = away.cpus, "quote"
+                holds = [cpus, kind, away.memory_mb]
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
@@ -326,8 +339,13 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
             except (OSError, subprocess.SubprocessError):
                 sent = LOST
             elapsed = time.monotonic() - began
+            if sent == BROKEN:
+                until = began + elapsed + turns.transient_delay(times + 1)
+                broke[alias, image] = until, times + 1
+            elif sent == 0:
+                broke.pop((alias, image), None)
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
-            finish(trees.pop(alias))
+            (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
             if prepared is not None and not kept:
                 prepared[away.key] = elapsed
@@ -373,6 +391,12 @@ def _least(repo):
         return int(path.read_text()) if time.time() - path.stat().st_mtime < LARGER else 0
     except (OSError, ValueError):
         return 0
+
+
+def piece_request(away):
+    """A sibling may have run short since this suite took its places."""
+    least = _least(away.repo)
+    return away._replace(memory_mb=least) if least > away.memory_mb else away
 
 
 def short(away):
@@ -433,12 +457,12 @@ def reports(away, shard):
     return tuple(parts[:-1])
 
 
-def finish(away):
+def finish(away, *, limits=None):
     """The suite's tree leaves the helper; one that does not answer clears it a day later. What
     its pieces' boxes used, checkout included (piece.sh), {shard: (CPU seconds, peak MiB rounded
     up)}, to look at alone: it decides no result and no room. A piece counts only where its
-    box's limit was the MiB it was given and the reply ended well, naming its shard on one whole
-    line alone."""
+    box's limit was the MiB it was given (`limits` by shard on a shared tree) and the reply
+    ended well, naming its shard on one whole line alone."""
     try:
         reply = _remote(away.alias, "finish", away.key, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -450,4 +474,5 @@ def finish(away):
              for line in parts[:-1] if shards[line.split(" ")[0]] == 1)
     return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
             for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
-            if int(index) <= int(total) and int(limit) == away.memory_mb * 2 ** 20}
+            if int(index) <= int(total) and int(limit) == 2 ** 20 * (
+                away.memory_mb if limits is None else limits.get(f"{index}/{total}", 0))}

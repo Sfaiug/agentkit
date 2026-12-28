@@ -44,12 +44,26 @@ exit 1
 """
 
 
+def tick(home, install):
+    """One `ak watch`, its exit code once all it detached in this box ended: a check still running,
+    or the go-live its pass becomes, would meet the next commits halfway through their pushes."""
+    def running():
+        return set(Path("/proc").glob("[0-9]*"))
+
+    before = running()
+    code, until = home.run(install.ak, "watch").code, time.monotonic() + 180
+    while running() - before:
+        assert time.monotonic() < until, "what the tick detached never ended"
+        time.sleep(0.05)
+    return code
+
+
 def moved(home, install):
     """Where the install stands once a tick moved it: `ak watch` until one does, one fails, or
     three minutes passed."""
     before, until = install.head(), time.monotonic() + 180
     while install.head() == before and time.monotonic() < until:
-        if home.run(install.ak, "watch").code:
+        if tick(home, install):
             break
     return install.head()
 
@@ -87,7 +101,7 @@ class AHostThatMayNotPushTakesWhatPassed(unittest.TestCase):
             install.set_ref("refs/heads/live", live)
             moves.append((live, main, moved(home, install)))
         if said == "true":
-            home.run(install.ak, "watch")
+            tick(home, install)
         checked = noted(home)
         (install.seed / "tests" / "live.sh").unlink()
         return moves, checked, (install.advance(), moved(home, install), noted(home))

@@ -86,6 +86,20 @@ class ReserveBeforeSlots(unittest.TestCase):
             with descriptors(16 + 1), self.request() as hold:
                 self.assertEqual(len(hold.slots), 3)
 
+    def test_repricing_keeps_the_group_with_one_descriptor_free(self):
+        os.environ["AK_CGROUP_ROOT"] = str(self.root)
+        membership = Path(os.environ["AK_CGROUP_FILE"])
+        membership.write_text("0::/acme/check\n")
+        self.sample(free=1500)
+        with self.request() as hold:
+            self.sample(free=300)
+            with descriptors(1):
+                hold.suite((1, 400))
+            self.assertEqual(gate._heavy_held(), [(1, 400, self.root / "acme/check", 0)])
+            membership.write_text("0::/widget/check\n")
+            self.sample(free=5000, memory_groups=[[str(self.root / "widget"), 500, 500]])
+            self.assertEqual(gate.places(*shared.COST), 1)
+
     def test_growing_to_full_then_shedding_leaves_room_to_read_the_reserve(self):
         # .heavy-costs and the twelve turns 8,000 MiB free fits above its reserve, then one spare;
         # from two turns, or from eleven, which grows by one alone
@@ -102,6 +116,7 @@ class ReserveBeforeSlots(unittest.TestCase):
                     held.append(len(hold.slots))
                     if free == 8000:
                         hold.shed()    # to the one turn a suite keeps
+                        shared.age_turns(hold)
                 self.assertEqual(held, [start] + [11 + spare, 3] * 5)
 
     def test_denied_growth_leaves_room_to_read_the_reserve_with_worker_output_open(self):
@@ -115,6 +130,7 @@ class ReserveBeforeSlots(unittest.TestCase):
             self.sample(HOST["total"], 8000)
             self.assertEqual(hold.more(hold.slots, 0, shared.COST), ([], 12))
             next(gate.config.RUNS.glob(".landing-wait-*")).unlink()
+            shared.age_turns(hold)
             self.sample(**HOST)
             with (self.root / "worker-output.log").open("a"):
                 hold.slots += hold.more(hold.slots, 0, shared.COST)[0]
@@ -134,6 +150,7 @@ class ReserveBeforeSlots(unittest.TestCase):
 
         def until(seconds):
             polls.append(seconds)
+            shared.age_turns(rival)
             self.settings.write_text("min_free_mb = 1930\n")
             return seconds and len(polls) > 1
 
@@ -163,6 +180,7 @@ class ReserveBeforeSlots(unittest.TestCase):
             with descriptors(13), self.request(wait=True, until=until) as hold:
                 taken = len(hold.slots)
                 hold.shed()
+                shared.age_turns(hold)
                 self.sample(**HOST)
                 hold.slots += hold.more(hold.slots, 0, shared.COST)[0]
                 # eleven of twelve, a descriptor left for the next look, and one cleanup for all

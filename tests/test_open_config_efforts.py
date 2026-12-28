@@ -6,7 +6,7 @@ import json
 import re
 import unittest
 
-from test_config_matrix import (CHILD, DOWN, ENTER, ESC, HAIKU, LEFT, REPO, RIGHT, SPACE, UP,
+from test_config_matrix import (CHILD, DOWN, ENTER, ESC, HAIKU, LEFT, REPO, RIGHT, SPACE,
                                 Screen, lit, row)
 from agentkit import orch
 
@@ -32,10 +32,17 @@ OFFERED = ("low", "medium", "high", "xhigh")
 
 
 def listed(lines):
-    """The open list under Opus, joined: its role heading and choices; "" for none."""
-    found = re.search(r"^  Opus 5\.5  ((?:orchestrates|builds|reviews) .*(?:\n +[■□] .*)*)",
-                      "\n".join(lines), re.M)
-    return " ".join(found[1].split()) if found else ""
+    """The list dropped open, joined: the head of the column it lies in, or of the folded line
+    over it, then its choices; "" for none."""
+    top = next((number for number, line in enumerate(lines) if "┌" in line), None)
+    if top is None:
+        return ""
+    at, above = lines[top].index("┌"), lines[top - 1].split()[0]
+    heads = next((line for line in lines if all(head in line for head in orch.ROLE_HEADS)), "")
+    head = above if above in orch.ROLE_HEADS else next(
+        head for head in orch.ROLE_HEADS if heads.find(head) >= at)
+    return " ".join([head, *" ".join(line[at + 1:].split("│")[0] for line in lines[top + 1:]
+                                     if line[at:at + 1] == "│").split()])
 
 
 class Lists(unittest.TestCase):
@@ -67,12 +74,12 @@ class OpenConfigEfforts(Lists):
             self.assertIn("⏎ efforts", lines[-1])
             lines = screen.through(ENTER)
             self.assertEqual(listed(lines), f"{head} □ low □ medium ■ high □ xhigh")
-            self.assertEqual(lines.lit, (row(lines, "opus")[0], "■"))    # right under its row
+            self.assertEqual(lines.lit, (row(lines, "opus")[0] + 3, "■"))    # under its row
             # the last one ticked takes the model out, but the last orchestrator stays
             self.assertEqual(re.findall("␣ [a-z]+", lines[-1]),
-                             [] if role == "orchestrator" else ["␣ mark"])
+                             [] if role == "orchestrator" else ["␣ on"])
             both = f"{head} □ low □ medium ■ high ■ xhigh"
-            self.shows(screen, RIGHT + SPACE, both)
+            self.shows(screen, DOWN + SPACE, both)
             lines = screen.through(ESC)
             self.assertEqual((listed(lines), lit(lines, "opus")), ("", "xhigh"))
             self.assertEqual(row(lines, "opus")[1].count("high, xhigh"), number)
@@ -127,31 +134,18 @@ class OpenConfigEfforts(Lists):
         lines = screen.through(DOWN + RIGHT * 3 + ENTER)
         self.assertEqual(listed(lines), "builds □ low □ medium ■ high □ xhigh")
         (screen.path.parent.parent / "refuse").touch()
-        lines = screen.press(RIGHT + SPACE, lambda lines: "  config: refused" in lines)
+        lines = screen.press(DOWN + SPACE, lambda lines: "  config: refused" in lines)
         self.assertEqual(listed(lines), "builds □ low □ medium ■ high □ xhigh")
         self.assertEqual(screen.path.read_bytes(), before)
         screen.through(ESC)
-        screen.leave()
-
-    def test_the_list_is_one_row_that_stays_open_until_esc_or_its_model_is_unticked(self):
-        screen = self.open()
-        lines = screen.through(DOWN + RIGHT * 3 + ENTER + DOWN)
-        self.assertEqual(lines.lit[0] + 1, row(lines, "astra")[0])
-        self.assertTrue(listed(lines))
-        lines = screen.through(UP)
-        self.assertEqual(lines.lit, (row(lines, "opus")[0], "■"))       # back on the list
-        lines = screen.through(DOWN + ESC)
-        self.assertEqual((listed(lines), lit(lines, "opus")), ("", "high"))
-        screen.through(ENTER + UP + LEFT)       # its builds mark
-        self.assertEqual(lit(self.shows(screen, SPACE, ""), "opus"), "□")
         screen.leave()
 
     def test_an_effort_no_longer_listed_stays_ticked_and_can_be_unticked(self):
         screen = self.open(TEXT + BUILDS, ("low", "high"))
         lines = screen.through(DOWN + RIGHT * 3 + ENTER)
         self.assertEqual(listed(lines), "builds □ low ■ high ■ xhigh")
-        lines = self.shows(screen, RIGHT + SPACE, "builds □ low ■ high")
-        self.assertEqual(lines.lit, (row(lines, "opus")[0], "■"))       # back on one it lists
+        lines = self.shows(screen, DOWN + SPACE, "builds □ low ■ high")
+        self.assertEqual(lines.lit, (row(lines, "opus")[0] + 2, "■"))       # back on one it lists
         self.assertEqual(self.ticks(screen), {"executor": ["high"]})
         screen.through(ESC)
         screen.leave()

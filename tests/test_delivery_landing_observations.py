@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
@@ -360,7 +360,8 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                            "(SELECT MAX(rowid) FROM landing_decisions)")
             return answer
 
-        self.assertIsNone(ask()[0])
+        added = ("new.zz",)     # what stands in while no repair can
+        self.assertEqual(ask()[0], added)
         check(["other", "first", "moved"], "fail", ["again.zz", "flaky.zz"])
         check(["last", "old", "unrelated"], "fail", ["costly.zz"])
         offered, forecast = ask()
@@ -370,12 +371,13 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual((forecast["direct"], forecast["seconds"]["direct"]), ([digest("costly.zz")], 120))
 
         for options in (dict(commands=(NAMING, SUITE)), dict(commands=(SUITE,)),
-                        dict(prices={"flaky.zz": 1, "costly.zz": 120}), dict(prices={**prices, "again.zz": 61})):
+                        dict(prices={"flaky.zz": 1, "costly.zz": 120})):
             with self.subTest(**options):
                 offered, forecast = ask(**options)
                 self.assertIsNone(offered)
                 self.assertNotIn("sample", forecast)
                 self.assertEqual(forecast["direct"], [digest("costly.zz")])
+        self.assertEqual(ask(prices={**prices, "again.zz": 61})[0], added)
         for stop in (record.StopRequested, gitcall.Stopped):
             with (patch.object(verification_repair, "overlap", side_effect=stop("stop")),
                   self.assertRaises(stop)):
@@ -383,11 +385,11 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
 
         # A newer overlap supersedes the older one, whether it can offer anything or not.
         check(["last", "later"], "fail", ["again.zz", "costly.zz"])
-        self.assertIsNone(ask()[0])
+        self.assertEqual(ask()[0], added)
         check(["last", "later"], "fail", ["again.zz"])
         self.assertEqual(ask()[0], ("again.zz",))
         check(["first", "later"])
-        self.assertIsNone(ask()[0])
+        self.assertEqual(ask()[0], added)
 
         # Both failures fit individually. The split makes the nominally cheaper one cost more.
         affordable = {**prices, "costly.zz": 22.5}
@@ -437,12 +439,15 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
               patch.object(landing_history, "_split", return_value=(hint, {"shared.zz": 61, "fast.zz": 3})),
               patch.object(verification_patterns, "impact", side_effect=AssertionError),
               patch.object(verification_patterns, "_contents", side_effect=AssertionError)):
-            for line, size, commands in (("elsewhere", 2, (NAMING,)), ("main", 1, (NAMING,)),
-                                         ("main", 2, (NAMING + " ",)), ("main", 2, (NAMING, SUITE)),
-                                         ("main", 2, (SUITE,))):
+            added = ("new.zz",)
+            for line, size, commands, offered in (
+                    ("elsewhere", 2, (NAMING,), added), ("main", 1, (NAMING,), added),
+                    ("main", 2, (NAMING + " ",), added), ("main", 2, (NAMING, SUITE), None),
+                    ("main", 2, (SUITE,), None)):
                 with self.subTest(line=line, size=size, commands=commands):
-                    self.assertIsNone(landing_history._forecast(
-                        self.repo, base, tree, commands, stack=(line, (batch[0], size))))
+                    self.assertEqual(landing_history._forecast(
+                        self.repo, base, tree, commands, stack=(line, (batch[0], size)),
+                        with_names=True)[1], offered)
             with patch.object(verification_patterns, "MAX_OUTPUT", 2):
                 _, chosen = landing_history._forecast(self.repo, base, tree, (NAMING,),
                                                       stack=("main", batch), with_names=True)
@@ -498,6 +503,78 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         blob = run.git(self.repo, "rev-parse", f"{tree}:keep.zz")
         (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         self.assertEqual(observe("keep.zz"), (None, None))
+
+    def test_additions_stand_in_whole_when_no_other_sample_fits(self):
+        self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
+                        **dict.fromkeys(("gone.zz", "slow.zz", "a.zz", "b.zz"), "x")})
+        base = run.git(self.repo, "write-tree")
+        (self.repo / "slow.zz").write_text("edit")
+        self.advance(**{"add.zz": "one", "extra.zz": "two", "other.uu": "doc"})
+        over = run.commit_identity(self.repo)
+        (self.repo / "gone.zz").unlink()
+        self.commit("remove a priced file")
+        removed = run.commit_identity(self.repo)
+        (self.repo / "bad\u2028name.zz").write_text("three")
+        self.commit("add a file no sample can name")
+        unsafe = run.commit_identity(self.repo)
+        batch, added = (["first", "last"], 2), ("add.zz", "extra.zz")
+        prices = {"gone.zz": 1, "a.zz": 29, "b.zz": 31, "slow.zz": 95}     # typically 30, twice 60
+        panel = {"files": sorted(map(digest, added)), "scope": "additions"}
+
+        def observe(identity, *alerts, times=prices, commands=(NAMING,), stack=("main", batch)):
+            with (patch.object(suite_times, "handed", return_value=json.dumps(times)),
+                  patch.object(verification_repair, "overlap", return_value=tuple(map(digest, alerts)))):
+                raw, names = landing_history._forecast(self.repo, base, identity["tree_sha"], commands,
+                                                       with_names=True, stack=stack)
+            return raw and json.loads(raw), names
+
+        for identity in (over, removed):
+            with self.subTest(removed=identity is removed):
+                with (patch.object(suite_times, "handed", return_value=json.dumps(prices)),
+                      landing_history.check(self.root / "last", {"waiting_on": {"line": "main"}}, identity,
+                                            "check", batch, shadow=(base, identity["tree_sha"], (NAMING,)),
+                                            scratch=self.repo) as attempt):
+                    (row, at, seal, raw), = self.rows(
+                        "SELECT rowid, started_at, verification_shadow, verification_forecast "
+                        "FROM landing_decisions ORDER BY rowid DESC LIMIT 1")
+                    self.assertEqual(attempt.sample, (row, at, seal, digest(raw), added))
+                data = json.loads(raw)
+                self.assertEqual(data.pop("sample"), panel)
+                if identity is removed:
+                    self.assertEqual(data, {"v": 1, "limited": "removed"})
+                else:
+                    self.assertEqual((data["direct"], data["unpriced"], data["seconds"]["direct"]),
+                                     ([digest("slow.zz")], panel["files"], 95))
+                    self.assertIn("related60", data)
+
+                # A repair that fits wins; one that is too slow, or names an unpriced file, does not.
+                self.assertEqual(observe(identity, "a.zz")[1], ("a.zz",))
+                for alert in ("slow.zz", "add.zz"):
+                    self.assertEqual(observe(identity, alert)[1], added)
+                for options in (dict(times={**prices, "b.zz": 31.000001}), dict(times={**prices, "a.zz": -1}),
+                                dict(commands=(NAMING, SUITE)), dict(commands=(SUITE,)), dict(stack=None),
+                                dict(stack=("main", (["first"], 2)))):
+                    with self.subTest(**options):
+                        self.assertIsNone(observe(identity, **options)[1])
+                for limit, offered in ((2, added), (1, None)):
+                    with patch.object(verification_patterns, "MAX_OUTPUT", limit):
+                        self.assertEqual(observe(identity)[1], offered)
+                with patch.object(verification_patterns, "MAX_BYTES", 5):
+                    self.assertEqual(observe(identity), (None, None))
+        # The count alone can rule out the required files too.
+        with patch.object(verification_patterns, "MAX_OUTPUT", 2):
+            self.assertEqual(observe(over, times={**prices, "slow.zz": 40, "b.zz": 1})[1], added)
+        self.assertEqual(observe(removed, "gone.zz")[1], added)
+        self.assertEqual(observe(removed, "gone.zz", "a.zz")[1], added)
+        for alerts in (("gone.zz", "missing.zz"), ("missing.zz", "gone.zz")):
+            with self.subTest(alerts=alerts):
+                self.assertEqual(observe(removed, *alerts, times={**prices, "missing.zz": 1}), (None, None))
+        # All three additions fit at 18 seconds each, but one label spans two lines.
+        self.assertEqual(observe(unsafe, times={**prices, "a.zz": 5}), (None, None))
+        blob = run.git(self.repo, "rev-parse", f"{removed['tree_sha']}:add.zz")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        for identity in (over, removed):
+            self.assertEqual(observe(identity), (None, None))
 
     def test_case_alerts_project_files_for_repair_and_keep_exact_evidence(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
@@ -607,20 +684,28 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(self.checks[0][2]["checked"][3], head)
         self.assertEqual(self.wait(first)["land"], tree)
 
+    def spawn_trial(self, argv, *, stdin, **_kw):
+        self.assertEqual(os.fstat(stdin.fileno()).st_nlink, 0)
+        self.channel = self.enterContext(os.fdopen(os.dup(stdin.fileno()), "rb"))
+        self.proc = Mock()
+        return self.proc
+
+    def trial_status(self):
+        self.channel.seek(0)
+        with patch.object(sys, "argv", ["trial"]), patch.object(sys, "stdin") as stdin:
+            stdin.buffer = self.channel
+            return verification_trial._main()
+
     def launch_trial(self, *args):
         dirty = {"AK_HEAVY_TURN": "1", "AK_ONLY": "old", "GIT_DIR": "old", worker.RUN_MARKER: "old",
                  owner.MARK: "old", "PYTHONPATH": "old"}
 
-        def spawned(argv, *, stdin, **_kw):
-            self.assertEqual(os.fstat(stdin.fileno()).st_nlink, 0)
-            self.channel = self.enterContext(os.fdopen(os.dup(stdin.fileno()), "rb"))
-
-        with patch.object(subprocess, "Popen", side_effect=spawned) as launch:
-            verification_trial.dispatch(*args)
+        with patch.object(subprocess, "Popen", side_effect=self.spawn_trial) as launch:
+            self.assertIsNone(verification_trial.dispatch(*args))
             launch.assert_not_called()
             self.enterContext(patch.dict(os.environ, AK_MAX_RUNS="1"))
             with patch.object(verification, "STATE_BYTES", 10):
-                verification_trial.dispatch(*args)
+                self.assertIsNone(verification_trial.dispatch(*args))
             launch.assert_not_called()
             with patch.dict(os.environ, dirty):
                 verification_trial.dispatch(*args)
@@ -632,12 +717,24 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                               options["close_fds"], options["start_new_session"]),
                              (config.REPO, subprocess.DEVNULL, subprocess.DEVNULL, True, True))
             launch.side_effect = OSError("fork")
-            verification_trial.dispatch(*args)
+            self.assertIsNone(verification_trial.dispatch(*args))
             for stop in (gitcall.Stopped, record.StopRequested):
                 launch.side_effect = stop("stop")
                 self.assertRaises(stop, verification_trial.dispatch, *args)
 
-    def test_detached_trial_rechecks_the_decision_before_spending_a_spare_turn(self):
+        for status in (None, 0, 1, -9, OSError("poll")):
+            with patch.object(subprocess, "Popen") as launch:
+                proc = launch.return_value
+                proc.poll.side_effect = [status]
+                later = verification_trial.dispatch(*args)
+                proc.poll.assert_not_called()
+                later()
+                later()
+                proc.poll.assert_called_once_with()
+                proc.wait.assert_not_called()
+                launch.assert_called_once()
+
+    def open_trial(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", "café.zz": "old"})
         base = run.commit_identity(self.repo)
         (self.repo / "café.zz").write_text("new")
@@ -651,50 +748,97 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         with patch.object(suite_times, "handed", return_value='{"café.zz":1}'):
             attempt = check.enter_context(landing_history.check(
                 self.root / "first", state, identity, "check", None, shadow=shadow, scratch=self.repo))
-        self.launch_trial(self.repo, target, base["head_sha"], head, line, tree, attempt.sample)
+        names = list(attempt.sample[-1])
+        result = verification_result.selected(names, names, names, [], [], 1, False)
+        reply = dict(result, rules=verification_history.subject(self.repo, head)[1], commit=head, tree=tree,
+                     command_sha256=json.loads(attempt.sample[2])["commands"], seconds=1,
+                     box_cpu_seconds=None, peak_mb=None)
+        args = self.repo, target, base["head_sha"], head, line, tree, attempt.sample
+        return args, reply, attempt, check
 
-        def child():
-            self.channel.seek(0)
-            with patch.object(sys, "argv", ["trial"]), patch.object(sys, "stdin") as stdin:
-                stdin.buffer = self.channel
-                verification_trial._main()
+    def test_detached_trial_rechecks_the_decision_before_spending_a_spare_turn(self):
+        args, reply, attempt, check = self.open_trial()
+        self.launch_trial(*args)
 
         env = {"AK_HEAVY_TURN": "1"}
 
         def selected(repo, commit, upstream, turn, names):
             attempt.outcome, attempt.marks = "pass", [0]
             check.close()
-            result = verification_result.selected(names, names, names, [], [], 1, False)
-            return dict(result, rules=verification_history.subject(repo, commit)[1], commit=commit, tree=tree,
-                        command_sha256=json.loads(attempt.sample[2])["commands"], seconds=1,
-                        box_cpu_seconds=None, peak_mb=None)
+            return reply
 
         with (patch.object(owner, "mark") as mark, patch.object(gate, "spare_turn") as spare,
               patch.object(verification_worker, "selected", side_effect=selected) as worker_check,
               closing(sqlite3.connect(history.path(), isolation_level=None)) as db):
             with patch.object(verification, "STATE_BYTES", 10):
-                child()
+                self.trial_status()
                 self.assertEqual(self.channel.tell(), 11)
             with patch.object(machines, "work", return_value=["turns"]):
-                child()
+                self.trial_status()
             db.execute("UPDATE landing_decisions SET decision='probe'")
-            child()
+            self.assertFalse(self.trial_status())
             db.execute("UPDATE landing_decisions SET decision='check'")
             spare.assert_not_called()
             spare.return_value = nullcontext(None)
-            child()
+            self.assertGreater(self.trial_status(), 1)
             spare.assert_called_once_with(self.repo, None, NAMING)
             worker_check.assert_not_called()
             spare.return_value = nullcontext(env)
-            child()
-            child()  # Already closed.
-            self.assertEqual(spare.call_count, 2)
+            with patch.object(verification_worker, "selected", return_value=None) as declined:
+                self.assertFalse(self.trial_status())
+                declined.assert_called_once()
+            self.assertFalse(self.trial_status())
+            self.trial_status()  # Already closed.
+            self.assertEqual(spare.call_count, 3)
             mark.assert_called_with("default check")
-            worker_check.assert_called_once_with(self.repo, head, target, env, ["café.zz"])
+            worker_check.assert_called_once_with(self.repo, reply["commit"], "origin/release", env, ["café.zz"])
         (outcome, raw), = self.rows("SELECT outcome, verification_trial FROM landing_decisions")
         self.assertEqual(outcome, "pass")
         self.assertTrue(json.loads(raw)["late"])
         self.assertEqual(json.loads(raw)["result"]["outcome"], "fail")
+
+    def test_only_a_declined_spare_turn_offers_one_helper_while_still_open(self):
+        args, reply, _, _ = self.open_trial()
+        repo, target, base, head, _, _, sample = args
+        with (patch.dict(os.environ, AK_MAX_RUNS="1"), patch.object(owner, "mark"),
+              patch.object(gate, "spare_turn", return_value=nullcontext(None)) as spare,
+              patch.object(verification_worker, "selected") as local,
+              patch.object(verification_worker, "selected_away") as remote):
+            with patch.object(subprocess, "Popen", side_effect=self.spawn_trial):
+                later = verification_trial.dispatch(*args)
+                proc = self.proc
+            code = self.trial_status()
+            with patch.object(subprocess, "Popen") as launch:
+                denied = verification_trial.dispatch(*args)
+                launch.return_value.poll.return_value = code
+                with patch.object(machines, "work", return_value=["turns"]):
+                    denied()
+                denied()
+                launch.assert_called_once()
+            proc.poll.return_value = code
+            with patch.object(subprocess, "Popen", side_effect=self.spawn_trial) as launch:
+                later()
+                later()
+                launch.assert_called_once()
+            proc.poll.assert_called_once_with()
+            with patch.object(machines, "work", return_value=["turns"]):
+                self.trial_status()
+            with closing(sqlite3.connect(history.path(), isolation_level=None)) as db:
+                db.execute("UPDATE landing_decisions SET outcome='pass'")
+                self.trial_status()
+                db.execute("UPDATE landing_decisions SET outcome=NULL")
+            remote.assert_not_called()
+            remote.side_effect = [reply, dict(reply, place="helper")]
+            self.trial_status()
+            remote.assert_called_once_with(repo, base, head, target, list(sample[-1]))
+            self.trial_status()
+            self.trial_status()
+            self.assertEqual(remote.call_count, 2)
+            spare.assert_called_once_with(repo, None, NAMING)
+            local.assert_not_called()
+        (outcome, raw), = self.rows("SELECT outcome, verification_trial FROM landing_decisions")
+        self.assertIsNone(outcome)
+        self.assertEqual(json.loads(raw)["result"], dict(reply, place="helper"))
 
     def test_sample_requires_the_original_open_check_after_triggers(self):
         base = run.git(self.repo, "write-tree")

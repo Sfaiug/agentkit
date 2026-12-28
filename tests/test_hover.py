@@ -343,9 +343,9 @@ class Screens(Sandbox):
         def switch(cfg, name, model, providers=None, ask=None):
             self.assertEqual(model, "opus")
             menu.restart_asked(cfg, name, model, ask)(False)
-        def draw(clock, title, lines, at, card, keys, places=None):
+        def draw(clock, title, lines, at, card, keys, *rest):
             backing.append([terminal.plain(line, False) for line in lines[:at]])
-            return framed(clock, title, lines, at, card, keys, places)
+            return framed(clock, title, lines, at, card, keys, *rest)
         with patch.object(terminal, "height", return_value=18), \
                 patch.object(menu, "config_meters", return_value=([], {})), \
                 patch.object(menu, "switch_waited", side_effect=switch), \
@@ -745,12 +745,12 @@ class MainMenu(unittest.TestCase):
         top = next(number for number, line in enumerate(lines, 1) if "seat-a" in line)
         menu.send(move(20, top))
         on(menu, "seat-a")
-        # five hundred moves at once are one draw, the highlight where they ended
+        # five hundred moves at once are a draw for each frame it took to read them, not one each
         drawn = menu.text().count("<drawing")
         menu.send(b"".join(move(1 + n % 90, top) for n in range(499)) + move(70, top))
         on(menu, "seat-a")
         time.sleep(0.5)
-        self.assertLessEqual(menu.text().count("<drawing") - drawn, 1)
+        self.assertLessEqual(menu.text().count("<drawing") - drawn, 4)
         menu.leave()
         self.assertEqual(termios.tcgetattr(menu.slave), menu.before)
         self.assertIn("\x1b[?1006l\x1b[?1003l", menu.written().rsplit("\x1b[J", 1)[-1])

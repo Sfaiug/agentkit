@@ -571,13 +571,18 @@ def header_line(screen, clock, term_width=None):
             + " " * (room - cells(title) - cells(clock)) + styled(clock, "muted"))
 
 
-def rule_line(term_width=None, filled=0):
+def rule_line(term_width=None, filled=0, said=""):
     """One rule in the border's colour the width of the layout, the `filled` part of it (0 to 1) from the left in
     the accent: how far `ak`'s own update has got.  That part is drawn heavy (`━`, or `=` without
-    UTF-8), so it reads where there is no colour to fill it with."""
+    UTF-8), so it reads where there is no colour to fill it with.  `said` stands on it, dim, where
+    a page has no line for what it hides (menu.page_rule)."""
     room = layout_width(term_width)
     done = round(room * max(0, min(1, filled)))
     full, empty = "━─" if utf8() else "=-"
+    if said:
+        said = cut(said, room - 4, spaced=True)
+        return (styled(empty * 2, "border") + styled(f" {said} ", "dim")
+                + styled(empty * (room - 4 - cells(said)), "border"))
     return styled(full * done, "accent") + styled(empty * (room - done), "border")
 
 
@@ -718,7 +723,7 @@ def is_sequence(answer):
     return isinstance(answer, str) and answer.startswith(ESC) and answer != ESC
 
 
-def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None):
+def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said=""):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
     then the caller's prompt.
 
@@ -727,7 +732,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     at 120) and its keys read exactly like the menu's, with `esc back` last. The
     body sits between the rule and the blank line; the caller reads the prompt,
     so every screen ends the same way.  Over a screen read with the keys it is written over
-    in place, the way the menu is (`show`).  `filled` is the rule's (rule_line).  `places`
+    in place, the way the menu is (`show`).  `filled` and `said` are the rule's (rule_line).  `places`
     are what is where on the body, {its line, from 0: (what, [(first, last, cell)])}: the
     screen's spots (`under`), the key line's items among them, are what it returns.  `drawn` is
     a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
@@ -735,7 +740,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     global _NAME
     keys = key_line(keyline, first=first)
     _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
-    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled), *body, "", *keys]
+    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body, "", *keys]
     spots = {3 + line: place for line, place in (places or {}).items()}
     spots.update(key_spots(keys, 4 + len(body)))
     if taken():
@@ -1816,6 +1821,20 @@ def pointer_spot(spots=None):
     return spot if spot[:2] == _POINTED[:2] else Spot()
 
 
+def came(here, places):
+    """The cell a page about to be drawn, `places` as `frame` takes them, brings up under the
+    pointer still on its row `here` itself, now on that cell; else None, as after a resize, which
+    moves what is under the pointer without telling the screen (`pointer_spot`)."""
+    global _POINTED
+    if _STALE or here is None or pointer_spot()[:2] != (here, None):
+        return None
+    now = under(_POINTER, {3 + line: place for line, place in places.items()})
+    if now.what != here or now.cell is None or isinstance(now.cell, tuple):
+        return None
+    _POINTED = now
+    return now.cell
+
+
 def lit(lines, spots):
     """`lines`, a screen from its first row, with the cell under the pointer -- a key-line item, a
     cell of a row -- lit as the keys light one (`selected`), so the pointer and the keys never
@@ -2189,7 +2208,7 @@ def pressed(key):
 
 
 @clicks_its_own
-def field(prompt, placeholder="", around=None, tabs=False, text=""):
+def field(prompt, placeholder="", around=None, tabs=False, text="", most=None):
     """One answer typed a key at a time on a taken keyboard: `readline`'s while the menu has it.
 
     What was typed on Enter; ESC the moment Esc is pressed, which every question reads as going
@@ -2197,15 +2216,17 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
     character back, and a key that types nothing is let go; with `tabs`, Tab keeps `\\t` (drawn
     as a space) so a caller that refuses whitespace sees pasted tabs too.  `placeholder` is the
     answer Enter takes with nothing typed, shown dim where the answer goes until a key replaces
-    it, and `text` one already typed as it opens.  An answer wider than the screen shows its
+    it, and `text` one typed before, which a first character typed replaces.  One too wide shows its
     end, so the line is drawn over in place and never wraps.  `around` draws the screen with the
     field's line and returns its row, counted from 1; a resize draws that frame again too,
-    keeping its keys below the field.
+    keeping its keys below the field.  In a cell, `most` wide, it returns the (row, column) of the
+    cursor, told whether the line is the placeholder.
     """
     sys.stdout.write("\033[?25h")        # the cursor, where the answer goes
+    fresh = True
     try:
         while True:
-            room = max(1, (layout_width() if around else width()) - cells(prompt) - 1)
+            room = most or max(1, (layout_width() if around else width()) - cells(prompt) - 1)
             # clipped by cells, as a wide character that wraps is drawn over wrong, and found from
             # the end through what fits alone, as a paste is long and every key draws it again
             end, used = len(text), 0
@@ -2216,8 +2237,9 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
             typed = text[end:].replace("\t", " ")
             line = f"{prompt}{typed}{styled(shown, 'dim')}"
             if around:
-                row = around(line)
-                sys.stdout.write(f"\033[{row};{cells(prompt) + cells(typed) + 1}H")
+                row, column = around(line, bool(shown)) if most else (
+                    around(line), cells(prompt + typed) + 1)
+                sys.stdout.write(f"\033[{row};{column}H")
             else:
                 sys.stdout.write(f"\r{line}\033[K"
                                  + (f"\033[{cells(shown)}D" if shown else ""))
@@ -2233,9 +2255,10 @@ def field(prompt, placeholder="", around=None, tabs=False, text=""):
             if key.name in ("esc", "eof"):
                 return None if key.name == "eof" else ESC
             if key.name == "backspace":
-                text = text[:-1]
+                fresh, text = False, text[:-1]
             elif key.name in ("char", "space") or (tabs and key.name == "tab"):
-                text += key.char or ("\t" if key.name == "tab" else " ")
+                typed = key.char or ("\t" if key.name == "tab" else " ")
+                fresh, text = False, typed if fresh else text + typed
     finally:
         sys.stdout.write("\r\n\033[?25l")
         sys.stdout.flush()
