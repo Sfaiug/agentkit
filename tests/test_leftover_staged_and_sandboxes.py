@@ -473,7 +473,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
 
     def test_staged_submodule_changes_survive_diff_settings_and_build_output(self):
         source = self.repo()
-        for ignore in (None, "all"):
+        for ignore in (None, "dirty", "all"):
             with self.subTest(ignore=ignore):
                 repo = self.repo()
                 if ignore:
@@ -484,11 +484,13 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 artifacts = set()
                 with gate.checkout_artifacts(repo, artifacts):
                     (repo / "lib/out.o").touch()
+                    (repo / "lib/app.py").write_text("value = 2\n")
                 self.assertEqual(artifacts, set())
                 run.git(repo / "lib", "commit", "--allow-empty", "-m", "release", env=gitcall.STAMP)
                 run.git(repo, "add", "lib")
                 self.assert_commits_staged_tree(repo, artifacts)
                 (repo / "lib/out.o").unlink()
+                run.git(repo / "lib", "restore", "app.py")
                 run.git(repo, "rm", "-q", "lib")
                 self.assert_commits_staged_tree(repo, artifacts)
 

@@ -655,8 +655,9 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    # Untracked build output inside a submodule must not mark the gitlink as a gate artifact.
-    tracked = _diff_paths(wt, "HEAD", check=check, env=env, ignore_submodules="untracked")
+    # The parent records only the gitlink. Build output inside a submodule must not mark
+    # that link as a gate artifact and hide a later change to its commit.
+    tracked = _diff_paths(wt, "HEAD", check=check, env=env, ignore_submodules="dirty")
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
     return tracked + [p for p in untracked.split("\0") if p]
