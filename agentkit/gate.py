@@ -1979,9 +1979,10 @@ def _memory_candidates(memory, cost, others=(), starting_mb=0):
             for room, sharing in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
-    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
+    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one. A piece
+    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too."""
     if landing_since is None:
         room, shared = (None if waited else host.cpu_room()), None
     else:
@@ -1992,6 +1993,9 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
     if _memory_pressure_reason(readings)[0]:
+        return False
+    used, cap, _ = host._slice_memory(group) or (None, None, None)
+    if used is not None and _fits(cap - used, mem_mb) < 1:
         return False
     memory = _shared_memory(readings, True, ())
     return all(places > 0 for places in _memory_candidates(memory, mem_mb))

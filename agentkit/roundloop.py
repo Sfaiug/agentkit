@@ -939,7 +939,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion)
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group)
                         else:
                             fits = gate._piece_fits(*cost, None)
                         if not fits:

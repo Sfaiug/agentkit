@@ -13,6 +13,8 @@ from fixtures.sandbox import account_home
 from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, orch, prompts,
                       record, round_tests, roundloop, run, suite_times, worker)
 
+PIECE_FITS = gate._piece_fits
+
 
 class QuickTests(Approving):
     def setUp(self):
@@ -57,6 +59,40 @@ class QuickTests(Approving):
             quick.close()
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
+
+    def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
+        path = gate.suite_cost("suite", self.lp.wt, self.lp.run_dir)[0]
+        gate.write_suite_cost(path, {"chosen_mb": [700]})
+        quick, _home = self.idle(("suite", ["slow", "red"]))
+        (quick.group / "memory.max").write_text(str(1000 << 20))
+        def usage(mb):
+            (quick.group / "memory.current").write_text(str(mb << 20))
+            (quick.group / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
+        usage(0)
+        quick.promote()
+        decided, seen = threading.Event(), []
+        def fits(*args, **kw):
+            fit = PIECE_FITS(*args, **kw)
+            if not fit:
+                decided.set()
+            return fit
+        def group(*_args, **_kw):
+            seen.append("start")
+            if len(seen) > 1:
+                decided.set()
+            usage(700)
+            self.assertTrue(decided.wait(15))
+            usage(0)
+            seen.append("end")
+            return True, ""
+        with patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
+                patch.object(gate, "_reserve", return_value=0), \
+                patch.object(helper, "places", return_value=0), \
+                patch.object(gate, "_piece_fits", side_effect=fits), \
+                patch.object(gate, "run_done_when", side_effect=group):
+            ok, text = quick.run()
+        self.assertTrue(ok, text)
+        self.assertEqual(seen, ["start", "end"] * 2)
 
     def test_idle_kill_survives_promotion_and_retry_has_the_full_budget(self):
         log, limits = [], []
