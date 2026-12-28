@@ -2469,6 +2469,16 @@ def _spare_hold(repo, log_path, command):
                               spare=(cost, fits))
 
 
+def _finish_suite(away, parcels):
+    costs = helper.finish(away)
+    if not getattr(away, "key", None):
+        return
+    shards = parcels.pop((away.alias, away.key), {})
+    if costs and shards:
+        history.helper_costs((ended, costs[shard]) for shard, ended in shards.items()
+                             if ended and ran_to_end(ended.get("exit")) and shard in costs)
+
+
 @contextmanager
 def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None):
     """One host-wide heavy-suite turn, held for as long as the list runs.
@@ -2518,6 +2528,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
     _GATE_HELD.prepared = {}    # one tree can serve several commands of the list
+    _GATE_HELD.parcels = parcels = {}
     _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
     record = ExitStack()
     try:
@@ -2554,12 +2565,12 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         record.close()
         current, _GATE_HELD.hold = getattr(_GATE_HELD, "hold", None), None
         away = _GATE_HELD.away
-        _GATE_HELD.prepared = _GATE_HELD.seen = None
+        _GATE_HELD.prepared = _GATE_HELD.parcels = _GATE_HELD.seen = None
         _GATE_HELD.away = _GATE_HELD.home = _GATE_HELD.here = None
         if current is not None:
             current.release()
         if away is not None:
-            helper.finish(away)
+            _finish_suite(away, parcels)
 
 
 @contextmanager
@@ -3496,6 +3507,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             "no place is left on the suite helper" if away else "a turn here was free first")
         home_reasons = {}
         prepared = getattr(_GATE_HELD, "prepared", None)
+        parcels = getattr(_GATE_HELD, "parcels", None)
+        if parcels is None:
+            parcels = {}
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
         if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
@@ -3611,6 +3625,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with history.check(checked, f"AK_SHARD={shard} {command}",
                                        asked_at.get(shard, asked), there and there.alias,
                                        narrow=only is not None) as ended:
+                        if there and getattr(there, "key", None):
+                            # The helper names only the shard. Even a go with no history can
+                            # replace another's measurement on the same tree.
+                            with writing:
+                                shards = parcels.setdefault((there.alias, there.key), {})
+                                shards[shard] = None if shard in shards else ended
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended,
@@ -3827,7 +3847,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 pieces_left.cond.wait(GATE_POLL)
                             answer.append(None)
                         if joined := answer[0]:
-                            files.callback(helper.finish, joined)
+                            files.callback(_finish_suite, joined, parcels)
                             for line in said if log else ():
                                 log(line)
                             run_there(joined)
@@ -3911,7 +3931,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                              files=there_files, prepared=prepared,
                                              **remote_commit)[0]
                 if joined[0]:
-                    files.callback(helper.finish, joined[0])
+                    files.callback(_finish_suite, joined[0], parcels)
                     for line in said if log else ():
                         log(line)
                 return joined[0]
