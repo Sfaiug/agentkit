@@ -279,7 +279,10 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                          "rounds: `bash tests/smoke.sh` — FAIL 4 ak run: no delete_repo scope")
         self.assertNotIn("round budget", self.log_text(run_dir))
 
-    def test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(self):
+    def test_a_member_of_the_landing_line_gets_the_rounds_it_has_left(self):
+        self.test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(in_line=True)
+
+    def test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(self, in_line=False):
         # the re-review after a final-check fix FAILs with rounds left: a fixer round on its
         # findings spends a task round, the final-check fixer round before it none
         _, owner, wt = make_repos(self.root)
@@ -297,10 +300,14 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         def fixer(lp2, role, text, name):
             turns.append((name, lp2.rnd, text))
             lp2.state.update(verdict=None, review=None)     # as execute() clears before a fixer
+            if name == "rebase-fixer":
+                return resolve(wt)
             (wt / f"fix{len(turns)}.txt").write_text("fixed\n")
             (wt / "fix1.txt").write_text(f"fixed {len(turns)}\n")   # the cited file changes too
             run.git(wt, "add", ".")
             run.git(wt, "commit", "-m", "fix")
+            if in_line and name == "executor":      # the target moves against the round it now gets
+                conflict(owner, wt)
             return "## Summary\nFixed."
 
         verdicts = iter(["FAIL", "PASS"])
@@ -319,17 +326,29 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.object(gate, "run_done_when", side_effect=checks), \
                 patch.object(roundloop, "execute", side_effect=fixer), \
                 patch.object(model_turns, "call_retrying", side_effect=submitting(fake_review)):
-            self.assertTrue(run.final_check(lp, "origin/main"))
+            if in_line:     # the lander's own check of it failed
+                red = run_dir / "lander.log"
+                red.write_text("$ bash tests/smoke.sh\n[exit 1]\nFAIL  2 the gate")
+                lp.state["waiting_on"] = {"line": ".merge-acme.lock", "joined": 7,
+                                          "fix": {"line": "FAIL  2 the gate", "log": str(red)}}
+                self.assertFalse(delivery.land_from_line(lp, "origin/main", self.fail))
+            else:
+                self.assertTrue(run.final_check(lp, "origin/main"))
         self.assertEqual([(name, rnd) for name, rnd, _ in turns],
-                         [("final-fixer", 1), ("executor", 2)])
+                         [("final-fixer", 1), ("executor", 2), *[("rebase-fixer", 2)] * in_line])
         self.assertIn("## Reviewer findings to fix", turns[1][2])
         self.assertIn("fix1.txt:1 - the fix skips the gate", turns[1][2])
-        # the round after the landing re-review stands on the commit it judged
-        self.assertIn("## Fix delta", bodies[1])
+        # the round after the landing re-review stands on the commit it judged, or on the whole
+        # change where the target conflicted meanwhile
+        self.assertIn("## Diff" if in_line else "## Fix delta", bodies[1])
         self.assertIn("fix1.txt:1 - the fix skips the gate - fixed (the proof passes now)", bodies[1])
         state = record.read_state(run_dir)
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
-        self.assertEqual(state["final_check"]["outcome"], "passed")
+        if in_line:
+            self.assertEqual((state["state"], state["verdict"], state["waiting_on"]["joined"], "fix" in
+                              state["waiting_on"]), ("waiting", "PASS", 7, False))
+        else:
+            self.assertEqual(state["final_check"]["outcome"], "passed")
         self.assertTrue(roundloop.current_review(lp))
 
     def test_a_final_check_re_review_fail_at_the_budget_is_a_review_fail(self):

@@ -2539,7 +2539,8 @@ def landing_fixer(lp, text, name):
     if failure:
         # Save the actual fixer with its summary before a check or review can stop.
         lp.state["waiting_on"]["fixed"] = True
-        lp.state["review_pending"]["summary"] = summary
+        if pending := lp.state.get("review_pending"):   # none in a round after the review it was for
+            pending["summary"] = summary
         lp.save()
     return summary
 
@@ -2761,8 +2762,6 @@ def fix_after_failed_review(lp, upstream, how):
     none at all; a done-when that failed it comes with its output, so a PASS the gate
     overrode is fixed on what the gate said.
     """
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return False
     what = f"the {how} of {upstream}"
     while transitions.round_allowed(lp):
         fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"
