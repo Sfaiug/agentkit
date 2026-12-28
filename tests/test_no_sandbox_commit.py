@@ -55,15 +55,24 @@ class NoSandboxCommit(unittest.TestCase):
         self.assertEqual(self.head(), before)
         self.assertTrue((self.repo / ".ak-test-acceptance-xyz" / "stub" / "git").exists())
 
-    def test_ignored_file_is_not_committed(self):
+    def test_only_the_force_added_log_is_committed_with_other_work(self):
         (self.repo / ".gitignore").write_text("*.log\n")
-        run.git(self.repo, "add", ".gitignore")
+        (self.repo / "output").touch()
+        run.git(self.repo, "add", ".gitignore", "output")
         run.git(self.repo, "commit", "-m", "ignore logs")
-        (self.repo / "debug.log").write_text("noise\n")
+        (self.repo / "output").unlink()
+        (self.repo / "output").mkdir()
+        (self.repo / "output/debug.log").write_text("noise\n")
+        (self.repo / "example.log").write_text("example\n")
+        run.git(self.repo, "add", "-f", "example.log")
         (self.repo / "app.py").write_text("value = 2\n")
+        with gitcall.leftover_tree(self.repo) as (tree, _index):
+            self.assertEqual(run.git(self.repo, "show", f"{tree}:example.log"), "example")
         gitcall.commit_leftovers(self.repo, self.logs.append, set(), {"title": "fix api"})
-        self.assertEqual(self.committed(), ["app.py"])
-        self.assertTrue((self.repo / "debug.log").exists())
+        self.assertEqual(self.committed(), ["app.py", "example.log", "output"])
+        self.assertEqual(run.git(self.repo, "rev-parse", "HEAD^{tree}"), tree)
+        self.assertEqual(run.git(self.repo, "status", "--porcelain"), "")
+        self.assertTrue((self.repo / "output/debug.log").exists())
 
     def test_real_untracked_source_file_is_committed(self):
         (self.repo / "feature.py").write_text("new = True\n")

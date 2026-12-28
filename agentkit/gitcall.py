@@ -1064,14 +1064,21 @@ def _edit_index(wt, *args, paths, env):
 
 
 def add_paths(wt, paths, env=None):
-    """Stage selected work that still has a file or an entry in this index.
-
-    A staged rename already removed its old entry, so add cannot match that path.
-    An index read from HEAD still has it and must stage its deletion.
+    """Stage exactly the selected paths. A fresh index would refuse force-added files
+    with git add, and git add -f would take ignored children of a replacement directory.
+    Remove old entries first so a file and directory can replace one another.
     """
     indexed = set(git(wt, "ls-files", "-z", env=env, decode=probe_decode).split("\0"))
-    _edit_index(wt, "add", paths=[path for path in paths if path in indexed
-                                  or os.path.lexists(Path(wt) / path)], env=env)
+    removed, present = [], []
+    for path in paths:
+        path = path.rstrip("/")
+        if _restaged(wt, path):
+            present.append(path)
+        elif path in indexed:
+            removed.append(path)
+    if removed or present:
+        git(wt, "update-index", "--add", "--remove", "-z", "--stdin", env=env,
+            decode=bytes, data=os.fsencode("".join(path + "\0" for path in removed + present)))
 
 
 @contextmanager
