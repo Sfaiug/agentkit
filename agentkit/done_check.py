@@ -591,9 +591,10 @@ def owner_files(workspace, owner):
 
 
 def gaps(cfg, name, launch, *, asks_only=False):
-    """The findings that quote the owner, the checker with what its turns `spent`, and the
-    fingerprint of what it read.  Where no turn on a line ended in its `done`, the gaps the others
-    found are left; with none found nothing was checked.
+    """Each thing missing (`asks.things`), as the findings on it that quote the owner and whether the
+    last result named it too; the checker with what its turns `spent`; and the fingerprint of what it
+    read.  Where no turn on a line ended in its `done`, the gaps the others found are left; with none
+    found nothing was checked.
     Only a check that found no gap counts towards a done (`keep`).  With `asks_only` it ends once
     the list holds all the owner said."""
     clean = None
@@ -811,17 +812,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         *spent([(ran[model]["harness"], out) for model, out in outs]))
         completed = [turn.result() for turn in ended if not turn.exception()]
         failed = [exc for turn in ended if (exc := turn.exception())]
-        found, seen = [], set()
-        for row in (row for rows, _ in completed for row in rows):
-            key = row["path"] in said and (row["path"], row["evidence"]["quote"], row["what"], row["why"])
-            if not key or key not in seen:
-                found.append(row)
-            seen.add(key)
-        # what both labs found on a line, side by side
-        found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
-        for row in found:
-            row["again"] = bool(before and row["path"] == asks.FILE
-                                and before["gaps"].get(ask_lines[row["line"] - 1]))
+        # in the order of the list, whichever lab found each
+        found = sorted((row for rows, _ in completed for row in rows),
+                       key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
         # the older commits to look at, even where other turns found gaps at the newer ones.
         previous = before["code"] if before else {}
@@ -831,6 +824,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})
         answers["code"] = fetched | previous if failed or incomplete else commits
+        # What the last result named: open gaps can be older, kept where a turn failed since.
+        named = before["named"] if before else set()
+        answers["named"] = sorted(named if incomplete else set().union(*(row["on"] for row in found)))
         if completed:
             keep(name, json.dumps(answers), launch, "answers")
         if incomplete:
@@ -840,7 +836,8 @@ def gaps(cfg, name, launch, *, asks_only=False):
         digest = fingerprint(owner, planned)
         if not found:
             clean = digest
-        return found, identity, digest if saved is not None else None
+        return ([(rows, bool(lines & named)) for lines, rows in asks.things(found)], identity,
+                digest if saved is not None else None)
     finally:
         if not asks_only:
             keep(name, clean, launch)
@@ -872,26 +869,24 @@ def check(name, launch):
             print(f"ak orch check: waiting for the list of what {name}'s owner asked", file=sys.stderr)
             with listing(name):
                 pass        # it saves this check a turn of its own
-        found, identity, digest = gaps(config.load(), name, launch)
+        things, identity, digest = gaps(config.load(), name, launch)
     except config.Error as exc:
         return FAILED, str(exc)
     except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
         return FAILED, f"could not check {name}: {exc}"
-    # one ask is one thing, however many turns, or gaps of one turn, name what it lacks
-    things = [[*rows] for _, rows in itertools.groupby(
-        found, lambda row: row["line"] if row["path"] == asks.FILE else id(row))]
-    history.done_check(name, time.time(), len(things), sum(rows[0]["again"] for rows in things),
+    history.done_check(name, time.time(), len(things), sum(again for _, again in things),
                        checker=identity, seconds=time.monotonic() - started, fingerprint=digest,
                        seat=history.seat_key(launch))
-    if not found:
+    if not things:
         return 0, f"{name}: its work holds everything its owner asked"
     lines = [f"{name}: {len(things)} thing{'s' if len(things) > 1 else ''} its owner asked "
              "not in its work"]
-    for rows in things:
-        quote = rows[0]["evidence"]["quote"].replace("\n", "\n  ")
-        lines.append("- " + "\n  also: ".join(row["what"] for row in rows)
-                     + f'\n  the owner: "{quote}"'
-                     + "\n  the check before named this too" * rows[0]["again"])
+    for rows, again in things:
+        lines.append("- " + "\n  also: ".join(dict.fromkeys(row["what"] for row in rows)))
+        quotes = dict.fromkeys(row["evidence"]["quote"] for row in rows)
+        lines += ['  the owner: "{}"'.format(quote.replace("\n", "\n  ")) for quote in quotes
+                  if not any(quote in other for other in quotes if other != quote)]
+        lines += ["  the check before named this too"] * again
     return GAPS, "\n".join(lines)
 
 

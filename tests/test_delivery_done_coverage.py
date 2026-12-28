@@ -1,4 +1,4 @@
-"""A done check counts an identical gap once per owner file, wherever its lines fall."""
+"""A done check counts a gap once per owner file, wherever its lines fall and whatever its why."""
 
 from contextlib import closing
 import json
@@ -30,23 +30,24 @@ class DeliveryDoneCoverage(unittest.TestCase):
 
             kept = [finding("owner/1.md:1"),
                     finding("owner/1.md:1", what="No archive copy"),
-                    finding("owner/1.md:1", why="Needed for audits"),
                     finding("owner/1.md:2", what="No email"),
-                    finding("owner/1.md:3", why="Needed for returns"),
                     finding("owner/1.md:1", quote="a receipt"),
-                    finding("owner/2.md:1"),
-                    finding("conversation.md:1"), finding("conversation.md:2"),
-                    finding("notes.md:1"), finding("notes.md:2")]
+                    finding("owner/2.md:1")]
+            # the first again: a file that is none of the owner's stands for the first holding the quote
+            again = [finding("owner/1.md:1", why="Needed for audits"),
+                     finding("owner/1.md:3", why="Needed for returns"),
+                     finding("conversation.md:1"), finding("conversation.md:2"),
+                     finding("notes.md:1"), finding("notes.md:2")]
             # The scratch edit passes hand-in, but only the third message asked for the total.
             fake = fakeadapter.install(home, claude={
                 "write": {"owner/1.md": repeated + "\n" + other, "notes.md": repeated},
-                "hand_in": [*kept, finding("owner/1.md:4"), finding("owner/1.md:5", quote=other),
+                "hand_in": [*kept, *again, finding("owner/1.md:4"), finding("owner/1.md:5", quote=other),
                             finding("owner/1.md:1"), finding("notes.md:1", what="No email"), ["done"]],
                 "final": "Checked."})["claude"]
             done = home.ak("orch", "check", seat.name)
             self.assertEqual(done.code, 1, done.out + done.err)
             codes = [report["code"] for report in fake.runs()[0]["hand_ins"]]
-            self.assertEqual(codes, [0] * (len(kept) + 2) + [2, 2, 0])
+            self.assertEqual(codes, [0] * (len(kept + again) + 2) + [2, 2, 0])
             expected = "".join(f'- {what}\n  the owner: "{quote}"\n'
                                for _, _, what, _, _, quote in kept)
             self.assertEqual(done.out, f"{seat.name}: {len(kept)} things its owner asked "

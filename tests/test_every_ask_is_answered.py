@@ -4,7 +4,6 @@ Black-box: AK_BIN."""
 
 import json
 from pathlib import Path
-import re
 import shlex
 import sqlite3
 import sys
@@ -96,14 +95,17 @@ class EveryAskIsAnswered(unittest.TestCase):
             "run_id": "r1", "launched_session": "acme", "merged": True,
             "merge_sha": rig.commit({"app.txt": "as merged\n"}), "project": str(rig.path)})
         asks = [("Add a retry button.", "a button"), ("Email me a receipt.", "an email")]
-        for weigh, gaps in (("exit", ["no  button", "not red", "no email", "no sender", "the page | is slow"]),
+        mail = '- no email\n  also: no sender\n  the owner: "Email me a receipt."\n'
+        for weigh, gaps in (("exit", "3 things its owner asked not in its work\n"
+                             '- no  button\n  also: not red\n  the owner: "Add a retry button."\n' + mail
+                             + '- the page | is slow\n  the owner: "Add a retry"\n'),
                             (f"""cat "$code/app.txt" > {self.dir}/code
                              {HAND_IN} finding asks.md:1 'one more' 'none of the gaps shown' && exit
                              printf '1 | no gap: they chose a link\n2 | No gap: never named\n' > "$3"
                              {HAND_IN} done 2> {self.dir}/refused
                              printf '3 | no gap to be sure of: no mail here\n' >> "$3"
                              printf '4 | gap at line 42 of mail.py\n5 | no gap: quick\n' >> "$3"
-                             {HAND_IN} done""", ["no email", "no sender"])):
+                             {HAND_IN} done""", "1 thing its owner asked not in its work\n" + mail)):
             (self.home.path / ".agentkit/state/answers-acme.json").unlink(missing_ok=True)   # look anew
             done = self.check(" ".join(words for words, _ in asks), asks, f"""
                 code=$(sed -n 's|^  - \\(.*\\): {rig.path} at .*|\\1|p' "$1")
@@ -117,8 +119,7 @@ class EveryAskIsAnswered(unittest.TestCase):
                 {HAND_IN} finding asks.md:2 'no sender' 'asked for'
                 {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
                 {HAND_IN} done""", weighs=True)
-            self.assertEqual((done.code, re.findall("^(?:- |  also: )(.*)", done.out, re.M)),
-                             (1, gaps), done.out + done.err)
+            self.assertEqual((done.code, done.out), (1, f"acme: {gaps}"), done.err)
             self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
         self.assertRegex((self.dir / "refused").read_text(), r"no answer for 3, 4, 5\nAdd a line for each to \S+, ")
         shown = (self.dir / "shown").read_text()
@@ -165,10 +166,12 @@ class EveryAskIsAnswered(unittest.TestCase):
         done, told = self.again(f"""
             printf '2 | sent it\\n3 | printed it\\n1 | gap at line 4\\n' > "$holds"
             {HAND_IN} done 2> {self.dir}/why
-            {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'""")
+            {HAND_IN} finding asks.md:4 'still blank' 'its script is gone'
+            {HAND_IN} finding owner/1.md:1 'the page | is blank' 'I opened it' --quote 'Print it'""")
         self.assertIn("no answer for asks.md:1, asks.md:4\n", (self.dir / "why").read_text())
         self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
-                         '- still blank\n  the owner: "Print it"\n  the check before named this too\n'), done.err)
+                         '- still blank\n  also: the page | is blank\n  the owner: "Print it"\n'
+                         "  the check before named this too\n"), done.err)
         self.assertIn("line by line, 2 to 4,", told)
         for gap in ("asks.md:2: no email asked for", "asks.md:3: no email asked for",
                     "asks.md:4: the page | is blank I opened it"):
@@ -279,12 +282,15 @@ class EveryAskIsAnswered(unittest.TestCase):
         look = f"""for _ in $(seq 300); do [ -e {self.dir}/left ] && break; sleep 0.1; done
             grep -rl 'seen by' .. >> {self.dir}/found; echo looked >> {self.dir}/found"""
         opus.behave({"sh": f"""{TOLD}{look}; {HAND_IN} finding asks.md:1 'no subject' 'asked for'
-            echo '2 | printed' > "$holds"; {HAND_IN} done"""})
+            {HAND_IN} finding asks.md:2 'no total' 'asked for'; {HAND_IN} done"""})
         done = self.check("Email a receipt. Print it.", [("Email a receipt.", "mail"), ("Print it.", "print")],
                           f"""mkdir {self.dir}/first && echo '1 | seen by astra' > "$holds" && touch {self.dir}/left && exit
                           {look}; {HAND_IN} finding asks.md:1 'no total' 'asked for'
                           echo '2 | gap at line 1' > "$holds"; {HAND_IN} done""")
-        self.assertEqual((done.code, done.out.split(" its")[0]), (1, "acme: 1 thing"), done.out + done.err)
+        # one gap on both lines makes them one thing, though the other model found each by itself
+        self.assertEqual((done.code, done.out), (1, "acme: 1 thing its owner asked not in its work\n"
+                         '- no total\n  also: no subject\n  the owner: "Email a receipt."\n'
+                         '  the owner: "Print it."\n'), done.err)
         self.assertEqual((self.dir / "found").read_text(), "looked\n" * 2)
         gaps = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())["gaps"]
         self.assertEqual([sorted(what for what, *_ in rows) for rows in gaps.values()],
@@ -356,6 +362,21 @@ class EveryAskIsAnswered(unittest.TestCase):
         done, told = self.again('for n in $(seq "$2" "$3"); do echo "$n | ran it" >> "$holds"; done')
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertIn("line by line, 1 to 20,", told)
+
+    def test_a_gap_kept_through_a_failed_turn_was_not_named_by_the_check_before(self):
+        def missing(line):
+            return f"{HAND_IN} finding asks.md:{line} 'no thing {line}' 'asked for'"
+        self.shared(f"""for n in $(seq $2 $3); do echo "$n | gap at line $2"; done > "$holds"
+            {missing("$2")}; {HAND_IN} done""")
+        for sh in (f"""[ "$2" = 1 ] && exit; seq -f '%g | ran it' 22 41 > "$holds"; {missing(21)}""",
+                   f"""seq -f '%g | ran it' 2 21 > "$holds"; {missing(1)}"""):
+            done = self.again(sh)[0]
+            self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out, "acme: 1 thing its owner asked not in its work\n"
+                         '- no thing 1\n  the owner: "Ask 1."\n')
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
+            self.assertEqual(db.execute("SELECT gaps, repeated FROM done_checks").fetchall(),
+                             [(2, 0), (1, 1), (1, 0)])
 
     def test_a_login_can_end_before_a_turn_or_once_it_closed(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex"},

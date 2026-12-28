@@ -228,7 +228,8 @@ def answered(lines, replies, found, owner, before, commits):
     """What a check leaves the next of `lines` (`again`): {"held": {line: what was run or seen},
     "gaps": {line: [[what, why, commits], …]}}, each line in one of them.  A gap outweighs an answer, is
     one on each line its turn said goes with it too (`also`), gets a line of its own where it stood on
-    none, and a line nobody came to an answer on stays as `before`, the check before, left it."""
+    none, and a line nobody came to an answer on stays as `before`, the check before, left it.  Each
+    of `found` keeps the lines it is one on (`on`), for `things`."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
         n = row["line"]
@@ -242,17 +243,31 @@ def answered(lines, replies, found, owner, before, commits):
             if line not in lines:
                 lines.append(line)
             n = lines.index(line) + 1
-        for m in dict.fromkeys((n, *row.get("also", ()))):
-            on.setdefault(m, []).append([row["what"], row["why"], commits])
+        row["on"] = {lines[m - 1] for m in (n, *row.get("also", ()))}
+        for line in row["on"]:
+            if (gap := [row["what"], row["why"], commits]) not in on.setdefault(line, []):
+                on[line].append(gap)
     held, gaps = {}, {}
     for n, line in enumerate(lines, 1):
         own = [reply for m, reply in replies if m == n]
-        at, new = any(map(GAP_AT.match, own)), on.get(n)
+        at, new = any(map(GAP_AT.match, own)), on.get(line)
         if (saw := "\n".join(own) or was["held"].get(line)) and not at and not new:
             held[line] = saw
         else:
             gaps[line] = new or was["gaps"].get(line, [])
     return {"held": held, "gaps": gaps}
+
+
+def things(found):
+    """`(lines, gaps)` of each thing missing: the gaps of `found` that stand on a line together
+    (`answered`), and what stands with one of them, are one, whoever named each and at which line."""
+    while found:
+        lines, rows = found[0]["on"], []
+        while near := [row for row in found if row["on"] & lines]:
+            found = [row for row in found if not row["on"] & lines]
+            lines = lines.union(*(row["on"] for row in near))
+            rows += near
+        yield lines, rows
 
 
 def _commits(entries):
@@ -277,7 +292,8 @@ def again(name, lines, owner):
 
         before = {"code": code,
                   "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
-                  "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
+                  "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()},
+                  "named": {*kept.get("named", ())}}
         made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
     lines = [*dict.fromkeys([*lines, *made])]
     left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
