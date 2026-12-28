@@ -24,7 +24,7 @@ from . import config, host, look, parsed
 
 SILENCE_MINUTES = 20            # no command output or harness event for this long is a death
 CEILING_HOURS = 6               # the whole done-when list, even if it keeps printing
-_RECOVERY_HELD = threading.local()   # the recovery locks this thread is already inside
+_RECOVERY_HELD = threading.local()   # each recovery lock this thread is in: what its release runs
 _SHARED = contextvars.ContextVar("record._SHARED", default=None)   # `share_strings`' json hook
 _RUN_TEMP = "run.tmp"
 DELIVERY_TEMP = "delivery.tmp"
@@ -780,22 +780,36 @@ def recovery_lock(run_dir, *, wait=True):
 
     Reentrant within a thread, and counted here because flock is not: `save_state`
     takes it for every write it makes, and `reap`, `cmd_stop` and the launch handoff
-    hold it across the read-decide-write the save is the end of.
+    hold it across the read-decide-write the save is the end of.  What `after_release` was
+    given runs once the outermost hold lets go, however it left.
     """
     held = getattr(_RECOVERY_HELD, "paths", None)
     if held is None:
-        held = _RECOVERY_HELD.paths = set()
+        held = _RECOVERY_HELD.paths = {}
     mine = str(run_dir)
     if mine in held:
         yield
         return
-    held.add(mine)
+    held[mine] = None
     try:
         with (Path(run_dir) / RECOVERY_LOCK).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
     finally:
-        held.discard(mine)
+        if finish := held.pop(mine):
+            finish()
+
+
+def after_release(run_dir, finish):
+    """Run `finish` once this thread lets go of `run_dir`'s recovery lock, and True; False, and
+    nothing kept, when it holds none.  Of several asks before then only the last runs: for work
+    that may wait on this very lock from another process (`worktrees._drop_told`).
+    """
+    held, mine = getattr(_RECOVERY_HELD, "paths", None) or {}, str(run_dir)
+    if mine not in held:
+        return False
+    held[mine] = finish
+    return True
 
 
 def _in_line(state):

@@ -38,7 +38,8 @@ from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
     restore_review_checkout, round_continuation, rules_check, verify_work)
 from .handback import (adopt_launch, announce, announce_safely, clear_delivery, clear_launch,
     join_session_project, launch_line, pending_handoff, printed_at_launch, reap, record_result,
-    redress_seat, settle_delivered_line, stamp_origin, start_followups, task_project, write_result)
+    redress_seat, same_attempt, settle_delivered_line, stamp_origin, start_followups, task_project,
+    write_result)
 from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
     head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
@@ -2953,11 +2954,18 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
             state = run_record.read_state(run_dir) or state
             state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
             run_record.save_state(run_dir, state)
-        if stop_after_finally:
-            stop_run_tree(run_record.read_state(run_dir) or state, log)
         # Endings that raise never reach finish(); the checkout and the tabs still go.
         if state is not None:
             worktrees.settle_run(run_record.read_state(run_dir) or state, run_dir, log)
+        if state is None or state.get("state") != "exhausted":
+            # A drop this ending asked for runs here (`worktrees._drop_told`), before the scope
+            # it runs in is stopped. An exhausted run keeps its tree, and its lock to the last.
+            held.close()
+        if stop_after_finally:
+            with run_record.recovery_lock(run_dir) if run_dir.is_dir() else nullcontext():
+                current = run_record.read_state(run_dir) or state
+                if same_attempt(state, current):   # never one resumed during that drop
+                    stop_run_tree(current, log)
         held.close()
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         release_line(run_dir, log)
