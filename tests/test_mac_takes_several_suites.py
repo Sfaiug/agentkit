@@ -4,6 +4,7 @@ get at most half of what would be free without them. Offline: test_suite_helper.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import os
 import subprocess
 import time
@@ -50,13 +51,17 @@ class SeveralSuites(unittest.TestCase):
     def test_only_the_owner_can_spend_its_quote(self):
         self.assertEqual(self.prepare("first", 3072), 0)
         self.assertEqual(self.piece("second", "ak-second-1-1", 3072).wait(30), helper.FULL)
-        owner = self.piece("first", "ak-first-1-1", 3072)
-        running = self.up("ak-first-1-1")
-        try:
-            self.assertEqual(self.room(), 1792)    # half of 8192 + 1536, less 3072
-        finally:
-            running.unlink()
-            self.assertEqual(owner.wait(30), 0)
+        # The VM is visible but its quote cannot go yet. Count the VM just once.
+        with (self.root / "suites.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            owner = self.piece("first", "ak-first-1-1", 3072)
+            running = self.up("ak-first-1-1")
+            try:
+                self.assertEqual(self.room(), 1792)    # half of 8192 + 1536, less 3072
+            finally:
+                running.unlink()
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                self.assertEqual(owner.wait(30), 0)
         self.assertEqual(self.room(), 4096)
 
     def piece(self, key, name, memory):

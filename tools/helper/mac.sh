@@ -52,12 +52,12 @@ darwin() {
     stats=$(container stats --no-stream --format json 2>/dev/null) || stats=
     free=$(( $(sysctl -n hw.memsize) / 1048576 *
       $(memory_pressure -Q | awk -F': *' '/free percentage/ {print $2 + 0}') / 100 ))
-    jq -n --argjson vms "$vms" --argjson stats "${stats:-[]}" --argjson free "$free" '
+    jq -nr --argjson vms "$vms" --argjson stats "${stats:-[]}" --argjson free "$free" '
       [$vms[] | select(.status.state == "running" and (.configuration.id | startswith("ak-")))]
       | (map(.configuration.id)) as $ids
       | ([$stats[] | select(.id | IN($ids[])) | .memoryUsageBytes] | add // 0) as $held
       | ((($free * 1048576 + $held) / 2 - (map(.configuration.resources.memoryInBytes) | add // 0))
-         / 1048576 | floor)'
+         / 1048576 | floor), $ids[]'
   }
   # running NAME: is the VM NAME running?
   running() {
@@ -210,20 +210,33 @@ held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f
 # names it its own way.
 named() { echo "$1"; }
 awake() { :; }
-# reservations [TREE]: CPUs and, on newer prepares, the first VM's MiB. A piece can spend its
+# reservations [TREE]: CPUs, the first VM's MiB if quoted, and key. A piece can spend its
 # own tree's reservation. A first probe may find no helper directory yet.
 reservations() {
+  local rows attempt
   [ -d "$ROOT" ] || return 0
-  OWN="$1/reserved" find "$ROOT" -mindepth 2 -maxdepth 2 -name reserved -type f -mmin -2 \
-    -exec awk 'FILENAME != ENVIRON["OWN"]' {} +
+  # A release can remove a listed file, finish even its directory. Discard a partial scan
+  # and look again, but never offer space on a persistent read failure.
+  for attempt in 1 2 3; do
+    rows=$(OWN="$1/reserved" find "$ROOT" -mindepth 2 -maxdepth 2 -name reserved -type f \
+      -mmin -2 -exec awk 'FILENAME != ENVIRON["OWN"] {
+        n = split(FILENAME, path, "/"); print $1, (NF > 1 ? $2 : 0), path[n-1]
+      }' {} + 2>/dev/null) &&
+      { printf '%s\n' "$rows"; return; }
+  done
+  return 1
 }
-# room [TREE]: the machine prices running VMs, then we deduct the ones still to start.
+# room [TREE]: probe does not wait behind VM starts. Read quotes first so a handoff between
+# readings cannot hide both the quote and the VM. `left` gives the MiB then the names it
+# counted, so a visible piece (helper._vm) replaces its quote even before `started` removes it.
 room() (
   set -o pipefail
-  available=$(left) && [[ $available =~ ^-?[0-9]+$ ]] || exit 1
-  reservations "$1" | awk -v mb="$available" '
-    NF > 1 && $2 !~ /^[0-9]+$/ {exit 1}
-    {mb -= $2} END {print mb}'
+  claims=$(reservations "$1") && available=$(left) || exit 1
+  printf '%s\n' "$available" "$claims" | awk '
+    NR == 1 {if ($0 !~ /^-?[0-9]+$/) exit 1; mb = $0; next}
+    NF == 1 && sub(/^ak-/, "") && sub(/-[0-9]+-[0-9]+$/, "") {running[$0] = 1}
+    NF >= 3 {if ($2 !~ /^[0-9]+$/) exit 1; if (!($3 in running)) mb -= $2}
+    END {print mb}'
 )
 # admit KEY CPUS KIND MEMORY_MB, under suites.lock. A retry (exit 3) replaces its own quote.
 admit() {
@@ -530,10 +543,7 @@ case $(uname) in Darwin) darwin ;; Linux) linux ;; *) false ;; esac || exit 253
 case "$1" in
 probe)     # what helper.room reads
   on_power || exit 251
-  readings=$(probe) || exit 253
-  # Never read both a VM and its quote, or miss both as it starts.
-  if [ -e "$ROOT/vms.lock" ]; then room=$(locked "$ROOT/vms.lock" room)
-  else room=$(room); fi || exit 253
+  readings=$(probe) && room=$(room) || exit 253
   echo "$readings"
   echo "room_mb $room" ;;
 known)     # REPO: the commit its history here reaches, if any

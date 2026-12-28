@@ -152,6 +152,23 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def piece(self, key):
         return self.helper("run", key, IMAGE, f"ak-{key}-1-1", "2", "32768", "acme")
 
+    def test_a_suite_can_finish_as_its_reservation_is_read(self):
+        self.assertEqual(self.prepare("a", "1", "", "1024"), 0)
+        # A tree goes between find listing its reservation and the reader opening it.
+        awk = self.machine / "bin/awk"
+        awk.write_text('#!/bin/bash\nfor path; do\n'
+                       '  if [ "$path" = "$ROOT/b/reserved" ]; then rm -rf "$ROOT/b"; fi\n'
+                       'done\nexec /usr/bin/awk "$@"\n')
+        awk.chmod(0o755)
+        for verb, call, expected in (
+                ("probe", lambda: self.readings()["room_mb"], "57958"),
+                ("prepare", lambda: self.prepare("c", "1", "", "1024"), 0),
+                ("run", lambda: self.piece("a").returncode, 0)):
+            with self.subTest(verb=verb):
+                self.assertEqual(self.prepare("b", "1", "", "32768"), 0)
+                self.assertEqual(call(), expected)
+                self.assertFalse((self.root / "b").exists())
+
     def test_only_a_suites_own_regular_file_reserves_room(self):
         self.assertEqual(self.prepare("a", "1", "", "32768"), 0)
         claim = self.root / "a/reserved"
@@ -195,6 +212,8 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                 flock.write_text('#!/bin/sh\n[ "$1" != "$ROOT/vms.lock" ] || '
                                  'rm -f "$HOME/../docker/starting"\nexec /usr/bin/flock "$@"\n')
                 flock.chmod(0o755)
+                self.assertEqual(self.readings()["room_mb"], "57958")
+                self.assertTrue((state / "starting").exists())
                 self.assertEqual(self.prepare("b", "", "", "32768"), 252)
                 self.assertEqual(self.readings()["room_mb"], "26214")
                 self.assertEqual(self.prepare("b", "", "", "24576"), 0)

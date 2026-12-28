@@ -15,21 +15,21 @@ linux() {
       if (index($5 "/", ENVIRON["PWD"] "/") == 1) exit 1
     } END { if (!NR) exit 1 }' /proc/self/mountinfo
   )
-  # given FIELD: the sum of HostConfig's FIELD over ak's running containers.
+  # given FIELD: the sum of HostConfig's FIELD and the names of the containers counted.
   given() {
-    local ids readings previous=
+    local readings previous=
     while :; do
-      ids=$(docker ps -q --filter name=ak-) || return
-      if [ -z "$ids" ]; then echo 0; return; fi
+      names=$(docker ps --format '{{.Names}}' --filter name=ak-) || return
+      if [ -z "$names" ]; then given=0; return; fi
       # Pieces can finish between ps and inspect, one after another as a round of probes ends
       # (land._round): each changed list is counted from scratch, one that fails unchanged is not.
-      [ "$ids" != "$previous" ] || return 1
-      readings=$(docker inspect --format "{{.HostConfig.$1}}" $ids 2>/dev/null) && break
-      previous=$ids
+      [ "$names" != "$previous" ] || return 1
+      readings=$(docker inspect --format "{{.HostConfig.$1}}" $names 2>/dev/null) && break
+      previous=$names
     done
-    set -- $ids
-    awk -v n="$#" '$0 !~ /^[0-9]+$/ {bad = 1} {sum += $1}
-      END {if (bad || NR != n) exit 1; printf "%.0f\n", sum}' <<<"$readings"
+    set -- $names
+    given=$(awk -v n="$#" '$0 !~ /^[0-9]+$/ {bad = 1} {sum += $1}
+      END {if (bad || NR != n) exit 1; printf "%.0f\n", sum}' <<<"$readings")
   }
   # cpus: what ak's containers may be given together: twice the machine's CPUs, as a piece holds
   # half what it is given for its bursts (36 given two each kept 72 cores 48% busy, on a machine
@@ -41,7 +41,7 @@ linux() {
   # those each `reserved` says it holds, of what was admitted in the last two minutes and has not
   # started, which neither counts yet.
   spare() (
-    given=$(given NanoCpus) && idle=$(uptime | awk -v cores="$(nproc)" '{
+    given NanoCpus && idle=$(uptime | awk -v cores="$(nproc)" '{
       print 2 * (cores - $(NF - 2)) }') && [ -n "$idle" ] || return
     set -o pipefail
     reservations |
@@ -74,8 +74,9 @@ linux() {
   # its system keeps, less what the running ones were given. A limit counts whole, though a piece
   # holds less at first: it may grow to it once running, and together they must fit the machine.
   left() {
-    given=$(given Memory) || return
-    free -m | awk -v given="$given" '$1 == "Mem:" {print int($2 - $2 / 10 - given / 1048576)}'
+    given Memory || return
+    free -m | awk -v given="$given" '$1 == "Mem:" {print int($2 - $2 / 10 - given / 1048576)}' &&
+      printf '%s\n' "$names"
   }
   running() { [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
   tags() { docker image ls --format '{{.Repository}}:{{.Tag}}' "$1"; }
