@@ -19,7 +19,7 @@ import sys
 import time
 
 import agentkit
-from . import config, machines, notify, terminal, update, versions, watch
+from . import config, history, machines, notify, terminal, update, versions, watch
 
 WAIT = 2 * watch.TICK_HUNG      # where ak pages that ticks stopped ending: 36 min ones were healthy
 
@@ -88,7 +88,9 @@ def regression(commit, target, titles, output, log):
         log(f"WARN ak back: {why}")
         return
     said = f"went back to {target[:12]} after tests/live.sh failed at {commit[:12]}"
-    _restored(live, commit, said, titles, output)
+    if not _restored(live, commit, said, titles, output):
+        # runs are kept under the name of the checkout a link at ~/agentkit names
+        history.rolled_back(live.resolve(), commit, target, time.time(), log=log)
     return True
 
 

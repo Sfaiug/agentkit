@@ -97,11 +97,14 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("reviewer_model", "TEXT"), ("first_approved_at", "REAL"),
               ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"),
               ("merge_observed_at", "REAL"), ("executor_start_mb", "REAL"),
-              ("reviewer_start_mb", "REAL"), ("start_boot", "TEXT"))
-# Columns of runs kept only to measure, left out of a run's status: its delivery, and the most
-# its unit held while each kind of worker was starting (`_start_reading`) on boot `start_boot`.
+              ("reviewer_start_mb", "REAL"), ("start_boot", "TEXT"),
+              ("rolled_back_at", "REAL"), ("restored_sha", "TEXT"))
+# Columns of runs kept only to measure, left out of a run's status: its delivery, the most
+# its unit held while each kind of worker was starting (`_start_reading`) on boot `start_boot`,
+# and its merge's first automatic rollback (`rolled_back`).
 MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at",
-            "executor_start_mb", "reviewer_start_mb", "start_boot")
+            "executor_start_mb", "reviewer_start_mb", "start_boot",
+            "rolled_back_at", "restored_sha")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -763,6 +766,22 @@ def observed_merge(run_id, at):
     _write(lambda connection: connection.execute(
         "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
         (at, run_id)))
+
+
+def rolled_back(repo, sha, restored, at, *, log=None):
+    """Keep when a completed automatic rollback of `repo` from `sha` to `restored` was confirmed,
+    once, on the one run observed merging `sha` there; with none, several or times out of order,
+    nothing. It says neither that the run caused the failure nor that `restored` is healthy."""
+    if sha == restored or not all(re.fullmatch("(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})", str(commit))
+                                  for commit in (sha, restored)):
+        return
+    observed = "repo=:repo AND merge_sha=:sha AND merge_observed_at IS NOT NULL"
+    _write(lambda connection: connection.execute(
+        f"UPDATE runs SET rolled_back_at=:at, restored_sha=:restored WHERE {observed} "
+        f"AND (SELECT COUNT(*) FROM runs WHERE {observed})=1 "
+        "AND rolled_back_at IS NULL AND restored_sha IS NULL AND started_at <= merge_observed_at "
+        "AND COALESCE(live_at, merge_observed_at) BETWEEN merge_observed_at AND :at",
+        {"repo": _repo_name(repo), "sha": sha, "restored": restored, "at": at}), log)
 
 
 def _update(connection, run_id, fields):
