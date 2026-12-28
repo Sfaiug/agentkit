@@ -286,11 +286,11 @@ def run_dirs(strict=False):
 
 
 def named_runs(exclude=None):
-    """Each run with its current compact fields if held. Missing or changed ones need a read."""
+    """Each run path with its current compact fields if held. Missing or changed ones need a read."""
     _prime_named()
     excluded = _name(exclude) if exclude is not None else None
-    for directory in run_dirs():
-        if directory.name != excluded:
+    for directory in _run_paths():
+        if excluded is None or _name(directory) != excluded:
             yield directory, parsed.current(os.path.join(directory, "run.json"), _named)
 
 
