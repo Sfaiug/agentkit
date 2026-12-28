@@ -283,7 +283,9 @@ class MainResult(LocalPeer, FreshStart):
         # its internal error, which says nothing of what came before it (27 Dec 2026).
         for code, outcome in (-32001, "unsent"), (-32600, "unsent"), (-32602, "unsent"), (-32603, "uncertain"):
             with self.subTest(code=code):
+                self.inputs.write_bytes(prior := b'{"text":"prior"}')
                 self.check(outcome, frame({"id": 3, "error": {"code": code, "message": "no"}}), sent=True)
+                self.assertIs(self.inputs.read_bytes() == prior, outcome == "unsent")
 
     def test_conflicting_submission(self):
         for change in ({"id": "  "}, {"id": 1}, {"clientUserMessageId": "other"},

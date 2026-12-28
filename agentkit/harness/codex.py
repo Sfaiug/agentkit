@@ -1889,36 +1889,35 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             return (goal(client, target) == instead and allow() is True
                     and target.rollout.stat().st_size == written)
 
-        @contextlib.contextmanager
-        def write_window():
-            nonlocal outcome
-            _remaining(client.deadline)
-            with contextlib.ExitStack() as cleanup:
-                # only a line is a prompt whose sender its receipt has to tell
-                retract = cleanup.enter_context(
-                    contextlib.nullcontext(lambda: None) if instead else receipt())
-                try:
-                    verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
-                    if verified is None or peer.poll(0):
-                        raise config.Error("Codex queue offer withdrawn")
-                    with client._exchange():
-                        # Even the same clientUserMessageId can enqueue twice after a lost reply.
-                        outcome = "uncertain"
-                        yield
-                except BaseException:
-                    # Neither truncating nor closing the receipt may mask the original error.
-                    if outcome == "unsent":
-                        cleanup.callback(retract)
-                    with contextlib.suppress(OSError):
-                        cleanup.close()
-                    raise
+        # Open until the answer is read: a refusal takes the receipt back too.
+        retract = lambda: None
+        with contextlib.ExitStack() as cleanup:
+            @contextlib.contextmanager
+            def write_window():
+                nonlocal outcome, retract
+                _remaining(client.deadline)
+                if not instead:     # only a line is a prompt whose sender its receipt has to tell
+                    retract = cleanup.enter_context(receipt())
+                verified = Client.main_target(name, expected, deadline=client.deadline, confirm=confirm)
+                if verified is None or peer.poll(0):
+                    raise config.Error("Codex queue offer withdrawn")
+                with client._exchange():
+                    # Even the same clientUserMessageId can enqueue twice after a lost reply.
+                    outcome = "uncertain"
+                    yield
 
-        method, sent = instead or ("thread/queue/add", params)
-        try:
-            reply = client.call(method, sent, write_window=write_window)
-        except Refused:
-            outcome = "unsent"
-            raise
+            method, sent = instead or ("thread/queue/add", params)
+            try:
+                reply = client.call(method, sent, write_window=write_window)
+            except BaseException as exc:
+                if isinstance(exc, Refused):
+                    outcome = "unsent"
+                # Neither truncating nor closing the receipt may mask the original error.
+                if outcome == "unsent":
+                    cleanup.callback(retract)
+                with contextlib.suppress(OSError):
+                    cleanup.close()
+                raise
         submission = reply.get("queuedSubmission")
         if instead or (
                 isinstance(submission, dict) and isinstance(submission.get("id"), str)
