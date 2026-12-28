@@ -28,8 +28,17 @@ class FakeClock:
     def __init__(self, on_sleep=FAST):
         self.wall = self.mono = START
         self.boot_ns, self.idle_ticks, self.clk_tck, self.sleeps, self._on_sleep = BOOT, 500_000, TICKS, [], on_sleep
+        self.reads = 0
 
-    time, monotonic = (lambda self: self.wall), (lambda self: self.mono)
+    def _read(self, now):
+        # Every wait here loops on this clock, so one that never ends fails instead of hanging the
+        # file; the longest that does end reads it under 40 times.
+        self.reads += 1
+        if self.reads > 1000:
+            raise AssertionError("it waits without end")
+        return now
+
+    time, monotonic = (lambda self: self._read(self.wall)), (lambda self: self._read(self.mono))
     reading = lambda self: host.IdleReading(self.boot_ns, self.idle_ticks, self.clk_tck)
 
     def sleep(self, seconds):
@@ -390,17 +399,10 @@ class CapacityCpuWake(Sandbox):
     def memory_wait(self, name, readings, ends=(6, 14), *, on_sleep=FAST, holds={}, until=30.0, **kw):
         """A wait while runs hold growth until each of `ends`, on `readings` before `until` and with
         room for everything from then: (its sleeps, its polls)."""
-        def look(clock):
-            looks.append(clock.mono)
-            self.assertLess(len(looks), 9, "it polls without end")
-            return (ROOMY if clock.mono >= START + until else
-                    readings(clock) if callable(readings) else readings)
-
-        looks, holders = [], self.growing(name, ends, **holds)
-        clock = FakeClock(lambda c, s: (self.assertLess(len(c.sleeps), 9, "it sleeps without end"),
-                                        on_sleep(c, s)))
+        clock, holders = FakeClock(on_sleep), self.growing(name, ends, **holds)
         try:
-            _, polls, self.pickups, idles = self.run_wait(self.queued(name, clock), clock, look, **kw)
+            _, polls, self.pickups, idles = self.run_wait(self.queued(name, clock), clock, lambda c: (
+                ROOMY if c.mono >= START + until else readings(c) if callable(readings) else readings), **kw)
         finally:
             self.finish(*holders)
         self.assertEqual((idles, self.looks), ([], []))     # it samples no CPU and no load
