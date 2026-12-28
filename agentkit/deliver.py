@@ -1316,6 +1316,12 @@ def _risk(lp):
     return ""
 
 
+def _approval(state):
+    # A landing fix can keep an earlier passed head for target probes.
+    review = state["review"]
+    return review.get("clean_from") or review.get("reviewed_head_sha") or roundloop.passed_review_head(state)
+
+
 def _merges_ahead(lp, tip, *, checked=False):
     """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
 
@@ -1335,7 +1341,7 @@ def _merges_ahead(lp, tip, *, checked=False):
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
         passed = lp.state.get("line_pass")
-        if users == "real" and not checked and not (passed and passed == roundloop.approval(lp.state)):
+        if users == "real" and not checked and not (passed and passed == _approval(lp.state)):
             if reason := _risk(lp):
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
         # Only the line runs task # once checks.
@@ -1598,7 +1604,7 @@ def land_from_line(lp, upstream, deliver):
                     # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
-                        lp.state["line_pass"] = roundloop.approval(lp.state)
+                        lp.state.update(line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])

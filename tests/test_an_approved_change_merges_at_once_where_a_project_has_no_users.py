@@ -337,10 +337,9 @@ class RealUsers(JoinBench):
                 patch.object(roundloop, "target_fails", return_value="red"):
             self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
         lp.state = record.read_state(lp.run_dir)
-        self.assertEqual(lp.state["waiting_on"], {"ref": lp.upstream, "sha": lp.base_sha})
+        self.assertEqual(lp.state.pop("waiting_on"), {"ref": lp.upstream, "sha": lp.base_sha})
         (self.owner / "other").write_text("mended")
         self.advance()
-        lp.state.pop("waiting_on")
         lp.state["state"] = "running"
         roundloop.rounds(lp)
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
