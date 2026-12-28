@@ -1,6 +1,6 @@
 """Checks spend only the physical memory above the run admission reserve."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 from itertools import product
 import json
@@ -64,6 +64,37 @@ class SharedReserve(unittest.TestCase):
                     added, _ = hold.more(hold.slots, 0, COST)
                     hold.slots += added
                     self.assertEqual(len(gate._heavy_held()), 2 + more)
+
+    def test_a_full_table_charges_the_grant_to_its_group(self):
+        from test_capacity_reserve_before_slots import descriptors
+
+        os.environ["AK_CGROUP_ROOT"] = str(self.root)
+        membership = Path(os.environ["AK_CGROUP_FILE"])
+        flock = fcntl.flock
+
+        def move_on_lock(slot, flags):
+            flock(slot, flags)
+            if owner == "widget" and Path(slot.name).name == ".heavy-costs":
+                membership.write_text("0::/widget/check\n")
+
+        for owner, sibling in (("acme", "widget"), ("widget", "acme")):
+            with self.subTest(owner=owner), ExitStack() as stack:
+                membership.write_text("0::/acme/check\n")
+                self.sample(free=1500)
+                # The sibling leaves a second turn file for the next admission to open.
+                free = 2 + gate.gate_lock(None, 1).exists()
+                with descriptors(free), patch.object(fcntl, "flock", move_on_lock):
+                    held = stack.enter_context(self.request())
+                self.assertEqual(len(held.slots), 1)
+                for group, want in ((owner, 0), (sibling, 1)):
+                    membership.write_text(f"0::/{group}/check\n")
+                    self.sample(free=5000, memory_groups=[[str(self.root / group), 500, 500]])
+                    self.assertEqual(gate.places(*COST), want)
+                    with self.request() as grant:
+                        self.assertEqual(len(grant.slots) if grant else 0, want)
+                        if grant:
+                            self.assertCountEqual(gate._heavy_held(), [
+                                (*COST, self.root / name / "check") for name in (owner, sibling)])
 
     def test_growth_counts_the_new_holder_of_a_shed_turn(self):
         self.settings.write_text("min_free_mb = 1930\n")

@@ -89,7 +89,7 @@ class PartOfSuiteRunsInEveryRound(unittest.TestCase):
                 + ' "$@"\ntest -f ready.txt\n'
             )
             rig = Rig(home, "acme", files={
-                "AGENTS.md": f"---\ntests: {suite}\nhealth: none\nusers: real\n---\n",
+                "AGENTS.md": f"---\ntests: {suite}\nhealth: none\nusers: real\n---\nSuite-Passed-Tree\n",
                 "check.sh": check_script,
             })
             GitHub(home).grant(rig.slug, "WRITE")

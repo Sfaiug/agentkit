@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
@@ -308,6 +308,10 @@ def _check_checkout(source, checkout, head):
         gitcall.git(checkout, "remote", "add", "origin", url)
     gitcall.git(checkout, "fetch", "--quiet", "--no-tags", str(source),
                 "+refs/remotes/*:refs/remotes/*")
+    # Fetch copies the commit, losing the branch name the helper needs for its parcel.
+    ref = "refs/remotes/origin/HEAD"
+    if target := gitcall.git(source, "symbolic-ref", "-q", ref, check=False):
+        gitcall.git(checkout, "symbolic-ref", ref, target)
     gitcall.git(checkout, "checkout", "--quiet", "--detach", head)
 
 
@@ -315,6 +319,7 @@ def check_fix_on_tip(lp):
     """A given command passing on the target needs no model turn to fix it."""
     from . import gate  # here, not at the top: it reaches run
     if (lp.scratch or not lp.fix_run or not lp.every or lp.state.get("split_suite")
+            or lp.state.get("tidy_suite")
             or (lp.state.get("repair") or {}).get("flaky")):
         return
     try:
@@ -823,30 +828,30 @@ def _target_reds(lp, command, tests, base, deadline, log_fn):
 def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill, heavy=False,
                        blamed=False, primary=True, flaky=None):
     """Run `tests` dealt into groups on `lp.wt` inside `deadline`, returning
-    `(ok, text, red_decidings, confirmed_tests, log_fn)`."""
-    from . import gate  # here, not at the top: it reaches run
+    `(ok, text, red_decidings, confirmed_tests, deadline)`."""
+    from . import gate, helper, machines
     quick = getattr(lp, "quick", None)
     clock = quick.monotonic if quick else time.monotonic
-    times = suite_times.read(suite_times.handed(lp.wt)) if len(tests) > 1 else {}
-    cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:] if len(tests) > 1 else None
-    groups = _deal_chosen(tests, times, lambda: gate.places(*cost))
+    def stop_check():
+        run_record.stop_check(lp.run_dir)
+        if quick and quick.cancelled:
+            raise run_record.StopRequested("review ended")
+
+    stop_check()
+    budget = max(0.0, deadline - clock())
+    times = suite_times.handed(lp.wt)
+    cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:]
+    away = helper.places(*cost, lp.wt)
+    deadline = clock() + budget
+    groups = _deal_chosen(tests, suite_times.read(times), lambda: gate.places(*cost) + away)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   **({"heavy": True} if heavy else {}), **({"blamed": True} if blamed else {}))
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
     group_flaky = [[] if flaky is not None else None for _ in groups]
-    if len(groups) == 1 and not quick:
-        out_path = log_path if primary else log_path.parent / f"chosen-rest-{secrets.token_hex(4)}.log"
-        extra = {"flaky": group_flaky[0]} if group_flaky[0] is not None else {}
-        try:
-            res = gate.run_done_when(
-                [command], lp.wt, out_path, lp.artifacts, max(0.0, deadline - clock()),
-                lp.log, only=groups[0], confirmed=confirmed_dicts[0], deciding=decidings[0],
-                checked=checked, **common, **extra)
-        finally:
-            if not primary:
-                out_path.unlink(missing_ok=True)
-        results, text, log_fn = [res], res[1], lp.log
-    else:
+    deadlines = [deadline] * len(groups)
+
+    # Read artifacts only around the whole set: siblings can have temporary files in flight.
+    with gate.checkout_artifacts(lp.wt, lp.artifacts):
         token = secrets.token_hex(12)
         parent = getattr(gitcall._RUN_CONTEXT, "state", {})
         run_id = parent.get("run_id") or lp.state.get("run_id") or (lp.run_dir and Path(lp.run_dir).name)
@@ -859,59 +864,105 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 lp.log(message)
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
-        def run_group(index):
+        def try_away(index, group_checked, say):
+            asked, group, path = time.time(), groups[index], logs[index]
+            with gate.selected_piece(lp.wt, command, group, times, cost) as (alias, why, piece):
+                if not alias:
+                    say(f"runs here: {why}")
+                    return
+                who = machines.label(alias)
+                say(f"on {who}")
+                stop_check()
+                with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
+                    try:
+                        code, killed, named = piece(
+                            budget, ended, flaky=True, cwd=str(lp.wt),
+                            activity=path, output=out, silence=lp.turn_limit,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                    except OSError as exc:
+                        say(f"runs here: {who} could not start it ({exc})")
+                        return
+                    stop_check()
+                    if not killed:
+                        ran, failed, absent, flaky = named.values()
+                        if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
+                            ended["exit"] = 0
+                            return True, f"$ {command}\n[exit 0]\nOn {who}"
+                        ended["exit"] = code or 1
+                    why = ("stopped at its limit" if killed else helper.failure(code) if code else
+                           "did not report every test cleanly")
+                    say(f"runs here: {who} {why}")
+
+        def run_group(index, there=False):
             gitcall._RUN_CONTEXT.state = state
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
-            if quick:
-                gitcall._RUN_CONTEXT.check = quick
-            extra = {"flaky": group_flaky[index]} if group_flaky[index] is not None else {}
+            stop_check()
             group_checked = checked
             if len(groups) > 1:
                 group_checked += (f"{token}:{index + 1}/{len(groups)}",)
+            def say(message):
+                if log_fn:
+                    log_fn(f"chosen tests {index + 1}/{len(groups)} {message}")
+            if there:
+                return try_away(index, group_checked, say)
+            if not away:
+                say("runs here: no place on a suite helper")
+            # Only local boxes yield their CPU and pause their clocks during review.
+            if quick:
+                gitcall._RUN_CONTEXT.check = quick
+            extra = {"flaky": group_flaky[index]} if group_flaky[index] is not None else {}
             result = gate.run_done_when(
-                [command], lp.wt, logs[index], None, max(0.0, deadline - clock()), log_fn,
+                [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
                 only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
                 checked=group_checked, **common, **extra)
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
-        next_group, running, results, next_fit = 0, {}, [None] * len(groups), 0.0
-        # One checkout listing before the first group and one after the last: per-group reads race
-        # with siblings' temporary files and directories in the shared checkout.
-        with gate.checkout_artifacts(lp.wt, lp.artifacts):
-            with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-                try:
-                    while next_group < len(groups) or running:
-                        run_record.stop_check(lp.run_dir)
-                        while next_group < len(groups):
-                            if quick and quick.cancelled:
-                                raise run_record.StopRequested("review ended")
-                            if running and time.monotonic() < next_fit:
-                                break
-                            if running and not gate._piece_fits(*cost, None):
-                                next_fit = time.monotonic() + gate.GATE_POLL
-                                break
-                            run_record.stop_check(lp.run_dir)
-                            running[pool.submit(run_group, next_group)] = next_group
-                            next_group += 1
+        pending = deque([] if away else range(len(groups)))
+        here, results, next_fit = set(), [None] * len(groups), 0.0
+        with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+            running = {}
+            try:
+                if away:
+                    for i in range(len(groups)):
+                        running[pool.submit(run_group, i, True)] = i
+                while pending or running:
+                    stop_check()
+                    while pending:
+                        if here and time.monotonic() < next_fit:
+                            break
+                        if here and not gate._piece_fits(*cost, None):
+                            next_fit = time.monotonic() + gate.GATE_POLL
+                            break
+                        index = pending.popleft()
+                        future = pool.submit(run_group, index)
+                        running[future] = index
+                        here.add(future)
+                    timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if pending else CHOSEN_STOP_POLL
+                    done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        index = running.pop(future)
+                        if future in here:
+                            here.remove(future)
                             next_fit = 0.0
-                        timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if next_group < len(groups) else CHOSEN_STOP_POLL
-                        done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            results[running.pop(future)] = future.result()
-                        if done:
-                            next_fit = 0.0
-                except BaseException:
-                    for future in running:
-                        future.cancel()
-                    while any(not future.done() for future in running):
-                        if group_root:
-                            worker.kill_marked(group_root, log=log_fn)
-                        wait(running, timeout=0.1)
-                    raise
-                finally:
-                    for path in logs:
-                        path.unlink(missing_ok=True)
+                        results[index] = future.result()
+                        if results[index] is None:
+                            # A lost piece can spend its whole limit. Only the local run and
+                            # its wait for room count against the budget for checking it here.
+                            deadlines[index] = clock() + budget
+                            pending.append(index)
+                stop_check()
+            except BaseException:
+                for future in running:
+                    future.cancel()
+                while any(not future.done() for future in running):
+                    if group_root:
+                        worker.kill_marked(group_root, log=log_fn)
+                    wait(running, timeout=0.1)
+                raise
+            finally:
+                for path in logs:
+                    path.unlink(missing_ok=True)
             text = "\n\n".join(part for _, part in results if part)
             if primary and not quick:
                 log_path.write_text(text)
@@ -922,7 +973,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     reds = [dec for (g, _), dec in zip(results, decidings) if g is False]
     seen = [t for (g, _), item in zip(results, confirmed_dicts) if g is False
             for names in item.get(command, {}).values() for t in names]
-    return ok, text, reds, seen, log_fn
+    return ok, text, reds, seen, max(deadlines)
 
 
 def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
@@ -933,8 +984,8 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     replacing "Once, after review passes" (20 Nov 2026).
 
     Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
-    `gate.places`/`gate._piece_fits` groups (at least one), each via `gate.run_done_when`
-    (`shard="1/1"`, `checks` kind `chosen`, keeping no times).  Red lets siblings end; `None`
+    the places here and on suite helpers (at least one). Only a clear pass there saves a
+    local `gate.run_done_when` (`shard="1/1"`, keeping no times). Red lets siblings end; `None`
     only when every group answers `None`; logs follow dealt order; a stop reaches every group.
     After a red of a round's `chosen` set, tests its deciding go named failed run once on
     `lp.base_sha` inside the same limit; any named run and failed by a run that ended by itself
@@ -952,7 +1003,7 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     all_target, chunks, confirmed_all, base, log_fn = [], [], [], None, lp.log
     remaining, prev, run_checked, primary = tests, None, checked, True
     while True:
-        ok, part, reds, seen, log_fn = _run_chosen_groups(
+        ok, part, reds, seen, deadline = _run_chosen_groups(
             lp, command, remaining, run_checked, log_path, deadline,
             fill=getattr(tests, "fill", ()), heavy=heavy, blamed=check_base, primary=primary, flaky=flaky)
         if part:
@@ -1698,6 +1749,16 @@ def care_review_refusal(state):
     return None
 
 
+def _reviewed_head(lp, head):
+    """Keep the line's approval when a restart reviews its cleanly rebased head again."""
+    if lp.scratch:
+        return {}
+    reviewed = {"reviewed_head_sha": head}
+    if head and head == lp.state.get("line_head"):
+        reviewed["clean_from"] = lp.state["line_pass"]
+    return reviewed
+
+
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
     validation = getattr(lp, "validation", None) or {}
@@ -1729,12 +1790,10 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
             if ok:
                 record_base_proof(lp, why, base=base, head=head)
         verdict = "PASS" if ok else "FAIL"
-        # Kept across clean rebases, final_check and message-only amends, which copy `review`.
-        reviewed_head = {} if lp.scratch else {"reviewed_head_sha": head if ok else None}
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
-                                **validation, **reviewed_head})
+                                **validation, **_reviewed_head(lp, head if ok else None)})
         lp.state.pop("review_pending", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
@@ -2328,8 +2387,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     if verdict == "FAIL":
         # A fixer clears the review and a handover can change who holds the role.
         lp.state["findings_by"] = staffing.model_identity(reviewed)
-    reviewed_head = {} if lp.scratch else {
-        "reviewed_head_sha": None if checkout_changed else validation.get("head_sha")}
+    reviewed_head = _reviewed_head(lp, None if checkout_changed else validation.get("head_sha"))
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
@@ -2827,6 +2885,9 @@ def integrate(lp, upstream, *, tip=None):
         lp.checked_every_sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
     else:
         old_base = lp.state.get("base_sha")
+        # A re-review after a red target keeps the line's approval only across clean rebases.
+        if old_head and old_head == lp.state.get("line_head"):
+            lp.state["line_head"] = gitcall.git(lp.wt, "rev-parse", "HEAD")
         set_base(lp, tip)
         if current_review(lp) and not landing_review:
             lp.log("--- merge: unchanged commit; reusing done-when and review evidence")

@@ -1,4 +1,5 @@
-"""A helper-started suite sizes its queue for both hosts. Each home piece still needs a turn."""
+"""A suite started on a helper, or long and started on a busy home, has pieces for the places home
+has at rest. Each home piece still needs a turn."""
 
 from contextlib import ExitStack, contextmanager
 import fcntl
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -42,9 +44,9 @@ class HomeRejoins(unittest.TestCase):
             self.ran.append((place, env["AK_SHARD"], env.get("AK_HEAVY_TURN")))
         return self.piece(place, env["AK_SHARD"]), "", False
 
-    def cost(self, command, cpus, mem=MEM):
+    def cost(self, command, cpus, mem=MEM, **green):
         gate.suite_cost(command, self.repo, None)[0].write_text(
-            json.dumps({"cpus": cpus, "mem_mb": mem}))
+            json.dumps({"cpus": cpus, "mem_mb": mem, **green}))
 
     @contextmanager
     def host(self, readings, rival=None, cpus=1):
@@ -58,13 +60,13 @@ class HomeRejoins(unittest.TestCase):
                 stack.callback(held.release)
             yield held
 
-    def turn(self):
+    def turn(self, **context):
         for thread in threading.enumerate():    # a question the last suite left unanswered
             if thread.name == gate.ASKING:
                 thread.join()
         self.room.reset_mock()
         return gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo,
-                              context={"repo": str(self.repo)})
+                              context={"repo": str(self.repo), **context})
 
     def split(self, command=SUITE):
         self.ran.clear()
@@ -147,7 +149,8 @@ class HomeRejoins(unittest.TestCase):
             self.assertEqual((len(rival.slots), self.split()), (2, 2 * (2 + VMS)))
 
     def test_a_home_free_at_once_or_taking_no_tests_counts_as_before(self):
-        with self.host({"cpus": 7, **ROOMY}), self.turn():
+        with self.host({"cpus": 7, **ROOMY}), self.turn(), \
+                patch.object(gate, "GATE_POLL", 60):    # no piece waits a poll for its turn
             self.assertEqual((self.split(), self.here()), (14, ["1"] * 14))
             self.room.assert_not_called()
         executor = gate.ThreadPoolExecutor
@@ -196,6 +199,131 @@ class HomeRejoins(unittest.TestCase):
                 with gate.landing_wait(True, gate.time.time(), "acme", True, False), self.turn():
                     for command, n in zip((SUITE, NEXT), places):
                         self.assertEqual(self.split(command), 2 * (VMS + n))
+
+    def test_a_long_suite_on_a_busy_home_has_pieces_for_its_places_at_rest(self):
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        long, busy = (7200, 1), {**ROOMY, "cpus": 6, "load": 5}
+        for name, readings, cpus, green, pieces in (
+                ("places at rest", busy, 1, long, 12),
+                ("its own price", {**busy, "load": 4}, 2, long, 6),
+                ("a check's quota", {**busy, "check_cpu_limit": 2}, 1, long, 4),
+                ("slice memory", {**busy, "slice_memory_used_mb": 0,
+                                  "slice_memory_high_mb": 3 * MEM}, 1, long, 6),
+                ("five minutes a piece", busy, 1, (900, 2), 6),
+                ("a floor met in decimals", busy, 1.05, (2700, 0.7), 6),
+                ("just under a second pair", busy, 1, (1199.9999999, 1), 2),
+                ("free at once and short", {**busy, "load": 0}, 1, (19, 1), 12),
+                ("nothing read", {}, 1, long, 2),
+                ("both negative", busy, 1, (-7200, -1), 2),
+                ("past a float", busy, 1, (10**400, 1), 2),
+                ("past a float together", busy, 1, (1e300, 1e300), 2),
+                ("past a float at its price", busy, 0.7, (sys.float_info.max, 1), 2)):
+            with self.subTest(name), self.host(readings, cpus=cpus):
+                self.cost(SUITE, cpus, green_seconds=green[0], green_cpus=green[1])
+                with self.turn():
+                    self.assertEqual((self.split(), self.here()), (pieces, ["1"] * pieces))
+        with self.host(busy), self.turn():    # each later command by its own work and price
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            self.cost(NEXT, 1)
+            self.cost(RIVAL, 3, green_seconds=7200, green_cpus=1)
+            self.assertEqual([self.split(command) for command in (SUITE, NEXT, RIVAL, SUITE)],
+                             [12, 2, 4, 12])
+
+    def test_a_long_suite_s_pieces_run_only_on_turns_and_take_those_that_free(self):
+        full, running, over = threading.Barrier(6, timeout=10), 0, []
+
+        def piece(_place, _shard):
+            nonlocal running
+            with self.lock:
+                running += 1
+                over.append(running > len(gate._heavy_held()))
+                first = len(over) == 1
+            if first:    # the host frees once the suite is cut
+                os.environ["AK_HOST_READINGS"] = json.dumps({**ROOMY, "cpus": 6, "load": 0})
+            full.wait()    # passes only with six at once
+            with self.lock:
+                running -= 1
+            return 0
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 6, "load": 5}):
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            with self.turn():
+                self.assertEqual(len(gate._GATE_HELD.hold.slots), 1)
+                self.assertEqual(self.split(), 12)
+        self.assertEqual(over, [False] * 12)
+
+    def test_a_long_queue_keeps_its_place_in_line_from_piece_to_piece(self):
+        # On one turn, each piece but the last runs until the next one is seen waiting for it.
+        full, red, taken = json.dumps({**ROOMY, "cpus": 3, "load": 3}), set(), []
+        real = gate._GateHold.take
+
+        def take(hold, stopped, wanted, claim, claims):
+            # A claim finding its lock busy leaves the line: no other thread takes this one.
+            turn = real(hold, stopped, wanted, claim, threading.RLock())
+            if turn:
+                taken.append((wanted() > 0, len(gate._landing_waiters())))
+            return turn
+
+        def piece(_place, shard):    # red on its first go, so the whole queue goes again too
+            until = time.monotonic() + 10
+            while taken[-1][0] and not gate._landing_waiters() and time.monotonic() < until:
+                time.sleep(0.001)
+            passes = shard in red
+            red.add(shard)
+            return int(not passes)
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 3, "load": 2}), patch.object(gate, "GATE_POLL", 60), \
+                patch.object(gate._GateHold, "take", take):
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            with self.turn(landing=True, run_id="acme"), \
+                    patch.dict(os.environ, AK_HOST_READINGS=full):
+                self.assertEqual(self.split(), 6)
+        # The first turn was free at once; the last piece leaves the line as it takes its own.
+        self.assertEqual(taken, [(True, 0), *[(True, 1)] * 4, (False, 0)] * 2)
+
+    def test_a_piece_given_back_finds_its_suite_in_line(self):
+        full, there = json.dumps({**ROOMY, "cpus": 2, "load": 2}), object()
+        for returned in (helper.FULL, helper.LOST):
+            with self.subTest(returned), self.host({**ROOMY, "cpus": 2, "load": 1}), \
+                    patch.object(gate, "GATE_POLL", 60), gate.ThreadPoolExecutor(1) as pool, \
+                    self.turn(landing=True, run_id="acme"):
+                (pieces := gate._Pieces(range(3))).hold, pieces.there = gate._GATE_HELD.hold, 2
+                asleep, wait = threading.Event(), pieces.hold.lock.wait
+                first, turn, _ = pieces.next(lambda: False, None)
+                with patch.dict(os.environ, AK_HOST_READINGS=full), patch.object(
+                        pieces.hold.lock, "wait", lambda poll: asleep.set() or wait(poll)):
+                    here = pool.submit(pieces.next, lambda: False, None)
+                    self.assertTrue(asleep.wait(10))
+                    taken, lined = [pieces.next(lambda: False, there)[0] for _ in range(2)], []
+                    for index in taken:
+                        pieces.done(index, returned, True, there)
+                        lined.append(len(gate._landing_waiters()))    # the place here still sleeps
+                    pieces.done(first, False, turn, None)
+                    self.assertEqual(here.result()[0], taken[-1])
+                    self.assertEqual([*lined, len(gate._landing_waiters())], [1, 1, 1])
+
+    def test_a_long_queue_holds_threads_and_open_files_by_its_turns(self):
+        used, red = [], set()
+
+        def piece(_place, shard):    # red on its first go, so the whole queue goes again too
+            os.environ["AK_HOST_READINGS"] = json.dumps({**ROOMY, "cpus": 32, "load": 32})
+            used.append((threading.active_count(), len(os.listdir("/dev/fd"))))
+            passes = shard in red
+            red.add(shard)
+            return int(not passes)
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 32, "load": 31}):
+            self.cost(SUITE, 1, green_seconds=20000, green_cpus=1)
+            with self.turn():
+                self.assertEqual((self.split(), len(self.ran)), (64, 128))
+        for name, counts in zip(("threads", "open files"), zip(*used)):
+            self.assertLess(max(counts) - min(counts), 16, name)
 
     def test_the_first_look_reads_the_reserve_once_with_the_turns_locked(self):
         # The owner changes the reserve as the lock is taken: the claim and the split follow it.

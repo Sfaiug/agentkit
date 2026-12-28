@@ -72,9 +72,10 @@ if os.environ.get("BOX_NEST") == "1":
     from agentkit import config, worker
     config.adapter = lambda _harness: Path(sys.argv[0])
     cfg = json.loads((root / "cfg.json").read_text())
+    workspace = Path(sys.argv[4])
     logs = []
     code, text, _, killed, left = worker.turn(
-        cfg, "w", "nested task", root, root / "nested", limit=10, log=logs.append)
+        cfg, "w", "nested task", workspace, workspace / "nested", limit=10, log=logs.append)
     seen["nested"] = {"code": code, "seen": json.loads(text), "killed": killed,
                       "left": left, "logs": logs}
 if os.environ.get("BOX_LEAK", "1") == "1":
@@ -961,16 +962,20 @@ class WorkerBox(unittest.TestCase):
         self.assertEqual((self.root / ".codex/fixture").read_text(), "harness write")
 
     def test_turns_can_run_inside_a_turn(self):
+        # A reviewer can write in its checkout while the enclosing run is read-only.
+        checkout = self.root / ".agentkit/runs/fix-api/round-1/review-checkout"
+        checkout.mkdir(parents=True)
         with patch.dict(os.environ, {"BOX_NEST": "1", "BOX_REPO": str(REPO)}):
             # The outer turn says nothing while the whole nested one runs, its box built and torn
             # down: on a loaded host far longer than an ordinary turn's silence (12 Nov 2026).
-            code, text, _, killed, left = self.turn(limit=120)
-        nested = json.loads(text)["nested"]
+            code, text, _, killed, left = worker.turn(
+                self.cfg, "w", "fixture task", checkout, self.out, limit=120, log=self.logs.append)
         self.assertEqual((code, killed, left), (0, False, True))
+        nested = json.loads(text)["nested"]
         self.assertEqual((nested["code"], nested["killed"], nested["left"]), (0, False, True))
         self.assertEqual(nested["seen"], {"hosts": "", "token": None, "store": ""})
         self.assertTrue(any("detached.py" in line for line in nested["logs"]))
-        self.assertFalse(self.alive(self.root / "nested"))
+        self.assertFalse(self.alive(checkout / "nested"))
         self.assertFalse(self.alive())
 
     def test_signal_deaths_keep_their_status_without_reinterpreting_exit_codes(self):

@@ -15,7 +15,6 @@ import re
 import shlex
 import subprocess
 import sys
-import threading
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
@@ -36,7 +35,6 @@ OPENING_END = re.compile(f"\n\n|(?={re.escape(NOTICES)})")   # its blank line, e
 QUEUED_GRACE = 30               # old launchers did not record the background child's identity
 
 
-_DELIVERY_HELD = threading.local()   # the delivery locks this thread is already inside
 
 
 STALL_RESUME_GRACE = 600        # the tick stopped this loop and its resume is on the way; reap
@@ -87,7 +85,7 @@ def repair_open(state, tip):
         and time.time() - (state.get("finished_at") or 0) < turns.TRANSIENT_HOURLY)
 
 
-def open_followup(state, text, repair=None, tip=None, split=None, check=None):
+def open_followup(state, text, repair=None, tip=None, split=None, check=None, tidy=None):
     """The open run already fixing `text`, or None.
 
     A review follow-up is the same `check` in the same repository from the same seat: a run
@@ -95,19 +93,24 @@ def open_followup(state, text, repair=None, tip=None, split=None, check=None):
     same site of another run's: this run's own are each another defect (`roundloop`), its run
     open (`followup_open`).  A `repair` is the same repository, target and command from any
     seat, open at the target's `tip`: the target is everybody's.  A suite split holds its line
-    forever, and its repository while open.
+    forever, and its repository while open; a `tidy` its repository while open.
     """
     def candidate(other):
         if other.get("repo") != state.get("repo"):
             return False
         if split:
             return other.get("split_suite")
-        return (other.get("followup") and other.get("run_id") != state.get("run_id")
+        # a tidy run's own green landing check is asked for the next one too
+        return (other.get("followup") and (tidy or other.get("run_id") != state.get("run_id"))
                 and (repair or run_record.not_ended(other) or other.get("state") in run_record.FAILED))
 
     for directory, other in run_record.matching(candidate):
         if split:
             if other["split_suite"] == split or followup_open(other):
+                return directory.name
+            continue
+        if tidy:
+            if other.get("tidy_suite") and followup_open(other):
                 return directory.name
             continue
         if (other.get("repair") == repair
@@ -991,25 +994,28 @@ def delivery_lock(run_dir, wait=True):
     Reentrant within a thread, and counted here because flock is not: `mark_delivery` takes it
     for every write it makes, and `hand_back` holds it across the whole decision the write is
     the end of.  Yields whether it is held: without `wait`, False when another holds it.
+    What `run_record.after_release` was given runs once the outermost hold lets go.
     """
-    held = getattr(_DELIVERY_HELD, "paths", None)
-    if held is None:
-        held = _DELIVERY_HELD.paths = set()
-    mine = str(run_dir)
+    held, mine = run_record.held_locks(), f"{run_dir}/{run_record.DELIVERY_LOCK}"
     if mine in held:
         yield True
         return
-    with (Path(run_dir) / "delivery.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            yield False
-            return
-        held.add(mine)
-        try:
-            yield True
-        finally:
-            held.discard(mine)
+    finish = None
+    try:
+        with open(mine, "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            held[mine] = None
+            try:
+                yield True
+            finally:
+                finish = held.pop(mine)
+    finally:
+        if finish:
+            finish()
 
 
 def same_attempt(state, record):
@@ -1148,7 +1154,8 @@ def routine_ending(state, records=None):
     # not be "adding task after task and making sessions run forever".  ak started the fix run,
     # never its seat, so a fix that did not land is not the seat's to decide.
     spent = len(state.get("round_summaries") or []) >= (state.get("rounds") or 0)
-    if jobs.in_order(state) or (transitions.run_kind(state) == "follow-up" and (
+    if jobs.in_order(state) or (
+            transitions.run_kind(state) == "follow-up" and not state.get("tidy_suite") and (
             state.get("state") == "blocked" or (state.get("state") == "fail" and spent))):
         return True
     if not transitions.delivered(state):
@@ -1419,7 +1426,7 @@ def park_stalled(run_dir, state, entry):
     return state
 
 
-def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
+def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy=None):
     """A merge hands its follow-ups on, once, under the same lock that closes the seat.
 
     A review follow-up starts a fix run of its own with its failing command as its done-when;
@@ -1443,7 +1450,8 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
     saw tests of fail, then pass, `flaky` when it first did, which keys it too, and its `text`
     all it is told: a passing run says nothing there.
     A slow suite's `split` starts the same way, with ak's task and check. Its cost record
-    keeps the receipt even after run retention, whatever the run's ending.
+    keeps the receipt even after run retention, whatever the run's ending; a
+    suite's at its ceiling, that of each `tidy`, one a day, with its `files` (`gate.tidied`).
     """
     from . import gate, run, watch  # here, not at the top: run imports handback; the rest reach run
     session = transitions.launched_session(state)
@@ -1453,12 +1461,13 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
     # beside a change are worth fixing along the way, but a reviewer must not be "adding task
     # after task and making sessions run forever".
     handing = state.get("merged") and state.get("followups") and not state.get("followup")
-    if (not (repair or split or handing) or not session
+    request = repair or split or tidy
+    if (not (request or handing) or not session
             or not state.get("repo") or state.get("scratch")
             or (state.get("review_pr") and not state.get("own_pr"))):
         return None
     with watch.state_lock():
-        if not (repair or split):
+        if not request:
             current = run_record.read_state(run_dir) or state
             if "followup_runs" in current:
                 state.update({key: current[key] for key in ("followup_runs", "followup_plan")
@@ -1468,7 +1477,6 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                 run_record.stop_check(run_dir)   # a stop that landed first ends the ending
         if watch.seat_closed(session):
             return None
-        request = repair or split
         checks = {} if request else state.get("followup_checks") or {}
         items = [request["text"]] if request else state["followups"]
         record = config.session_records().get(config.resolve_session(session), {})
@@ -1486,18 +1494,21 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
             if not executors:
                 continue
             previous = split and gate.read_suite_cost(Path(split["cost"])).get("split_run")
+            if tidy:
+                previous = gate.tidied(tidy["cost"])[1]
             if previous:
                 return previous
             # found once, for the first run to start: a worktree it names may go meanwhile
             repo = repo or gitcall.main_checkout(Path(state["repo"]))
             source = {**state, "repo": str(repo)}
             opened = open_followup(source, item, key, repair and repair["sha"],
-                                   split and split["command"], check=checks.get(item))
+                                   split and split["command"], check=checks.get(item), tidy=tidy)
             if opened and request:
                 return opened
             if opened:
                 continue
             title = ("Split the slow test suite" if split else
+                     "Make a group of tests cheaper" if tidy else
                      f"Revert broken release {repair['sha'][:7]}" if repair and repair.get("revert") else
                      f"Make {repair['command']} deterministic" if repair and repair.get("flaky")
                      else f"Make {target} pass `{repair['command']}` again" if repair
@@ -1512,7 +1523,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                 body = item if request else taskfile.fenced(item)
                 task = (f"---\nrepo: {repo}\nbase: origin/{target}\ntarget: {target}\n---\n"
                         f"# {title}\n\n{body}\n\n")
-                if split or repair and (repair.get("flaky") or repair.get("revert")):
+                if split or tidy or repair and (repair.get("flaky") or repair.get("revert")):
                     task += f"## Done when\n```bash\n{request['check']}\n```\n"
                 elif repair or item in checks:
                     # the check is a given failing command, the target's own for a repair and the
@@ -1552,16 +1563,17 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                     **({"repair": key, "repair_tip": repair["sha"],
                         "base_proof": "at landing"} if repair else {}),
                     **({"split_suite": split["command"]} if split else {}),
+                    **({"tidy_suite": tidy["command"]} if tidy else {}),
                     # a fix run with no check of the reviewer's is proven by its own
                     # regression.sh (`regression_fails_before`), not by its checks on base
-                    **({} if repair or split or item in checks else {"base_proof": "regression.sh"}),
+                    **({} if request or item in checks else {"base_proof": "regression.sh"}),
                     "repo": str(repo)}, cfg, opts={"--first": True} if request else {})
             except run_record.StopRequested as exc:
                 log(f"follow-up {directory.name} could not start: {exc}")
                 break
             except (config.Error, OSError) as exc:
                 log(f"follow-up {directory.name} could not start: {exc}")
-                if split:
+                if split or tidy:
                     return directory.name
                 if repair:
                     # a launch that raised can leave its receipt queued for a slot, and the
@@ -1569,6 +1581,11 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None):
                     return directory.name if repair_open(run_record.read_state(directory) or {},
                                                          repair["sha"]) else None
                 continue
+            finally:
+                # one no launch and no tick takes up spends no file
+                if tidy and followup_open(run_record.read_state(directory) or {}):
+                    gate.write_suite_cost(tidy["cost"], {"tidy_runs": [*gate.tidied(tidy["cost"])[0], {
+                        "run": directory.name, "at": time.time(), "files": tidy["files"]}]})
             if request:
                 return directory.name
             handed["followup_runs"].append(directory.name)

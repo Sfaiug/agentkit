@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, record, retention
+from agentkit import box, config, gc, record, retention
 
 GONE = {"pid": 99999999}
 
@@ -34,6 +34,44 @@ class ScratchListing(Sandbox):
     def setUp(self):
         super().setUp()
         self.live = record.process_owner(os.getpid())
+
+    def test_stopped_turn_scratch_is_collected_after_its_maker_exits(self):
+        run = config.RUNS / "fix-api"
+        out = run / "round-1" / "executor"
+        out.mkdir(parents=True, mode=0o700)
+        log = out / "stdout.log"
+        log.write_text("evidence\n")
+        neighbor = run / ".box-old"
+        neighbor.mkdir()
+        (neighbor / "notes").write_text("keep\n")
+
+        def turn():
+            return box.command(["true"], {"HOME": str(self.root)}, out, cwd=self.root)
+
+        with turn() as (cmd, _, _):
+            scratch = Path(cmd[cmd.index("/var/tmp") - 1]).parent
+            self.assertEqual(retention.read_json(scratch / record.SCRATCH), self.live)
+            self.assertEqual(list(gc.left_scratch()), [])
+        self.assertFalse(scratch.exists())
+
+        child = os.fork()
+        if not child:
+            try:
+                with turn():
+                    os._exit(0)
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitpid(child, 0), (child, 0))
+        found = list(gc.left_scratch())
+        self.assertEqual(len(found), 1)
+        left = Path(found[0]["path"])
+        self.assertEqual(left.parent, run)
+        self.assertTrue(left.name.startswith(box.SCRATCH))
+        self.assertEqual(retention.read_json(left / record.SCRATCH)["pid"], child)
+        gc.clear_scratch(left)
+        self.assertFalse(left.exists())
+        self.assertEqual(log.read_text(), "evidence\n")
+        self.assertEqual((neighbor / "notes").read_text(), "keep\n")
 
     def populate_runs(self):
         outside_dead = _mark(self.root / "outside-dead", GONE)

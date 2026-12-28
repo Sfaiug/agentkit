@@ -109,13 +109,14 @@ def scores(wt, base, times, files, renamed):
     return {name: score[p] for name, p in entries.items() if p in score}
 
 
-def nearest(wt, base, head, existing, added):
-    """The two closest files on the base for each new test, breaking ties by path."""
+def nearest(wt, base, head, existing, added, most=2):
+    """The `most` closest files on the base for each new test that share a word with it, breaking
+    ties by path."""
     words = _file_words(wt, base, existing)
     new = _file_words(wt, head, added) or {}
     for path in added:
         score = _scores(_matches(words or {}, new.get(path, set())))
-        yield path, sorted(score, key=lambda p: (-score[p], p))[:2] or [min(existing)]
+        yield path, sorted(score, key=lambda p: (-score[p], p))[:most]
 
 
 def _matches(words, changed):

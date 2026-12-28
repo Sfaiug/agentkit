@@ -24,11 +24,12 @@ from . import config, host, look, parsed
 
 SILENCE_MINUTES = 20            # no command output or harness event for this long is a death
 CEILING_HOURS = 6               # the whole done-when list, even if it keeps printing
-_RECOVERY_HELD = threading.local()   # the recovery locks this thread is already inside
+_RECOVERY_HELD = threading.local()   # each recovery or delivery lock this thread is in: what its release runs
 _SHARED = contextvars.ContextVar("record._SHARED", default=None)   # `share_strings`' json hook
 _RUN_TEMP = "run.tmp"
 DELIVERY_TEMP = "delivery.tmp"
 RECOVERY_LOCK = "recovery.lock"
+DELIVERY_LOCK = "delivery.lock"
 SCRATCH = ".ak-scratch"    # its maker, in a temporary folder of a run's folder (`scratch`)
 # A PR decision's line typed into a seat and not yet seen sent (`watch.sent_pending`): an older
 # copy put back would have its Enter pressed again, so a whole save never writes it (`save_state`).
@@ -737,15 +738,20 @@ def process_owner(pid=None):
     return {"pid": pid, "process_identity": host.process_identity(pid)}
 
 
+def containing_run(path):
+    """The run folder containing a resolved path, if any."""
+    runs = config.RUNS.resolve()
+    if runs in path.parents:
+        return runs / path.relative_to(runs).parts[0]
+
+
 @contextmanager
-def scratch(near):
+def scratch(near, *, prefix=None):
     """A temporary folder, gone when the `with` ends, straight in the folder of the run `near`
     lies in, else in `near`, naming this process as its maker: one a killed process left there
     goes at the next collection (`gc.left_scratch`), never one whose maker lives."""
-    near, runs = Path(near).resolve(), config.RUNS.resolve()
-    if near.is_relative_to(runs) and near != runs:
-        near = runs / near.relative_to(runs).parts[0]
-    with tempfile.TemporaryDirectory(dir=near) as folder:
+    near = Path(near).resolve()
+    with tempfile.TemporaryDirectory(dir=containing_run(near) or near, prefix=prefix) as folder:
         Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
         yield folder
 
@@ -774,28 +780,49 @@ def process_active(state):
                for i, arg in enumerate(args))
 
 
+def held_locks():
+    """This thread's `_RECOVERY_HELD`: a recovery lock by its run directory, a delivery lock by its file."""
+    if not hasattr(_RECOVERY_HELD, "paths"):
+        _RECOVERY_HELD.paths = {}
+    return _RECOVERY_HELD.paths
+
+
 @contextmanager
 def recovery_lock(run_dir, *, wait=True):
     """Serialize reaping, acknowledgment and launch handoff; never hold across model work.
 
     Reentrant within a thread, and counted here because flock is not: `save_state`
     takes it for every write it makes, and `reap`, `cmd_stop` and the launch handoff
-    hold it across the read-decide-write the save is the end of.
+    hold it across the read-decide-write the save is the end of.  What `after_release` was
+    given runs once the outermost hold lets go, however it left.
     """
-    held = getattr(_RECOVERY_HELD, "paths", None)
-    if held is None:
-        held = _RECOVERY_HELD.paths = set()
-    mine = str(run_dir)
+    held, mine = held_locks(), str(run_dir)
     if mine in held:
         yield
         return
-    held.add(mine)
+    held[mine] = None
     try:
         with (Path(run_dir) / RECOVERY_LOCK).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
     finally:
-        held.discard(mine)
+        if finish := held.pop(mine):
+            finish()
+
+
+def after_release(run_dir, finish):
+    """Run `finish` once this thread lets go of `run_dir`'s recovery lock and delivery lock, and
+    True; False, and nothing kept, when it holds neither.  Of several asks before then only the
+    last runs: for work that waits on the recovery lock, here or from another process
+    (`worktrees._drop_told`).  `reap` takes the delivery lock inside the recovery lock, so that
+    wait under the delivery lock alone would be a deadlock.
+    """
+    held = held_locks()
+    for mine in (str(run_dir), f"{run_dir}/{DELIVERY_LOCK}"):   # the outer lock first
+        if mine in held:
+            held[mine] = finish
+            return True
+    return False
 
 
 def _in_line(state):

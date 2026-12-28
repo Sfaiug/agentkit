@@ -1,24 +1,27 @@
-"""Indirect test candidates from filename patterns and changed identifiers in Git trees."""
+"""Indirect test candidates from filename patterns, file names and changed identifiers in Git trees."""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 import fnmatch, hashlib, math, posixpath, re, subprocess
 from itertools import islice
+from operator import itemgetter
 from pathlib import PurePosixPath
 
-from . import config, gitcall, local_objects, record, suite_maintenance
+from . import alike_tests, config, gitcall, local_objects, record, suite_maintenance
 
 MAX_CHANGED, MAX_TESTS, MAX_BYTES = 4_096, 20_000, 64 * 1024 * 1024
 MAX_PATTERNS_PER_BLOB, MAX_COMBINATIONS, MAX_OUTPUT = 64, 200_000, 64
 MAX_CHANGE_BYTES, MAX_QUERY_TERMS, MAX_HITS = 4 * 1024 * 1024, 50_000, 500_000
-MAX_VOCABULARY = 250_000
+MAX_VOCABULARY, MAX_NAME_PATTERNS = 250_000, 4_096
 _LOOKUP_BATCH, _LOOKUP_BYTES, _SIZE_BATCH = 500, 64 * 1024, 1_000
 _READ_BATCH_OIDS, _READ_BATCH_BYTES = 512, 4 * 1024 * 1024
+_NAME = re.compile(rb"\b" + alike_tests.WORD.pattern)
 _DOT = re.compile(r"^(?:\./)+")
 _QUOTED = re.compile(
     rb"""(['"`])(?=[A-Za-z0-9._/*+@~=, -]{0,255}\.)(?=[A-Za-z0-9._/*+@~=, -]{0,255}\*)"""
     rb"""([A-Za-z0-9._/*+@~=,-][A-Za-z0-9._/*+@~=, -]{0,254}[A-Za-z0-9._/*+@~=,-])(?=\1)"""
 )
+_NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
 
 
 def _relative(path):
@@ -212,10 +215,11 @@ def _matches_any(pats, changed, local, remaining):
 
 
 def matches(checkout, tree, times, changed_paths, excluded=()):
-    """Timed existing regular test files in `tree` matching `changed_paths` in (seconds, name)
-    order once each; None when unavailable or over bounds."""
-    result = _scan(checkout, tree, times, changed_paths, excluded, None)
-    return result["patterns"] if result is not None else None
+    """Timed existing regular test files in `tree` whose filename `patterns` match `changed_paths`,
+    whose `references` name one by a rare identifier, and whose `basenames` hold a rare filename
+    pattern matching one in another directory, each in (seconds, name) order once each; None when
+    unavailable or over bounds, but only `basenames` is empty when over its own."""
+    return _scan(checkout, tree, times, changed_paths, excluded, None)
 
 
 def impact(checkout, base_tree, tree, times, changed_paths, *, require_files=False,
@@ -251,7 +255,7 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
             return None
     else:
         raw_changed = filter(_relative, raw_changed)
-    result = {"patterns": [], "related": []}
+    result = {"patterns": [], **({"references": [], "basenames": []} if base_tree is None else {"related": []})}
     if not (changed := list(dict.fromkeys(raw_changed))) and not require_files:
         return result
     raw_skip = [p for p in (excluded or ()) if isinstance(p, str)]
@@ -277,7 +281,7 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
                 return None
             if tree == empty:
                 return result
-            query, cached, limited = {}, {}, None
+            query, cached, limited = None, {}, None
             if base_tree is not None:
                 query, cached, limited = _query(git, empty, base_tree, tree, changed, allow_change_limit)
             files = _lookup(git, empty, tree, by_path)
@@ -293,6 +297,28 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
         return None
 
 
+def _stems(changed):
+    """The identifiers that each name one changed file: its basename without the final extension."""
+    stems = Counter(posixpath.splitext(posixpath.basename(path))[0] for path in changed)
+    names = (stem.encode("ascii", "replace") for stem, count in stems.items() if count == 1)
+    return filter(alike_tests.WORD.fullmatch, names)
+
+
+def _elsewhere(mentions, changed, matched):
+    """The paths whose rare filename pattern matches a changed basename in another directory.
+    One matching in the path's own directory has put it in `matched` already."""
+    names = {posixpath.basename(path) for path in changed}
+    rare = {pat: paths for pat, paths in mentions.items() if len(paths) <= MAX_OUTPUT // 2}
+    if len(rare) * len(names) > MAX_COMBINATIONS:
+        return set()
+    return {path for pat, paths in rare.items()
+            if any(fnmatch.fnmatchcase(name, pat) for name in names) for path in paths}.difference(matched)
+
+
+def _cheapest(by_path, paths):
+    return [name for _, name in sorted(label for path in paths for label in by_path[path])[:MAX_OUTPUT]]
+
+
 def _evaluate(git, files, by_path, changed, query, cached):
     by_dir = {}
     for path in changed:
@@ -304,6 +330,8 @@ def _evaluate(git, files, by_path, changed, query, cached):
         return None
     remaining, matched = MAX_COMBINATIONS, []
     hits, lengths, retained = defaultdict(list), {}, 0
+    readers = {stem: [] for stem in _stems(changed)} if query is None else {}
+    mentions = {} if query is None else None
     for oid, blob in _contents(git, sizes, cached):
         if query:
             vocabulary = set()
@@ -318,14 +346,31 @@ def _evaluate(git, files, by_path, changed, query, cached):
                 if retained > MAX_HITS:
                     return None
                 hits[word].extend(names)
+        if readers and b"\0" not in blob:
+            # One pass over the words costs the same however many or long the changed names are.
+            for stem in readers.keys() & map(itemgetter(0), _NAME.finditer(blob)):
+                # A name in over half a receipt's files is common, and leaves for good.
+                if len(readers[stem]) + len(by_blob[oid]) > MAX_OUTPUT // 2:
+                    del readers[stem]
+                else:
+                    readers[stem].extend(by_blob[oid])
         if not (pats := _patterns(blob)):
             continue
+        if mentions is not None:
+            for pat in filter(_NAME_PATTERN.fullmatch, pats):
+                # One path more than a rare pattern has is enough to know a common one.
+                mentions[pat] = (mentions.get(pat, []) + by_blob[oid])[:MAX_OUTPUT // 2 + 1]
+            if len(mentions) > MAX_NAME_PATTERNS:
+                mentions = None
         for path in by_blob[oid]:
             hit, remaining = _matches_any(
                 pats, changed, by_dir.get(posixpath.dirname(path), ()), remaining)
             if hit is None:
                 return None
             if hit:
-                matched.extend(by_path[path])
-    matched.sort()
-    return {"patterns": [name for _, name in matched[:MAX_OUTPUT]], "related": _rank(query, hits, lengths)}
+                matched.append(path)
+    patterns = _cheapest(by_path, matched)
+    if query is None:
+        return {"patterns": patterns, "references": _cheapest(by_path, set().union(*readers.values())),
+                "basenames": _cheapest(by_path, _elsewhere(mentions or {}, changed, matched))}
+    return {"patterns": patterns, "related": _rank(query, hits, lengths)}

@@ -224,7 +224,7 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, proposals, path_matches=(), pattern_matches=()):
+def _publish(context, decided_at, repository_id, line, proposals, observed):
     """Keep the first proposal unless a retry adds repair alerts missing from its receipt."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at = _finite(decided_at)
@@ -256,10 +256,7 @@ def _publish(context, decided_at, repository_id, line, proposals, path_matches=(
             "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
             "budget_seconds": LONGEST, "tests": items,
         }
-        if path_matches:
-            payload["path_matches"] = list(path_matches)
-        if pattern_matches:
-            payload["pattern_matches"] = list(pattern_matches)
+        payload.update((field, found) for field, found in observed.items() if found)
         body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
@@ -473,11 +470,13 @@ def chosen(lp, *, share=None):
             ready = (tree and isinstance(context[0], str) and context[0]
                      and isinstance(head, str) and _HEX_SHA.fullmatch(head)
                      and (extra or not os.path.lexists(Path(context[0]) / f"selection-{head}.json")))
-            patterns = (verification_patterns.matches(
-                lp.wt, tree, times, origins.keys(), held | moved) if ready else ())
+            found = (verification_patterns.matches(
+                lp.wt, tree, times, origins.keys(), held | moved) if ready else None) or {}
         except (gitcall.Stopped, record.StopRequested):
             raise
         except Exception:
-            patterns = ()
-        _publish(context, decided_at, repository_id, line, proposals, matches, patterns)
+            found = {}
+        _publish(context, decided_at, repository_id, line, proposals, {
+            "path_matches": matches, "pattern_matches": found.get("patterns"),
+            "reference_matches": found.get("references"), "basename_matches": found.get("basenames")})
     return (line, _Chosen(tests, taken.keys() - required)) if tests else None

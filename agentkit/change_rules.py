@@ -31,11 +31,10 @@ README_WORDS = 300
 
 
 def schema(path):
-    """Does `path` change a database's schema, which putting code back cannot undo: a part
-    `migrations` or `alembic`, or the suffix `.sql` in any case?  ak reverts no release naming one
-    (`watch.after_merge_revert`)."""
+    """Putting code back cannot undo a database change (`watch.after_merge_revert`)."""
     path = PurePosixPath(path)
-    return bool({"migrations", "alembic"} & {*path.parts}) or path.suffix.lower() == ".sql"
+    return (bool({"migrations", "alembic"} & set(path.parts)) or path.suffix.lower() == ".sql"
+            or "/db/migrate/" in f"/{path}" or path.name == "schema.prisma")
 
 
 def _diff_refs(wt, base_sha, head):
@@ -179,7 +178,7 @@ def tests_grown(wt, base_sha, head="HEAD", reverts=None):
         # If the last file of its kind is being split, keep it and extend it.
         kept = paths & here
         for path, alike in alike_tests.nearest(wt, base_sha, head, kept or paths, new) if new else ():
-            targets = " or ".join(map(shown, alike))
+            targets = " or ".join(map(shown, alike or [min(kept or paths)]))
             into.append(f"Put the cases from {shown(path)} into {targets}{'' if kept else ' from the base'}.")
     return ("The suite is at its ceiling. A change adds no more test files than it takes out. "
             f"This one adds {len(added)} and takes out {len(removed)}. "

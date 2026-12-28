@@ -76,7 +76,7 @@ PLAN_LINES = "plan lines: of those with counted tasks, % where any task merged, 
 COSTS = ["work: building and reviewing, wait: the task's own checks and waiting",
          "work, wait and usage: all rounds and attempts in a row, including failures, "
          "divided by merged tasks",
-         "usage: cost when priced and share of one login's week on its plan"]
+         "usage: cost and share of a login's week, an orchestrator's adds its own changes"]
 TAKEN_BACK = "taken back: conceded or dropped, out of all decided disputes"
 BROKE_LATER = "broke later: passed review, then failed the full test run before merging, of merged tasks"
 NOTE = [TASKS, f"{MERGED} · {PLAN_LINES}", "answers in: half its turns take no longer · "
@@ -104,7 +104,7 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "work, wait and usage: all rounds and",
                "attempts in a row, including failures,",
                "divided by merged tasks",
-               "usage: cost when priced and share of one", "login's week on its plan"]
+               "usage: cost and share of a login's week,", "an orchestrator's adds its own changes"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120

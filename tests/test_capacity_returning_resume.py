@@ -1,20 +1,22 @@
 """Back from a lightweight waiter or head pickup, a resume carries on only its own queued launch (offline)."""
 
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import errno, io, itertools, json, os, subprocess, sys, unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox
+from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox, TASK
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
-from agentkit import box, config, gate, gitcall, history, host, job as jobs, record, run, versions, waiter, worker
+from agentkit import box, config, gate, gitcall, handback, history, host, job as jobs, orch, record, run, versions, waiter, watch, worker
 
 BOX_REFUSED = config.Error("worker box cannot start: no room")
 TASK_FULL = BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+PR_URL = "https://github.com/acme/demo/pull/42"
+PR = {"title": "Acme", "author": "bravo", "baseRefName": "main", "headRefOid": "a" * 40}
 
 
-class ReturningResume(ResumeSandbox):
+class WorkingResume(ResumeSandbox):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ, AGENTKIT_RUN="", AK_PARENT_RUN="", AK_RUN_LOG=""))
@@ -25,6 +27,18 @@ class ReturningResume(ResumeSandbox):
         self.roles, self.counted = [], None
         self.enterContext(patch.object(worker, "call", side_effect=submitting(self.work)))
         self.kills = self.enterContext(patch.object(worker, "kill_marked", return_value=True))
+
+    def work(self, cfg, name, body, workspace, out_dir, role, session, **_kw):
+        self.roles.append(role)
+        if role == "executor-scratch":
+            (workspace / "done").write_text("ok\n")
+            return 0, "## Summary\nFixed Acme.", "build", False
+        return 0, "VERDICT: PASS\n## Findings\n- none", "review", False
+
+
+class ReturningResume(WorkingResume):
+    def setUp(self):
+        super().setUp()
         self.target = self.receipt("target", queued_at=BASE - 10, base=None, base_sha=None, branch=None, repo=None)
         self.path, self.log_path = self.target / "run.json", self.target / "log.txt"
         self.argv = self.wait_and_promote(self.target, self.promote)
@@ -57,10 +71,6 @@ class ReturningResume(ResumeSandbox):
             with record.record(config.RUNS / run_id) as state:
                 state.update(state="pass", slot_waiting=False)
         (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now, "queue": [name or self.target.name]}))
-
-    def work(self, cfg, name, body, workspace, out_dir, role, session, **_kw):
-        self.roles.append(role)
-        return ((workspace / "done").write_text("ok\n"), (0, "## Summary\nFixed Acme.", "build", False))[1] if role == "executor-scratch" else (0, "VERDICT: PASS\n## Findings\n- none", "review", False)
 
     def untouched(self, before, log_before=None, target=None):
         target = target or self.target
@@ -252,6 +262,154 @@ class ReturningResume(ResumeSandbox):
                 path.with_suffix(".saved").rename(path)
                 self.assertEqual(self.log_path.read_bytes(), b"")
 
+    def locked(self):
+        return str(self.target) in getattr(record._RECOVERY_HELD, "paths", ())
+
+    def rejudged(self, original, **changes):
+        """The unstarted launch as its waiter hands it back to newer code, whose checks judge it again."""
+        self.path.unlink()
+        record.save_state(self.target, {**original, "judged_on": "rev1", **changes})
+        self.log_path.write_bytes(b"")
+        (self.target / "result.md").unlink(missing_ok=True)
+        self.stops.clear()
+        for spy in self.spies:
+            spy.reset_mock()
+
+    def take(self):
+        """A successor takes the launch, its receipt and log as they must then stay."""
+        self.assertFalse(self.locked())
+        self.replace(self.target)
+        self.log_path.write_text("replacement log\n")
+        return self.path.read_bytes(), self.log_path.read_bytes()
+
+    def test_a_transfer_during_rejudgment_leaves_the_replacement_untouched(self):
+        original, down = self.unstarted(), config.Error("GitHub is down")
+        fresh = {key: value for key, value in original.items() if key != "resume_from"}
+        review = {"review_pr": PR_URL, "launch_opts": {"--review-pr": PR_URL}}
+        launches = (("waiter", self.counted, lambda _: run.cmd_resume(self.argv), original),
+                    ("detached resume", "", lambda _: run.cmd_resume(self.argv), original),
+                    ("detached launch", self.counted, run.main, fresh))
+        stages = ((run.taskfile, "checks_refusal", None, {}), (run.taskfile, "checks_refusal", "too many checks", {}),
+                  (run, "task_project", None, {}), (run, "launch_policy", {"review_rounds": 1}, {}),
+                  (run, "launch_policy", down, {}), (run, "pr_view", PR, review),
+                  (run, "pr_writer", (False, None, None), review), (run, "pr_writer", (True, None, None), review))
+        for (name, marker, launch, state), (owner, stage, answer, changes) in itertools.product(launches, stages):
+            taken = []
+
+            def check(*_args, **_kw):
+                taken.append(self.take())
+                if answer is down:
+                    raise down
+                return answer
+
+            self.rejudged(state, **changes)
+            with self.subTest(launch=name, stage=stage, answer=answer), redirect_stdout(io.StringIO()), \
+                    patch.dict(os.environ, {waiter.SLOT_WAIT_ENV: marker}), patch.object(run, "pr_view", return_value=PR), \
+                    patch.object(owner, stage, side_effect=check), patch.object(run, "drive") as work:
+                self.assertEqual(launch(["--review-pr", PR_URL] if changes else [str(self.target / "task.md")]), 1)
+                work.assert_not_called()
+                self.assertEqual(len(taken), 1)
+                self.untouched(*taken[0])
+
+    def test_a_transfer_at_the_terminal_keeps_later_lines_out_of_the_replacement(self):
+        original = self.unstarted()
+        for line, refusal, code in (("--- preflight", None, 1), ("result:", None, 1), ("ERROR too many", "too many checks", 2)):
+            taken = []
+
+            def say(message):
+                printed = gitcall.say(message)
+                if message.startswith(line):
+                    taken.append(self.take())
+                return printed
+
+            self.rejudged(original)
+            with self.subTest(at=line), redirect_stdout(io.StringIO()), patch.object(run, "say", side_effect=say), \
+                    patch.object(run.taskfile, "checks_refusal", return_value=refusal), \
+                    patch.object(run, "announce_safely") as told, patch.object(run, "drive") as work:
+                self.assertEqual(run.cmd_resume(self.argv), code)
+                self.assertEqual(taken, [(self.path.read_bytes(), self.log_path.read_bytes())])
+                self.assertEqual((self.target / "result.md").exists(), bool(refusal))
+                told.assert_not_called()
+                work.assert_not_called()
+
+    def test_a_refusal_is_logged_once_its_locks_are_released(self):
+        original, opening = self.unstarted(), open
+
+        def hand_back(_state, run_dir, log, _cfg):
+            self.assertFalse(self.locked())
+            with handback.delivery_lock(run_dir):
+                log("the seat is busy")
+                self.assertFalse(self.log_path.is_file() and "the seat is busy" in self.log_path.read_text())
+
+        self.spies[1].side_effect = lambda _seat: self.assertFalse(self.locked())
+        opened, told = f"resume target: {self.target / 'task.md'}", ["ERROR too many checks", "the seat is busy"]
+        for fault, said in ((None, told), (OSError(errno.EIO, "terminal lost"), told), (ValueError("terminal closed"), told),
+                            ("detached", told), ("full", []), ("fifo", None)):
+            refused = []
+
+            def refuse(_every):
+                refused.append(1)
+                if fault == "fifo":
+                    self.log_path.unlink()
+                    os.mkfifo(self.log_path)
+                return "too many checks"
+
+            def say(message):
+                self.assertNotIn(fault, ("detached", "full"))   # their stdout is the log, which takes each line once
+                if refused and isinstance(fault, Exception):
+                    raise fault
+                return gitcall.say(message)
+
+            def append(path, *args, **kw):
+                if refused and fault == "full":
+                    raise OSError(errno.ENOSPC, "log full")
+                return opening(path, *args, **kw)
+
+            self.rejudged(original)
+            with self.subTest(fault=fault), self.log_path.open("a") as log, \
+                    redirect_stdout(log if isinstance(fault, str) else io.StringIO()), patch.object(run, "say", side_effect=say), \
+                    patch.object(run, "open", append, create=True), patch.object(run.taskfile, "checks_refusal", side_effect=refuse), \
+                    patch.object(run, "announce_safely", side_effect=hand_back):
+                self.assertEqual(run.cmd_resume(self.argv), 2)
+            if said is not None:
+                self.assertEqual([line[11:] for line in self.log_path.read_text().splitlines()], [opened, *said])
+            self.spies[1].assert_called_once()
+            state = record.read_state(self.target)
+            self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, "too many checks"))
+            self.assertIn("too many checks", (self.target / "result.md").read_text())
+
+    def test_a_launch_lost_behind_a_history_writer_leaves_the_replacements_row(self):
+        original, writing = self.unstarted(), history._writing
+
+        def fifo():
+            self.path.unlink()
+            os.mkfifo(self.path)
+
+        def note():
+            with record.record(self.target) as state:
+                state["notes"] = ["still mine"]
+
+        for change, code, kind in ((self.take, 1, "task"), (fifo, 1, "task"), (note, 0, "PR")):
+            waited = []
+
+            @contextmanager
+            def contended():
+                if not waited:
+                    waited.append(self.assertFalse(self.locked()))
+                    change()
+                with writing():
+                    yield
+
+            self.rejudged(original, review_pr=PR_URL, launch_opts={"--review-pr": PR_URL})
+            history.update_run(self.target.name, kind="task")
+            with self.subTest(change=change.__name__), redirect_stdout(io.StringIO()), patch.object(run, "pr_view", return_value=PR), \
+                    patch.object(run, "pr_writer", return_value=(False, None, None)), \
+                    patch.object(history, "_writing", contended), patch.object(run, "drive", return_value=0) as work:
+                self.assertEqual(run.cmd_resume(self.argv), code)
+                self.assertEqual((len(waited), work.call_count, history.get(self.target.name)["kind"]), (1, 1 - code, kind))
+        state = record.read_state(self.target)
+        self.assertEqual((state["judged_on"], state["notes"], state["title"]), ("rev2", ["still mine"], "Review PR #42: Acme"))
+
     def test_a_transfer_at_admission_leaves_the_replacement_queued(self):
         admission, transferred = gate.admission, []
         def transfer(*held):     # after its own queue entry is saved, before it asks for the slot
@@ -386,6 +544,252 @@ class ReturningResume(ResumeSandbox):
         state = record.read_state(target or self.target)
         self.assertEqual((state["state"], state["verdict"], state["pid"], state["queued_at"]), ("pass", "PASS", os.getpid(), BASE - 10))
         self.assertEqual((self.roles, len(self.stops)), (["executor-scratch", "reviewer-scratch"], 1))
+
+
+class RestoredWaiter(WorkingResume):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(config.JOB_DIR_ENV, None)  # as watch._tick_env does
+        read = host._stat_fields
+        self.stat = ["S", "1", str(os.getpid()), str(os.getpid()), "0"]
+
+        def stat(root, *args):
+            if args != ("self",):
+                return read(root, *args)
+            if self.stat is None:
+                raise FileNotFoundError
+            return self.stat
+
+        self.enterContext(patch.object(host, "_stat_fields", stat))
+        self.enterContext(patch.object(handback, "redress_seat"))
+        self.enterContext(patch.object(run, "_PICKUP_START", "rev1"))
+        self.installed = self.enterContext(patch.object(run, "installed_head", return_value="rev1"))
+        self.enterContext(patch.object(gate, "SLOT_POLL", 30.0))
+        self.now, self.rounds = BASE, 2
+        self.clock = Clock(lambda _: self.fail("full ak slept behind the head"))
+        self.clock.time = self.clock.monotonic = lambda: self.now
+        for module in (gate, waiter, history):
+            self.enterContext(patch.object(module, "time", self.clock))
+        self.first = self.receipt("first", queued_at=BASE - 20, **self.other_owner)
+        self.target = self.receipt("acme", worktree=False, repo=None, scope=None, queued_at=BASE - 10,
+                                   pid=self.other_pid + 1, stall_resume_at=BASE, rounds=2,
+                                   launch_opts={"--rounds": "2", "--no-merge": True})
+        with record.record(self.target) as state:
+            state.pop("resume_from")
+        (self.target / "task.md").write_text(TASK.replace("test -f done", "test -f done && echo ok >> proof"))
+        history.start_run("acme", repo="acme", started_at=BASE)
+        with patch.object(orch, "start_in_slice", return_value=os.getpid()) as start:
+            self.assertEqual(watch.launch_resume("acme"), os.getpid())
+        self.argv, _, env, self.log, _ = start.call_args.args
+        self.assertNotIn(config.RUN_DIR_ENV, env)
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.object(sys, "argv", self.argv[1:]))
+        self.execv = self.enterContext(patch.object(os, "execv", side_effect=Replaced))
+
+    def resume(self):
+        with self.log.open("a") as out, redirect_stdout(out):
+            return run.main(sys.argv[2:])
+
+    def advance(self, delay):
+        self.now += delay
+
+    def promote(self, delay):
+        self.advance(delay)
+        self.clock.sleep = lambda _: self.fail("extra poll after promotion")
+        with record.record(self.first) as state:
+            state.update(state="pass", slot_waiting=False)
+        gate._save_queue(0, ["acme"])
+
+    def wake(self, *, install=False):
+        def place_owned(directory, log, place=run.place_here):
+            self.assertNotIn(config.RUN_DIR_ENV, os.environ)
+            self.assertTrue(self.own.items() <= record.read_state(directory).items())
+            return place(directory, log)
+
+        with patch.object(run, "place_here", side_effect=place_owned) as placed, self.assertRaises(Replaced):
+            self.resume()
+        placed.assert_called_once()
+        self.assertEqual(self.roles, [])
+        self.assertEqual(os.environ[config.RUN_DIR_ENV], str(self.target))
+        self.assertEqual(gate.slot_queue()[2], ["first", "acme"])
+        queued = record.read_state(self.target)
+        self.assertEqual(queued["scope"], "none")  # placed without a user manager
+        self.assertTrue(self.own.items() <= queued.items())
+        self.assertEqual((queued["state"], queued["resume_from"], queued["queued_at"], queued["rounds"]),
+                         ("queued", "interrupted", BASE - 10, self.rounds))
+        self.assertEqual(queued["launch_opts"], {"--rounds": "2", "--no-merge": True})
+        self.wait(install=install)
+        self.assertEqual(record.read_state(self.target), queued)
+
+    def wait(self, *, install=False):
+        self.execv.assert_called_once()
+        args = self.execv.call_args.args[1]
+        self.assertEqual(args[1:4], ["-I", "-S", waiter.__file__])
+        self.clock.sleep = self.advance if install else self.promote
+        with patch.object(waiter, "head", return_value="rev2"), self.assertRaises(Replaced):
+            waiter.main(args[4:])
+        self.assertEqual(self.execv.call_args.args[1], self.argv)
+        self.execv.reset_mock()
+        self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - BASE)
+        if install:
+            run._PICKUP_START = self.installed.return_value = "rev2"
+
+    def finish(self):
+        self.advance(3)  # reentry belongs to the same wait
+        self.assertEqual(self.resume(), 0, self.log.read_text())
+        self.execv.assert_not_called()
+        self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - BASE)
+        state = record.read_state(self.target)
+        self.assertTrue(self.own.items() <= state.items())
+        self.assertEqual((state["state"], state["queued_at"], state["rounds"]), ("pass", BASE - 10, self.rounds))
+        self.assertEqual((state["scope"], state["judged_on"]), ("none", self.installed.return_value))
+        self.assertEqual(self.roles, ["executor-scratch", "reviewer-scratch"])
+        self.assertEqual((config.WORK / "acme" / "proof").read_text(), "ok\n")
+
+    def test_waiter_returns_to_one_round_of_work(self):
+        self.wake()
+        self.finish()
+
+    def test_new_install_keeps_the_requested_rounds(self):
+        self.rounds = 3
+        self.argv.extend(["--rounds", "3"])
+        sys.argv[:] = self.argv[1:]
+        self.wake(install=True)
+        self.promote(0)
+        self.finish()
+
+    def test_task_away_only_while_picking_up_an_install(self):
+        self.wake(install=True)
+        task = self.target / "task.md"
+        away = task.rename(self.target / "away")
+        with self.assertRaises(Replaced):
+            self.resume()
+        away.rename(task)
+        self.wait()
+        self.finish()
+
+    def test_replacement_during_adopted_preflight(self):
+        path, result = self.target / "run.json", self.target / "result.md"
+        result.write_text("previous result")
+        original = path.read_bytes()
+
+        def snapshot():
+            return path.read_bytes(), self.log.read_bytes(), result.read_bytes(), history.get("acme")
+
+        def take(*_args):
+            self.assertEqual(os.environ[config.RUN_DIR_ENV], str(self.target))
+            self.assertNotIn(str(self.target), getattr(record._RECOVERY_HELD, "paths", ()))
+            self.replace(self.target)
+            taken.append(snapshot())
+            return refusal
+
+        for refusal in (None, "new rule"):
+            path.write_bytes(original)
+            taken = []
+            with self.subTest(refusal=refusal), patch.dict(os.environ), patch.object(run.taskfile, "checks_refusal", take), \
+                    patch.object(run, "drive") as launch:
+                self.assertEqual(self.resume(), 1)
+                self.assertEqual(taken, [snapshot()])
+                launch.assert_not_called()
+                self.execv.assert_not_called()
+
+    def poll_to_admission(self):
+        self.clock.sleep = self.promote
+        with patch.object(run, "loop", side_effect=Replaced) as work, self.assertRaises(Replaced):
+            self.resume()
+        work.assert_called_once()
+        self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
+        self.assertNotIn(waiter.SLOT_LAUNCH_ENV, os.environ)
+
+    def stays_in_process(self):
+        marker = os.environ.get(config.RUN_DIR_ENV)
+        self.poll_to_admission()
+        self.execv.assert_not_called()
+        self.assertEqual(os.environ.get(config.RUN_DIR_ENV), marker)
+
+    def test_failed_exec_keeps_polling(self):
+        self.execv.side_effect = OSError
+        self.poll_to_admission()
+        self.execv.assert_called_once()
+        self.assertEqual(self.execv.call_args.args[1][3], waiter.__file__)
+        self.assertEqual(history.get("acme")["slot_wait_seconds"], self.now - BASE)
+        state = record.read_state(self.target)
+        self.assertTrue(self.own.items() <= state.items())
+        self.assertEqual((state["queued_at"], state["scope"], state["rounds"]), (BASE - 10, "none", 2))
+
+    def test_failed_exec_still_checks_ownership_at_admission(self):
+        path, taken = self.target / "run.json", []
+
+        def transfer(delay):
+            self.promote(delay)
+            with record.record(self.target) as state:
+                state["process_identity"] = self.other_owner["process_identity"]
+            taken.append((path.read_bytes(), self.log.read_bytes()))
+
+        self.execv.side_effect = OSError
+        self.clock.sleep = transfer
+        self.assertEqual(self.resume(), 1)
+        self.execv.assert_called_once()
+        self.assertEqual(taken, [(path.read_bytes(), self.log.read_bytes())])
+        self.assertEqual((history.get("acme")["slot_wait_seconds"], history.phases("acme")), (0, []))
+        self.assertEqual(self.roles, [])
+        self.assertFalse((self.target / "result.md").exists())
+
+    def test_foreground(self):
+        self.log = self.root / "output"
+        self.stays_in_process()
+
+    def test_terminal_with_output_redirected_to_log(self):
+        self.stat[4] = "123"
+        self.stays_in_process()
+
+    def test_noninteractive_shell_with_output_redirected_to_log(self):
+        self.stat[2:4] = ["1", "1"]
+        self.stays_in_process()
+
+    def test_missing_proc(self):
+        self.stat = None
+        self.stays_in_process()
+
+    def test_linked_directory(self):
+        moved = self.target.rename(self.root / "relocated")
+        self.target.symlink_to(moved, target_is_directory=True)
+        self.stays_in_process()
+
+    def test_missing_birth_cannot_pick_up_an_install_at_the_head(self):
+        self.installed.return_value = "rev2"
+        with patch.object(record, "process_owner", return_value=dict(pid=os.getpid(), process_identity=None)):
+            self.stays_in_process()
+
+    def test_job(self):
+        with run.jobs.job_muted():
+            self.stays_in_process()
+
+    def test_job_task(self):
+        with record.record(self.target) as state:
+            state["job_id"] = "batch"
+        self.stays_in_process()
+
+    def test_unrelated_marker(self):
+        os.environ[config.RUN_DIR_ENV] = str(self.first)
+        self.stays_in_process()
+
+    def test_started(self):
+        with record.record(self.target) as state:
+            state["worktree"] = str(self.root)
+        self.stays_in_process()
+
+    def test_error_retry(self):
+        with record.record(self.target) as state:
+            state["resume_from"] = "error"
+        self.stays_in_process()
+
+    def test_pinned_stays_on_its_version_even_when_promoted(self):
+        with record.record(self.target) as state:
+            state["ak_checkout"] = str(config.REPO)
+        self.installed.return_value = "rev2"
+        self.stays_in_process()
+        self.assertEqual(record.read_state(self.target)["ak_checkout"], str(config.REPO))
 
 
 if __name__ == "__main__":

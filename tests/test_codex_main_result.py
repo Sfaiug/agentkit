@@ -29,7 +29,7 @@ class MainResult(LocalPeer, FreshStart):
         self.allow = Mock(return_value=True)
         self.inputs = config.seat_file("input", "acme")
 
-    def check(self, outcome, *replies, deadline=112, **changes):
+    def check(self, outcome, *replies, deadline=112, sent=None, **changes):
         sock = self.serve(self.listener)
         thread = {"id": "main", "ephemeral": False, "path": str(self.path),
                   "status": {"type": "idle"}, **changes}
@@ -38,8 +38,9 @@ class MainResult(LocalPeer, FreshStart):
         self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=deadline), outcome)
         self.assertEqual(sock.fileno(), -1)
         packets = [unframe(packet) for packet in self.sent[3:]]
-        self.assertEqual(packets, [READ] if outcome == "unsent" else [READ, ADD])
-        if outcome != "unsent":
+        sent = outcome != "unsent" if sent is None else sent
+        self.assertEqual(packets, [READ, ADD] if sent else [READ])
+        if sent:
             self.allow.assert_called_once_with()
 
     def test_no_connection(self):
@@ -276,6 +277,15 @@ class MainResult(LocalPeer, FreshStart):
         for reply in (None, frame(b"{"), frame({"id": 3, "result": {}}),
                       frame({"id": 3, "error": {"message": "failed"}})):
             self.check("uncertain", reply)
+
+    def test_a_refused_request(self):
+        # What Codex 0.180.0 answered to a busy moment, an unknown thread and too long a text, and
+        # its internal error, which says nothing of what came before it (27 Dec 2026).
+        for code, outcome in (-32001, "unsent"), (-32600, "unsent"), (-32602, "unsent"), (-32603, "uncertain"):
+            with self.subTest(code=code):
+                self.inputs.write_bytes(prior := b'{"text":"prior"}')
+                self.check(outcome, frame({"id": 3, "error": {"code": code, "message": "no"}}), sent=True)
+                self.assertIs(self.inputs.read_bytes() == prior, outcome == "unsent")
 
     def test_conflicting_submission(self):
         for change in ({"id": "  "}, {"id": 1}, {"clientUserMessageId": "other"},
