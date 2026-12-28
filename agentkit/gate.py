@@ -165,6 +165,11 @@ def _load(value):
 
 
 def _run_readings(**modes):
+    if not modes.get("shared_memory"):
+        modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
+        # Only hints for sampling. Admission reads the actual reservations under _place_costs.
+        modes["cpu_peers"] = lambda: {c[2] for c in _held_prices(_heavy_max_existing() + 1).values()
+                                      if c and c[2]}
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items() if on})
 
@@ -1126,7 +1131,7 @@ def _held_cost(slot):
         said = None
     said = said if isinstance(said, dict) else {}
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
-    return (*cost, Path(group) if isinstance(group, str) and group else None) if all(
+    return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None) if all(
         map(_a_cost, cost)) else None
 
 
@@ -2039,7 +2044,7 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
           landing_since=None, seen=None, reserve=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers. Save only measured room for repricing in `seen`."""
-    if _memory_pressure_reason(readings)[0]:
+    if readings.get("cpu_moved") or _memory_pressure_reason(readings)[0]:
         return 0
     if (cpu_quota := _effective_cpu(readings)) is not None:
         used = host._reading(readings, "slice_cpu_used")
@@ -2073,6 +2078,19 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_c
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
+    if limits := readings.get("inherited_cpu"):
+        # Only CPU use in the holder's own group can offset its reservation.
+        own = limits[0][0]
+        held = Counter({own: mine * job_cpus})
+        for cost in others:
+            path = os.path.realpath(cost[2]) if cost and len(cost) > 2 and cost[2] else own
+            held[path] += cost[0] if cost else job_cpus
+        pending = held - Counter(readings["holder_usage"])
+        for group, cap, used in limits:
+            if cap is not None:
+                inside = [p for p in held if not group or Path(p).is_relative_to(group)]
+                charge = max(sum(held[p] for p in inside), (used or 0) + sum(pending[p] for p in inside))
+                candidates.append(_fits(cap - charge, job_cpus))
     for inside, _, ceiling in ceilings:
         if run_record.finite_number(ceiling):
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
