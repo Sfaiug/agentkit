@@ -4834,13 +4834,14 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, job, doing, after=None, back=False):
+def _wait_job(work, job, doing, after=None, back=False, body=list):
     """Run `work` under `waited`, no key leaving it unless `back`, the screen's name
-    (terminal.named) and `job` in the header and `doing` beside the spinner.  No key typed at it
-    goes on to what follows its answer, such as a login's own prompt."""
+    (terminal.named) and `job` in the header and `doing` beside the spinner, `body()` over it
+    where no key leaves it.  No key typed at it goes on to what follows its answer, such as a
+    login's own prompt."""
     title = " · ".join(filter(None, (terminal.named(), job)))
     if not back:
-        return waited(work, title, doing=doing, back=False, after=after)
+        return waited(work, title, body, doing=doing, back=False, after=after)
     with _uninterruptible(), terminal.esc_wait():
         return waited(work, title, doing=doing, after=after, handoff=True)
 
@@ -4849,12 +4850,14 @@ def _saving(work, doing):
     """What `work`, a save made on a page that stays up, answers: waited on as `doing`
     (_wait_job), drawn the moment it is past motion.WAIT, and before that no wait at all,
     nothing drawn and no key typed meanwhile let go, so a key typed after a mark acts on the
-    page as it always has.  A wait drawn hands the page back as the press found it
-    (terminal.put_back): what the press changed flashes there as after a save had at once."""
+    page as it always has.  A wait drawn leaves the page standing, `doing` in its key line's
+    place, and hands it back as the press found it (terminal.put_back): what the press changed
+    flashes there as after a save had at once."""
     with terminal.put_back():
         fetch = Fetch(work)
         fetch.join(motion.WAIT)
-        return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
+        return _wait_job(fetch, "saving", doing, after=0, body=terminal.page_up()) if (
+            fetch.is_alive()) else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):

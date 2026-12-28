@@ -1885,6 +1885,14 @@ def on_screen():
     return list(_PAINTED)
 
 
+def page_up():
+    """The lines of the screen up under its rule and over its key line, for a wait to leave there
+    (`menu._saving`): called again, none once the terminal's size is another."""
+    size, lines = (width(), height()), _PAINTED[2:]
+    lines = lines[:-1 - lines[::-1].index("")] if "" in lines else []
+    return lambda: lines if size == (width(), height()) else []
+
+
 def lights():
     """What the screen up has lit (`on_screen`), each run of a row's cells on the theme's
     selection by what it is and which of its lines (`held`), {what: [(row, first, last, line)]},
