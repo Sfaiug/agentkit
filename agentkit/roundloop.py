@@ -764,6 +764,20 @@ class _QuickTests:
                     raise
 
 
+@contextmanager
+def _ahead(lp):
+    """The checks an approved change still runs itself go ahead as its chosen tests do."""
+    checks = _QuickTests(lp, None, None)
+    checks.yield_cpu()
+    checks.promote()
+    gitcall._RUN_CONTEXT.check = checks
+    try:
+        yield
+    finally:
+        del gitcall._RUN_CONTEXT.check
+        checks.close()
+
+
 def _target_reds(lp, command, tests, base, deadline, log_fn):
     """Of `tests`, those red once more on `base` alone inside `deadline`: named both as run and
     as failed by a run that ended by itself."""
@@ -2944,7 +2958,9 @@ def integrate(lp, upstream, *, tip=None):
                     old_rnd = lp.rnd
                     lp.rnd = pending_round
                     lp.round_dir.mkdir(parents=True, exist_ok=True)
-                    ok, dw_log = verify_work(lp)
+                    # A landing's fix waits for its review: nothing has approved it yet.
+                    with nullcontext() if landing_review else _ahead(lp):
+                        ok, dw_log = verify_work(lp)
                     lp.log(f"done-when after the {how}: {'all passed' if ok else 'FAILED'}")
                     if ok:
                         new_identity = gitcall.commit_identity(lp.wt)
