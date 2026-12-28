@@ -17,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, statusbar, update
-from fixtures import akconfig, fakeadapter, taskfile
+from fixtures import akconfig, fakeadapter, installer, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
@@ -43,6 +43,7 @@ class PinnedHome(unittest.TestCase):
             name: root / ".agentkit" / name.lower()
             for name in ("TMP", "STATE", "RUNS", "WT", "SECRETS", "ENV", "WORK")
         }))
+        self.enterContext(patch.object(tempfile, "tempdir", None))     # a Home goes in this TMPDIR
         config.ensure_dirs()
         launcher = binaries / "muse"
         launcher.write_text('''#!/usr/bin/env python3
@@ -172,6 +173,32 @@ class HarnessUpdatePins(PinnedHome):
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
+
+    def test_what_a_seat_starts_in_tmux_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            home.write(".local/bin/muse", """#!/usr/bin/env bash
+# the rule of Meta's launcher: unless told not to, it updates an hour after its last check
+[ "$MUSE_NO_AUTO_UPDATE" = 1 ] || (($(date +%s) - $(<"${0%/*}/.muse-update-checked-at") < 3600)) ||
+  echo "$1" >>"$HOME/updated"
+echo "$1" >>"$HOME/ran"
+""").chmod(0o755)
+            home.write(".local/bin/.muse-version", "1.1.1-R2514.1\n")
+            home.write(".local/bin/.muse-update-checked-at", "1798346895\n")
+            def tmux(*words):       # a server from a shell in which Muse updates itself
+                done = home.run("tmux", "-L", "acme", *words, env={"MUSE_NO_AUTO_UPDATE": "0"})
+                self.assertEqual(done.code, 0, done.err)
+            tmux("new-session", "-d", "-s", "work", "sleep 60")
+            done = installer.run(home, "--server")
+            self.assertEqual(done.code, 0, done.out + done.err)
+            starts = ("new-window -d", "run-shell -b", "pipe-pane")
+            for start in starts:
+                tmux(*start.split(), "-t", "work:", f"~/.local/bin/muse '{start}'")
+            ran, deadline = home.path / "ran", time.monotonic() + 30
+            while not ran.exists() or not {*starts} <= {*ran.read_text().splitlines()}:
+                self.assertLess(time.monotonic(), deadline, "not every muse ran")
+                time.sleep(.02)
+            self.assertFalse((home.path / "updated").exists())
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing
