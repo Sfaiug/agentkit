@@ -216,16 +216,16 @@ class HomeRejoins(unittest.TestCase):
     def test_a_later_probe_spends_the_remaining_list_limit(self):
         for miss in (0, 1):    # immediate slow probe, then slow poll during fallback wait
             def slow(*_args):
-                if self.room.call_count <= 1 + miss:
+                if miss and self.room.call_count == 2:
                     return None, "has no room"
-                self.waited += 30
+                if self.room.call_count > 1:
+                    self.waited += 30
                 return self.fits()
 
             self.ran.clear()
-            self.room.side_effect = self.fits
+            self.room.side_effect = slow
             with self.host({"cpus": 1}, rival=1), patch.object(gate, "GATE_POLL", 60), \
                     patch.object(gate.time, "sleep", lambda _: None), self.turn():
-                self.room.side_effect = slow
                 ok, text = gate.run_done_when([SUITE, NEXT], self.repo, self.root / "live.log",
                                               set(), limit=20)
             self.assertFalse(ok, text)
@@ -245,15 +245,19 @@ class HomeRejoins(unittest.TestCase):
             self.waited += seconds
             rival.release()
 
-        timings = {}
-        with self.host({"cpus": 1}, rival=1) as rival, patch.object(gate, "GATE_POLL", 60), \
-                patch.object(worker, "limited", piece), patch.object(worker, "boxed", piece), \
-                patch.object(gate.time, "sleep", wait), self.turn():
-            self.room.side_effect = lambda *_args: (None, "has no room")
-            ok, text = gate.run_done_when([SUITE, NEXT, "make whole"], self.repo, self.root / "live.log",
-                                          set(), limit=20, timings=timings, heavy=True)
-        self.assertTrue(ok, text)
-        self.assertEqual(timings[NEXT], ({"test_new.py": 120.0}, 2))
+        for first in (SUITE, "make whole"):
+            timings, excluded = {}, []
+            with self.host({"cpus": 1}, rival=1) as rival, patch.object(gate, "GATE_POLL", 60), \
+                    patch.object(worker, "limited", piece), patch.object(worker, "boxed", piece), \
+                    patch.object(gate.time, "sleep", wait), self.turn():
+                self.room.side_effect = lambda *_args: (None, "has no room")
+                ok, text = gate.run_done_when([first, SUITE, "make whole"], self.repo,
+                                              self.root / "live.log", set(), limit=20,
+                                              timings=timings, heavy=True, excluded=excluded)
+            self.assertTrue(ok, text)
+            self.assertGreaterEqual(sum(excluded), 60)
+            self.assertEqual(timings[SUITE], ({"test_new.py": 120.0}, 2))
+            self.room.side_effect = self.fits
 
     @patch.dict(os.environ, AK_MIN_FREE_MB="0")
     def test_later_commands_reprice_the_room_beside_one_rival(self):
@@ -355,8 +359,7 @@ class HomeRejoins(unittest.TestCase):
         self.assertEqual(taken, [(True, 0), *[(True, 1)] * 4, (False, 0)] * 2)
 
     def test_a_piece_given_back_finds_its_suite_in_line(self):
-        full = json.dumps({**ROOMY, "cpus": 2, "load": 2})
-        there = helper.Away("acme-mac", *[None] * 10)
+        full, there = json.dumps({**ROOMY, "cpus": 2, "load": 2}), object()
         for returned in (helper.FULL, helper.LOST):
             with self.subTest(returned), self.host({**ROOMY, "cpus": 2, "load": 1}), \
                     patch.object(gate, "GATE_POLL", 60), gate.ThreadPoolExecutor(1) as pool, \

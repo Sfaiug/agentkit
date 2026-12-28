@@ -449,11 +449,7 @@ def finish(away, *, limits=None):
     digits = "([1-9][0-9]{0,18})"    # under 2 ** 63, so each converts
     costs = (re.fullmatch(f"{digits}-{digits} {digits} {digits} {digits}", line)
              for line in parts[:-1] if shards[line.split(" ")[0]] == 1)
-    used = {}
-    for cost in filter(None, costs):
-        index, total, usec, peak, limit = cost.groups()
-        shard = f"{index}/{total}"
-        mb = away.memory_mb if limits is None else limits.get(shard, 0)
-        if int(index) <= int(total) and int(limit) == mb * 2 ** 20:
-            used[shard] = int(usec) / 1e6, -(-int(peak) // 2 ** 20)
-    return used
+    return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
+            for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
+            if int(index) <= int(total) and int(limit) == 2 ** 20 * (
+                away.memory_mb if limits is None else limits.get(f"{index}/{total}", 0))}

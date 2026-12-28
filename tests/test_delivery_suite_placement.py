@@ -162,7 +162,7 @@ class SuitePlacement(unittest.TestCase):
     def test_the_remaining_vm_cannot_drain_a_piece_its_helper_lost(self):
         queue = gate._Pieces(range(2))
         queue.there = 2
-        there = helper.Away(MAC, "first", *[None] * 9)
+        there = MAC
         offer = "acme-linux", {MAC: 10, "acme-linux": 15}, {"acme-linux": 5}
         index, turn, _ = queue.next(lambda: False, there)
         self.assertFalse(queue.useful(*offer))
@@ -174,7 +174,7 @@ class SuitePlacement(unittest.TestCase):
     def test_home_can_take_the_lost_piece_while_the_remaining_vm_takes_the_next(self):
         queue = gate._Pieces(range(4))
         queue.there = 2
-        there = helper.Away(MAC, "first", *[None] * 9)
+        there = MAC
         index, turn, _ = queue.next(lambda: False, there)
         queue.next(lambda: False, there)
         queue.next(lambda: False, None)
@@ -272,13 +272,10 @@ class SuitePlacement(unittest.TestCase):
         # Refused before launch, 1/2 runs on the same tree on the next ask.
         results = [(helper.FULL, "", False)] + [(0, "", False)] * 8
         with patch.object(gate, "_acquire_gate_turn", self.ask_again), \
-                patch.object(worker, "limited", side_effect=results), \
-                gate.gate_turn(None, log, None, large, self.repo):
-            for command in (large, SUITE):
-                code, text, killed = gate.run_suite(
-                    command, 30, cwd=self.repo, activity=log, output=io.BytesIO(),
-                    checked=(config.RUNS / "fix-api", None, "landing", "tree"))
-                self.assertEqual((code, killed), (0, False), text)
+                patch.object(worker, "limited", side_effect=results):
+            ok, text = gate.run_done_when([large, SUITE], self.repo, log, set(),
+                                          checked=(config.RUNS / "fix-api", None, "landing", "tree"))
+        self.assertTrue(ok, text)
         with closing(sqlite3.connect(history.path())) as db:
             rows = db.execute("SELECT command, helper_cpu_seconds FROM checks WHERE "
                               "run_id='fix-api' AND helper_cpu_seconds IS NOT NULL").fetchall()
