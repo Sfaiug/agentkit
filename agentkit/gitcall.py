@@ -1354,7 +1354,10 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
             new_links[path] = new
     undone = []
     for path in deleted:
-        if path in artifacts or (_restaged(wt, path) and not leftover_junk(wt, path)):
+        # git refuses to stage a name inside a submodule the index holds
+        inside = any(str(up) in new_links for up in Path(path).parents[:-1])
+        if path in artifacts or (not inside and _restaged(wt, path)
+                                 and not leftover_junk(wt, path)):
             undone.append(path)
     if undone:
         raise config.Error("a cleanup would undo the staged deletion of "
