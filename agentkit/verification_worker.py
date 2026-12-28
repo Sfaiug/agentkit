@@ -247,9 +247,10 @@ def _names(git_fd, name):
 def _parse(report, name):
     """Raw LF/CRLF-delimited UTF-8 names from the binary stream of report `name`, as often as written.
 
-    Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare CR
-    or Unicode line separators, and keeping duplicates) so its caller's judge alone decides on
-    every reported name.  Bad UTF-8, or too many bytes or names: None."""
+    `_names` reads a file here and `selected_reports` a helper's bytes through it, so both mean the
+    same.  Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare
+    CR or Unicode line separators, and keeping duplicates) so the judge alone decides on every
+    reported name.  Bad UTF-8, or too many bytes or names: None."""
     limit = verification_patterns.MAX_TESTS if name == RAN else 256
     width = landing_history._TEST_BYTES + 2   # room for CRLF
     remaining, names = TRACE_BYTES, []
