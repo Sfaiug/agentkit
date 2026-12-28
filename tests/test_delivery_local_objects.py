@@ -422,6 +422,44 @@ class LocalObjects(Sandbox):
                 with patch.object(os, "fstat", return_value=info):    # grew after stat
                     self.assertIsNone(vw._names(fd, path.name))
 
+    def test_helper_reports_get_the_verdict_of_the_same_local_files(self):
+        fd = os.open(self.source, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        only, ran, case = ["a é"], "a é\r\n \t\na é::one\n".encode(), "a é::one".encode()
+
+        def judged(*reports, code=0, killed=False):
+            reports += (b"",) * (4 - len(reports))
+            for (_, name), raw in zip(vw.REPORTS, reports):
+                (self.source / name).write_bytes(raw)
+            local = verification_result.selected(only, *(vw._names(fd, name) for _, name in vw.REPORTS), code, killed)
+            self.assertEqual(vw.selected_reports(only, reports, code, killed), local)
+            return local and local["outcome"]
+
+        self.assertEqual([judged(ran), judged(ran, case, code=1)], ["pass", "fail"])
+        for reports, ending in (((case,), {}), ((ran, case), {}), ((ran, b"", case), {}), ((ran, b"", b"", case), {}),
+                                ((ran,), dict(code=gate.SUITE_BUSY)), ((ran,), dict(killed=True))):
+            self.assertEqual(judged(*reports, **ending), "unknown", (reports, ending))
+        for raw in (case + b"\n" + case, b"\xff", b"\0", b" \n\0\n", b"one\rtwo", "one\u2028two".encode(),
+                    b"x" * (landing_history._TEST_BYTES + 1), b"\n".join(b"%d" % n for n in range(257))):
+            for at in range(4):
+                fields = [ran, b"", b"", b""]
+                fields[at] += raw
+                # Only the ran report may name more than 256 tests; those outside the request are unknown.
+                self.assertEqual(judged(*fields, code=1), "unknown" if not at and raw[-3:] == b"256" else None, (at, raw[:20]))
+        with patch.object(verification_patterns, "MAX_TESTS", 1):
+            self.assertIsNone(judged(ran))
+
+        with patch.object(verification_delta, "LIMIT", len(ran)):
+            self.assertEqual(judged(ran), "pass")
+            for at in range(4):
+                fields = [ran, b"", b"", b""]
+                fields[at] = fields[at].ljust(len(ran) + 1, b"\n")
+                self.assertIsNone(vw.selected_reports(only, tuple(fields), 0, False), at)
+        for reports in (None, (ran,) * 3, (ran,) * 5, (None,) * 4, (ran.decode(), "", "", ""), [ran, b"", b"", b""]):
+            self.assertIsNone(vw.selected_reports(only, reports, 0, False), reports)
+        for request in (None, [], only * 2, [case.decode()]):
+            self.assertIsNone(vw.selected_reports(request, (ran, b"", b"", b""), 0, False), request)
+
     def test_verification_worker_selected_runs_pinned_selection_with_isolated_guards(self):
         def version(command):
             (self.source / "AGENTS.md").write_text(f"---\ntests: {command}\n---\n")

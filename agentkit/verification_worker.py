@@ -12,6 +12,7 @@ and nothing is retried.
 import codecs
 from functools import partial
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,18 @@ def selected(repo, commit, target, env, only):
         return None
     only = list(only)
     return _run(repo, commit, target, env, partial(verification_result.selected, only), only=only)
+
+
+def selected_reports(only, reports, code, killed):
+    """`verification_result.selected` over `only` for a run elsewhere, from the four byte strings
+    `helper.reports` gives, read as a run here reads its own.  None where they are not four of at
+    most `verification_delta.LIMIT` bytes, or where the same reports here would be declined."""
+    if not (type(reports) is tuple and len(reports) == len(REPORTS)
+            and all(type(raw) is bytes and len(raw) <= verification_delta.LIMIT for raw in reports)):
+        return None
+    # `selected` declines a report `_parse` does (None) and any name holding a zero byte.
+    return verification_result.selected(
+        only, *(_parse(io.BytesIO(raw), name) for raw, (_, name) in zip(reports, REPORTS)), code, killed)
 
 
 def all_reported(repo, commit, target, env, expected):
@@ -210,11 +223,8 @@ def _piece(share, times_sha256, ran, failed, flaky, absent, code, killed):
 
 
 def _names(git_fd, name):
-    """Raw LF/CRLF-delimited UTF-8 names from one regular file under `.git`, as often as written.
-
-    Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare CR
-    or Unicode line separators, and keeping duplicates) so `_run`'s `judge` alone decides on
-    every reported name.  Symlinks, non-regular, bad UTF-8 or huge files: None."""
+    """`_parse` of one regular file under `.git`, empty where missing.  Symlinks, non-regular or
+    huge files: None."""
     def opener(path, flags):
         return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
 
@@ -229,31 +239,44 @@ def _names(git_fd, name):
             info = os.fstat(report.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > TRACE_BYTES:
                 return None
-            limit = verification_patterns.MAX_TESTS if name == RAN else 256
-            width = landing_history._TEST_BYTES + 2   # room for CRLF
-            remaining, names = TRACE_BYTES, []
-            # Only blank lines can span reads. Even a whitespace character can straddle two.
-            decoder = codecs.getincrementaldecoder("utf-8")()
-            continued = False
-            while True:
-                part = report.readline(min(width, remaining + 1))
-                remaining -= len(part)
-                if remaining < 0:
-                    return None
-                newline = part.endswith(b"\n")
-                eof = not newline and len(part) < width
-                if newline:
-                    part = part[:-1].removesuffix(b"\r")
-                text = decoder.decode(part, final=newline or eof)
-                if text.strip():
-                    if continued or len(part) > landing_history._TEST_BYTES or len(names) >= limit:
-                        return None
-                    names.append(text)
-                if eof:
-                    return names
-                continued = not newline
-    except (OSError, UnicodeDecodeError):
+            return _parse(report, name)
+    except OSError:
         return None
+
+
+def _parse(report, name):
+    """Raw LF/CRLF-delimited UTF-8 names from the binary stream of report `name`, as often as written.
+
+    `_names` reads a file here and `selected_reports` a helper's bytes through it, so both mean the
+    same.  Matches `gate.check_suite_pieces`'s line rule (ignoring blank lines, never splitting bare
+    CR or Unicode line separators, and keeping duplicates) so the judge alone decides on every
+    reported name.  Bad UTF-8, or too many bytes or names: None."""
+    limit = verification_patterns.MAX_TESTS if name == RAN else 256
+    width = landing_history._TEST_BYTES + 2   # room for CRLF
+    remaining, names = TRACE_BYTES, []
+    # Only blank lines can span reads. Even a whitespace character can straddle two.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    continued = False
+    while True:
+        part = report.readline(min(width, remaining + 1))
+        remaining -= len(part)
+        if remaining < 0:
+            return None
+        newline = part.endswith(b"\n")
+        eof = not newline and len(part) < width
+        if newline:
+            part = part[:-1].removesuffix(b"\r")
+        try:
+            text = decoder.decode(part, final=newline or eof)
+        except UnicodeDecodeError:
+            return None
+        if text.strip():
+            if continued or len(part) > landing_history._TEST_BYTES or len(names) >= limit:
+                return None
+            names.append(text)
+        if eof:
+            return names
+        continued = not newline
 
 
 def _cut(trace):
