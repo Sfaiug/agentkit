@@ -355,7 +355,12 @@ def site_proof(row):
     return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
 
 
-def dispute_finding(site, findings):
+def disputed(row):
+    """The finding a dispute or its answer is about, by the proof another on that line has not."""
+    return site_proof(row.get("finding") or row)
+
+
+def dispute_finding(site, findings, verb="dispute", kind="blocking finding"):
     """Select the handed finding named by `site` (`path:line` or `path:line@N`, 1-based)."""
     name, colon, tail = site.rpartition(":")
     line_part, at, pick = tail.partition("@") if colon else ("", "", "")
@@ -371,7 +376,7 @@ def dispute_finding(site, findings):
             seen[key] = seen.get(key, 0) + 1
             allowed.append(f"{key}@{seen[key]}" if counts[key] > 1 else key)
         raise config.Error(
-            "dispute must name a blocking finding handed to this turn; you may dispute: "
+            f"{verb} must name a {kind} handed to this turn; you may {verb}: "
             + (", ".join(allowed) or "none"))
     choices = "\n".join(f"{base}@{index} - {' '.join(row.get('what', '').split())}"
                         for index, row in enumerate(matches, 1))
@@ -383,23 +388,6 @@ def dispute_finding(site, findings):
     if not re.fullmatch(r"[1-9][0-9]*", pick) or int(pick) > len(matches):
         raise config.Error(f"invalid dispute choice {site}; choose one:\n{choices}")
     return base, matches[int(pick) - 1]
-
-
-def dispute_conflict(finding, name, line, records):
-    """Another finding already disputed at this site in this channel: a reviewer answers a
-    disputed site once (`dispute_answers`), so one concession must not exclude two proofs."""
-    target = site_proof(finding)
-    handed = (finding["path"], finding["line"])
-    for row in records:
-        if row.get("kind") != "dispute":
-            continue
-        old = row.get("finding") or {}
-        if site_proof(old) == target:
-            continue
-        if ((old.get("path"), old.get("line")) == handed
-                or (row["path"], row["line"]) == (name, line)):
-            return row
-    return None
 
 
 def owner_check(role, shared_quote_dir):
@@ -418,11 +406,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
             raise config.Error("concede is only for review turns")
         if len(argv) != 3 or not argv[2].strip():
             raise config.Error('use concede with path:line and one nonempty "why"')
-        dispute = next((row for row in disputes if argv[1] == f"{row['path']}:{row['line']}"), None)
-        if dispute is None:
-            raise config.Error("concede must name a dispute handed to this turn")
+        _site, dispute = dispute_finding(argv[1], disputes, "concede", "dispute")
         return {"kind": "concede", "path": dispute["path"], "line": dispute["line"],
-                "why": argv[2].strip()}
+                "finding": dispute.get("finding"), "why": argv[2].strip()}
     if argv and argv[0] in ("blocked", "not-needed"):
         if reviewing:
             raise config.Error("blocked and not-needed are only for executor or fixer turns")
@@ -519,17 +505,6 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     if kind != "dispute" and any(site_proof(row) == same and not (
             upholds and row.get("kind") == "follow-up") for row in records):
         raise config.Error(f"{name}:{line} with that proof is handed in already")
-    if kind == "dispute":
-        conflict = dispute_conflict(finding, name, line, records)
-        if conflict is not None:
-            old = conflict.get("finding") or {}
-            other = " ".join((old.get("what") or conflict.get("what") or "another finding").split())
-            where = (f"{finding['path']}:{finding['line']}"
-                     if (old.get("path"), old.get("line")) == (finding["path"], finding["line"])
-                     else f"{name}:{line}")
-            raise config.Error(
-                f"{where} already has a dispute for another finding ({other}); "
-                "only one finding at a site may be disputed in a turn")
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
@@ -561,22 +536,24 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     return row
 
 
-def dispute_answers(disputes, records):
-    """An answer belongs to a disputed site; an explicit concession stands, and otherwise an
-    uphold follows every line the fix left there."""
-    answers = {(row["path"], row["line"]): row for row in records if row["kind"] == "concede"}
-    for dispute in disputes:
-        site = dispute["path"], dispute["line"]
-        if answers.get(site) is None:
-            answers[site] = next((row for row in records if row["kind"] == "finding"
-                                  and "run" in row["evidence"] and row["path"] == site[0]
-                                  and row["line"] in dispute["lines"]), None)
+def dispute_answers(disputes, records, handed=()):
+    """An answer belongs to one disputed finding: an explicit concession, or else a finding on a line the
+    fix left there, its own proof before another, and never that of a `handed` one nobody disputed."""
+    answers = {disputed(row): row for row in records if row["kind"] == "concede"}
+    others = {row["evidence"].get("run") for row in handed} - {disputed(row)[2] for row in disputes}
+    for own, dispute in ((own, each) for own in (True, False) for each in disputes):
+        if answers.get(key := disputed(dispute)) is None:
+            answers[key] = next(
+                (row for row in records if row["kind"] == "finding" and row not in answers.values()
+                 and (run := row["evidence"].get("run")) not in (None, *others) and (run == key[2] or not own)
+                 and row["path"] == dispute["path"] and row["line"] in dispute["lines"]), None)
     return answers
 
 
 def check_disputes(turn, records):
-    unanswered = [f"{path}:{line}" for (path, line), answer in
-                  dispute_answers(turn.get("disputes", []), records).items() if answer is None]
+    answers = dispute_answers(disputes := turn.get("disputes", []), records, turn.get("findings", []))
+    unanswered = [f"{row['path']}:{row['line']} - {row.get('what')}" for row in disputes
+                  if answers[disputed(row)] is None]
     if unanswered:
         raise config.Error("done refused: unanswered disputes:\n" + "\n".join(unanswered)
                            + '\nUphold with `ak hand-in finding path:line "what" "why it matters" --run COMMAND`'
@@ -622,12 +599,11 @@ def failed_checks(turn, commands):
 
 
 def check_fixer_proofs(turn, records):
-    disputed = {(row["path"], row["line"]) for row in records if row["kind"] == "dispute"}
     failed = failed_checks(turn, [
         (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
         for finding in turn.get("findings", [])
         if (command := finding["evidence"].get("run"))
-        and (finding["path"], finding["line"]) not in disputed])
+        and site_proof(finding) not in [disputed(row) for row in records if row["kind"] == "dispute"]])
     if failed:
         raise config.Error("done refused: earlier findings still fail:\n" + "\n".join(failed)
                            + '\nFix the code or dispute the finding with '

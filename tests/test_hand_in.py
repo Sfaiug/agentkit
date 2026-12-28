@@ -545,7 +545,7 @@ sys.exit(row.get("code", 0))
             res = self.cli(*bad)
             self.assertEqual((res.returncode, "handed in already" in res.stderr), (2, True))
         earlier = self.root / "earlier.json"
-        earlier.write_text(json.dumps([self.rows()[1], {"kind": "dispute", "path": "api.py", "line": 2, "lines": [2]}]))
+        earlier.write_text(json.dumps([row := self.rows()[1], {"kind": "dispute", "path": "api.py", "line": 2, "lines": [2], "finding": row}]))
         fresh = hand_in.start(self.root, self.workspace, role="reviewer", findings=earlier)
         for args in (("follow-up", "api.py:2", "was followup", "why", "--run", cmd),
                      ("finding", "api.py:2", "still wrong", "still breaks callers", "--run", cmd), ("done",)):

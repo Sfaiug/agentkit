@@ -1493,12 +1493,6 @@ def _moment(path):
         return None
 
 
-def _dispute_target(row):
-    """The finding a dispute answers: its handed snapshot's site where kept, else its own."""
-    target = row.get("finding") if isinstance(row.get("finding"), dict) else row
-    return target["path"], target["line"]
-
-
 def record_review(run_id, review_id, *, harness, model, blocking, followup, note, round, verdict,
                   effort=None, approved_at=None, reviewed_head_sha=None, records=(), log=None):
     """Keep one finished review's weighed counts, its round, the round's verdict (the review's,
@@ -1527,7 +1521,7 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
             winner = {}
             for index, row in enumerate(kept):
                 if row["kind"] == "dispute" and isinstance(row.get("outcome"), str):
-                    site = _dispute_target(row)
+                    site = hand_in.disputed(row)
                     if site not in winner or (
                             kept[winner[site]]["outcome"] in ("conceded", "dropped")
                             and row["outcome"] not in ("conceded", "dropped")):
@@ -1536,7 +1530,7 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
                 (run_id, review_id, round,
                  *_finding({**row, "outcome": None}
                            if row["kind"] == "dispute" and isinstance(row.get("outcome"), str)
-                           and winner[_dispute_target(row)] != index else row),
+                           and winner[hand_in.disputed(row)] != index else row),
                  at)
                 for index, row in enumerate(kept)]
             connection.executemany(

@@ -1972,9 +1972,10 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     prior_set = set(prior)
     disputes = prompts.review_disputes(lp, identity.get("head_sha"))
     handed_disputes = [{"kind": "dispute", "path": row["path"], "line": row["line"],
+                       "what": row["what"], "finding": row["finding"],
                        "lines": list(prompts.moved_lines(lp, row["path"], row["line"], delta,
                                                         identity.get("head_sha"))[0])}
-                      for row in disputes.disputes]
+                      for row in {hand_in.disputed(row): row for row in disputes.disputes}.values()]
     if listed_rows or handed_disputes:
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)
@@ -2284,7 +2285,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         if not checkout_changed:
             record_base_proof(lp, why, base=proof_commits[0], head=proof_commits[1])
     # Weighing may turn an explicit uphold into a note, never into a concession.
-    answers = hand_in.dispute_answers(handed_disputes, submitted.records)
+    answers = hand_in.dispute_answers(handed_disputes, submitted.records, listed_rows or earlier)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
     verdict = submitted.verdict
     overridden = None       # why the loop failed what the reviewer passed, for the hand-back
@@ -2404,7 +2405,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                           **({"target_red": target_red} if target_red else {})}
     # Until the verdict is saved, a resumed reviewer still needs the fixer's disputes.
     for row in disputes.disputes:
-        answer = answers[(row["path"], row["line"])]
+        answer = answers[hand_in.disputed(row)]
         row["outcome"] = "conceded" if answer["kind"] == "concede" else "upheld"
         if row["outcome"] == "conceded":
             row["conceded"] = answer["why"]

@@ -105,21 +105,12 @@ class DisputeIdentity(unittest.TestCase):
             self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
                              {hand_in.site_proof(findings[1])})
 
-            # Disputing the other finding at the same site in one channel is refused before running.
-            before = channel.read_bytes()
-            other = cli(wt, channel, "dispute", "api.py:2@1", "Flag is right", "--run", "touch other-ran")
-            self.assertEqual(other.returncode, 2, other.stderr)
-            self.assertFalse((wt / "other-ran").exists())
-            self.assertEqual(channel.read_bytes(), before)
-            self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
-                             {hand_in.site_proof(findings[1])})
-
             # Ordinary PATH:LINE works for unique sites, including paths containing "@".
-            for site in ("api.py:1", "src/@scope/api.py:1"):
+            for site in ("api.py:2@1", "api.py:1", "src/@scope/api.py:1"):
                 res = cli(wt, channel, "dispute", site, "Intentional", "--run", "true")
                 self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(prompts.disputed_proofs(findings, hand_in.read(channel).disputes),
-                             {hand_in.site_proof(findings[i]) for i in (1, 2, 3)})
+                             {hand_in.site_proof(row) for row in findings})
 
             helped = cli(wt, channel, "dispute", "-h")
             self.assertEqual(helped.returncode, 0, helped.stderr)
@@ -132,10 +123,9 @@ class DisputeIdentity(unittest.TestCase):
         replaced = {"kind": "finding", "path": "api.py", "line": 3, "evidence": {"run": "check_mode"}}
         same_line = {"kind": "finding", "path": "api.py", "line": 2, "evidence": {"run": "check_flag"}}
         for records in ([concede, replaced], [replaced, concede], [same_line, concede]):
-            self.assertEqual(hand_in.dispute_answers([dispute], records)[("api.py", 2)], concede)
-        self.assertEqual(hand_in.dispute_answers([dispute], [replaced])[("api.py", 2)], replaced)
-        self.assertEqual(hand_in.dispute_answers([dispute, other], [concede, replaced]),
-                         {("api.py", 2): concede, ("api.py", 5): None})
+            self.assertEqual([*hand_in.dispute_answers([dispute], records).values()], [concede])
+        self.assertEqual([*hand_in.dispute_answers([dispute], [replaced]).values()], [replaced])
+        self.assertEqual([*hand_in.dispute_answers([dispute, other], [concede, replaced]).values()], [concede, None])
 
 
 class DisputedProof(unittest.TestCase):

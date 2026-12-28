@@ -42,7 +42,7 @@ COMMANDS = {
                 "Only a fixer may dispute a blocking finding handed to its turn; its command must exit 0.\n"
                 "When findings share PATH:LINE, choose one with PATH:LINE@N.\n"
                 "ak gives the next reviewer the dispute and its own proof output beside the finding.\n"
-                "Answer every dispute: hand the finding in again to uphold it, or concede its site with why.\n"
+                "Answer every dispute: hand the finding in again to uphold it, or concede it with why.\n"
                 "A review's done waits until every handed dispute has an answer.\n"
                 "done closes any turn; in a review, any blocking finding means FAIL, otherwise PASS.\n"
                 "Executors and fixers use blocked when the task is impossible or has a question only its author\n"

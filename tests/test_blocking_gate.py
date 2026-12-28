@@ -311,9 +311,8 @@ out = pathlib.Path(sys.argv[6])
         other = finding("api.py:2", "flag is misnamed", self.never)
         self.disputed(other)
         self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag; the name is right")
-        self.assertEqual(self.review(other), "FAIL")
+        self.assertEqual(self.review(other, ["concede", "api.py:2", "the fix settled it"]), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
-        self.assertNotIn("disputes", self.lp.state)
 
     def test_a_quote_is_a_note_in_every_round_and_a_disputed_finding_the_reviewers_to_weigh(self):
         # by quote: a note on a changed line, in the round after a FAIL too, and nothing to list
