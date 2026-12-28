@@ -2163,8 +2163,9 @@ def trust(hooks, matchers=None):
 
 
 def ask(event):
-    """Keep each async question before letting Codex draw its native cards. A completed
-    plan still refuses unnecessary questions; recording failure asks the model to retry."""
+    """Keep each async question before letting Codex draw its native cards, and tell the model
+    what a message does to them: Codex puts every card away for one. A completed plan still
+    refuses unnecessary questions; recording failure asks the model to retry."""
     if not isinstance(event, dict) or not re.fullmatch(QUESTIONS, str(event.get("tool_name"))):
         return None
     if side(event) or os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
@@ -2199,7 +2200,7 @@ def ask(event):
                 "reason": f"ak did not ask the owner this: {str(exc).rstrip('.')}. Ask again"}
     if failed:
         return {"decision": "block", "reason": "ak could not record this question. Ask again"}
-    return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notify.AGAIN}}
 
 
 def answered(event):
@@ -2470,7 +2471,7 @@ def main(argv, launch=None):
             answer = None
         if answer:
             print(json.dumps(answer))
-        else:
+        if "decision" not in (answer or {}):
             # the call goes up, so the seat asks: written down only now, as a refused one asks
             # nothing; stdout is Codex's to read the decision from, and nothing else.  The
             # script, and the look it leaves running, hold what this hook was handed, as one
