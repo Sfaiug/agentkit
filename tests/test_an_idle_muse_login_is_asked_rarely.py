@@ -212,9 +212,9 @@ class IdleMuseLogin(unittest.TestCase):
         self.assertEqual((self.ask(t3, "second")["meters"][1]["used"], self.meta.requests),
                          (3, ["key-default", "key-second", "key-new", "key-second-new"]))
 
-        # Switching META_API_KEY refreshes past ten minutes too.
-        self.assertEqual(self.ask(t3 + 1200, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
-        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-1")["measured_at"], t3 + 1200)
+        # A login where there was none is asked at once, another META_API_KEY past ten minutes.
+        self.assertEqual(self.ask(t3 + 1, META_API_KEY="key-env-1")["measured_at"], t3 + 1)
+        self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-1")["measured_at"], t3 + 1)
         self.assertEqual(self.ask(t3 + 2400, META_API_KEY="key-env-2")["measured_at"], t3 + 2400)
         self.assertEqual(self.meta.requests[-2:], ["key-env-1", "key-env-2"])
 

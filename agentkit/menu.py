@@ -6075,7 +6075,7 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
 
 def sign_in(cfg, keyboard, picked, key=None):
     """Run `login again` for `picked` (provider, account, label) on the harness the row
-    offered. Ask a finished login its end at once (_renewed)."""
+    offered. Ask a finished login its end (_renewed) and what it has left at once."""
     provider, account, label = picked
     login = provider, account or config.DEFAULT_ACCOUNT
     # A wait can arrive, change harness or end between the draw and Enter or a click.
@@ -6088,9 +6088,13 @@ def sign_in(cfg, keyboard, picked, key=None):
                                 hint=hint if key else "", cancel_on_interrupt=bool(key),
                                 cfg=cfg, unfinished=f"{label}'s sign-in did not finish"):
         return "" if failed is _CANCELLED else failed
+    ended = time.time()
     # A new request that appeared during sign-in never had its key login opened.
     if key_harness(login) in (None, key):
         _renewed(cfg, *login, label)
+        with suppress(Back, config.Error, OSError):
+            waited(lambda: usage.signed_in(cfg, *login, ended), f"config · {label}",
+                   doing=f"reading what {label} has left")
     return ""
 
 

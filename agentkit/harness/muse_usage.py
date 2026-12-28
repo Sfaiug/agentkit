@@ -422,10 +422,12 @@ def cached():
                 data.setdefault("measured_at", data.pop("started_at", fetched))
                 return data
         login = _login()
+        if login is None:     # nothing is asked, so nothing holds back the login that comes next
+            return {**fresh(), "measured_at": now}
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now, **({"login": login} if login is not None else {})})
+        save(cache, {**data, "started_at": now, "login": login})
         return {**data, "measured_at": now}
 
 
