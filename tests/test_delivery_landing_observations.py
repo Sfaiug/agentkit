@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_lander import LanderFixture, ONCE, SUITE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
@@ -607,20 +607,28 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(self.checks[0][2]["checked"][3], head)
         self.assertEqual(self.wait(first)["land"], tree)
 
+    def spawn_trial(self, argv, *, stdin, **_kw):
+        self.assertEqual(os.fstat(stdin.fileno()).st_nlink, 0)
+        self.channel = self.enterContext(os.fdopen(os.dup(stdin.fileno()), "rb"))
+        self.proc = Mock()
+        return self.proc
+
+    def trial_status(self):
+        self.channel.seek(0)
+        with patch.object(sys, "argv", ["trial"]), patch.object(sys, "stdin") as stdin:
+            stdin.buffer = self.channel
+            return verification_trial._main()
+
     def launch_trial(self, *args):
         dirty = {"AK_HEAVY_TURN": "1", "AK_ONLY": "old", "GIT_DIR": "old", worker.RUN_MARKER: "old",
                  owner.MARK: "old", "PYTHONPATH": "old"}
 
-        def spawned(argv, *, stdin, **_kw):
-            self.assertEqual(os.fstat(stdin.fileno()).st_nlink, 0)
-            self.channel = self.enterContext(os.fdopen(os.dup(stdin.fileno()), "rb"))
-
-        with patch.object(subprocess, "Popen", side_effect=spawned) as launch:
-            verification_trial.dispatch(*args)
+        with patch.object(subprocess, "Popen", side_effect=self.spawn_trial) as launch:
+            self.assertIsNone(verification_trial.dispatch(*args))
             launch.assert_not_called()
             self.enterContext(patch.dict(os.environ, AK_MAX_RUNS="1"))
             with patch.object(verification, "STATE_BYTES", 10):
-                verification_trial.dispatch(*args)
+                self.assertIsNone(verification_trial.dispatch(*args))
             launch.assert_not_called()
             with patch.dict(os.environ, dirty):
                 verification_trial.dispatch(*args)
@@ -632,12 +640,24 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
                               options["close_fds"], options["start_new_session"]),
                              (config.REPO, subprocess.DEVNULL, subprocess.DEVNULL, True, True))
             launch.side_effect = OSError("fork")
-            verification_trial.dispatch(*args)
+            self.assertIsNone(verification_trial.dispatch(*args))
             for stop in (gitcall.Stopped, record.StopRequested):
                 launch.side_effect = stop("stop")
                 self.assertRaises(stop, verification_trial.dispatch, *args)
 
-    def test_detached_trial_rechecks_the_decision_before_spending_a_spare_turn(self):
+        for status in (None, 0, 1, -9, OSError("poll")):
+            with patch.object(subprocess, "Popen") as launch:
+                proc = launch.return_value
+                proc.poll.side_effect = [status]
+                later = verification_trial.dispatch(*args)
+                proc.poll.assert_not_called()
+                later()
+                later()
+                proc.poll.assert_called_once_with()
+                proc.wait.assert_not_called()
+                launch.assert_called_once()
+
+    def open_trial(self):
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n", "café.zz": "old"})
         base = run.commit_identity(self.repo)
         (self.repo / "café.zz").write_text("new")
@@ -651,50 +671,97 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         with patch.object(suite_times, "handed", return_value='{"café.zz":1}'):
             attempt = check.enter_context(landing_history.check(
                 self.root / "first", state, identity, "check", None, shadow=shadow, scratch=self.repo))
-        self.launch_trial(self.repo, target, base["head_sha"], head, line, tree, attempt.sample)
+        names = list(attempt.sample[-1])
+        result = verification_result.selected(names, names, names, [], [], 1, False)
+        reply = dict(result, rules=verification_history.subject(self.repo, head)[1], commit=head, tree=tree,
+                     command_sha256=json.loads(attempt.sample[2])["commands"], seconds=1,
+                     box_cpu_seconds=None, peak_mb=None)
+        args = self.repo, target, base["head_sha"], head, line, tree, attempt.sample
+        return args, reply, attempt, check
 
-        def child():
-            self.channel.seek(0)
-            with patch.object(sys, "argv", ["trial"]), patch.object(sys, "stdin") as stdin:
-                stdin.buffer = self.channel
-                verification_trial._main()
+    def test_detached_trial_rechecks_the_decision_before_spending_a_spare_turn(self):
+        args, reply, attempt, check = self.open_trial()
+        self.launch_trial(*args)
 
         env = {"AK_HEAVY_TURN": "1"}
 
         def selected(repo, commit, upstream, turn, names):
             attempt.outcome, attempt.marks = "pass", [0]
             check.close()
-            result = verification_result.selected(names, names, names, [], [], 1, False)
-            return dict(result, rules=verification_history.subject(repo, commit)[1], commit=commit, tree=tree,
-                        command_sha256=json.loads(attempt.sample[2])["commands"], seconds=1,
-                        box_cpu_seconds=None, peak_mb=None)
+            return reply
 
         with (patch.object(owner, "mark") as mark, patch.object(gate, "spare_turn") as spare,
               patch.object(verification_worker, "selected", side_effect=selected) as worker_check,
               closing(sqlite3.connect(history.path(), isolation_level=None)) as db):
             with patch.object(verification, "STATE_BYTES", 10):
-                child()
+                self.trial_status()
                 self.assertEqual(self.channel.tell(), 11)
             with patch.object(machines, "work", return_value=["turns"]):
-                child()
+                self.trial_status()
             db.execute("UPDATE landing_decisions SET decision='probe'")
-            child()
+            self.assertFalse(self.trial_status())
             db.execute("UPDATE landing_decisions SET decision='check'")
             spare.assert_not_called()
             spare.return_value = nullcontext(None)
-            child()
+            self.assertGreater(self.trial_status(), 1)
             spare.assert_called_once_with(self.repo, None, NAMING)
             worker_check.assert_not_called()
             spare.return_value = nullcontext(env)
-            child()
-            child()  # Already closed.
-            self.assertEqual(spare.call_count, 2)
+            with patch.object(verification_worker, "selected", return_value=None) as declined:
+                self.assertFalse(self.trial_status())
+                declined.assert_called_once()
+            self.assertFalse(self.trial_status())
+            self.trial_status()  # Already closed.
+            self.assertEqual(spare.call_count, 3)
             mark.assert_called_with("default check")
-            worker_check.assert_called_once_with(self.repo, head, target, env, ["café.zz"])
+            worker_check.assert_called_once_with(self.repo, reply["commit"], "origin/release", env, ["café.zz"])
         (outcome, raw), = self.rows("SELECT outcome, verification_trial FROM landing_decisions")
         self.assertEqual(outcome, "pass")
         self.assertTrue(json.loads(raw)["late"])
         self.assertEqual(json.loads(raw)["result"]["outcome"], "fail")
+
+    def test_only_a_declined_spare_turn_offers_one_helper_while_still_open(self):
+        args, reply, _, _ = self.open_trial()
+        repo, target, base, head, _, _, sample = args
+        with (patch.dict(os.environ, AK_MAX_RUNS="1"), patch.object(owner, "mark"),
+              patch.object(gate, "spare_turn", return_value=nullcontext(None)) as spare,
+              patch.object(verification_worker, "selected") as local,
+              patch.object(verification_worker, "selected_away") as remote):
+            with patch.object(subprocess, "Popen", side_effect=self.spawn_trial):
+                later = verification_trial.dispatch(*args)
+                proc = self.proc
+            code = self.trial_status()
+            with patch.object(subprocess, "Popen") as launch:
+                denied = verification_trial.dispatch(*args)
+                launch.return_value.poll.return_value = code
+                with patch.object(machines, "work", return_value=["turns"]):
+                    denied()
+                denied()
+                launch.assert_called_once()
+            proc.poll.return_value = code
+            with patch.object(subprocess, "Popen", side_effect=self.spawn_trial) as launch:
+                later()
+                later()
+                launch.assert_called_once()
+            proc.poll.assert_called_once_with()
+            with patch.object(machines, "work", return_value=["turns"]):
+                self.trial_status()
+            with closing(sqlite3.connect(history.path(), isolation_level=None)) as db:
+                db.execute("UPDATE landing_decisions SET outcome='pass'")
+                self.trial_status()
+                db.execute("UPDATE landing_decisions SET outcome=NULL")
+            remote.assert_not_called()
+            remote.side_effect = [reply, dict(reply, place="helper")]
+            self.trial_status()
+            remote.assert_called_once_with(repo, base, head, target, list(sample[-1]))
+            self.trial_status()
+            self.trial_status()
+            self.assertEqual(remote.call_count, 2)
+            spare.assert_called_once_with(repo, None, NAMING)
+            local.assert_not_called()
+        (outcome, raw), = self.rows("SELECT outcome, verification_trial FROM landing_decisions")
+        self.assertIsNone(outcome)
+        self.assertEqual(json.loads(raw)["result"], dict(reply, place="helper"))
 
     def test_sample_requires_the_original_open_check_after_triggers(self):
         base = run.git(self.repo, "write-tree")
