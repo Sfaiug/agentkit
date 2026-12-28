@@ -4,14 +4,16 @@ import fcntl
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
-from agentkit import config, gate, gitcall, host, land, look, record
+from agentkit import config, gate, gitcall, history, host, land, look, record
 from fixtures.akline import READINGS, SUITE, Line
 from fixtures.sandbox import Sandbox
 
@@ -78,6 +80,28 @@ class RepairArrivalLine(unittest.TestCase):
                                 and all("land" in line.verdict(n) and "fix" not in line.verdict(n)
                                         and "repair-target" in line.verdict(n)["after"] for n in range(5, 9)))
 
+    def test_a_stopped_run_in_the_stack_ends_its_check_before_the_whole_retry(self):
+        for n in (8, 3):
+            with self.subTest(stopped=n):
+                line = self.batch()
+                with patch.object(config, "HOME", line.home.path / ".agentkit"):
+                    history._write(lambda db: db.executemany("INSERT INTO runs (run_id) VALUES (?)", [(m.name,) for m in line.members]))
+                def stop():
+                    p = line.members[n - 1] / "run.json"
+                    p.write_text(json.dumps({**json.loads(p.read_text()), "state": "stopped"}))
+                self.run_arrival(line, stop)
+                with closing(sqlite3.connect(line.home.path / ".agentkit" / "history.db")) as db:
+                    (outcome, ended, after, through), *_ = db.execute(
+                        "SELECT outcome, finished_at, after_check, through_check FROM landing_decisions WHERE decision='check' ORDER BY rowid").fetchall()
+                    exits = [code for code, in db.execute("SELECT exit FROM checks WHERE rowid > ? AND rowid <= ?", (after, through))]
+                pieces = max(int(run[1].split("/")[1]) for run in line.runs() if run[0] == "piece")
+                # its red piece whole, then its named test alone, and no go after
+                self.assertEqual((outcome, ended is not None, sorted(exits)), (None, True, [0] * pieces + [1]))
+                self.assertFalse({"fix", "land"} & line.verdict(n).keys())
+                self.assertTrue(all("fix" not in line.verdict(i) for i in range(1, 8)))
+                if n == 8:
+                    self.assertTrue(all("land" in line.verdict(i) for i in range(1, 8)))
+
     def test_still_failing_combined_stack_stays_rejected(self):
         line = self.batch({"t/combo.sh": "! { [ -f branch8 ] && [ -f fixed ]; }\n"})
         self.run_arrival(line, lambda: self.park_repair(line, "repair-target", {"fixed": "1\n"}))
@@ -134,6 +158,25 @@ class RepairArrivalRules(Sandbox):
                   patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=fake_dw), patch("agentkit.run.git_out", side_effect=[(0, ""), (int(moved), "")])):
                 return land._check_tree(self.root, {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}, self.root, "b" * 40, [SUITE], lambda _: None, SUITE)
         self.assertEqual((check_tree(False).get("hint"), check_tree(True).get("hint")), ("t/target.sh", None))
+
+    def test_only_a_run_the_tree_holds_ends_its_check(self):
+        def checks(*_a, before_replay, marks, **_kw):
+            before_replay()
+            marks.append(1)
+            return False, "FAIL t/target.sh"
+        for name in ("ahead", "own", "shares"):
+            (config.RUNS / name).mkdir()
+        own, state = config.RUNS / "own", {"repo": str(self.root), "target": "main", "waiting_on": {"line": ".merge-acme.lock", "joined": 1}}
+        def answer(stopped, checks=checks):
+            for name in ("ahead", "own", "shares"):
+                (config.RUNS / name / "run.json").write_text(json.dumps({"run_id": name, "state": "stopped" if name == stopped else "waiting"}))
+            with (patch.object(gitcall, "commit_identity", return_value={"head_sha": "a" * 40, "tree_sha": "b" * 40}), patch.object(land, "_flaked"),
+                  patch.object(gate, "gate_turn"), patch.object(gate, "run_done_when", side_effect=checks), patch("agentkit.run.git_out", return_value=(0, ""))):
+                return land._check_tree(own, state, self.root, "b" * 40, [SUITE], lambda _: None, SUITE, batch=(["ahead", "own", "shares"], 3))
+        self.assertEqual([answer(name) for name in ("ahead", "own")], [None, None])
+        self.assertTrue(all("fix" in answer(name) for name in ("shares", None)))
+        with self.assertRaises(record.StopRequested):     # the lander's own stop is no answer
+            answer("own", checks=record.StopRequested("stopped"))
 
     def test_waiting_flaky_repair_reads_afresh_revalidates_and_rejects_bad(self):
         turn, repo, loop = config.RUNS / ".merge-acme.lock", self.root / "acme", self.root / "loop"
