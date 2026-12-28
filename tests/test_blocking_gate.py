@@ -221,10 +221,11 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.records("finding"), [("api.py", 2, ""), ("api.py", 3, "")])
 
     def test_a_line_the_fix_put_back_to_its_old_fault_blocks(self):
+        self.write('mode = "branch"\nflag = "base"\nextra = 2\n', "Change the extra")
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode")
-        self.assertEqual(self.review(finding("api.py:2", "flag is as it was", probe('api.flag == "branch"'))), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
+        self.assertEqual(self.review(finding("api.py:3", "extra is as it was", probe("api.extra == 2"))), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 3, "")])
         self.assertIn("which an earlier review judged, so a fix since broke it", self.lp.findings)
 
     def test_a_proof_failing_otherwise_on_base_shows_no_old_defect(self):
