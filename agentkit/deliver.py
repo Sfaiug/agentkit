@@ -1322,7 +1322,10 @@ def _approval(state):
 
 
 def _merges_ahead(lp, tip, passed=None):
-    """Whether to merge ahead of the suite on `tip`, and why to wait if risky."""
+    """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
+
+    The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
+    real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
     def grep(stamp):
         code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
         if error or code not in (0, 1):
