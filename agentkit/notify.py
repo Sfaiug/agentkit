@@ -668,7 +668,8 @@ def answer_written(name, at=None, wait=0):
     from . import watch
     seat = None
     native_answered = False
-    if last(name) or watch.seat_read(name).get("unasked"):
+    kept = watch.questions_kept(watch.seat_read(name).get("unasked"))
+    if last(name) or kept:
         seat = conversation_of(name)
         # A long conversation takes seconds to read, and every look and tick of its seat asks.
         if seat and seat[3] and seat[0].names_answered:
@@ -676,6 +677,10 @@ def answer_written(name, at=None, wait=0):
                 if "replies" in message:
                     native_answered = bool(answered(name, at or time.time(), typed=message["at"],
                                                    replies=message["replies"])) or native_answered
+                elif past := [q["id"] for q in kept if isinstance(q["id"], str) and q["id"] and q.get("at", math.inf) < message["at"]]:
+                    # It replies to no card and puts away each asked before it; what stands is judged by its own date, below.
+                    with session_lock(name) as locked, ExitStack() as after:
+                        native_answered = bool(_answered_kept(locked, past, message["at"], {}, {}, after=after)) or native_answered
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
@@ -1618,7 +1623,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or any(at > went for at, *_ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
-            or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
+            or event["status"] not in ("delivered", "disabled") and _queue_asked(session, event, retry=False) is not False):
         return False
     delivered = set(event["question_ids"])
     ids = (_confirmed_question_ids(session, answer)[0]
