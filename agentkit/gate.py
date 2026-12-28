@@ -2149,6 +2149,11 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, start
                 inside = [p for p in held if not group or Path(p).is_relative_to(group)]
                 charge = max(sum(held[p] for p in inside), (used or 0) + sum(pending[p] for p in inside))
                 candidates.append(_fits(cap - charge, job_cpus))
+        if shared := readings.get("cpu_sets"):
+            # Groups with no limit in common still meet on the processors both may use.
+            sets, idle = shared
+            for amounts, room in ((held, dict.fromkeys(idle, 1.0)), (pending, idle)):
+                candidates.append(_fits(_spare_cpus(sets, own, amounts, room), job_cpus))
     for inside, _, ceiling in ceilings:
         if run_record.finite_number(ceiling):
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
@@ -2161,6 +2166,55 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, start
                                                         (mem_whole, job_mem_mb)))
                    if total is not None]
     return max(0, min(candidates))
+
+
+def _spare_cpus(sets, own, amounts, room):
+    """How many more cores group `own` can use on its processors once every group in `sets`, {group:
+    its processors}, has its share of `amounts` on its own, each processor holding its `room`.
+
+    Three sets can fill a processor that any two of them leave free, so the amounts are placed, the
+    caller's last: each goes by the shortest path to room, moving what is in its way to another
+    processor of its own set.
+    """
+    mine, wanted, dust = sets[own], Counter(), 1e-12
+    for group, cpus in sets.items():
+        wanted[cpus] += amounts[group]
+    kept = wanted.pop(mine)
+    # Off the caller's processors first: what lands on them only has to be moved off again.
+    order = {cpus: sorted(cpus, key=mine.__contains__) for cpus in (*wanted, mine)}
+    left, placed = dict(room), {cpu: Counter() for cpu in room}
+
+    def path(start):
+        """From a processor with room back to the set `start`: processor, set, processor, ..."""
+        came, queue = {start: None}, [start]
+        for cpus in queue:    # grows by each set found in the way
+            for cpu in order[cpus]:
+                if cpu in came:
+                    continue
+                came[cpu] = cpus
+                if left[cpu] > dust:
+                    found = [cpu]
+                    while (back := came[found[-1]]) is not None:
+                        found.append(back)
+                    return found
+                movable = [other for other, cores in placed[cpu].items()
+                           if cores > dust and other not in came]
+                came.update(dict.fromkeys(movable, cpu))
+                queue += movable
+        return None
+
+    for cpus, amount in (*wanted.items(), (mine, math.inf)):
+        got = 0.0
+        while amount - got > dust and (found := path(cpus)):
+            onto, off = zip(found[::2], found[1::2]), [*zip(found[2::2], found[1::2])]
+            step = min(amount - got, left[found[0]], *(placed[cpu][who] for cpu, who in off))
+            got += step
+            left[found[0]] -= step
+            for cpu, who in onto:
+                placed[cpu][who] += step
+            for cpu, who in off:
+                placed[cpu][who] -= step
+    return got - kept
 
 
 def _fits(room, cost):
