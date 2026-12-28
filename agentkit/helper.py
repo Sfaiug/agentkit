@@ -216,8 +216,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     length, each piece reading one from the file piece.sh names in its variable. With `turn`, a
     model turn's (agentkit/machine_turn.py), it goes to a machine that takes turns, holding
     `piece_cpus` of it until it starts, not half, `turn(tar)` adding its own files to the parcel.
-    When only one piece fits, prepare holds its CPU quote. With `one` (land._probe), the
-    piece needs all its CPUs free so the other probes of its round can share the machine.
+    A new suite reserves memory for its first VM. When only one piece fits, prepare also
+    holds its CPU quote. With `one` (land._probe), the piece needs all its CPUs free so the
+    other probes of its round can share the machine.
     A running suite asks `useful(alias)` after probing, just before sending its tree.
     `prepared`, a list's, gets the seconds to send and prepare it, by the key all its pieces
     share, and by (alias, image) what broke there: until when no suite of the list is prepared
@@ -315,11 +316,15 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 rooms[alias] = None, failure(BROKEN)
                 continue
             sent, known = LOST, [] if warm else _known(alias, repo)
-            holds = [piece_cpus] if turn else [away.cpus] if one else []
-            if warm:
-                holds = [away.cpus, "warm"]
-            elif not holds and away.count == 1:
-                holds = [away.cpus, "quote"]
+            if turn:
+                holds = [piece_cpus]
+            else:
+                cpus, kind = "", ""
+                if one:
+                    cpus, kind = away.cpus, "warm" if warm else ""
+                elif away.count == 1:
+                    cpus, kind = away.cpus, "quote"
+                holds = [cpus, kind, away.memory_mb]
             try:
                 while known is not None:
                     with tempfile.TemporaryFile() as parcel:
