@@ -637,12 +637,13 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_short_screen_leads_its_page_with_the_meters(self):
-        # over the page, six meters on 40 by 12 would leave it fewer than LEAST rows
+        # over the page, six meters on 40 by 16 would leave it fewer lines than a model has
         for rows in (12, 16):
             screen = Screen(self, workers=["opus"], rows=rows, cols=40)
             lines = screen.frame()
             self.assertLessEqual(len(lines), rows, lines)
             self.assertTrue(highlighted(lines).startswith("› Fable"), lines)
+            self.assertIn("reviews", lines[row(lines, "fable")[0] + 2], lines)
             self.assertTrue(lines[-1].endswith("esc back"), lines)
             screen.leave()
         self.assertIn("Claude Code", lines)               # the harness over the highlight
@@ -661,7 +662,7 @@ class Matrix(unittest.TestCase):
         haiku_none = HAIKU.replace('effort = "xhigh"', 'effort = "none"')
         folded = Screen(self, text=base.replace('orchestrator = "opus"', 'orchestrator = "haiku"')
                         + haiku_none, session=None, rows=12, cols=26)
-        folded.through(DOWN * 2)
+        folded.through(DOWN * 4)      # each model's row is taller than the page: a press turns it
         after = folded.through(RIGHT)
         self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")

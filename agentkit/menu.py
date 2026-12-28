@@ -5096,10 +5096,10 @@ def config_meters(cfg, at=None, moves=None):
 def meters_led(meters, body, places, under, keys, moves=()):
     """The lines over the `c` screen's page and their places, its `body`, `places` and `moves`,
     as it draws them with `under` under the page: the meters (config_meters: their lines and
-    places) over the page while they leave it LEAST rows, else its first lines, which scroll
+    places) over the page while they leave it page_least, else its first lines, which scroll
     with it, so a short screen keeps its room for what is under the page."""
     over, spots = meters
-    if matrix_page([], {}, None, 0, under, keys, over)[1] >= LEAST:
+    if page_room(under, keys, over) >= page_least(body, places):
         return over, spots, body, places, list(moves)
     return [], {}, [*over, *body], {**spots, **{line + len(over): place for line, place
                                                 in places.items()}}, [
@@ -5110,6 +5110,12 @@ def page_room(under, keys, over=(), lead=None):
     """The lines a matrix screen has for its rows between `over` and `under`, lines of its own
     above and below them, and its key line: under 1 where those leave none."""
     return terminal.height() - 5 - len(terminal.key_line(keys, first=lead)) - len(under) - len(over)
+
+
+def page_least(body, places):
+    """The lines a page of `body` needs to show any row of it whole between page_said's two."""
+    lines = [row for line in places for row in rows_on(places, line)]
+    return min(len(body), 2 + max(map(lines.count, {*lines}), default=1))
 
 
 def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
@@ -5154,19 +5160,32 @@ class Heads(str):
 
 def page_said(body, places, top, room):
     """What covers lines of the `room` from `top` where the models table is on a page too short for
-    `body`, by its line there: the column names (Heads) while a model shows under them, then how
-    many rows are out of view above, and on the last line how many below, `↓ 4 more`."""
+    `body`, by its line there: on the first the column names (Heads) while a model shows under
+    them and how many rows are out of view above, on the last how many below, `↓ 4 more`, both
+    counts on the last where one line is all a row leaves them (page_least), and nothing on the
+    lines left of a row whose name is out of view."""
     models = [line for line, (row, _) in places.items()
               if isinstance(row, tuple) and row[:1] == ("model",)]
     if not models:
         return {}
-    said = {0: line for line in body[:top + 1] if isinstance(line, Heads) and models[-1] > top + 1}
-    first, last, (up, down) = top + len(said), top + room - 1, "↑↓" if terminal.utf8() else "^v"
-    for arrow, at, out in (up, first, range(first)), (down, last, range(last + 1, len(body))):
-        if gone := {row for line in out for row in rows_on(places, line)}:
-            more = len(gone | rows_on(places, at))      # and what the count itself covers
-            said[at - top] = terminal.styled(f"  {arrow} {more} more", "dim")
-    return said
+
+    def rows(first, end):
+        return {row for line in range(first, end) for row in rows_on(places, line)
+                if row[0] not in ("effort", "usage")}
+    names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
+                  if isinstance(line, Heads) and models[-1] > top), "")
+    last, end = top + room - 1, len(body)
+    above, below = rows(0, top + bool(names)), rows(last + 1, end) and rows(last, end)
+    one = above and below and room < page_least(body, places)
+    if above and not one:
+        above |= rows(top, top + 1)     # what the count itself covers
+    up, down = (f"  {arrow} {len(gone)} more" if gone else ""
+                for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (above, below)))
+    if one:
+        names, up, down = "", "", up + down
+    said = {line - top: "" for line in range(top, last) if rows_on(places, line) & above}
+    said.update((at, line) for at, line in ((0, up + names[len(up):]), (room - 1, down)) if line)
+    return {at: terminal.styled(line, "dim") for at, line in said.items()}
 
 
 def page_shown(body, places, here, top, room, over=0):
@@ -5498,7 +5517,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         # agentkit's build, read under the page so every page shows it, and what was said under it
         going = build.is_alive if build and build.is_alive() else None
-        version_line = ("" if not build else "Version" if going else
+        version_line = ("" if not build or page_room(note_lines("Version"), keys)
+                        < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
                                max(1, page_room(note_lines(version_line) or [""], keys)))

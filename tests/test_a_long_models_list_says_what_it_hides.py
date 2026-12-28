@@ -24,7 +24,7 @@ MORE = [f"Model {n}" for n in range(12)]
 
 def hidden(lines):
     """The rows a page says it hides, above and below."""
-    said = dict(re.findall(r"^  ([↑^↓v]) (\d+) more$", "\n".join(lines), re.M))
+    said = dict(re.findall(r"  ([↑^↓v]) (\d+) more(?=  |$)", "\n".join(lines), re.M))
     return int(said.get("↑", said.get("^", 0))), int(said.get("↓", said.get("v", 0)))
 
 
@@ -49,7 +49,7 @@ class OnATerminal(unittest.TestCase):
             """How many models show, and are hidden above and below, the highlight on `name`."""
             lines = [line.rstrip() for line in term.wait(
                 lambda screen: "· acme-fix · models" in screen and f"› {name} " in screen).splitlines()]
-            self.assertEqual(lines[2].split(), NAMES)
+            self.assertEqual(lines[2].split()[-3:], NAMES)
             return sum(line[27:28] in tuple("○●") for line in lines), *hidden(lines)
         shown, above, below = at("Fable 5.1")
         every = shown + below
@@ -87,21 +87,22 @@ class OnATerminal(unittest.TestCase):
         term.type(f"\x1b[<35;{col};{builds}M")
         self.assertEqual(line(term.wait(lambda screen: line(screen, "› Opus 5.5")), "› Opus 5.5"), opus)
         term.type(f"\x1b[<0;{col};{builds}M\x1b[<0;{col};{builds}m")
-        term.wait(lambda screen: screen.splitlines()[builds - 1][col - 1] == ("□" if was == "■" else "■"))
+        term.wait(lambda screen: screen.splitlines()[builds - 1][col - 1:col] == ("□" if was == "■" else "■"))
 
 
 class AtManyHeights(Sandbox):
     def test_the_highlight_shows_the_rest_is_counted_and_the_pointer_moves_nothing(self):
         models = self.cfg["models"]
         models.update((label, {**models["opus"], "model": label, "label": label}) for label in MORE)
-        for width, utf8, under in ((100, True, ()), (100, False, menu.CONFIG_ROWS), (24, True, ())):
+        for width, utf8, under in ((100, True, ()), (100, False, menu.CONFIG_ROWS), (24, True, ()),
+                                   (40, True, menu.CONFIG_ROWS)):
             with mock.patch.object(terminal, "layout_width", return_value=width), \
                     mock.patch.object(terminal, "utf8", return_value=utf8):
                 body, places = menu.config_body(self.cfg, rows=under)
                 rows = {}
                 for line, (row, _) in places.items():
                     rows.setdefault(row, []).append(line)
-                for height in range(max(map(len, rows.values())) + 9, 45, 3):
+                for height in range(menu.page_least(body, places) + 6, 45, 3):
                     top = 0
                     for here in [*rows, *reversed(rows)]:
                         with self.subTest(width=width, height=height, here=here), \
@@ -118,9 +119,11 @@ class AtManyHeights(Sandbox):
         whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
         said = [terminal.plain(line, True) for line in shown]
         self.assertEqual(len(whole) + sum(hidden(said)), len(rows))
+        for row, lines in rows.items():         # no mark whose model's name is out of view
+            self.assertTrue(lines[0] - top in spots or not {line - top for line in lines} & {*spots}, row)
         if isinstance(body[0], menu.Heads) and any(
-                row[0] == "model" and rows[row][0] > top + 1 for row in whole):
-            self.assertEqual(said[0].split(), NAMES)
+                row[0] == "model" and rows[row][0] > top for row in whole):
+            self.assertEqual(said[0].split()[-3:], NAMES)
         for row in (whole[0], whole[-1]):       # the rows beside the counts, under the pointer
             self.assertEqual(page(row, top)[0], top)
         return top
