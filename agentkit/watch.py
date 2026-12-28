@@ -710,7 +710,8 @@ def cut_off(cfg, name, moved=None):
     relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
-    idle or done and held nothing.
+    idle or done and held nothing.  A turn a safety check refused owes `turn` as well, without a
+    line where no hook told of it and `health` goes on with it.
     """
     cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
            ) or marked_line(name)
@@ -719,6 +720,9 @@ def cut_off(cfg, name, moved=None):
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
     # what it held, as a mid-turn seat is: background work is never lost silently, and some
     # harnesses say nothing of it themselves.  A watch is not work.
+    with suppress(OSError):
+        # Codex runs no hook where its goal begins a turn: one refused reads as the turn before it, over
+        cut = cut or safety_refusal(orch.seat_plugin(config.session_record(name) or {}, cfg=cfg), name)
     owed = "turn" if cut else "work" if any(kind != WATCH for kind in work) else None
     return owed, (line if owed or moved is not None else None)
 
@@ -6956,7 +6960,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
 
 
 def revive(name, line, log, cfg=None, *, prepare, typed=None):
-    """Bring a gone seat back on its own conversation, and owe it one line.
+    """Bring a gone seat back on its own conversation, and owe it one line, or none.
 
     The way its number in the menu opens it: the saved conversation where the record holds
     one, and fresh where it does not -- then the line says so.  The line, once `prepare` fits it
@@ -6969,6 +6973,8 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
         back = orch.ensure(config.load() if cfg is None else cfg, name, log, saved=True)
     except (config.Error, OSError) as exc:
         return str(exc)
+    if not line:
+        return None
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
@@ -10446,7 +10452,7 @@ def revive_seats(cfg, log):
         seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
-        elif line:
+        elif cutoff:
             asking_again(name, line)
             why = revive(name, line, log, cfg, prepare=lambda line: line)
         else:
@@ -10456,7 +10462,7 @@ def revive_seats(cfg, log):
                              line, state, run_dir, f"run {run_id} is still going.",
                              "Pick up where you left off."))
         if why is None:
-            log(f"reopened {name} and asked it to {about}")
+            log(f"reopened {name}" + (f" and asked it to {about}" if line or not cutoff else ""))
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")
