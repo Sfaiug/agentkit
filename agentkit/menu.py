@@ -2152,8 +2152,8 @@ def v5o_column_widths(infos, term_width):
     slot = room - (names + name_w + 2) - 2 - after      # the model's, where a row is one line
     size = sum(seat_options.rooms(slot + 1).values()) - 1
     under = slot < max(size, runs)
-    if under:       # under 40 columns, which ak is drawn for, a name keeps 8 cells
-        size = sum(seat_options.rooms(0).values()) - 1
+    if under:       # a name gives way to the model and to the options' signs, but for 8 cells
+        size = max(runs, sum(seat_options.rooms(0).values()) - 1)
         name_w = min(name_w, max(8, room - names - 2 - size))
         while names + name_w + 2 >= room and name_w > 1:
             name_w -= 1

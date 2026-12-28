@@ -228,6 +228,14 @@ class PlanBar(Sandbox):
                 self.assertRegex(first, r"3 of 8 1 task [━╸─]{7,}$")
                 self.assertRegex(second, r"3 of 8 ¶ unsent [━╸─]{7,}$")
 
+    def test_a_name_is_cut_before_a_long_model_is(self):
+        row = {"number": "1", "name": "acme-checkout-redesign", "count": "working", "word": "working",
+               "orchestrator": "LongCat 2.5 Flash Free xhigh", "model": "LongCat 2.5 Flash Free"}
+        for width in range(45, 121):
+            head = terminal.plain(menu.v5o_seat_blocks([row], width)[0][0])
+            self.assertIn(row["orchestrator"], head)
+            self.assertEqual("…" in head, width < 59, width)
+
     def test_a_row_draws_its_last_column_in_the_cells_it_truly_has_left(self):
         # long name and model columns leave the bar few cells: neither it nor a sentence
         # runs past the edge, and each is there whole or cut with its `…`
