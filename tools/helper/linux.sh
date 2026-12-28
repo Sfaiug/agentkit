@@ -56,10 +56,11 @@ linux() {
       half /= 2; print "cpus " half; print "load " (spare < half ? half - spare : 0) }'
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
-  # admit KEY [CPUS [quote]], from `prepare` under the suites lock. A suite normally needs a
+  # admit KEY [CPUS [quote|warm]], from `prepare` under the suites lock. A suite normally needs a
   # quarter spare and holds half until its first piece runs or two minutes pass. A single
   # place holds its full quote, which can include spare CPUs beyond what the piece needs.
-  # A turn or stack probe needs and holds exactly its CPUs so several can start side by side.
+  # A turn, stack probe or warm suite needs and holds exactly its CPUs so several can start side
+  # by side.
   admit() {
     rm -f "$ROOT/$1/reserved"    # a suite preparing again (exit 3) is weighed without its own
     spare=$(spare) || exit 253
@@ -90,10 +91,11 @@ linux() {
     { grep -vxF -f /dev/fd/3 3<<<"$pins" || [ "$?" = 1 ]; } |
       xargs -r docker image rm >/dev/null 2>&1
   )
+  has_image() { docker image inspect "$1" >/dev/null 2>&1; }
   # build KEY IMAGE: the suite's image, built unless the machine has it, handed the machine's user
   # and group ids so a recipe may make `ak` match the user turns run as.
   build() {
-    docker image inspect "$2" >/dev/null 2>&1 || {
+    has_image "$2" || {
       cd "$ROOT/$1" && mkdir -p context &&
         docker build -q -t "$2" --build-arg "AK_UID=$(id -u)" --build-arg "AK_GID=$(id -g)" \
           -f "$PWD/image/Containerfile" context </dev/null >build.log 2>&1 ||

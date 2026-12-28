@@ -89,6 +89,14 @@ MAC_TOOLS = {
     "lockf": '[ "$1" != -k ] || shift; [ "$1 $2" != "-t 0" ] || { shift 2; set -- -n "$@"; }; '
              'exec flock "$@"',
 }
+# What tools/helper/linux.sh asks instead, once `uname` says Linux: ten idle CPUs, and docker.
+LINUX_TOOLS = {
+    "uname": "echo Linux",
+    "nproc": "echo 10",
+    "uptime": 'echo "load average: 0.00, 0.00, 0.00"',
+    "docker": 'case "$1 $2" in "image inspect") [ -e "$FAKE/has-$3" ];;\n'
+              '"build -q") touch "$FAKE/has-$4";; "image rm") echo "$3" >>"$FAKE/deleted";; esac',
+}
 
 
 class SuiteHelper(unittest.TestCase):
@@ -353,10 +361,10 @@ class HelperMac(unittest.TestCase):
         return subprocess.run(["git", "-c", "user.name=acme", "-c", "user.email=a@acme.test",
                                *args], capture_output=True, text=True, check=True).stdout.strip()
 
-    def prepare(self, key, repo="acme", known=None):
+    def prepare(self, key, repo="acme", known=None, holds=()):
         """`prepare` of the repository as `start` sends it, as `repo` there, after `known`'s
-        answer (asked now when None): (its exit, the commits its bundle needs the Mac to have
-        already, or None when it sends no bundle)."""
+        answer (asked now when None), with `holds` its last words: (its exit, the commits its
+        bundle needs the Mac to have already, or None when it sends no bundle)."""
         known = helper._known("acme-mac", repo) if known is None else known
         recipe = {"image/Containerfile": (0o644, (helper.TOOLS / "Containerfile").read_bytes()),
                   "context/setup.sh": (0o755, b"true\n")}
@@ -369,7 +377,7 @@ class HelperMac(unittest.TestCase):
                           if "repo.bundle" in names else None)
             parcel.seek(0)
             code = helper._remote("acme-mac", "prepare", key, "ak-helper:new", repo,
-                                  stdin=parcel).returncode
+                                  *holds, stdin=parcel).returncode
         needs = None if header is None else [line[1:].split()[0].decode()
                                              for line in header.splitlines() if line[:1] == b"-"]
         return code, needs
@@ -531,6 +539,81 @@ class HelperMac(unittest.TestCase):
                 helper.finish(away)
                 self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "merged")
                 self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_a_warm_suite_takes_only_the_image_and_commits_already_there(self):
+        def commit():
+            self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "candidate")
+            return self.git("-C", str(self.repo), "rev-parse", "HEAD")
+
+        base, stale = self.git("-C", str(self.repo), "rev-parse", "HEAD"), time.time() - 9 * 86400
+        for repo, tools, image, others in (
+                ("mac", {}, NEW, ("ak-helper:new", "ak-helper:new-1-1", "ak-helper:other")),
+                ("linux", LINUX_TOOLS, "ak-helper:new", (NEW, "ak-helper:other"))):
+            for name, body in tools.items():
+                (self.fake / name).write_text(f"#!/bin/bash\n{body}\n")
+                (self.fake / name).chmod(0o755)
+            mirror, has = self.root / "mirrors" / repo, self.fake / f"has-{image}"
+
+            def there():
+                """The images, builds and deletions, suites and histories, and this one's refs."""
+                return ({path.name: path.read_bytes() for path in self.fake.iterdir()
+                         if path.is_file()},
+                        sorted([*self.root.glob("*/"), *mirror.parent.glob("*/")]),
+                        mirror.exists() and self.git("-C", str(mirror), "for-each-ref"))
+
+            def warm(head, known=None):
+                """Its exit, having changed nothing else there and left nothing once finished."""
+                before = there()
+                code, needs = self.prepare("warm", repo, known or [head, base], (3, "warm"))
+                self.assertEqual(needs is None, known is None)
+                if code == 0:    # it is in use, though unused for a week before
+                    self.assertGreater(mirror.stat().st_mtime, stale + 86400)
+                    self.assertEqual((self.root / "warm/heads").read_text(), f"{head} {base}\n")
+                    self.assertEqual((self.root / "warm/image/name").read_text(), f"{image}\n")
+                    self.assertEqual(helper._remote("acme-mac", "keep", "warm", repo,
+                                                    timeout=30).returncode, 0)
+                    if tools:
+                        self.assertEqual((self.root / "warm/reserved").read_text(), "3\n")
+                    for ref, sha in (("tree", head), ("base", base)):
+                        self.git("-C", str(mirror), "update-ref", "-d", f"refs/suites/warm/{ref}",
+                                 sha)
+                helper.finish(helper.Away("acme-mac", "warm", *[None] * 9))
+                self.assertEqual(there(), before)
+                return code
+
+            with self.subTest(repo=repo):
+                head = commit()
+                self.root.mkdir(exist_ok=True)
+                self.assertEqual(warm(head), helper.BROKEN)    # cold
+                self.assertEqual(self.prepare("normal", repo, [])[0], 0)
+                helper.finish(helper.Away("acme-mac", "normal", *[None] * 9))
+                # what an ordinary suite would sweep stays
+                for path in (self.root / "dead", mirror.parent / "unused", mirror):
+                    path.mkdir(exist_ok=True)
+                    os.utime(path, (stale, stale))
+                self.assertEqual(warm(head), 0)
+                self.assertEqual(warm(head, [base]), helper.BROKEN)    # a bundle, though not needed
+                lost = commit()
+                self.assertEqual(warm(lost), helper.BROKEN)
+                # a commit there without its parent is refused before a pin breaks the history
+                head = commit()
+                raw = subprocess.run(["git", "-C", str(self.repo), "cat-file", "commit", head],
+                                     capture_output=True, check=True).stdout
+                subprocess.run(["git", "-C", str(mirror), "hash-object", "-t", "commit", "-w",
+                                "--stdin"], input=raw, capture_output=True, check=True)
+                self.assertEqual(warm(head), helper.BROKEN)
+                self.assertEqual(self.prepare("next", repo)[0], 0)
+                helper.finish(helper.Away("acme-mac", "next", *[None] * 9))
+                has.unlink()
+                for other in others:
+                    (self.fake / f"has-{other}").touch()
+                self.assertEqual(warm(head), helper.BROKEN)
+                for other in others:
+                    (self.fake / f"has-{other}").unlink()
+                has.touch()
+                self.assertEqual(warm(head), 0)
+                shutil.rmtree(mirror)
+                self.assertEqual(warm(head), helper.BROKEN)
 
     def test_shadow_verification_gets_four_original_reports_in_one_connection(self):
         away = helper.Away("acme-mac", "key", *[None] * 9)

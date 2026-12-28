@@ -93,6 +93,7 @@ darwin() {
     return "$failed"
   }
   building() { :; }    # `images` does it: any build's end stops the builder of all
+  has_image() { container image inspect "$1" >/dev/null 2>&1; }
   # named IMAGE: ak's name, the Mac's user's ids after its tag, as `images` makes `ak` theirs: an
   # image built for another uid, in which each turn here would go home (turn.sh), is never used.
   named() { echo "$1-$(id -u)-$(id -g)"; }
@@ -100,11 +101,11 @@ darwin() {
   # suite's image, built unless the Mac has it, handed the Mac's user and group ids as on Linux.
   images() {
     base= built=0
-    container image inspect "$2" >/dev/null 2>&1 || {
+    has_image "$2" || {
       # The recipe stays outside its build's context, which holds only the files it copies.
       cd "$ROOT/$1" && mkdir -p context || exit 253
       base=$(awk '$1 == "FROM" {print $2; exit}' image/Containerfile)
-      container image inspect "$base" >/dev/null 2>&1 && base=
+      has_image "$base" && base=
       container build --progress plain -t "$2" --build-arg "AK_UID=$(id -u)" \
         --build-arg "AK_GID=$(id -g)" -f "$PWD/image/Containerfile" context </dev/null \
         >build.log 2>&1
@@ -441,6 +442,16 @@ history() {
   git -C "$2" -c gc.autoDetach=false gc --auto --quiet >/dev/null 2>&1 || exit
   healthy "$2" "$verified" >/dev/null || exit 253
 }
+# reuse KEY COPY, under the copy's lock: `history` for a warm suite, whose two commits the copy has
+# already. It changes no other ref, and pins them only once whole: a pin on history with a gap
+# would fail `healthy`, and with it every later suite of the repository.
+reuse() {
+  verified=$(healthy "$2") && read -r tree base <"$ROOT/$1/heads" &&
+    git -C "$2" rev-list --quiet --objects "$tree^{commit}" "$base^{commit}" --not --all &&
+    printf "update refs/suites/$1/%s %s\n" tree "$tree" base "$base" |
+      git -C "$2" update-ref --stdin &&
+    touch -c "$2" && healthy "$2" "$verified" >/dev/null
+}
 # fetch PROGRAM URLFILE, under its version's lock: a turn's harness program, unless a turn before
 # this one fetched it, whole or not at all: it stays outside the directory `turn` mounts until it
 # is all here. A `.tar.gz` is a package: the program with what it runs beside it or finds on PATH
@@ -536,7 +547,7 @@ keep)      # KEY REPO: a list's next command runs on the suite's tree, so the tr
     local_paths "$M" && [ -d "$M" ] && try_locked "$M.lock" pinned "$M" "$2" "$tree" "$base" &&
     locked "$ROOT/suites.lock" intact "$ROOT/$2"
   } 2>/dev/null || exit 253 ;;
-prepare)   # KEY IMAGE REPO [CPUS [quote]], the parcel on stdin
+prepare)   # KEY IMAGE REPO [CPUS [quote|warm]], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
   locked "$ROOT/suites.lock" admit "$2" "${@:5}" && preparing "$2" || exit
@@ -546,6 +557,14 @@ prepare)   # KEY IMAGE REPO [CPUS [quote]], the parcel on stdin
     echo "$image" >"$ROOT/$2/image/name" || exit 253
   # A parcel lacking what a piece reads prepares as before: `keep` finds the files missing too.
   sealed "$ROOT/$2" >"$ROOT/$2/seal" 2>/dev/null || rm -f "$ROOT/$2/seal"
+  M="$MIRRORS/$4"
+  # A warm suite takes the image and commits already here or is refused, before anything is built,
+  # fetched or swept. Never with `history`'s 3, which has helper.py send the whole history.
+  [ "$6" != warm ] || {
+    [ ! -e "$ROOT/$2/repo.bundle" ] && [ ! -e "$ROOT/$2/harness" ] &&
+      locked "$ROOT/build.lock" has_image "$image" && locked "$M.lock" reuse "$2" "$M" || exit 253
+    exit 0
+  }
   # A turn's harness program is $ROOT/harness/<harness>/<version>/<program>; a suite names none.
   # macOS on Apple silicon reports arm64 where the Linux VM's fetch files name aarch64.
   [ ! -f "$ROOT/$2/harness" ] || {
@@ -557,7 +576,6 @@ prepare)   # KEY IMAGE REPO [CPUS [quote]], the parcel on stdin
   try_locked "$ROOT/.sweep.lock" expire_suites 2>/dev/null
   # The repository's copy, empty at first, comes before its image, so the collection finds an
   # image whose suite then failed.
-  M="$MIRRORS/$4"
   mkdir -p "$MIRRORS" && locked "$M.lock" init_copy "$M" || exit 253
   locked "$ROOT/build.lock" images "$2" "$image" || exit
   try_locked "$ROOT/.mirrors.lock" expire_mirrors 2>/dev/null
