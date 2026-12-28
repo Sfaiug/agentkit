@@ -5,7 +5,7 @@ pane, match one single-line blue title against kept questions, and store its id 
 """
 import contextlib, json, os, re
 from pathlib import Path
-from .. import config, notify, watch
+from .. import config, watch
 from . import codex
 
 KEY = "skipped_questions"
@@ -101,6 +101,11 @@ def skipped(record, unasked, *, blocking=True):
     return list(dict.fromkeys(qid for qid in raw if isinstance(qid, str) and qid in kept)) if isinstance(raw, list) else []
 
 
+def _position(lines, k):
+    """The `m of n` Codex draws over the title on row `k` where several are queued, or None."""
+    return POS.fullmatch(watch.strip_sgr(lines[k - 1]).rstrip(" ")) if k > 0 and watch.dim_rows(lines)[k - 1] else None
+
+
 def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
     # Complete 2-question async call with identical kept lines: resolve by visible ordinal and footer.
     if not (isinstance(unasked, dict) and isinstance(unasked.get("questions"), list)
@@ -128,8 +133,7 @@ def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
     done = {x for x in (raw or ()) if isinstance(x, str) and x in pair}
     qq, group = state.get("queued_questions"), state.get("queued_group")
     if not done:
-        k = shown[p]
-        m = POS.fullmatch(watch.strip_sgr(lines[k - 1]).rstrip(" ")) if qq == pair and k > 0 and watch.dim_rows(lines)[k - 1] else None
+        m = _position(lines, shown[p]) if qq == pair else None
         if m and m.group(2) == "2" and m.group(1) == "1" and back.startswith(" main") and has_fwd and fwd.startswith(" next"):
             return pair[0]
         return pair[1] if m and m.group(2) == "2" and m.group(1) == "2" and back.startswith(" prev") and no_next else None
@@ -158,23 +162,28 @@ def observer(seat, capture, receipt=None):
         unasked = (state := watch.seat_read(name)).get("unasked")
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
-        title, clipped, detail = _visible_title(pane := capture()) if kept else (None, False, None)
+        back = watch.questions_kept(state.get("taken_back"))     # drawn still, before those asked since
+        title, clipped, detail = _visible_title(capture()) if kept or back else (None, False, None)
         if not title:
             return None
-        matched = [q for q in kept if _matches_title(q["text"], title)]
-        # One asked again in the words of a card taken back: this may be either, unless it is the last drawn.
-        if (any(_matches_title(text, title) for q in matched
-                for text in watch.taken_back(state, q.get("native_turn", q.get("prompted_at"))))
-                and notify._visible_queued(pane, "enter") != 1):
-            return None
+        drawn = [*back, *kept]
+        if back:
+            done = skipped(record, {"questions": drawn}, blocking=False)
+            drawn = [q for q in drawn if q["id"] not in done]
+        matched = [q for q in drawn if _matches_title(q["text"], title)]
+        if (back and not clipped and (at := _position(detail[0], detail[1][detail[2]]))
+                and int(at[2]) == len(drawn) and (exact := drawn[int(at[1]) - 1]) in matched):
+            matched = [exact]
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and detail:
             matches = _match_option(matched, title, detail)
+        if len(matches) != 1 and matched and matched[0] in back:
+            matches = {matched[0]["id"]}    # which is unknown: one asked again goes only after those taken back
         fallback = len(matches) > 1 and not clipped
         qid = _numbered_pair(unasked, all_kept, kept, title, detail, state, record) if fallback else (matches.pop() if len(matches) == 1 else None)
         if not qid:
             return None
-        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
+        allowed = {q["id"] for q in back} | {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         if not fallback and qid not in allowed:
@@ -183,7 +192,7 @@ def observer(seat, capture, receipt=None):
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        kept_ids, launch = {q["id"] for q in (*back, *kept)}, record["codex_launch"]
         def save():
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:

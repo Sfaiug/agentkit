@@ -2894,10 +2894,10 @@ def turn_key(name):
 
 
 def taken_back(data, turn):
-    """The words of each card of its harness's that a seat's record says it took back in that turn
-    (`notify.settled`): it stays drawn until the turn ends."""
-    noted, *words = data.get("taken_back") or [None]
-    return words if noted == turn else []
+    """The cards of its harness's that a seat's record says it took back in that turn
+    (`notify.settled`), less those answered since: each stays drawn until the turn ends."""
+    noted = data.get("taken_back") or {}
+    return questions_kept(noted) if noted.get("turn") == turn else []
 
 
 def cards_left(name):
@@ -3543,6 +3543,8 @@ def keep_questions(name, questions, ask_origin=None):
             turn, native = _prompt_turn(name)
             kept = questions_kept(data.get("unasked"))
             fields = {"wait": None}
+            if not taken_back(data, native if native is not None else turn):
+                fields["taken_back"] = None     # an earlier turn's are drawn no more
             if ask_origin and native == ask_origin[0]:
                 origins = AskOrigins(name, native)
                 fields.update(origins.observe(data, kept, questions, ask_origin[1]))

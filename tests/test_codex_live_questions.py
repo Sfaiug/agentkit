@@ -237,25 +237,50 @@ class CodexLiveQuestions(Sandbox):
         self.assertEqual([self.looked("counting")[0] for _ in "ab"], ["working"] * 2)
         self.assertEqual(len(self.posts), 2)
 
-    def test_skipping_one_taken_back_leaves_the_same_asked_again(self):
+    def test_the_owner_skips_one_taken_back_and_the_same_asked_again_each_by_itself(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        size, shape, calls = "Which size?", "Which shape?", iter(range(99))
         launch = codex.prepare(SEAT, self.root, None)
-        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "one"]})
 
-        def skip(footer, *position):    # the owner's Ctrl+] on the card drawn open
-            pane = [QUEUED[0], *position, "  \x1b[38;5;75mWhich size?\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m",
-                    "    2. Other", footer]
-            if save := codex.skip_observer(SEAT, lambda: "\n".join(pane) + "\n", launch)():
-                save()
+        def turn():
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", str(next(calls))]})
 
-        for index, title in enumerate(("Which size?", "Which shape?", "Which size?")):
-            notify.settled()            # the second take-back leaves the first one's words on record
-            watch.keep(SEAT, title, question_id=codex.question_id("call", index))
-        self.assertEqual(self.looked("queued")[0], "needs you")
-        skip(HINT + "   shift+← next question", "  1 of 2")
-        self.assertEqual((self.looked("counting")[0], questions.pending(SEAT)), ("needs you", ["Which size?"]))
-        skip(HINT)                      # the last one drawn: none is left to ask
-        self.assertEqual((self.looked("worked-on")[0], questions.pending(SEAT)), ("working", []))
+        def ask(*titles, clipped=False):
+            ids = [codex.question_id(f"call_{next(calls)}", 0) for _ in titles]
+            watch.keep_questions(SEAT, list(zip(titles, ids)), ask_origin=(watch.turn_key(SEAT), clipped))
+            return ids[0]
+
+        def look(drawn):
+            rows = [WORKING, QUEUED[0], f"  ? {drawn} question{'s' * (drawn > 1)}", QUEUED[2], *COMPOSER]
+            return self.looked("", rows if drawn else PANES["worked-on"])[0]
+
+        def skip(title, m, n, *left):   # the owner's Ctrl+] on card `m` of the `n` drawn
+            pane = ["", f"  \x1b[38;5;75m{title}\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", ""]
+            if n:
+                pane = [QUEUED[0], *[f"\x1b[2m  {m} of {n}\x1b[0m"] * (n > 1), *pane[1:3], "    2. Other",
+                        (PREV if m > 1 else HINT) + "   shift+← next question" * (m < n)]
+            codex.skip_observer(SEAT, lambda: "\n".join(pane) + "\n", launch)()()
+            self.assertEqual(questions.pending(SEAT), list(left))
+            if n:
+                self.assertEqual(look(n - 1), "needs you" if left else "working")
+
+        # in the order drawn, with another behind them
+        turn(), ask(size), notify.settled(), ask(size, shape), look(3)
+        skip(size, 1, 3, size, shape), skip(size, 1, 2, shape), skip(shape, 1, 1)
+        # the one asked again first, which leaves only the one taken back
+        turn(), ask(size), notify.settled(), ask(size), look(2), skip(size, 2, 2)
+        # taken back twice
+        turn(), ask(size), notify.settled(), ask(size), notify.settled(), ask(size), look(3)
+        skip(size, 1, 3, size), skip(size, 1, 2, size), skip(size, 1, 1)
+        # in a window too short to draw which of them it is
+        turn(), ask(size, clipped=True), notify.settled(), ask(size, clipped=True)
+        skip(size, 1, 0, size), skip(size, 1, 0)
+        # the one taken back is gone already: skipped, answered or of an earlier turn
+        turn(), ask(size), notify.settled(), look(1), skip(size, 1, 1)
+        ask(size, shape), look(2), skip(size, 1, 2, shape), notify.settled()
+        turn(), (old := ask(size)), notify.settled(), ask(size, shape), notify.answered(SEAT, self.now, replies=[old])
+        look(2), skip(size, 1, 2, shape), notify.settled()
+        turn(), ask(size), notify.settled(), turn(), ask(size, shape), look(2), skip(size, 1, 2, shape)
 
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))

@@ -391,9 +391,14 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
         def lead(q):
             return first if q.get("asked_again", -math.inf) < before else q
         found = [q for q in kept if q in found or lead(q) is first]
+        back = data.get("taken_back") or {}     # one answered is drawn no more
+        fields = {"taken_back": {**back, "questions": [
+            q for q in watch.questions_kept(back) if q["id"] not in replies]}} if back else {}
+        if found:
+            fields["unasked"] = watch._kept([q for q in kept if q not in found])
+        watch._seat_put(name, data, fields)
         if not found:
             return []
-        watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
     removed = {qid for q in found if isinstance(qid := q.get("id"), str) and qid}
     if _prune_delivered(name, removed) and after is not None:
         after.callback(_prune_delivered, name, removed)
@@ -881,8 +886,8 @@ def settled():
             clear(name, prefix=question)
         if cards:
             turn = watch.turn_key(name)
-            watch.seat_write(name, taken_back=[turn, *watch.taken_back(watch.seat_read(name), turn),
-                                               *(q["text"] for q in cards)])
+            watch.seat_write(name, taken_back={"turn": turn, "questions": [
+                *watch.taken_back(watch.seat_read(name), turn), *cards]})
         if taken:
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
