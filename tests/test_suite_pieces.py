@@ -34,6 +34,8 @@ SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 
 
 class SuitePieces(unittest.TestCase):
+    away = helper.Away("acme-mac", *[None] * 10)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-suite-pieces-", dir=REPO)
         self.addCleanup(tmp.cleanup)
@@ -375,7 +377,7 @@ class SuitePieces(unittest.TestCase):
                 self.assertIn("its failed tests failed again, run alone\nisolated failure", text)
 
     def test_a_piece_reserved_for_its_early_repeat_is_never_a_machine_s(self):
-        left, there = gate._Pieces(range(3)), object()
+        left, there = gate._Pieces(range(3)), self.away
         self.assertEqual(left.next(lambda: False, None)[0], 0)
         left.done(0, False, True, None, repeat=True)
         self.assertEqual((left.mine(None), left.mine(there)), ([0, 1, 2], [1, 2]))
@@ -386,7 +388,7 @@ class SuitePieces(unittest.TestCase):
     def test_the_first_red_s_repeat_goes_before_a_piece_a_machine_gives_back(self):
         for count in (4, 3):    # one piece waits as it ends red, or none until one is given back
             with self.subTest(count=count):
-                left, there = gate._Pieces(range(count)), object()
+                left, there = gate._Pieces(range(count)), self.away
                 left.there = 3
                 for index in range(3):
                     self.assertEqual(left.next(lambda: False, there)[0], index)
@@ -398,7 +400,7 @@ class SuitePieces(unittest.TestCase):
     def test_a_piece_a_machine_gives_back_after_the_red_is_confirmed_starts_no_more(self):
         for back in (helper.LOST, helper.FULL):
             with self.subTest(back=back):
-                left, there = gate._Pieces(range(2)), object()
+                left, there = gate._Pieces(range(2)), self.away
                 left.there = 1
                 self.assertEqual(left.next(lambda: False, there)[0], 0)
                 left.stop()

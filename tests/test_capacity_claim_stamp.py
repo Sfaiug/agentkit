@@ -18,6 +18,7 @@ from agentkit import config, gate, host, record
 
 
 class ClaimStamp(unittest.TestCase):
+    away = gate.helper.Away("acme-mac", *[None] * 10)
     sample, request = fixture.SharedReserve.sample, fixture.SharedReserve.request
 
     def setUp(self):
@@ -114,7 +115,7 @@ class ClaimStamp(unittest.TestCase):
         with self.request() as hold:
             self.stamp(hold)
             (pieces := gate._Pieces(range(2))).hold, take, turn = hold, hold.take, hold.idle[-1]
-            helper = threading.Thread(target=pieces.next, args=(stopping, "helper"))
+            helper = threading.Thread(target=pieces.next, args=(stopping, self.away))
             def taking(*args, **kwargs):    # meanwhile another place checks stop under its lock
                 helper.start()
                 self.assertTrue(checking.wait(5))
@@ -172,12 +173,12 @@ class ClaimStamp(unittest.TestCase):
             def alongside_sample():
                 with patch.object(gate, "_room_readings", read), \
                         patch.object(gate, "suite_cost", return_value=(None, 1, 1500)):
-                    remote = pieces.next(lambda: False, "helper")
+                    remote = pieces.next(lambda: False, self.away)
                     pieces.done(first[0], False, first[1], None)    # sheds first while none waits
                     self.sample(free=5000, **cap)
                     rival = self.enterContext(self.request())
                     self.assertEqual([s.name for s in rival.slots], [first[1].name])
-                    pieces.done(remote[0], gate.helper.FULL, remote[1], "helper")
+                    pieces.done(remote[0], gate.helper.FULL, remote[1], self.away)
                     return read()
             with patch.object(gate, "_room_readings", alongside_sample), patch.object(hold.lock, "wait", waits.append):
                 self.assertIsNone(pieces.next(lambda: bool(waits), None))
@@ -248,7 +249,7 @@ class ClaimStamp(unittest.TestCase):
                 self.assertEqual((hold.idle, self.starting(slot)), ([slot], [False]))
                 with record.recovery_lock(run):
                     os.replace(stopped, run / "run.json")
-                self.assertRaises(record.StopRequested, pieces.next, check, "helper")    # under queue's lock
+                self.assertRaises(record.StopRequested, pieces.next, check, self.away)    # under queue's lock
             self.assertEqual((out, self.starting(slot)), ([None], [False]))    # None: its stop raised
         config.RUNS.mkdir(parents=True, exist_ok=True)
         [(config.RUNS / f".heavy-{i}.lock").touch() for i in range(16)]

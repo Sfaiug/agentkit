@@ -76,12 +76,16 @@ class SuitePlacement(unittest.TestCase):
             return 0, "", False
 
         with patch.object(gate, "GATE_POLL", 0.01), patch.object(helper, "start", start), \
-                patch.object(worker, "boxed", local), patch.object(worker, "limited", remote):
+                patch.object(worker, "boxed", local), patch.object(worker, "limited", remote), \
+                gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo):
             code, text, killed = gate.run_suite(SUITE, 30, cwd=self.repo,
                                                 activity=self.root / "live.log", output=io.BytesIO())
+            if there:    # the next command in this turn can still use the joined helper
+                self.assertNotIn("finish", (self.fake / "calls").read_text().split())
         self.assertEqual((code, killed, offered), (0, False, [True]), text)
         self.assertEqual(sorted(here + there), [f"{k}/4" for k in range(1, 5)])
-        self.assertEqual((self.fake / "calls").read_text().split().count("prepare"), int(bool(there)))
+        calls = (self.fake / "calls").read_text().split()
+        self.assertEqual((calls.count("prepare"), calls.count("finish")), (1, 1) if there else (0, 0))
         return len(there)
 
     def test_a_faster_piece_can_take_the_tail_even_after_preparation(self):
@@ -165,6 +169,7 @@ class SuitePlacement(unittest.TestCase):
         queue.next(lambda: False, there)
         queue.done(index, helper.LOST, turn, there)
         self.assertTrue(queue.useful(*offer))
+        self.assertFalse(queue.useful(MAC, {}, {}))
 
     def test_home_can_take_the_lost_piece_while_the_remaining_vm_takes_the_next(self):
         queue = gate._Pieces(range(4))
@@ -232,18 +237,27 @@ class SuitePlacement(unittest.TestCase):
     def test_a_red_piece_keeps_its_cost_and_a_lost_piece_gets_only_the_retry_cost(self):
         history.start_run("fix-api", repo=self.repo)
         first = helper.Away(MAC, "first", "acme", "img", 1, 2, 820, 1, "", "main", "")
-        parcels = [(first, ""), (first._replace(key="second"), "")]
+        second = first._replace(alias="acme-linux", key="second")
+        parcels = iter((first, second))
+
+        def start(*_args, trees, useful=None, **_kw):
+            tree = next(parcels)
+            self.assertTrue(not useful or useful(tree.alias))
+            trees[tree.alias] = tree
+            return tree, ""
+
         results = [(1, "", False), (helper.LOST, "", False), (0, "", False)]
         replies = {"first": {"1/2": (1.5, 77), "2/2": (99, 99)},
                    "second": {"1/2": (99, 99), "2/2": (2.5, 80)}}
 
         def turn(*_args, elsewhere=None, **_kw):
             if elsewhere:
-                elsewhere()    # a fresh parcel on the same machine takes the lost piece
+                elsewhere()    # the other machine takes the lost piece
 
         with patch.object(gate, "_acquire_gate_turn", turn), \
-                patch.object(helper, "start", side_effect=parcels), \
-                patch.object(helper, "finish", side_effect=lambda tree: replies[tree.key]), \
+                patch.object(helper, "_takers", return_value=[MAC, second.alias]), \
+                patch.object(helper, "start", start), \
+                patch.object(helper, "finish", side_effect=lambda tree, **_kw: replies[tree.key]), \
                 patch.object(worker, "limited", side_effect=results), \
                 patch.object(worker, "boxed", return_value=(0, "", False)):
             code, text, killed = gate.run_suite(
@@ -254,7 +268,27 @@ class SuitePlacement(unittest.TestCase):
             rows = db.execute("SELECT place, exit, helper_cpu_seconds, helper_peak_mb FROM checks "
                               "WHERE run_id='fix-api' ORDER BY rowid").fetchall()
         self.assertEqual(rows, [(MAC, 1, 1.5, 77), (MAC, helper.LOST, None, None),
-                                (MAC, 0, 2.5, 80), (history.machine_name(), 0, None, None)])
+                                (second.alias, 0, 2.5, 80), (history.machine_name(), 0, None, None)])
+
+    def test_each_shard_s_receipt_must_match_its_own_vm_on_a_shared_tree(self):
+        history.start_run("fix-api", repo=self.repo)
+        log, large = self.root / "live.log", SUITE + " # large"
+        gate.write_suite_cost(gate.suite_cost(large, self.repo, None)[0], {"cpus": 4, "mem_mb": 1600})
+        # 2/2 claims the later command's limit.
+        reply = (f"finish) echo 1-2 1500000 1 {3200 << 20}; echo 2-2 9900000 1 {820 << 20}; "
+                 f"echo 1-6 2500000 1 {820 << 20} ;;")
+        (self.fake / "ssh").write_text(fixture.FAKE_SSH.replace("esac", reply + "\nesac"))
+        with patch.object(worker, "limited", return_value=(0, "", False)), \
+                gate.gate_turn(None, log, None, large, self.repo):
+            for command in (large, SUITE):
+                code, text, killed = gate.run_suite(
+                    command, 30, cwd=self.repo, activity=log, output=io.BytesIO(),
+                    checked=(config.RUNS / "fix-api", None, "landing", "tree"))
+                self.assertEqual((code, killed), (0, False), text)
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT command, helper_cpu_seconds FROM checks WHERE "
+                              "run_id='fix-api' AND helper_cpu_seconds IS NOT NULL").fetchall()
+        self.assertCountEqual(rows, [(f"AK_SHARD=1/2 {large}", 1.5), (f"AK_SHARD=1/6 {SUITE}", 2.5)])
 
     def test_even_an_unrecorded_command_makes_a_reused_shard_ambiguous(self):
         history.start_run("fix-api", repo=self.repo)

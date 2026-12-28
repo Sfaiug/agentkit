@@ -38,7 +38,8 @@ echo "$5" >>"$here/calls"
 case $5 in
 probe) printf 'cpus 6\nload 0\nroom_mb 524288\n' ;;
 prepare) echo "$7" >>"$here/images"; cat >"$here/parcel.tar" ;;
-run) [ -e "$here/code-${12%/*}" ] && { echo "acme broke ${12}"; exit "$(cat "$here/code-${12%/*}")"; }
+run) echo "$9 ${10} ${12}" >>"$here/sizes"
+  [ -e "$here/code-${12%/*}" ] && { echo "acme broke ${12}"; exit "$(cat "$here/code-${12%/*}")"; }
   echo "helper ran ${12}"; AK_SHARD=${12} exec bash -c "${16}" ;;
 esac
 """
@@ -177,6 +178,32 @@ class SuiteHelper(unittest.TestCase):
         heads = subprocess.run(["git", "bundle", "list-heads", "parcel/repo.bundle"], cwd=self.fake,
                                capture_output=True, text=True).stdout.split()
         self.assertEqual(heads[1::2], ["HEAD", "refs/remotes/origin/main"])
+
+    def test_commands_sharing_a_tree_size_their_own_vms_and_split(self):
+        sizes = self.fake / "sizes"
+        commands = [f"{SUITE} # {i}" for i in range(4)]
+
+        def price():
+            for command, (cpu, mem) in zip(commands, [(1, 500), (4, 1600), (7, 500), (1, 500)]):
+                gate.write_suite_cost(gate.suite_cost(command, self.repo, None)[0],
+                                      {"cpus": cpu, "mem_mb": mem})
+
+        def run():
+            launches = []
+            for command in commands:
+                sizes.write_text("")
+                self.check({}, command)
+                launches.append((len(self.turns), sorted(sizes.read_text().splitlines())))
+            return launches
+
+        small = (0, [f"2 1000 {i}/6" for i in range(1, 7)])
+        expected = [small, (0, ["6 3200 1/2", "6 3200 2/2"]), (1, []), small]
+        price()
+        self.assertEqual(run(), expected)
+        price()
+        with gate.gate_turn(None, self.root / "live.log", None, commands[0], self.repo):
+            self.assertEqual(run(), expected)
+        self.assertEqual(len((self.fake / "images").read_text().splitlines()), 4)
 
     def test_what_the_helper_loses_or_fails_runs_here_on_a_turn(self):
         for codes, warn in (({2: helper.LOST}, []), ({2: 1}, ["WARN AK_SHARD=2/6"])):
