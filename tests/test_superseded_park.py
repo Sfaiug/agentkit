@@ -99,6 +99,14 @@ class SupersededPark(unittest.TestCase):
         self.assertFalse(run.settled(state))
         self.assertTrue(transitions.unfinished(state))
 
+    def test_a_merged_run_of_that_title_in_another_project_replaces_nothing(self):
+        state = record.read_state(self.receipt("20260925-1257-parked", title="Fix the parser"))
+        self.receipt("20260925-1713-other", title="Fix the parser", state="pass", merged=True,
+                     repo=str(self.root / "elsewhere"), finished_at=self.now - 60)
+        records = self.records()
+        for index in (None, transitions.supersession_index(records)):
+            self.assertIsNone(transitions.superseded_by(state, records, index))
+
     def test_exhausted_run_with_an_unmerged_replacement_still_needs_you(self):
         parked = self.receipt("20260925-1257-parked", title="Fix the parser")
         self.receipt("20260925-1713-retry", title="Fix the parser", state="fail",

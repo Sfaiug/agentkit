@@ -442,7 +442,7 @@ class Parked(unittest.TestCase):
             if reason == "superseded":
                 # A replacement may have been delivered from another seat.
                 records.append((config.RUNS / "replacement", {
-                    "run_id": "replacement", "title": original["title"],
+                    "run_id": "replacement", "title": original["title"], "repo": original["repo"],
                     "state": "pass", "merged": True, "finished_at": self.now - 10,
                     "launched_session": "another-seat"}))
             for index in (None, transitions.supersession_index(records)):

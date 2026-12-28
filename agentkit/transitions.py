@@ -1089,7 +1089,8 @@ def tick_resumes(state):
     return bool(wt) and Path(wt).is_dir()
 
 
-def _supersession_branch(state, key):
+def _in_repo(state, key):
+    """(the repository, the title or branch under `key`): both name work only in their own."""
     # Two receipts can both omit the repo. A malformed repo must not match an omitted one.
     repo = state.get("repo")
     if repo is None or isinstance(repo, str):
@@ -1102,8 +1103,8 @@ def supersession_index(states):
     without rescanning.
 
     `states` is an iterable of states, or `(run_dir, state)` pairs as `run_records`
-    yields. Answers `{title: [(finished_when, run_id, display)]}` for merged runs
-    with a title, and `{("from", repo, branch): [...]}` for every run relaunched
+    yields. Answers `{("merged", repo, title): [(finished_when, run_id, display)]}` for
+    merged runs with a title, and `{("from", repo, branch): [...]}` for every run relaunched
     `from:` a branch, each with a numeric finish (or start), newest first. Read-only.
     A merged relaunch is also answered under `{("merged-from", repo, branch): [...]}`,
     for the settled question, which only a merged replacement ends.
@@ -1116,11 +1117,11 @@ def supersession_index(states):
         when = other.get("finished_at") or other.get("started_at") or 0
         if not isinstance(when, (int, float)) or isinstance(when, bool):
             continue
-        title = run_record.text(other, "title")
+        repo, title = _in_repo(other, "title")
         if other.get("merged") and title:
-            index.setdefault(title, []).append(
+            index.setdefault(("merged", repo, title), []).append(
                 (when, other.get("run_id"), other.get("run_id") or title))
-        repo, branch = _supersession_branch(other, "from")
+        repo, branch = _in_repo(other, "from")
         if branch:
             entry = (when, other.get("run_id"), other.get("run_id") or branch)
             index.setdefault(("from", repo, branch), []).append(entry)
@@ -1134,9 +1135,9 @@ def supersession_index(states):
 def superseded_by(state, records=None, index=None, merged_only=False):
     """The later run that replaced this one, or None. Read-only.
 
-    A `↳` row appears only for a run nobody has replaced: a later merged run of the
-    same title supersedes it, and so does a later run relaunched `from:` its branch in
-    its repository, whatever that run's own ending -- the orchestrator took the work up
+    A `↳` row appears only for a run nobody has replaced: in its repository a later merged
+    run of the same title supersedes it, and so does a later run relaunched `from:` its
+    branch, whatever that run's own ending -- the orchestrator took the work up
     again, and its title often says `(continued from its branch)`.  `r` names the
     replacement as `superseded by <run id>`.
     A merged run never supersedes itself. `records` is an iterable of states already
@@ -1145,8 +1146,8 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     draw scans the records once instead of once per run per seat. With `merged_only`
     only a replacement that merged counts: a relaunch still running settles nothing.
     """
-    title = run_record.text(state, "title")
-    repo, branch = _supersession_branch(state, "branch")
+    repo, title = _in_repo(state, "title")
+    repo, branch = _in_repo(state, "branch")
     if not (title or branch) or state.get("merged"):
         return None
     mine = state.get("finished_at") or state.get("started_at") or 0
@@ -1155,7 +1156,7 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     if index is not None:
         relaunched = ("merged-from" if merged_only else "from", repo, branch)
         later = [(when, display) for when, run_id, display in (
-                     *index.get(title, ()), *index.get(relaunched, ()))
+                     *index.get(("merged", repo, title), ()), *index.get(relaunched, ()))
                  if run_id != state.get("run_id") and when > mine]
         return max(later)[1] if later else None
     found = []
@@ -1174,8 +1175,9 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     for other in found:
         if merged_only and not other.get("merged"):
             continue
-        if not ((title and other.get("merged") and other.get("title") == title) or
-                (branch and other.get("from") == branch and other.get("repo") == repo)):
+        if other.get("repo") != repo or not (
+                (title and other.get("merged") and other.get("title") == title) or
+                (branch and other.get("from") == branch)):
             continue
         if other.get("run_id") == state.get("run_id"):
             continue
