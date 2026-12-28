@@ -1064,19 +1064,20 @@ def _edit_index(wt, *args, paths, env):
 
 
 def add_paths(wt, paths, env=None):
-    """Keep git add's sparse checkout checks. An index read from HEAD needs -f for
-    force-added files, but forcing a replacement directory would take ignored children too.
+    """Keep git add's sparse checkout checks and honor force-added files and gitlinks.
+    Where a directory replaces an indexed entry, update only that entry. Its children
+    are selected separately, and adding the directory would take excluded files too.
     """
     indexed = set(git(wt, "ls-files", "-z", env=env, decode=probe_decode).split("\0"))
-    files, directories = [], []
+    add, update = [], []
     for path in paths:
         place = Path(wt) / path
-        if not os.path.islink(place) and os.path.isdir(place):
-            directories.append(path)
-        elif path in indexed or os.path.lexists(place):    # a staged rename removed its old entry
-            files.append(path)
-    _edit_index(wt, "add", paths=directories, env=env)
-    _edit_index(wt, "add", "-f", paths=files, env=env)
+        if path in indexed and not os.path.islink(place) and os.path.isdir(place):
+            update.append(path)
+        elif path in indexed or _restaged(wt, path):
+            add.append(path)
+    _edit_index(wt, "add", "-f", "-u", paths=update, env=env)
+    _edit_index(wt, "add", "-f", paths=add, env=env)
 
 
 @contextmanager
