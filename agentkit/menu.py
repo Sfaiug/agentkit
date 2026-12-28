@@ -5534,12 +5534,12 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         # agentkit's build, read under the page so every page shows it, and what was said under it
         going = build.is_alive if build and build.is_alive() else None
-        said = note or (standing if page_room(note_lines(standing), keys) > 0 else "")
+        said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
         version_line = ("" if not build or page_room(note_lines(f"Version\n{said}"), keys)
                         < page_least(body, places) else "Version" if going else
                         f"Version {build.answer() or '?'}")
         shown_note = (note.fit(terminal.layout_width() - 2,
-                               max(1, page_room(note_lines(version_line) or [""], keys) - 1))
+                               max(1, page_room(note_lines(version_line) or [""], keys) - 2))
                       if isinstance(note, orch.RoleRefusal) else said)
         told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
