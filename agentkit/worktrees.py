@@ -201,7 +201,8 @@ def _branch_stays(told, current, run_dir):
     A stop without `--keep` found the checkout taken and left it to this drop, branch included.
     It ended the same attempt, so only what a stop writes may differ.
     """
-    stopped = (told.get("state") == "error" and current.get("state") == "stopped"
+    from . import stop
+    stopped = (stop.stoppable(told) and current.get("state") == "stopped"
                and current.get("stop_kept") is False)
     if stopped:
         told = {**told, **{key: current.get(key) for key in ("state", "finished_at", "stop_kept")}}

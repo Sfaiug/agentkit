@@ -401,7 +401,13 @@ class CleanupExclusive(unittest.TestCase):
                          ("stopped", False, self.state["branch"]))
 
     def test_clean_finishes_a_stop_during_its_line_unless_the_owner_keeps_the_tree(self):
-        self.state.update(state="error", merged=False)
+        self.clean_during_stop(state="error")
+
+    def test_clean_finishes_a_stop_of_an_interrupted_run(self):
+        self.clean_during_stop(state="interrupted", interrupted_at=1000.0, finished_at=None)
+
+    def clean_during_stop(self, **state):
+        self.state.update(merged=False, **state)
         for flags in ("--keep", ""):
             self.write()
             (self.run_dir / "cleanup.log").unlink(missing_ok=True)
