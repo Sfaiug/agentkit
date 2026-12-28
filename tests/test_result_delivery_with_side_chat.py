@@ -188,6 +188,30 @@ class SideChat(MainResult):
             self.assertEqual((told(), len(self.queued)), (True, 1))
             self.queued.clear()
 
+    def test_a_stop_is_answered_once_whatever_a_side_chat_shows(self):
+        covered, alone = ((REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text() for name in ("covered", "prompt"))
+        beside, other = (covered.split("\n")[0] + words + alone for words in ("\n", "\n• That chat's own words.\n\n"))
+        config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
+        self.enterContext(patch.object(notify, "shaped", return_value=0))   # a card taken reads as told
+        asked, self.answer = [], lambda method, answer=self.answer, **kw: asked.append(method) or answer(method, **kw)
+        for stop, sets, lines, *panes in ((None, 1, 0, beside, alone, other),       # reopened: no hook has reported yet
+                                          (9960, 2, 0, beside, alone, other), (9970, 2, 1, alone.replace("See full", "Said now"), beside)):
+            stop and config.record_hook_fact("acme", {"event": "Stop", "at": stop})
+            for self.pane in panes:
+                live = watch.live_state(self.seats[0], "codex", self.pane, self.cfg)
+                back = watch.goes_back("acme", "codex", live, self.seats[0], {})
+                watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
+                self.assertEqual((back, asked.count("thread/goal/set"), len(self.queued)), (self.pane is panes[0], sets, lines))
+                panes[0] = None
+        for stop, told, now, sets, self.pane in ((9970, None, 9970, 2, beside), (9980, 9970, 9980, 2, alone),   # an older ak's
+                                                 (9980, 9970, 9985, 2, beside), (9985, 9970, 9985, 3, beside)):     # mark; it moved
+            config.record_hook_fact("acme", {"event": "Stop", "at": stop}), watch.seat_write("acme", stop_nudged_at=told)
+            watch.live_state(self.seats[0], "codex", beside, self.cfg), config.record_hook_fact("acme", {"event": "Stop", "at": now})
+            watch.stop_nudge(self.seats[0], "codex", beside, None, [], False, QUIET)
+            self.assertEqual((asked.count("thread/goal/set"), len(self.queued)), (sets, lines), (stop, now))
+        for harness, told in (("claude", None), ("codex", 0)):      # no hook to tell stops apart: other words are another stop
+            self.assertFalse(watch.stop_answered(harness, {"stop_nudged": "That.", "stop_nudged_at": told}, "This.", False))
+
     def test_a_line_after_a_refused_turn_asks_for_that_turn_too(self):
         said = lambda: self.turns[-1]["items"][0]["content"][0]["text"]
         for kind, on, self.goal, tail in (("cyber_policy", True, "blocked", watch.REFUSED_TOO),
