@@ -245,7 +245,7 @@ class WaitsForLastingLogins(unittest.TestCase):
         update._note_pass("live", T - 110, T - 10)
         for commit, began, ended in ((TIP, T, T + 300), (HEAD, T + 400, T + 500)):
             (self.check(commit, began, ended, 1) / "failed").write_text("3 acme\n")
-        with patch.object(update, "live_hand_back"):    # its standing faults, told no seat here
+        with patch.object(update, "live_standing"):     # its standing faults, told no seat here
             self.live_tick(T + 600)
         self.assertEqual(update.margin("live"), 600)
 
