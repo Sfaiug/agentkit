@@ -1,6 +1,7 @@
 """A review meets its chosen groups on the verified commit, in a checkout of their own."""
 
 import json
+import os
 import subprocess
 import threading
 import unittest
@@ -36,17 +37,24 @@ class QuickTests(Approving):
             quick.yield_cpu()
         return quick, home
 
-    def test_idle_beside_the_runs_slice_then_back_in_the_run(self):
+    def test_idle_beside_the_runs_slice_then_ahead_of_it_until_they_end(self):
+        stopped, held = self.root / "chosen-0-stopped", self.root / f"chosen-{os.getpid()}-held"
+        stopped.mkdir(), held.mkdir()
         quick, home = self.idle()
+        self.assertEqual((stopped.exists(), held.exists()), (False, True))
         self.assertEqual(quick.group.parent, self.root)
         self.assertEqual((quick.group / "cpu.idle").read_text(), "1")
         self.assertEqual((quick.group / "memory.max").read_text(), "1000")
         self.assertEqual((quick.group / "memory.swap.max").read_text(), "max")
         subprocess.run(quick.launch(["true"]), check=True)
         self.assertEqual((quick.group / "cgroup.procs").read_text().strip(), "0")
+        quick.promote()
+        self.assertEqual((quick.group / "cpu.idle").read_text(), "0")
+        self.assertEqual((quick.group / "cpu.weight").read_text(), "1000")
+        self.assertIn(str(quick.group), quick.launch(["true"]))
         (quick.group / "cgroup.procs").write_text("123")
         with patch.object(type(home), "rmdir"):
-            quick.promote()
+            quick.close()
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
 
