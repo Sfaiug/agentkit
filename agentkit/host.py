@@ -636,7 +636,7 @@ def _parse_cpu_max(text, *, direct=False):
     return cores if math.isfinite(cores) and cores > 0 else None
 
 
-def _parse_cpuset_effective(text):
+def _parse_cpuset_effective(text, ranges=None):
     """CPU count from ascending ASCII decimal ranges in `cpuset.cpus.effective`, or None."""
     body = text[:-1] if text and text.endswith("\n") else (text or "")
     if not body or not body.isascii():
@@ -650,6 +650,8 @@ def _parse_cpuset_effective(text):
             start, end = int(bounds[0]), int(bounds[-1])
             if start <= prev or end < start:
                 return None
+            if ranges is not None:
+                ranges.append(range(start, end + 1))
             total, prev = total + end - start + 1, end
     except ValueError:
         return None
@@ -707,7 +709,7 @@ def _slice_cpu_quota(cgroup):
 
 def _affinity_mask():
     try:
-        return set(os.sched_getaffinity(0)) or None
+        return frozenset(os.sched_getaffinity(0)) or None
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
@@ -731,8 +733,7 @@ def _cpu_ticks():
         return {}
 
 
-def _mask_busy(before, mask, fallback):
-    after = _cpu_ticks() if before else {}
+def _mask_busy(before, after, mask, fallback):
     busy = 0.0
     for cpu in mask:
         if cpu not in before or cpu not in after:
@@ -829,7 +830,7 @@ def _cpu_identities(cgroup_file, cgroup_root, slice_dir, cpu_dir):
             for group, fd, _ in path}
 
 
-def _cpu_path_limit(path, cpus, groups):
+def _cpu_path_limit(path, cpus, groups, masks=None):
     """Read shared ancestors once, retaining each ceiling with the group it caps."""
     limits = []
     for group, fd, direct in path:
@@ -846,9 +847,11 @@ def _cpu_path_limit(path, cpus, groups):
             text, ceilings = None, set()
             if not direct:
                 text = _read_cgroup_file(fd, "cpu.max")
-                mask = _parse_cpuset_effective(_read_cgroup_file(fd, "cpuset.cpus.effective"))
+                mask = _parse_cpuset_effective(_read_cgroup_file(fd, "cpuset.cpus.effective"), ranges := [])
                 if mask is not None and (cpus is None or mask < cpus):
                     ceilings.add(mask)
+                    if masks is not None:
+                        masks.setdefault(frozenset(cpu for span in ranges for cpu in span), group)
         if direct and text is None:
             text = _read_regular("cpu.max", fd, 0, "utf-8")
         if groups is not None:
@@ -1957,8 +1960,8 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         during()
     readings = {"slice_cpu_used": cpu_used, "outside_cpu_used": outside}
     if cpu_peers is not None:
-        groups, cpus = {}, cpu_count()
-        limit = _cpu_path_limit(_check_cpu_groups(cgroup_file, cgroup_root), cpus, groups)
+        groups, masks, cpus = {}, {}, cpu_count()
+        limit = _cpu_path_limit(_check_cpu_groups(cgroup_file, cgroup_root), cpus, groups, masks)
         steady = getattr(rates, "steady", ())
         sampled = walked | identities
         used = {path: rates[path] for path, key in sampled.items() if path in steady and key == _cpu_identity(path)}
@@ -1972,9 +1975,12 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             cap = min(cpus, *caps) if caps else (cpus if group == whole else None)
             limits.append((os.path.realpath(group), cap, used.get(group)))
         if (mask := _affinity_mask()) and len(mask) < cpus:
-            group, _, usage = limits[0] if limits else (None, None, None)
-            limits.insert(0, (group, len(mask), _mask_busy(ticks, mask, usage)))
+            masks.setdefault(mask, next(reversed(walked), None))
             limit = min(limit or cpus, len(mask))
+        after = _cpu_ticks() if masks and ticks else {}
+        for mask, group in masks.items():
+            busy = _mask_busy(ticks, after, mask, used.get(group))
+            limits.append((group and os.path.realpath(group), len(mask), busy))
         readings.update(cpus=cpus, check_cpu_limit=limit)
     if background:
         readings.update(_cpu_limits(slice_dir, cpu_dir, cgroup_root, cgroup_file=cgroup_file,
