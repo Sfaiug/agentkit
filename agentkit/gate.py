@@ -173,9 +173,7 @@ def _load(value):
 def _run_readings(**modes):
     if not modes.get("shared_memory"):
         modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
-        # Only hints for sampling. Admission reads the actual reservations under _place_costs.
-        modes["cpu_peers"] = lambda: {c[2] for c in _held_prices(_heavy_max_existing() + 1).values()
-                                      if c and c[2]}
+        modes["cpu_peers"] = _cpu_peers
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items() if on})
 
@@ -1020,6 +1018,15 @@ def _heavy_max_existing():
         return best
     except OSError:
         return -1
+
+
+def _cpu_peers():
+    # Even a shared probe makes a free turn look taken to a grant. These hints
+    # can be skipped if the pool is empty or admission is busy.
+    if count := _heavy_max_existing() + 1:
+        with suppress(OSError), _place_costs(wait=False):
+            return {c[2] for c in _held_prices(count).values() if c and c[2]}
+    return set()
 
 
 def _heavy_held(since=math.inf):

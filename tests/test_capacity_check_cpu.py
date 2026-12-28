@@ -619,6 +619,61 @@ class InheritedCpuPlacement(CpuPlacement):
                     self.assertEqual(held.more(held.slots, 1, COST)[0], [])
                     self.assertIn("heavy suites: 1 at once", gate.host_status_line())
 
+    def test_sampling_does_not_hide_a_free_turn(self):
+        self.write(self.work, "cpu.max", "50000 100000\n")
+        rates = {self.cgroups: 0, self.work: 0}
+        with self.clock(rates), self.hold() as held:
+            self.assertEqual(len(held.slots), 1)
+
+        flock, events = fcntl.flock, []
+
+        def probe(slot, flags):
+            flock(slot, flags)
+            if flags == fcntl.LOCK_SH | fcntl.LOCK_NB:
+                events.append(Path(slot.name))
+                # A grant must not reach its exclusive turn probe while ours looks like a holder.
+                with (config.RUNS / ".heavy-costs").open("a") as costs, self.assertRaises(BlockingIOError):
+                    flock(costs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def during_sample():
+            with gate._place_costs(wait=False):
+                events.append("sampling")
+
+        with self.clock(rates, during_sample), patch.object(fcntl, "flock", probe):
+            gate._run_readings()
+        self.assertEqual(events, [gate.gate_lock(None, 0), "sampling"])
+        with self.clock(rates), self.hold() as held:
+            self.assertEqual(len(held.slots), 1)
+
+    def test_sampling_needs_neither_a_pool_nor_the_costs_lock(self):
+        rates = {self.cgroups: 0.25, self.work: 0.25}
+        with patch.object(config, "RUNS", self.root / "empty"), self.clock(rates):
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+            self.assertFalse(config.RUNS.exists())
+            config.RUNS.mkdir()
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+            self.assertEqual(list(config.RUNS.iterdir()), [])
+            gate.gate_lock(None, 0).touch()
+            (config.RUNS / ".heavy-costs").mkdir()    # cannot open the lock file
+            self.assertEqual(gate._run_readings()["slice_cpu_used"], 0.25)
+
+        flock = fcntl.flock
+
+        def never_wait(slot, flags):
+            self.assertEqual(Path(slot.name), config.RUNS / ".heavy-costs")
+            self.assertTrue(flags & fcntl.LOCK_NB)
+            return flock(slot, flags)
+
+        self.join(self.other)
+        self.write(self.other, "cpu.max", "50000 100000\n")
+        with self.clock({**rates, self.other: 0.25}), self.hold():
+            self.join(self.work)
+            self.assertEqual(gate._run_readings()["holder_usage"][str(self.other)], 0.25)
+            with gate._place_costs(), patch.object(fcntl, "flock", never_wait):
+                readings = gate._run_readings()
+                self.assertEqual(readings["slice_cpu_used"], 0.25)
+                self.assertNotIn(str(self.other), readings["holder_usage"])
+
     def test_pending_turns_under_each_shared_quota(self):
         self.join(self.other)
         for group in (self.work, self.other):
