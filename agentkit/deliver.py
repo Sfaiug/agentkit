@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1599,7 +1599,8 @@ def land_from_line(lp, upstream, deliver):
             return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
                                   failed=True)
         try:
-            with merge_lock(lp, upstream):
+            weight = nullcontext() if getattr(lp, "landing_unit", None) else landing_weight(lp)
+            with weight, merge_lock(lp, upstream):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
