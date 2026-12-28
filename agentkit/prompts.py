@@ -587,6 +587,11 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                 # other does (a folder there, git's pathspec settings) git alone says.
                 index = {"GIT_INDEX_FILE": str(Path(cache) / "index")}
                 gitcall.git(lp.wt, "read-tree", revision, env=index)
+                # What a check names may be the product itself (`python3 api.py`): laid over, its new
+                # fault passed for an old one. `revision` keeps its own copy of all that is no test.
+                own = set(gitcall.git_bytes(lp.wt, "ls-files", "-z", env=index).split("\0"))
+                own.difference_update(changed_test_paths(lp, named=False, changed=paths))
+                paths = [p for p in paths if p not in own]
                 listing = ("ls-files", "-z", f"--with-tree={tests_from}", "--")
                 listed = set(gitcall.git_bytes(lp.wt, *listing, *(f":(literal){p}" for p in paths),
                                                env=index).split("\0"))
@@ -734,8 +739,8 @@ def replay_findings(lp, rows, head):
     if rows:
         lp.round_dir.mkdir(parents=True, exist_ok=True)   # the replay logs come before the turn
     for index, row in enumerate(rows, 1):
-        command = row["evidence"]["run"]
-        now = {"run": command, "commit": head,
+        command, base = row["evidence"]["run"], row["evidence"].get("base")
+        now = {"run": command, "commit": head, **({"base": base} if base else {}),
                **proof_on(lp, command, lp.round_dir / f"replay-{index}.log", head)}
         replayed.append((row, now, hand_in.fails_as(now, row["evidence"])))
     return replayed

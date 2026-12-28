@@ -118,6 +118,23 @@ class Weighed(unittest.TestCase):
         submitted = prompts.weigh_review(self.lp, hand_in.Review([*rows, {"kind": "done"}]), self.head)
         return submitted, submitted.records[0]
 
+    def test_old_code_runs_its_own_product_a_check_names_and_the_check_it_has_not(self):
+        (self.wt / "smoke.py").write_text('import api\nassert api.mode == "base"\n')
+        (self.wt / "tool.py").write_text('mode = "ready"\nprint(mode)\n')
+        self.commit("A check of the mode, and a tool")
+        since = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "tool.py").write_text('mode = "offline"\nprint(mode)\n')
+        self.commit("The fix breaks the tool")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        self.lp.cmds = ["python3 smoke.py api.py", "python3 tool.py"]
+        submitted, row = self.weigh(followup("api.py:1", "mode is wrong", "python3 smoke.py || exit 7"))
+        self.assertEqual((submitted.verdict, row["evidence"]["base"]["returncode"]), ("FAIL", 0))
+        # and the commit the last review judged runs the tool it had then
+        row = hand_in.checked(["finding", "tool.py:2", "tool is off", "breaks callers", "--run",
+                               "python3 tool.py | grep -qx ready"], self.wt)
+        review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
+        self.assertEqual(review.verdict, "FAIL")
+
     def test_a_follow_up_caused_by_this_change_is_a_finding_and_older_defects_stay_follow_ups(self):
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode != "branch"')))
         self.assertEqual(submitted.verdict, "FAIL")

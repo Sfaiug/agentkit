@@ -181,6 +181,7 @@ out = pathlib.Path(sys.argv[6])
         # the reviewer's conversation resumes, so it holds the whole change already
         self.assertNotIn(f"## Diff ({self.lp.base_sha}...HEAD", prompt)
         self.assertIn("Re-proven by ak on this commit: still failing", self.lp.findings)
+        self.assertIn(f"Base {self.base}", self.lp.findings)
         self.write('mode = "fixed"\nflag = "fixed"\nextra = 1\n', "Fix the flag")
         self.assertEqual(self.review(), "PASS")
         self.assertEqual(self.records("finding"), [])
