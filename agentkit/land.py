@@ -1417,6 +1417,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         own = gitcall.declared(scratch, "tests")
         if own in costs:
             gate.split_suite_run(directory, state, own, lengths[own][0], costs[own], log)
+            gate.tidy_suite_run(directory, state, own, scratch, costs[own], log)
     text = f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n{text}"
     log_path.write_text(text)
     if not moved:
