@@ -644,7 +644,7 @@ def _listing(wt, *args, check=False, env=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False):
+def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
@@ -657,7 +657,7 @@ def dirty_paths(wt, env=None, check=False):
     """
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
-    tracked = _diff_paths(wt, "HEAD", check=check, env=env, ignore_submodules="dirty")
+    tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
     return tracked + [p for p in untracked.split("\0") if p]
@@ -1218,7 +1218,7 @@ def commit_leftovers(wt, log, artifacts, state):
     log("WARN committed uncommitted executor changes: " + ", ".join(dict.fromkeys(real + gone)))
 
 
-def committable_paths(wt, artifacts=(), env=None, check=False):
+def committable_paths(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     """(the dirty paths a commit of the checkout would take, the leftover junk it leaves): the
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), ignored untracked files and what the
@@ -1228,14 +1228,14 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     behind without a word.  Of a complete file/directory replacement only the new side is
     named: git drops the old one as it takes the new, and naming the old one too would take
     whatever else its directory holds, or reach through the link in its place."""
-    return _sort_dirty(wt, artifacts, env, check)[:2]
+    return _sort_dirty(wt, artifacts, env, check, rev=rev)[:2]
 
 
-def _sort_dirty(wt, artifacts=(), env=None, check=False):
+def _sort_dirty(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     """`committable_paths`, and the old side it does not name (`_displaced`), which an index
     read from HEAD still holds."""
-    dirty = dirty_paths(wt, OWN_INDEX if env is None else env, check)
-    deleted, displaced = refuse_undone_deletions(wt, artifacts, env, dirty)
+    dirty = dirty_paths(wt, OWN_INDEX if env is None else env, check, rev=rev)
+    deleted, displaced = refuse_undone_deletions(wt, artifacts, env, dirty, rev=rev)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
@@ -1302,12 +1302,12 @@ def hidden_edits(wt, env, wanted):
         return set(_diff_paths(wt, env=tmp_env, check=True)) & flagged
 
 
-def refuse_mixed_staged(wt, artifacts=(), env=None):
+def refuse_mixed_staged(wt, artifacts=(), env=None, *, rev="HEAD"):
     """Refuse any path staged differently from HEAD that also differs on disk, skipping
     `leftover_junk` unless in `artifacts` (matching `refuse_undone_deletions`).  `env`
     defaults to `project_env(wt)`, and all listings are checked so a read error holds."""
     call_env = project_env(wt) if env is None else env
-    staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
+    staged = _diff_paths(wt, "--cached", rev, env=call_env, check=True)
     _refuse_mixed(wt, staged, artifacts, call_env)
 
 
@@ -1323,7 +1323,7 @@ def _refuse_mixed(wt, staged, artifacts, env):
                            "index and disk hold different versions")
 
 
-def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
+def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None, *, rev="HEAD"):
     """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
     submodule move it would split.  Done-when artifacts are left out, and staging adds
     some names back (`_restaged`).  Junk's own deletions are committed as they are.
@@ -1336,7 +1336,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMTU", "--raw",
-                   "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
+                   "--no-abbrev", "-z", rev, "--", check=True, env=env)
     added, deleted, staged = set(), {}, {}
     old_links, new_links = {}, {}
     fields = iter(out.split("\0"))
@@ -1378,7 +1378,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
             if split or path in artifacts:
                 raise config.Error(f"a cleanup would split a staged submodule move at {shown(path)}: "
                                    "done-when output, junk, or not checked out at the staged commit")
-    displaced = _displaced(wt, deleted, staged, dirty, artifacts, env)
+    displaced = _displaced(wt, deleted, staged, dirty, artifacts, env, rev)
     if not added or not deleted:
         return deleted, displaced
 
@@ -1417,7 +1417,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     return deleted, displaced
 
 
-def _displaced(wt, deleted, staged, dirty, artifacts, env):
+def _displaced(wt, deleted, staged, dirty, artifacts, env, rev):
     """The staged deletions whose names staged work took: a file's by the files of a directory,
     a directory's files' by a file, link or submodule.  Refuse a replacement whose new side is
     not staged, not on disk, or all junk and done-when output, and one that would drop staged
@@ -1425,7 +1425,7 @@ def _displaced(wt, deleted, staged, dirty, artifacts, env):
     unstaged leftovers go with it, a replacement with nothing staged passes."""
     listed = dirty or ()
     if dirty is None and (deleted or staged):
-        listed = dirty_paths(wt, env, check=True)
+        listed = dirty_paths(wt, env, check=True, rev=rev)
     names = {path.rstrip("/"): path for path in (*deleted, *staged, *listed)}
     sides, whole = {}, set()
     for path in names.values():

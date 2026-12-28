@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -413,15 +414,15 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
         worker.kill_marked(mark)
 
 
-def _restore_cleaned(wt, run_dir, artifacts, env):
+def _restore_cleaned(wt, run_dir, artifacts, env, parent):
     """Bring back the branch's files the `cleanup:` line deleted, `git rm` included: that is no
     change of the run's. `cleanup.log` says the line ran, even in a removal cut short;
     `cleanup.restored` that they are back, so what a run going on here deletes later is its own."""
     done = run_dir / "cleanup.restored"
     if done.exists() or not (run_dir / "cleanup.log").exists():
         return
-    gitcall._edit_index(wt, "reset", "-q", env=env, paths=gitcall._diff_paths(
-        wt, "--cached", "--diff-filter=D", "HEAD", env=env, check=True))
+    gitcall._edit_index(wt, "reset", "-q", parent, env=env, paths=gitcall._diff_paths(
+        wt, "--cached", "--diff-filter=D", parent, env=env, check=True))
     # Never forced: what the line wrote where a file was stays. It fails for a file that is there
     # too, so what is still missing decides, not its exit code.
     gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
@@ -430,7 +431,7 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
     if lost:
         raise config.Error(f"git could not bring back {gitcall.shown(', '.join(lost[:3]))}, "
                            "which the cleanup deleted")
-    done.touch()
+    return done
 
 
 def _owner(state, wt, run_dir):
@@ -500,37 +501,132 @@ def preserve_checkout(state, wt, log, *, current=...):
         return _refuse(state, wt, log, exc)
 
 
-def _save_checkout(state, wt, log, current):
-    from . import gc
-    branch, artifacts = state.get("branch"), state.get("artifacts", ())
+def _read_regular(path):
+    # Git locks a symlink's target, not the link path itself.
     try:
-        env = gitcall.project_env(wt)
-        if (gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD") != f"refs/heads/{branch}"
-                or gitcall.in_progress(wt, *gitcall.STOPS)):
-            raise config.Error(f"the checkout is off {branch} or a git operation is unfinished")
-        if current is not None:
-            _restore_cleaned(wt, current.run_dir, artifacts, env)
-        if inner := gc.inner_repository(wt, gitcall.git_dir(wt, env)):
-            raise config.Error(inner)
-        # A listing git could not finish is not an empty one: what it missed would go with the checkout.
-        paths, junk = gitcall.committable_paths(wt, artifacts, env, check=True)
-        gitcall.refuse_mixed_staged(wt, artifacts, env)
-        if paths:
-            # --only takes these paths, leaving staged junk and done-when artifacts out.
-            # Hooks may rewrite or refuse work; saving it must do neither.
-            gitcall.add_paths(wt, paths, env=env)
-            gitcall._edit_index(wt, "-c", f"core.hooksPath={os.devnull}", "commit", "--only", "-m",
-                                state.get("title") or "Save run work", paths=paths, env=env)
-            paths, junk = gitcall.committable_paths(wt, artifacts, env, check=True)
-        # Work staged differently from the working file may be invisible to diff HEAD.
-        # It must stay too, unless the classifier already left it out as junk or an artifact.
-        staged = gitcall._diff_paths(wt, "--cached", "HEAD", env=env, check=True)
-        if paths or any(path not in junk and path not in artifacts
-                        and not gitcall.leftover_junk(wt, path) for path in staged):
-            raise config.Error("uncommitted work remains")
-        if (gitcall.git(state["repo"], "rev-parse", "--verify", f"refs/heads/{branch}")
-                != gitcall.git(wt, "rev-parse", "HEAD")):
-            raise config.Error(f"the branch in {state['repo']} does not hold the checkout's commit")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise config.Error(f"refusing non-regular {path.name}")
+        return info.st_mtime_ns, fh.read()
+
+
+def _selected_tree(wt, parent, paths, staged, index):
+    # Even literal pathspecs match descendants. Overlay only the exact entries and modes.
+    entries = gitcall._listing(wt, "ls-files", "--stage", "-z", check=True, env=staged)
+    remove = (f"0 {'0' * len(parent)}\t{path}\0" for path in paths)
+    add = (entry + "\0" for entry in entries.split("\0") if entry.partition("\t")[2] in paths)
+    gitcall.git(wt, "read-tree", parent, env=index)
+    gitcall.git(wt, "update-index", "-z", "--index-info", env=index,
+                decode=bytes, data=os.fsencode("".join(remove) + "".join(add)))
+    tree = gitcall.git(wt, "write-tree", env=index)
+    changed = set(gitcall._diff_paths(wt, parent, tree, env=index, check=True))
+    if not changed or not changed <= paths:
+        raise config.Error("commit has no changes or touches an excluded path")
+    return tree
+
+
+@contextmanager
+def _reserve(path, token):
+    lock = path.with_suffix(".lock")
+    try:
+        os.link(token, lock)
+        yield lock
+    finally:
+        # Even an interrupt just after rename may find another writer's lock here.
+        with suppress(FileNotFoundError):
+            if os.path.samestat(lock.lstat(), token.lstat()):
+                lock.unlink()
+
+
+def _save_work(state, wt, current, held):
+    from . import gc
+    repo, ref = state["repo"], f"refs/heads/{state['branch']}"
+    artifacts = state.get("artifacts", ())
+    # A private split index could expire the shared file backing the worker's index.
+    params = f"'core.hooksPath={os.devnull}' 'core.splitIndex=false'"
+    env = {**gitcall.project_env(wt), "GIT_CONFIG_PARAMETERS": params,
+           "GIT_WORK_TREE": str(wt.absolute())}
+    repo_env = {**gitcall.project_env(repo), "GIT_CONFIG_PARAMETERS": params}
+    common = gitcall.common_dir(wt, env)
+
+    def checkout():
+        identity = _checkout(wt, held)
+        if (not identity or not identity[1] or gitcall.in_progress(wt, *gitcall.STOPS)
+                or gitcall.git(wt, "symbolic-ref", "--quiet", "HEAD", env=env) != ref):
+            raise config.Error(f"the checkout is off {ref} or a git operation is unfinished")
+        if not common.samefile(gitcall.common_dir(repo, repo_env)):
+            raise config.Error(f"the branch in {repo} does not hold the checkout's commit")
+        return identity
+
+    before = checkout()
+    own = gitcall.git_dir(wt, env)
+    source, head = own / "index", own / "HEAD"
+    original_head = _read_regular(head)
+    parent = gitcall.git(wt, "rev-parse", "--verify", "HEAD", env=env)
+    original = _read_regular(source)
+    if inner := gc.inner_repository(wt, own):
+        raise config.Error(inner)
+    tmp = Path(held.enter_context(tempfile.TemporaryDirectory(dir=own)))
+    prepared = tmp / "staged"
+    staged = {**env, "GIT_INDEX_FILE": str(prepared)}
+    if original is None:
+        gitcall.git(wt, "read-tree", "--empty", env=staged)
+    else:
+        # Git rechecks same-size edits whose timestamp coincides with the index's.
+        stamp, data = original
+        prepared.write_bytes(data)
+        os.utime(prepared, ns=(stamp, stamp))
+        if prepared.stat().st_mtime_ns != stamp:
+            raise config.Error("could not preserve the index timestamp")
+    restored = None
+    if current is not None:
+        restored = _restore_cleaned(wt, current.run_dir, artifacts, staged, parent)
+    paths, junk, displaced = gitcall._sort_dirty(wt, artifacts, staged, check=True, rev=parent)
+    gitcall.refuse_mixed_staged(wt, artifacts, staged, rev=parent)
+    target = parent
+    if paths:
+        gitcall.add_paths(wt, paths, env=staged)
+        index = {**env, "GIT_INDEX_FILE": str(tmp / "commit")}
+        tree = _selected_tree(wt, parent, {*paths, *displaced}, staged, index)
+        title = state.get("title") or "Save run work"
+        target = gitcall.git(wt, "commit-tree", tree, "-p", parent, "-m", title, env=index)
+        paths, junk = gitcall.committable_paths(wt, artifacts, staged, check=True, rev=target)
+    cached = gitcall._diff_paths(wt, "--cached", target, env=staged, check=True)
+    if paths or any(path not in junk and path not in artifacts
+                    and not gitcall.leftover_junk(wt, path) for path in cached):
+        raise config.Error("uncommitted work remains")
+
+    # Only the conditional ref update and index rename need to exclude writers and switches.
+    token = tmp / "head"
+    token.touch()
+    with _reserve(source, prepared) as lock, _reserve(head, token):
+        if (_read_regular(source) != original or _read_regular(head) != original_head
+                or checkout() != before):
+            raise config.Error("the checkout or index changed while saving its work")
+        if target != parent:
+            if own.samefile(gitcall.git_dir(repo, repo_env)):
+                # update-ref would otherwise try to take our HEAD.lock.
+                (tmp / "HEAD").write_text(parent + "\n")
+                (tmp / "commondir").write_bytes(os.fsencode(common) + b"\n")
+                repo_env["GIT_DIR"] = str(tmp)
+            gitcall.git(repo, "update-ref", ref, target, parent, env=repo_env)
+        elif gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != parent:
+            raise config.Error(f"the branch in {repo} does not hold the checkout's commit")
+        if target != parent or restored:
+            lock.replace(source)
+        if restored:
+            restored.touch()
+
+
+def _save_checkout(state, wt, log, current):
+    branch = state.get("branch")
+    try:
+        with ExitStack() as held:
+            _save_work(state, wt, current, held)
     except (config.Error, OSError) as exc:
         if current is not None:
             _check_preservation(state, run_record.read_state(current.run_dir), wt)
