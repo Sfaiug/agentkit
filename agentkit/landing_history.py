@@ -424,9 +424,9 @@ def _alert_files(prices, commands, stack):
     return names if all(map(_label, names)) else ()
 
 
-def _sample(delta, impact, prices, split=None, *, commands=(), stack=None):
-    """Keep every direct and unpriced file, then try recent failures before alternating matches.
-    A priced label several pieces of the split shared costs at least what they all spent."""
+def _sample(delta, impact, prices, split=None, *, commands=(), stack=None, partial=()):
+    """Keep mandatory files together. Only independently verified alerts can stand alone
+    after a priced removal. A shared label costs at least what all its pieces spent."""
     hint, shared = split or (None, {})
     budget = Fraction(str(min(delivery_latency.TARGETS)))
 
@@ -440,11 +440,13 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None):
         total = sum((cost(name) for name in names if name in prices), Fraction(0))
         return total if total <= budget else None
 
-    chosen = dict.fromkeys((*delta["names"], *delta["unpriced"]))
+    chosen = {} if partial else dict.fromkeys((*delta["names"], *delta["unpriced"]))
     known = required_cost(chosen)
-    scope = None
-    if known is None:
-        # Without the change's own files only a complete repair sample is useful.
+    alerts, matches, scope = (), (), None
+    if partial:
+        alerts, scope = partial, "partial"
+    elif known is None:
+        # Without the change's own files an ordinary repair must fit in full.
         if not all(map(_label, chosen)):
             return None
         chosen = dict.fromkeys(_alert_files(prices, commands, stack))
@@ -455,16 +457,18 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None):
     elif impact.get("limited"):
         scope = "direct"
     elif len(chosen) < verification_patterns.MAX_OUTPUT:
-        alerts = sorted(_alert_files(prices, commands, stack), key=lambda name: (cost(name), name))
+        alerts = _alert_files(prices, commands, stack)
         matches = zip_longest(impact["related"], impact["patterns"])
-        for name in chain(alerts, chain.from_iterable(matches)):
-            if len(chosen) == verification_patterns.MAX_OUTPUT:
-                break
-            if name is None or name in chosen:
-                continue
-            if known + (spent := cost(name)) <= budget:
-                chosen[name] = None
-                known += spent
+
+    ranked = sorted(alerts, key=lambda name: (cost(name), name))
+    for name in chain(ranked, chain.from_iterable(matches)):
+        if len(chosen) == verification_patterns.MAX_OUTPUT:
+            break
+        if name is None or name in chosen:
+            continue
+        if known + (spent := cost(name)) <= budget:
+            chosen[name] = None
+            known += spent
     if not chosen or not all(map(_label, chosen)):
         return None
     panel = {"files": _digests(chosen), "known_seconds": float(known)}
@@ -520,16 +524,38 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
                    or not record.finite_number(cost) for name, cost in prices.items())):
         return none
     delta = verification_delta.direct(scratch, base, tree, prices)
-    if not delta or delta["removed"] or not all(map(suite_maintenance._file, delta["unpriced"])):
+    if not delta or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
-    impact = verification_patterns.impact(
-        scratch, base, tree, prices, delta["paths"], require_files=True, allow_change_limit=True)
-    if not impact:
-        return none
-    limited = impact.get("limited")
-    if limited is not None:
-        if limited != "change-bytes":
+    if delta["removed"]:
+        # A stale inventory cannot predict coverage. Prove the whole alert before pricing a subset.
+        alerts = _alert_files(prices, commands, stack)
+        if not alerts or not verification_patterns._available(scratch, tree, alerts):
             return none
+        sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        data = {"v": 1, "limited": "removed"}
+    else:
+        impact = verification_patterns.impact(
+            scratch, base, tree, prices, delta["paths"], require_files=True, allow_change_limit=True)
+        if not impact or impact.get("limited") not in (None, "change-bytes"):
+            return none
+        data = _prediction(delta, impact, prices)
+        sample = _sample(delta, impact, prices, _split(scratch, base, commands), commands=commands, stack=stack)
+        data["elapsed"] = time.monotonic() - started
+    if sample is not None:
+        names, panel = sample
+        payload = json.dumps({**data, "sample": panel}, separators=(",", ":"), allow_nan=False)
+        if len(payload) <= _PAYLOAD_BYTES:
+            return (payload, names) if with_names else payload
+    if not delta["removed"]:
+        payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
+        if len(payload) <= _PAYLOAD_BYTES:
+            return (payload, None) if with_names else payload
+    return none
+
+
+def _prediction(delta, impact, prices):
+    limited = impact.get("limited")
+    if limited:
         groups = {"direct": delta["names"]}
     else:
         groups = {"direct": delta["names"], "patterns": impact["patterns"]}
@@ -540,18 +566,7 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
         data["limited"] = limited
     data.update((key, _digests(names)) for key, names in groups.items())
     data["seconds"] = {key: math.fsum(prices[name] for name in names) for key, names in groups.items()}
-    split = _split(scratch, base, commands)
-    sample = _sample(delta, impact, prices, split, commands=commands, stack=stack)
-    data["elapsed"] = time.monotonic() - started
-    if sample is not None:
-        names, panel = sample
-        payload = json.dumps({**data, "sample": panel}, separators=(",", ":"), allow_nan=False)
-        if len(payload) <= _PAYLOAD_BYTES:
-            return (payload, names) if with_names else payload
-    payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
-    if len(payload) <= _PAYLOAD_BYTES:
-        return (payload, None) if with_names else payload
-    return none
+    return data
 
 
 def _file_map(names):
@@ -577,6 +592,8 @@ def _file_map(names):
 def _record_comparison(db, forecast, alert, labels, flaky, where, args):
     """Which groups selected each alerted file, independent of what actually ran."""
     data = json.loads(forecast)
+    if "seconds" not in data:
+        return
     selected = {}
     for group in sorted((*data["seconds"], "unpriced")):
         for digest in data[group]:

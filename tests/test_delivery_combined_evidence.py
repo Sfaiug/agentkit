@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner_words as fixture
-from agentkit import config, done_check, gitcall, hand_in, history, worker
+from agentkit import config, done_check, gitcall, hand_in, history, parsed, record, worker
 
 
 class CombinedEvidence(unittest.TestCase):
@@ -19,6 +19,29 @@ class CombinedEvidence(unittest.TestCase):
         self.stack.enter_context(patch.object(done_check.staffing, "collect_usage", return_value={}))
         self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
         self.enterContext(patch.object(done_check.asks, "listed", return_value=[]))
+
+    def test_the_checker_releases_other_sessions_records(self):
+        self.append(fixture.prompt(20, "Send daily reports."))
+        other = config.RUNS / "reports" / "run.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"launched_session": "harbour"}))
+        seen, kept = [], []
+
+        def turn(_cfg, _model, ask, workspace, out, **_kw):
+            seen.append((workspace / "runs/reports.md").exists())
+            if not seen[-1]:
+                kept.append(parsed.kept(other, record._state))
+            out.mkdir()
+            hand_in.write(out / hand_in.FILE, [{"kind": "turn"}, {"kind": "done"}])
+
+        with patch.object(parsed, "FRESH", 0), patch.object(worker, "turn", side_effect=turn):
+            done_check.gaps(self.cfg, "lagoon", self.record())
+            moved = other.with_name("new")
+            moved.write_text(json.dumps({"session": "lagoon", "title": "Reports"}))
+            moved.replace(other)
+            done_check.gaps(self.cfg, "lagoon", self.record())
+        self.assertEqual(seen, [False, True])
+        self.assertEqual(kept, [None])
 
     def test_one_turn_sees_only_shared_build_paths_from_distinct_merges(self):
         self.append(fixture.prompt(20, "Send daily reports and archive them."),

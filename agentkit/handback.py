@@ -97,15 +97,20 @@ def open_followup(state, text, repair=None, tip=None, split=None, check=None):
     seat, open at the target's `tip`: the target is everybody's.  A suite split holds its line
     forever, and its repository while open.
     """
-    for directory, other in run_record.runs_now():
+    def candidate(other):
+        if other.get("repo") != state.get("repo"):
+            return False
         if split:
-            if (other.get("repo") == state.get("repo") and other.get("split_suite")
-                    and (other["split_suite"] == split or followup_open(other))):
+            return other.get("split_suite")
+        return (other.get("followup") and other.get("run_id") != state.get("run_id")
+                and (repair or run_record.not_ended(other) or other.get("state") in run_record.FAILED))
+
+    for directory, other in run_record.matching(candidate):
+        if split:
+            if other["split_suite"] == split or followup_open(other):
                 return directory.name
             continue
-        if (other.get("run_id") != state.get("run_id") and other.get("followup")
-                and other.get("repo") == state.get("repo")
-                and other.get("repair") == repair
+        if (other.get("repair") == repair
                 and (repair.get("revert") or repair_open(other, tip) if repair else
                      transitions.launched_session(other) == transitions.launched_session(state)
                      and ((other["followup"].get("check") or "").strip() == check.strip() if check
@@ -119,9 +124,12 @@ def open_followup(state, text, repair=None, tip=None, split=None, check=None):
 def started_by(run_dir, item):
     """The fix run this ending already started for `item`, whatever became of it, or None: a
     handoff cut off before its receipt starts no item twice, not even one stopped since."""
-    for directory in run_record.run_dirs():
-        followup = (run_record.read_state(directory) or {}).get("followup") or {}
-        if followup.get("run") == run_dir.name and followup.get("text") == item:
+    def child(other):
+        followup = other.get("followup")
+        return isinstance(followup, dict) and followup.get("run") == run_dir.name
+
+    for directory, other in run_record.matching(child):
+        if other["followup"].get("text") == item:
             return directory.name
     return None
 
