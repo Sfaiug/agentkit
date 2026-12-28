@@ -46,7 +46,7 @@ class CodexQueueSkip(Sandbox):
             self.seat()
             self.assertTrue(watch.keep_questions(SEAT, questions, ask_origin=(native, clipped)))
             self.assertEqual(bool(self.observe(CLIP_SPLIT, run=False)), clipped)
-        self.assertIsNone(self.observe(FULL))
+        self.assertIsNotNone(self.observe(FULL, run=False))     # its controls show it queued, looked at or not
         latch.unlink()
         os.mkfifo(latch)
         self.assertIsNone(self.observe(CLIP_SPLIT))
@@ -68,9 +68,10 @@ class CodexQueueSkip(Sandbox):
                                ("queued_group", {"question_ids": [Q_SHAPE], "drawn": 1}, CLIP_INLINE)):
             self.seat(unasked=UNASKED, **{key: val})
             self.assertIsNotNone(self.observe(rows))
-        self.seat(unasked=UNASKED)    # group lost, no origin: 4 rows allows only a same-[tool, call] sibling
-        for bad in ([*FULL[:2], "  \x1b[38;5;75mWhich color?\x1b[39m   ", *FULL[3:]],
-                    [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "],
+        # Group lost, no origin, the skipped one dropped by a look: 4 rows allows only a same-[tool, call] sibling.
+        self.seat(unasked={"questions": UNASKED["questions"][1:]})
+        self.assertIsNotNone(self.observe([*FULL[:2], "  \x1b[38;5;75mWhich color?\x1b[39m   ", *FULL[3:]], run=False))
+        for bad in ([" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small ", "\x1b[0m "],
                     [FULL[2], FULL[4], FULL[8], " "]):    # unsupported 4-row expanded layout
             self.assertIsNone(self.observe(bad))
         self.assertIsNotNone(self.observe([" ", "  \x1b[38;5;75mWhich color?", "\x1b[39m  \x1b[1;7m› 1. Red ", "\x1b[0m "]))
@@ -200,7 +201,7 @@ class CodexQueueSkip(Sandbox):
         latch()
         self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), turn_end.REASON)
         self.assertEqual((watch.seat_read(SEAT)["unasked"], codex.read(rec())["skipped_questions"], notify.last(SEAT)),
-                         (only_color, [Q_COLOR], None))
+                         (only_color, [Q_SHAPE, Q_COLOR], None))
         notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
         latch()
         self.assertEqual(turn_end.held(SEAT, {"last_assistant_message": "Done."}, []), "")
@@ -299,6 +300,8 @@ class CodexQueueSkip(Sandbox):
         # Skipping during stuck-notice cleanup is reflected in the final reminder and unfinished-work gate.
         notify.record(SEAT, "needs", f"{turn_end.STUCK} stalled")
         self.seat(unasked=pair, queued_questions=[Q_SHAPE, Q_COLOR])
+        with codex._locked_receipt(self.receipt) as data:
+            data["skipped_questions"] = [Q_COLOR]
         orig_clear = notify.clear
         def skip_during_clear(name, **kw):
             if kw.get("prefix") == turn_end.STUCK:

@@ -486,6 +486,19 @@ class CodexQueueNavigation(CodexLiveQuestions):
             self.looked("counting", attached=True)
             check_clip(["D?"], [single])
 
+            # A look after each skip, at the next card on 4 rows or before Codex redraws, loses no later skip.
+            card = ["", "  \x1b[38;5;75mNext?\x1b[39m", "  \x1b[1;7m› 1. Yes\x1b[0m", ""]
+            for call, before, after in (("call_3", clipped, card), ("call_4", three, three)):
+                ids = [codex.question_id(call, n) for n in range(3)]
+                watch.seat_write(SEAT, unasked=None)
+                watch.keep_questions(SEAT, list(zip(("E?", "F?", "G?"), ids)))
+                self.looked("three", three, attached=True), self.looked("before", before, attached=True)
+                for title in ("E?", "F?", "G?"):
+                    skip(title, full=after is three)
+                    self.looked("after", after, attached=True)
+                self.assertEqual((codex.read(config.session_record(SEAT))["skipped_questions"],
+                                  watch.seat_read(SEAT)["unasked"]), (ids, None))
+
     def test_delayed_reply(self):
         clipped, frame, ids = COMPOSER[:4], [None], []
         queue = lambda n: [WORKING, "• Queued follow-up inputs", f"  ? {n} questions", "    shift+← to answer", *COMPOSER]

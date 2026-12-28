@@ -94,11 +94,16 @@ def _active_origins(name):
     return watch.AskOrigins(name, native).active() if native else []
 
 
+def _recorded(receipt):
+    """Every skip on that launch receipt: a look drops its question from the seat's record."""
+    raw = receipt.get(KEY)
+    return [qid for qid in raw if isinstance(qid, str)] if isinstance(raw, list) else []
+
+
 def skipped(record, unasked, *, blocking=True):
     """Native question ids recorded skipped on this launch that still stand in `unasked`."""
     kept = {q["id"] for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]} if isinstance(record, dict) else set()
-    raw = codex.read(record, blocking=blocking).get(KEY) if kept else None
-    return list(dict.fromkeys(qid for qid in raw if isinstance(qid, str) and qid in kept)) if isinstance(raw, list) else []
+    return list(dict.fromkeys(qid for qid in _recorded(codex.read(record, blocking=blocking)) if qid in kept)) if kept else []
 
 
 def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
@@ -172,18 +177,18 @@ def observer(seat, capture, receipt=None):
         allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
                    for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
                    if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
-        if not fallback and qid not in allowed:
-            if not clipped:
-                return None
-            calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
+        # Drawn controls show the card is queued. Four rows draw none, so there a look saw it queued,
+        # it was first asked that short, or a card of its call was skipped.
+        if clipped and qid not in allowed:
+            calls = {key for x in _recorded(codex.read(record, blocking=False)) if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        calls_kept, launch = {_call_key(q["id"]) or q["id"] for q in kept}, record["codex_launch"]
         def save():
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:
                     if data is not None and data.get("launch") == launch:
-                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in kept_ids] if isinstance(data.get(KEY), list) else []
+                        seen = [x for x in _recorded(data) if (_call_key(x) or x) in calls_kept]
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
         return save
     return observe
