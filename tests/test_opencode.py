@@ -1132,7 +1132,22 @@ class OpenCode(OpenCodeFixture):
             history.start_run("r1")
             transitions.history_role_tokens("r1", "executor", out)
             row = history.get("r1")
-        self.assertEqual(row["executor_tokens"], 190)
+            # the next round resumes the session, whose total holds the first turn again
+            resumed = self.root / "round-2-executor"
+            resumed.mkdir()
+            (resumed / "events.jsonl").write_text(json.dumps({
+                "type": "result", "sessionID": "ses_last", "usage": {
+                    "input_tokens": 130, "output_tokens": 35, "cache_read_input_tokens": 60}}) + "\n")
+            for began, turn in enumerate((out, resumed)):
+                (turn / "harness").write_text("opencode")
+                os.utime(turn / "harness", (began, began))
+            both = []
+            for run_id, turns in (("r2", (out, resumed)), ("r3", (resumed, out))):   # counted in either order
+                history.start_run(run_id)
+                for turn in turns:
+                    history.add_turn_tokens(run_id, "executor", [turn], harness="opencode")
+                both.append(history.get(run_id)["executor_tokens"])
+        self.assertEqual((row["executor_tokens"], *both), (190, 225, 225))
 
     def test_step_tokens_alone_report_nothing(self):
         # OpenCode streams per-step tokens on tool turns and none at all on trivial ones;

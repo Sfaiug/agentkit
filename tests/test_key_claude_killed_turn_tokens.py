@@ -195,9 +195,8 @@ class AKilledTurnWhoseTranscriptNeverCameHome(Turn, unittest.TestCase):
         self.assertEqual(self.kept(fix=True), [(model, *GREW[model]) for model in (HAIKU, OPUS)])
 
     def test_the_run_s_executor_tokens_count_each_message_once(self):
-        # beside the fix's, which its result's own `usage` gives
-        self.assertEqual(self.executor_tokens, sum(sum(counts) for _, *counts in self.kept())
-                         + sum(GREW[OPUS]))
+        self.assertEqual(self.executor_tokens, sum(
+            sum(counts) for fix in (False, True) for _, *counts in self.kept(fix=fix)))
 
 
 class AKilledTurnWhoseStreamShowedNoMessage(Turn, unittest.TestCase):

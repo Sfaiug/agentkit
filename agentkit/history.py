@@ -1321,16 +1321,21 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     counted = set(json.loads(row[0] or "[]"))
     plugin = harness_plugin(harness)
     values = []
+
+    def held():
+        return connection.execute("SELECT COALESCE(SUM(input + cache_write + cache_read + output), 0) "
+                                  "FROM turn_usage WHERE run_id=?", (run_id,)).fetchone()[0]
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
         if turn not in counted and not _in_a_later_one(connection, plugin, out, counted):
-            value = plugin.tokens(out)
+            before = held()
             usages = _turn_usage(connection, plugin, run_id, out)
-            if value is None and usages:
-                # a turn killed before its stream showed a usage, its session's transcripts
-                # holding its messages, totals its counts
-                value = sum(sum(usage[4:8]) for usage in usages)
+            # its own counts first: a harness's total holds a resumed session's earlier turns
+            # again, or leaves its helpers out, and a killed turn has none.  Counted after the
+            # turn that resumed it, it adds no share that one's row just gave back
+            value = (sum(sum(usage[4:8]) for usage in usages) + held() - before if usages
+                     else plugin.tokens(out))
             if value is not None:
                 values.append(value)
                 counted.add(turn)
