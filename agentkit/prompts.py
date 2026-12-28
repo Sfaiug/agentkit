@@ -436,12 +436,26 @@ def changed_paths(lp, head, *only, env=None):
 
 def changed_test_paths(lp, head="HEAD", named=True, changed=None, cited=None):
     """The branch's changed tests among `changed`, by default `changed_paths(lp, head)`:
-    test-shaped paths, and with `named` every file a done-when command names, save the one a
-    finding `cited`: the product itself, whose fault laid over the old code merged as an old one."""
+    test-shaped paths, and with `named` files named by the task's checks."""
+    def is_test(path):
+        return any(part in TEST_DIRS for part in Path(path).parts[:-1]) or test_named(path)
+
+    def names(cmd, path):
+        # A check of tests/check.py need not share a version with check.py.
+        return path in cmd and re.search(rf"(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w./-])", cmd)
+
     # Include removed paths too: renaming a test out of discovery must remain visible.
-    return [p for p in (changed_paths(lp, head) if changed is None else changed) if (
-        any(part in TEST_DIRS for part in Path(p).parts[:-1]) or test_named(p)
-        or (named and p != cited and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
+    if changed is None:
+        changed = changed_paths(lp, head)
+    cmds = getattr(lp, "cmds", ()) if named else ()
+    product_checks = ()
+    if cited and not is_test(cited):
+        # A check naming the product can name several files that must agree on a version.
+        product_checks = [cmd for cmd in cmds if names(cmd, cited)]
+        # Restoring a removed file that became a folder restores everything under it.
+        changed = (p for p in changed if p != cited and not cited.startswith(p + "/"))
+    return [p for p in changed if is_test(p) or (
+        any(p in cmd for cmd in cmds) and not any(names(cmd, p) for cmd in product_checks))]
 
 
 def test_named(path):
@@ -787,7 +801,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log",
+                                lp.base_sha, head, cited=row["path"])
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(

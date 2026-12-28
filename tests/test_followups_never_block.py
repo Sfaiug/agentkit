@@ -118,8 +118,29 @@ class Weighed(unittest.TestCase):
         submitted = prompts.weigh_review(self.lp, hand_in.Review([*rows, {"kind": "done"}]), self.head)
         return submitted, submitted.records[0]
 
+    def test_a_check_naming_two_modules_does_not_mix_their_versions_on_base(self):
+        # Both versions read the second column. Only the old reader with the new numbering
+        # could read a one-field row.
+        def version(number, index):
+            (self.wt / "columns.py").write_text(f"NAME = {number}\n")
+            (self.wt / "api.py").write_text(
+                f"import columns\ni = {index}\ndef name(row):\n    return row[i]\n")
+            self.commit(index)
+            return run.git(self.wt, "rev-parse", "HEAD")
+
+        self.lp.state["base_sha"] = version(2, "columns.NAME - 1")
+        self.head = version(1, "columns.NAME")
+        self.lp.cmds = ["python3 -m py_compile api.py columns.py", "python3 columns.py"]
+        row = hand_in.checked(["finding", "api.py:4", "short row crashes", "breaks import",
+                               "--run", """python3 -c 'import api; api.name(["Alice"])'"""], self.wt)
+        submitted, row = self.weigh(row)
+        self.assertEqual((submitted.verdict, row["kind"]), ("PASS", "follow-up"))
+        self.assertIn("IndexError", row["evidence"]["base"]["output"])
+
     def test_a_follow_up_caused_by_this_change_is_a_finding_and_older_defects_stay_follow_ups(self):
-        submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode != "branch"')))
+        self.lp.cmds = ["python3 api.py"]
+        regression = followup("api.py:1", "mode is wrong", probe('api.mode != "branch"'))
+        submitted, row = self.weigh(regression)
         self.assertEqual(submitted.verdict, "FAIL")
         self.assertEqual((row["kind"], row["handed"]), ("finding", "follow-up"))
         self.assertEqual(row["evidence"]["commit"], self.head)
@@ -128,6 +149,9 @@ class Weighed(unittest.TestCase):
         self.assertEqual(submitted.followups, [])
         self.assertEqual(submitted.followup_checks, {})
         self.assertEqual(submitted.preexisting, [])
+        submitted, row = self.weigh(dict(regression, before=self.base))
+        self.assertEqual((submitted.verdict, row["kind"]), ("PASS", "note"))
+        self.assertEqual(row["dropped"], "the command did not fail on base")
         # one failing on base too is from before the task, whatever the reviewer said
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode == "fixed"')))
         self.assertEqual(row["kind"], "follow-up")

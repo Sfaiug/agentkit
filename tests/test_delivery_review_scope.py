@@ -82,28 +82,31 @@ class FixerReport(unittest.TestCase):
             self.assertEqual(row["evidence"]["base"]["output"], row["evidence"]["output"])
 
     def test_base_restored_path(self):
+        self.lp.cmds = ["python3 api.py"]
         check = """python3 -c 'import api; print("checking"); assert api.mode == "base"'"""
+        unnamed = "grep -q base same.py"
         said = f"Base {self.base} (cited path restored from the reviewed commit):"
         silent = f"Base {self.base}:"
-        # the branch's changed tests are restored whether or not the task names api.py, and api.py
-        # where it does, unless the finding is about it
-        for cmds, path, exits, restored in (
-                (["python3 api.py"], "api.py", (1, 0), False),
-                (["python3 api.py"], "same.py", (1, 1), False),
-                (["true"], "api.py", (1, 0), False),
-                (["true"], "tests/proof [1].py", (1, 0), True)):
-            with self.subTest(cmds=cmds, path=path):
-                self.lp.cmds = cmds
-                self.review(proof.finding(f"{path}:1", "mode changed", check))
-                state = record.read_state(self.directory)
-                evidence = state["review_records"][0]["evidence"]
-                self.assertEqual((evidence["returncode"], evidence["base"]["returncode"]), exits)
+        cases = (("api.py", check, 0, False),
+                 ("same.py", check, 1, False),
+                 ("same.py", unnamed, 0, False),
+                 ("tests/proof [1].py", unnamed, 0, True),
+                 ("tests/proof [1].py", check, 1, True))
+        self.review(*(proof.finding(f"{path}:1", "mode changed", cmd) for path, cmd, *_ in cases))
+        state = record.read_state(self.directory)
+        fixer = prompts.without_followups(prompts.saved_findings(self.directory, state))
+        for case, row, item in zip(cases, state["review_records"][:-1], fixer.split("\n- ")[1:], strict=True):
+            path, cmd, code, restored = case
+            with self.subTest(path=path, cmd=cmd):
+                evidence = row["evidence"]
+                self.assertEqual((evidence["returncode"], evidence["base"]["returncode"]), (1, code))
                 self.assertIs(evidence["base"]["cited_path_restored"], restored)
-                fixer = prompts.without_followups(prompts.saved_findings(self.directory, state))
-                self.assertIn(said if restored else silent, fixer)
-                self.assertNotIn(silent if restored else said, fixer)
+                self.assertIn(said if restored else silent, item)
+                self.assertNotIn(silent if restored else said, item)
+                if code == 1:
+                    self.assertIn("[captured output identical to the commit's above]", item)
                 del evidence["base"]["cited_path_restored"]
-                self.assertIn(silent, hand_in.item_text(state["review_records"][0]))
+                self.assertIn(silent, hand_in.item_text(row))
         removed = prompts.proof_on(self.lp, "test ! -e tests/removed.py", self.directory / "proof.log",
                                    self.base, self.head, cited="tests/removed.py")
         self.assertEqual((removed["returncode"], removed["cited_path_restored"]), (0, True))

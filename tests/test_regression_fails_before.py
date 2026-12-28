@@ -452,6 +452,14 @@ class RegressionFailsBefore(unittest.TestCase):
         proof = prompts.proof_on(self.loop(), "grep -qx head test_runner/driver.py",
                                  self.directory / "proof.log", judged, head)
         self.assertEqual(proof["returncode"], 0, proof)
+        # A proof about the driver must keep the old runner, even through the folder path.
+        lp = self.loop(["python3 test_runner/driver.py"])
+        for revision, check in ((self.base, "grep -qx runner test_runner"),
+                                (judged, "grep -qx judged test_runner/driver.py")):
+            proof = prompts.proof_on(lp, check, self.directory / "proof.log", revision, head,
+                                     cited="test_runner/driver.py")
+            self.assertEqual(proof["returncode"], 0, proof)
+            self.assertFalse(proof["cited_path_restored"])
         self.assert_restored(head)
 
     def test_tests_named_as_git_s_text_would_misread_them_reach_base_as_named(self):
