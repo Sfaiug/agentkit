@@ -675,14 +675,14 @@ def waited(name, notice, at):
 
 def opened(session, capture):
     """Record the first interactive open of this notice, including its output baseline.  A
-    watcher's alert gets none while a login keeps refusing that seat's runs: output after an
-    open answers nothing there."""
+    watcher's alert that asks on (`watch.asks_on`) gets none: output after an open answers
+    nothing there."""
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session:
         previous = dict(last(session) or {})      # its own: an old notice is dated below
         if not previous or previous.get("opened_at") is not None:
             return                 # two quick opens must not erase progress between them
-        if previous.get("watcher") is True and watch.login_refusing(session):
+        if previous.get("watcher") is True and watch.asks_on(session):
             return
         pane = capture()
         stamp = previous.get("time")
@@ -1892,9 +1892,10 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             completion = _completion(name) if word == "done" else None
             # A needs you whose question still stands keeps its episode through a turn a run's
             # result opens, paused or not: the same question, asked again at that turn's stop, is
-            # no news.
+            # no news.  Nor is an alert that asks on through a turn, as each of ak's own tries at
+            # a refused one would page its owner anew.
             kept = (card.get("word") == "needs you" and word in ("working", "paused")
-                    and asked is not None)
+                    and (asked is not None or watch.asks_on(name)))
             if (poll and not kept and card.get("word") == "needs you"
                     and word not in ("needs you", "done")
                     and not watch.seat_closed_by_owner(name)):

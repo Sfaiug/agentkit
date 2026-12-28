@@ -1708,12 +1708,8 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
             previous = state["seen_at"].get(name, 0)
             state["seen_at"][name] = max(time.time(), math.nextafter(previous, math.inf))
             last = notify.last(name)
-            # the user is taking over the watcher's recovery, which they cannot do for a login
-            # that keeps refusing: its answer or its runs' ending takes that card down.  Nor has one
-            # who only looked in gone on with a turn left to them (`safety_held`)
-            theirs = (opening and last and last.get("watcher") is True
-                      and not login_refusing(name)
-                      and (state["stalls"].get(name) or {}).get("kind") != "safety")
+            # the user is taking over the watcher's recovery, but from an alert that asks on
+            theirs = opening and last and last.get("watcher") is True and not asks_on(name)
             if theirs:
                 notice = last["text"]
             if not opening or not last or theirs:
@@ -4410,11 +4406,13 @@ def refusing_login(run_dir, state):
     return login_refusals.owed(run_dir) if state.get("state") in run_record.GOING else None
 
 
-def login_refusing(name):
-    """Whether a login keeps refusing a run of that seat's."""
+def asks_on(name):
+    """Whether an alert of ak's goes on asking that seat's owner though they open it or a turn
+    begins there, until a look finds its cause over: a safety check refused its last turn
+    (`heard`), or a login keeps refusing a run of its."""
     from . import menu as menu_mod    # the menu imports this module
-    return any(refusing_login(run_dir, state)
-               for run_dir, state in own_runs(name, menu_mod.run_records()))
+    return "heard" in (load_state()["stalls"].get(name) or {}) or any(
+        refusing_login(run_dir, state) for run_dir, state in own_runs(name, menu_mod.run_records()))
 
 
 def owed_login(run_dir, state):
@@ -4550,7 +4548,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
                                       "question_ids": clipped[0]} if card else {})}
     # Codex runs no hook where a turn fails: the one its owner was told of (`safety_held`, `health`)
     # is over, and its last, until a hook is heard later than any was by then (`config.heard_at`
-    # only grows).  What they were told is then of no turn any more, before a look takes it back.
+    # only grows).  What they were told is then of no turn any more, until a look takes it back or
+    # finds that later turn refused too.
     heard = (stalls.get(name) or {}).get("heard")
     refused = heard is not None and (_stamp(found.get("hooked_at")) or 0) <= heard
     if heard is not None and not refused and last and last.get("watcher"):
@@ -8672,8 +8671,19 @@ def health(cfg, state, dry_run, log, names=None):
             refused = alert["text"] if alert.get("watcher") and any(
                 words in alert["text"] for words in (SAFETY_REFUSAL, SAFETY_OFF)) else None
             stalled = refused or stalls.get(name, {}).get("signature") == SAFETY_REFUSAL
-            if ((stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL)
-                    and recorded_error(harness, name) not in (None, SAFETY_REFUSAL)):
+            error = None
+            if stalled or blank and seat_read(name).get("stall") == SAFETY_REFUSAL:
+                # in this order, as in `safety_held`: its record has a line before its hook runs
+                heard = (last_look(name, harness) or {}).get("hooked_at") or 0
+                error = recorded_error(harness, name)
+            if (error == SAFETY_REFUSAL and not dry_run
+                    and stalls.get(name, {}).get("heard", heard) < heard):
+                with state_lock():      # a turn since they were asked was refused too: still asked
+                    if name in sync_seen(state, load_state()):
+                        continue
+                    stalls[name]["heard"] = heard
+                    _write_state(state)
+            if error not in (None, SAFETY_REFUSAL):
                 if stalled:
                     if dry_run:
                         stalls.pop(name, None)
