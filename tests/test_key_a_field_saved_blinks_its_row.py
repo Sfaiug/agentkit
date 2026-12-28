@@ -84,8 +84,7 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
     def test_a_subscriptions_price_saved_blinks_its_cell(self):
         self.opened("config_subscriptions")
         self.shows(lambda rows: self.at(self.now + 1) or "84%" in plain(rows[3]))    # its meter up
-        first, row = self.settled(), 3
-        cell = [at for at, (_, look) in enumerate(first[row]) if SELECTION in look]
+        row, cell = 3, [at for at, (_, look) in enumerate(self.settled()[3]) if SELECTION in look]
         for typed, saved in (("BSpace", "5"), "205"), (["BSpace"] * 3, "200"):   # emptied: the list
             self.term.keys("Enter", *typed, "Enter")
             self.shows(lambda rows: plain(rows[row])[cell[0]:cell[-1] + 1].strip() == saved
