@@ -625,13 +625,13 @@ def reviewed_before(lp, before, head):
     return before if before and not lp.scratch and before != head else None
 
 
-def earlier_findings(lp):
+def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
-    pending = lp.state.get("review_pending")
+    pending = state.get("review_pending")
     if isinstance(pending, dict) and isinstance(pending.get("earlier"), list):
         return [row for row in pending["earlier"] if isinstance(row, dict)]
-    return [row for row in (lp.state.get("review_records") or [])
+    return [row for row in (state.get("review_records") or [])
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
@@ -707,7 +707,7 @@ def earlier_sites(lp, head, since):
     """Where the last review's blocking findings can stand on `head` (`moved_lines`: moved, or
     any of the lines the fix put in their place): a finding handed in again there upholds an
     earlier one, in whatever words, inside the fix delta or not."""
-    return {(row["path"], at) for row in earlier_findings(lp)
+    return {(row["path"], at) for row in earlier_findings(lp.state)
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 

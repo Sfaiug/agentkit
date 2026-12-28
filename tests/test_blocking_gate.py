@@ -351,7 +351,7 @@ out = pathlib.Path(sys.argv[6])
         out = self.root / "fixer"
         out.mkdir()
         findings = out / "findings.json"
-        findings.write_text(json.dumps(prompts.earlier_findings(self.lp)))
+        findings.write_text(json.dumps(prompts.earlier_findings(self.lp.state)))
         with patch.dict(os.environ, {hand_in.ENV: hand_in.start(
                 out, self.wt, role="fixer", findings=findings)}):
             self.assertEqual(hand_in.main(["done"]), 0)
@@ -387,7 +387,7 @@ out = pathlib.Path(sys.argv[6])
         self.lp.state["review_pending"] = {"earlier": [{"kind": "finding", "path": "api.py", "line": 2,
                                                         "what": "flag is wrong", "evidence": {"run": self.flag_fixed}}]}
         self.lp.state["review_records"] = []
-        self.assertEqual([row["line"] for row in prompts.earlier_findings(self.lp)], [2])
+        self.assertEqual([row["line"] for row in prompts.earlier_findings(self.lp.state)], [2])
 
     def test_a_touched_line_still_failing_is_one_finding_with_the_reviewers_own(self):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")

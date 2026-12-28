@@ -48,7 +48,7 @@ from .transitions import (branch_run, change_budget, change_of, change_on, repla
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, seat_lines, settled,
     stands_on_dependency)
-from .prompts import (done_when_block, fix_body, fixer_words, linked_outcome, overridden_section,
+from .prompts import (done_when_block, earlier_findings, fix_body, fixer_words, linked_outcome, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
     answered, scope_is_real,
@@ -398,7 +398,10 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             state["from"] = from_branch
         if change:
             state["change"] = change
-            state["left"] = before.get("left") or []     # by its last finished review, for this run's first
+            # what the change's last finished review proved, for this run's first: the run before
+            # still holds what it took over itself where no review of its own finished
+            state["left"] = before.get("left") or [row for row in earlier_findings(before)
+                                                   if "commit" in (row.get("evidence") or {})]
         if scratch:
             log(f"scratch workspace {wt}: no repository, so no branch, no PR and no merge")
         elif not opts["--no-worktree"]:
