@@ -308,6 +308,8 @@ class Cleanup(Sandbox):
                  "repo": str(repo), "worktree": str(wt), "branch": branch,
                  "merged": True, "started_at": now - 90, "finished_at": now - 60,
                  "pid": DEAD, "process_identity": None}
+        (config.RUNS / "coded").mkdir(parents=True)
+        run_record.save_state(config.RUNS / "coded", state)
         worktrees.drop_checkout(state, lambda _message: None)
         self.assertFalse(wt.exists())
         left = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",

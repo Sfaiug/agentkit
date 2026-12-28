@@ -56,21 +56,32 @@ def handed(cwd, *, limit=None):
 # Atlas, I don't want to be in the worst place than where we started, and this is your task to make
 # sure that it doesn't happen for any repo and any user".
 def at_ceiling(cwd, base):
-    """Do the test files on `base` take ten minutes of all this machine's processors?  A time counts
-    under the file's own path there, whole or before `::`."""
+    """Do the test files on `base` take ten minutes of all this machine's processors?"""
+    times = recorded(cwd, base)
+    # rounded, as floats added up in two steps can come out just below
+    return bool(times) and round(math.fsum(times.values()), 6) >= 600 * host.cpu_count()
+
+
+def recorded(cwd, base):
+    """{each test file on `base` with a recorded time: its seconds}."""
     from . import prompts
-    times = read(handed(cwd))
+    times = by_file(read(handed(cwd)))
     if not times:
-        return False
+        return {}
     held = set(gitcall.git_bytes(cwd, "ls-tree", "-r", "--name-only", "-z", base).split("\0"))
+    return {path: took for path, took in times.items()
+            if path in held and prompts.test_named(path)}
+
+
+def by_file(times):
+    """{file: seconds} of `times`, by test ID.  A file timed whole needs no estimate from its
+    parts, as in roundloop._deal_chosen."""
     found = {}
     for name, took in times.items():
-        path, _, part = name.removeprefix("./").partition("::")
-        if took < math.inf and path in held and prompts.test_named(path):
-            found[path, part] = took
-    # A file timed whole needs no estimate from its parts, as in roundloop._deal_chosen.
-    return math.fsum(took for (path, part), took in found.items()
-                     if not part or (path, "") not in found) >= 600 * host.cpu_count()
+        if took < math.inf:
+            path, _, part = name.removeprefix("./").partition("::")
+            found.setdefault(path, {})[part] = took
+    return {path: each.get("", math.fsum(each.values())) for path, each in found.items()}
 
 
 def unreported(repo):

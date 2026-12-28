@@ -1,6 +1,8 @@
 """A slow whole suite the landing line passes earns one split run, with ak's concurrent branch
 check; a maintenance launch interrupted before its first record leaves only staging proven unused,
 and its child is complete only once its record and history row agree it was not needed or merged.
+A suite cut into pieces and at its ceiling earns one run a day that makes a group of like tests
+cheaper (`TidyRun`).
 
 Offline: temporary HOME, fake check lengths, admission and launches; short local proof commands.
 """
@@ -14,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -21,8 +24,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import (care_release, config, gate, gc, handback, history, land, record, run, task,
-                      watch)
+from agentkit import (care_release, config, gate, gc, handback, history, host, land, record, run,
+                      suite_times, task, watch)
+from fixtures.clock import Clock
 import test_lander_red_main as red_main
 import test_suite_pieces as pieces
 
@@ -465,6 +469,142 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
             saved.rename(target)
             self.assertIsNone(answer, (call, target, link))
         self.assertEqual(classify(), "complete")
+
+
+CART, TAX, LOGIN = "tests/test_cart.py", "tests/test_cart_tax.py", "tests/test_login.py"
+# Runs the files AK_ONLY lists, once both sides started, at the seconds each one's text gives.
+RUNNER = """import os, pathlib, signal, time
+started = pathlib.Path(os.environ["STARTED"])
+(started / str(os.getpid())).touch()
+signal.alarm(60)
+while len(list(started.iterdir())) < 2:
+    time.sleep(0.01)
+assert os.environ["AK_SHARD"] == "1/1"
+code = 0
+for name in pathlib.Path(os.environ["AK_ONLY"]).read_text().splitlines():
+    seconds, *unnamed = pathlib.Path(name).read_text().split()
+    if seconds == "setup":      # a runner may end red for a name it has no test of
+        code = print(name, file=open(os.environ["AK_NOT_THERE"], "a")) or 1
+        continue
+    if not unnamed:
+        print(name, file=open(os.environ["AK_RAN"], "a"))
+    print(f"PASS  {name} ({float(seconds)}s)")
+raise SystemExit(code)
+"""
+
+
+class TidyRun(unittest.TestCase):
+    prepare, spawn, line = SplitSuiteRun.prepare, SplitSuiteRun.spawn, SplitSuiteRun.line
+
+    def setUp(self):
+        SplitSuiteRun.setUp(self)
+        self.now, clock = time.time(), Clock(time.sleep)
+        clock.time = lambda: self.now
+        self.times = {CART: 300, TAX: 200, LOGIN + "::a": 60, LOGIN + "::b": 40}
+        for patcher in (patch.object(gate, "time", clock), patch.object(handback, "time", clock),
+                        patch.object(host, "cpu_count", return_value=1), patch.object(
+                            suite_times, "handed", side_effect=lambda _: json.dumps(self.times))):
+            self.stack.enter_context(patcher)
+        self.commit({CART: "cart_total rounded", TAX: "cart_total tax", LOGIN: "session"}, "main")
+        run.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    def commit(self, files, *targets):
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(exist_ok=True)
+            path.unlink() if text is None else path.write_text(text)
+        run.git(self.repo, "add", "-A")
+        run.git(self.repo, "-c", "user.name=a", "-c", "user.email=a@acme.test", "commit", "-qm", "x")
+        for target in targets:
+            run.git(self.repo, "update-ref", f"refs/remotes/origin/{target}", "HEAD")
+
+    def start(self, count, command="true # AK_SHARD"):
+        """A green check of the line, `count` runs started by then: the first file each had."""
+        path = gate.suite_cost(command, self.repo, None)[0]
+        gate.tidy_suite_run(self.run_dir, self.state, command, self.repo, path, self.logs.append)
+        self.assertEqual(len(self.spawned), count, self.logs)
+        return [each["files"][0] for each in gate.read_suite_cost(path).get("tidy_runs", [])]
+
+    def test_a_green_whole_check_of_a_cut_suite_at_its_ceiling_starts_it(self):
+        line, self.times = self.line(240), {"test_a.py": 600}
+        line.member("fix-a", **{"test_a.py": "a\n", "AGENTS.md":
+                                f"---\ntests: {red_main.SUITE} # AK_SHARD\n---\n"})
+        land.check_line(line.turn)
+        child = record.read_state(line.prepared[0][0])
+        self.assertEqual((child["launched_session"], child["followup"]["run"]), ("seat", "fix-a"))
+
+    def test_the_costliest_file_and_those_like_it_are_the_task(self):
+        self.start(1)
+        path = self.spawned[0] / "task.md"
+        body = task.parse_task(path)[1]
+        self.assertEqual(task.done_when(body, path),    # the login shares no word with the cart
+                         [f"{config.REPO}/bin/ak cheaper {CART} {TAX}"])
+        for phrase in (f"`{CART}`: 300 s", f"`{TAX}`: 200 s", "half as long as today",
+                       "put the fault it was written for back in"):
+            self.assertIn(phrase, body)
+        ended = {**record.read_state(self.spawned[0]), "state": "blocked"}
+        self.assertFalse(handback.routine_ending(ended))    # typed to the seat, as a split's is
+
+    def test_one_a_day_none_while_one_is_open_and_no_file_again_for_90_days(self):
+        self.start(1)
+        self.now += 86400
+        with patch.multiple(self, run_dir=self.spawned[0], state=record.read_state(self.spawned[0])):
+            self.start(1)       # its own green check, while it is still open
+        self.start(1, "echo; true # AK_SHARD")      # nor does a changed line's suite start one
+        record.save_state(self.spawned[-1], {"state": "fail"})
+        self.now -= 1
+        self.start(1)
+        self.now += 1
+        self.assertEqual(self.start(2), [CART, LOGIN])
+        record.save_state(self.spawned[-1], {"state": "fail"})
+        self.now += 89 * 86400
+        self.start(2)           # each file had its run
+        self.now += 1
+        self.assertEqual(self.start(3), [LOGIN, CART])
+
+    def test_a_failed_start_spends_no_file_unless_the_tick_takes_it_up(self):
+        for failure in (OSError("disk full"), RuntimeError("no start")):
+            with patch.object(run, "prepare", side_effect=failure):
+                self.assertEqual(self.start(0), [])
+            self.assertIn(str(failure), self.logs[-1])
+        with patch.object(run, "spawn_bg", side_effect=OSError("no child")):
+            self.assertEqual(self.start(0), [CART])     # its record waits for a slot
+
+    def test_a_small_uncut_or_untimed_suite_reads_nothing_more(self):
+        with patch.object(gate, "tidied") as tidied:
+            self.start(0, "true")
+            self.times[CART] = 299
+            self.start(0)
+            self.times = {}
+            self.start(0)
+        tidied.assert_not_called()
+
+    def test_its_check_compares_both_sides_at_once(self):
+        a, b, new = "tests/test_a.py", "tests/test_b.py", "tests/test_set up é.py"
+        self.commit({"runner.py": RUNNER, a: "300", b: "180", "AGENTS.md":
+                     "---\ntests: python3 runner.py # AK_SHARD\n---\n"}, "main", "release")
+        for files, argv, code, said in (
+                ({a: "75", b: None}, (a, b), 0, "480 s on main, 75 s here"),
+                ({a: "140"}, (a, b), 0, "480 s on main, 320 s here"),
+                ({a: "140.1"}, (a, b), 1, "480 s on main, 320.1 s here"),
+                ({a: "75", b: None, "tests/test_new.py": "300"}, (a, b), 1, "480 s on main, 375 s here"),
+                ({a: None, b: None, "tests/a.test.ts": "480"}, (a, b), 1, "480 s on main, 480 s here"),
+                ({a: "75", b: "60", new: "setup"}, (a, b), 0, "480 s on main, 135 s here"),
+                ({a: "75", b: "red", new: "setup"}, (a, b), 1, "here: exit 1"),
+                ({a: "75", b: "red"}, (a, b), 1, "here: exit 1"),
+                ({a: "75", b: "10 unnamed"}, (a, b), 1, f"missing: {b}"),
+                # a file it takes out unasked counts too, on the target named
+                ({a: None}, ("--target", "release", b), 0, "480 s on release, 180 s here")):
+            with self.subTest(files):
+                run.git(self.repo, "checkout", "-qB", "fix-api", "origin/main")
+                self.commit(files)
+                done = subprocess.run(
+                    [REPO / "bin" / "ak", "cheaper", *argv], cwd=self.repo, text=True, timeout=60,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    env={**os.environ, "STARTED": tempfile.mkdtemp(dir=self.root)})
+                self.assertEqual(done.returncode, code, done.stdout)
+                self.assertIn(said, done.stdout)
+                self.assertNotRegex(done.stdout, r"(?m)^PASS  ")    # kept as no time of the suite's
 
 
 if __name__ == "__main__":
