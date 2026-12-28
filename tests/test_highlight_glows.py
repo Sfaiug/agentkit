@@ -219,7 +219,7 @@ class Fades(Menu):
         self.leaves(writes(waits, off), (meter[0], lit[0]))
 
     def test_a_row_goes_out_whole_from_an_option_that_ends_it(self):
-        self.words["checkout-redesign-26"] = "idle"
+        self.words["checkout-redesign-2"] = "idle"
         with patch.object(terminal, "width", return_value=60):
             row = self.row(self.typed([])[0], "checkout")
             to = [POINT.format(59, at).encode() for at in (row, 1)]

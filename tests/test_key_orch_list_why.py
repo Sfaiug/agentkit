@@ -139,9 +139,9 @@ class Explained(unittest.TestCase):
     def test_a_narrow_terminal_stacks_each_seats_columns_under_its_name(self):
         # a live seat's age is its tmux session's, which the test does not choose
         shown = ["name     project",
-                 "fix-api  no project", "  ○ idle  no runs yet  opus  AGE", "  opus",
+                 "fix-api  no project", "  ○ idle     no runs yet  opus  AGE", "  opus",
                  "acme     no project", "  ! needs you  no runs yet  opus  AGE", "  opus",
-                 "beta     no project", "  ○ idle  no runs yet  opus  1d", "  opus",
+                 "beta     no project", "  ○ idle     no runs yet  opus  1d", "  opus",
                  SLICE]
         pattern = "\n".join(re.escape(line).replace("AGE", r"\S+") for line in shown)
         self.assertRegex("\n".join(self.ak("orch", "list", env=NARROW)), f"^{pattern}$")
@@ -149,7 +149,7 @@ class Explained(unittest.TestCase):
     def test_a_narrow_list_why_keeps_each_explanation_under_its_stacked_row(self):
         lines = self.ak("orch", "list", "--why", env=NARROW)
         at = lines.index("beta     no project")
-        self.assertEqual(lines[at + 1:], ["  ○ idle  no runs yet  opus  1d", "  opus",
+        self.assertEqual(lines[at + 1:], ["  ○ idle     no runs yet  opus  1d", "  opus",
                                           self.path("beta"),
                                           "  reason:    session closed: press 3 to reopen",
                                           GONE, SLICE])

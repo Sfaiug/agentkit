@@ -5,7 +5,7 @@ dozen runs are paged by the terminal's height with the row numbers kept, and a s
 bar says the row's own words with the one key beside them.  Fake adapters stand in for every
 harness, the seats
 live on the agentkit-test socket in a private socket directory, and the phone is a second
-tmux server beside it whose pane runs the real `ak attach --client` at 40x24 and 100x30.  No
+tmux server beside it whose pane runs the real `ak attach --client` at 40x24 and 120x30.  No
 model is called and nothing of the owner's is read or written.
 
 Set PHONE_MENU_CAPTURES=<dir> to keep every screen the walk reads, named by terminal size and
@@ -314,7 +314,7 @@ class Pages(Sandbox):
                 patch.object(menu, "open_session",
                              side_effect=lambda cfg, s, dry, **_kw: opened.append(s["name"])), \
                 patch.object(terminal, "width", return_value=40), \
-                patch.object(terminal, "height", return_value=12), \
+                patch.object(terminal, "height", return_value=17), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(menu.loop(self.cfg), 0)
         marks = re.findall(r"(?m)^  (\d+) / 3\b", out.getvalue())
@@ -371,7 +371,7 @@ class Bar(Sandbox):
                              (" #[bold]herdr#[nobold]", "", key, "herdr"))
 
 
-# --- the phone: real tmux at 40x24 and 100x30 -------------------------------
+# --- the phone: real tmux at 40x24 and 120x30 -------------------------------
 
 
 def run_tmux(env, *args):
@@ -837,7 +837,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 12)
         phone.press("12")
         phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu("› 12")     # it says that it needs you where its options would stand over that
+        phone.menu("stop")
         phone.keys(*["Right"] * 4, "Enter")
         screen = "\n".join(phone.until("everything it runs?", "Keep", prompt="esc back"))
         if narrow:   # the name is wider than the question's room, so it breaks where it must
@@ -867,8 +867,8 @@ class Phone(Sandbox):
     def test_forty_columns_by_twenty_four_rows(self):
         self.walk(40, 24)
 
-    def test_a_hundred_columns_by_thirty_rows(self):
-        self.walk(100, 30)
+    def test_a_hundred_and_twenty_columns_by_thirty_rows(self):
+        self.walk(120, 30)
 
 
 if __name__ == "__main__":

@@ -101,9 +101,9 @@ class ALiveSeat(unittest.TestCase):
 
     def test_an_idle_seat_is_one_row_with_its_project_word_tally_models_and_age(self):
         lines = listed(self.home)
-        self.assertEqual(lines[0], "name     project     state   tally        orchestrator  "
+        self.assertEqual(lines[0], "name     project     state      tally        orchestrator  "
                                    "workers     age")
-        self.assertRegex(lines[1], r"^fix-api  no project  ○ idle  no runs yet  opus          "
+        self.assertRegex(lines[1], r"^fix-api  no project  ○ idle     no runs yet  opus          "
                                    r"opus,astra  (" + AGE.pattern + ")$")
         self.assertEqual(lines[2:], [NO_SLICE])
         # the word the list read is the seat's, for every other screen to read

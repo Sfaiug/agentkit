@@ -112,7 +112,7 @@ class FirstOption(LitRow):
 
 class Drawn(Sandbox):
     SEATS = {"acme-api": ("working", (3, 8)), "acme-billing-export-2026": ("working", None),
-             "checkout-redesign": ("needs you", None), "acme-web": ("out of usage", None)}
+             "checkout-redesign": ("needs you", (3, 8)), "acme-web": ("out of usage", None)}
 
     def row(self, width, name, pointing=True, utf8=True, names=tuple(SEATS), first=None, clock=None, option=None,
             keys=menu.KEYS):
@@ -131,7 +131,7 @@ class Drawn(Sandbox):
             return ([terminal.plain(line, spaced=True) for line in terminal.on_screen()],
                     min(at for at, (what, *_) in drawn["spots"].items() if what == name) - 1)
 
-    def test_they_take_the_place_of_whole_cells_beside_the_name_and_no_word_moves(self):
+    def test_they_take_the_models_place_beside_the_name_and_all_else_stays_where_it_was(self):
         def cells(line):
             return {found.start(): found[0] for found in re.finditer(r"\S+(?: \S+)*", line)}
         for names in (tuple(self.SEATS), ("checkout-redesign", "acme-web")):
@@ -140,31 +140,20 @@ class Drawn(Sandbox):
                     how = {"names": names, "first": name if mark == "■" else None}
                     rest, at = self.row(width, name, pointing=False, **how)
                     lit, lit_at = self.row(width, name, **how)
-                    options = (f" ║ pause  models  {mark} first  stop  " if width > 59 else
-                               f" ║  models  {mark}  stop  ")
-                    top, model = rest.index("acme"), rest[at].index("Opus")
-                    if -1 < rest[at].find("! needs you") < model - 1 + len(options):
-                        # it goes on saying so, till ← and → go along them
-                        self.assertEqual((lit_at, lit[top:-6]), (at, rest[top:-6]))
-                        lit, lit_at = self.row(width, name, option="pause", **how)
-                        options = re.sub("^ (║( pause)?) ", r"[\1]", options)
-                    line = lit.pop(at).ljust(min(width, 120))
+                    top, line = rest.index("acme"), lit.pop(at).ljust(min(width, 120))
                     self.assertEqual((lit_at, len(line)), (at, min(width, 120)))
+                    # in words where they fit: on a line of their own with the name, or with all
+                    more = min(width, 120) - max(map(len, names))
+                    options = (f" ║ pause  models  {mark} first  stop  " if 41 <= more < 79 or more >= 91
+                               else f" ║  models  {mark}  stop  ")
                     before, there, after = line.partition(options)
                     self.assertEqual(there, options)
-                    # what they reach is gone whole, and all else is what it was, where it was
-                    last = len(before + options)
-                    was = cells(rest.pop(at))
-                    kept = cells(before + " " * len(options) + after)
-                    self.assertEqual(kept, {first: text for first, text in was.items()
-                                            if first + len(text) <= len(before) or first >= last})
-                    self.assertEqual((lit[top:at], lit[at:-6]), (rest[top:at], rest[at:-6]))
-                    # right beside the name, and only the model gives way where the screen has the room
                     self.assertRegex(before, r"^› +\d+ [ ■] \S+ *$")
-                    self.assertTrue(was[len(before) + 1].startswith("Opus"))
-                    if width > 113:
-                        self.assertEqual(len(was) - len(kept), 1)
-        rest, at = self.row(81, "acme-api", pointing=False, names=("acme-api", "acme-web"))
+                    was = cells(rest.pop(at))
+                    self.assertEqual(was.pop(len(before) + 1), "Opus 5.5 xhigh")
+                    self.assertEqual(cells(before + " " * len(options) + after), was)
+                    self.assertEqual((lit[top:at], lit[at:-6]), (rest[top:at], rest[at:-6]))
+        rest, at = self.row(87, "acme-api", pointing=False, names=("acme-api", "acme-web"))
         self.assertRegex(rest[at], r" 3 of 8 +1 task +[━╸]+─+$")     # no row at rest says less for them
         self.assertEqual(self.row(30, "acme-web"), self.row(30, "acme-web", pointing=False))
         lit, at = self.row(80, "acme-api", utf8=False)
@@ -189,19 +178,13 @@ class Drawn(Sandbox):
                                                      terminal._SPOTS).cell for col in (25, 32, 39)],
                                      [None, *[said.split()[0]] * 2])
 
-    def test_a_seat_that_needs_its_owner_says_so_until_the_pointer_is_where_they_stand(self):
-        for width in (40, 60, 80):
-            rest, at = self.row(width, "checkout-redesign", pointing=False)
-            model, spots = rest[at].index("Opus") + 1, {}
-            # the last as after a draw that moved the option it was on from under it
-            for col, was in (model - 3, None), (model, None), (model + 18, None), (model - 3, "pause"):
-                on = terminal.Key("point", "", col, at + 1)
-                with self.subTest(width=width, col=col, was=was), patch.object(terminal, "pointer", return_value=on):
-                    # a move between the two is told to the screen (`terminal.read_key`)
-                    spots[col] = terminal.under(on, terminal._SPOTS)[:2]
-                    line = self.row(width, "checkout-redesign", option=was)[0][at]
-                    self.assertEqual(("! needs you" in line, "models" in line), (col < model, col >= model))
-            self.assertNotEqual(spots[model - 3], spots[model])
+    def test_pausing_a_seat_at_rest_moves_no_row_on_a_phone(self):
+        name, rows = "acme-web", []
+        for word in "idle", "paused":
+            with patch.dict(self.SEATS, {name: (word, None)}):
+                lines, _ = self.row(60, name, names=(name, "acme-api"))
+                rows.append([row(lines, each) for each in (name, "acme-api")])
+        self.assertEqual(*rows)
 
     def test_a_press_is_none_once_a_draw_changed_what_it_acts_on(self):
         both = "acme-api", "acme-billing-export-2026"
