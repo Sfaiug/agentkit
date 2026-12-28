@@ -158,8 +158,8 @@ footer = ['(?:← for agents · )?\? for shortcuts(?:\s+⚠ \d+ warnings? · f2 
 side = '\A(?:.*│)? \S.* ×.*\+  › *$|\S+ for side\b.*\s*\Z'
 # One may be hidden all the same: the `‹` its own chat keeps on the top row, after the last one is
 # closed too, over a last row with none of the hints that key goes before, as under the shortcuts,
-# after Esc or in four rows; and a history search, which draws neither
-side_unsure = '\A.*‹ *$(?![\s\S]*^ +(?:← for agents|\? for shortcuts|⚠ .*· f2|[\w. -]+ (?:default|low|medium|high|xhigh|max|ultra) · ).*\s*\Z)|^  reverse-i-search: .*\s*\Z'
+# after Esc or in four rows; a history search, which draws neither; and a capture showing nothing
+side_unsure = '\A.*‹ *$(?![\s\S]*^ +(?:← for agents|\? for shortcuts|⚠ .*· f2|\w[\w. -]* (?:default|low|medium|high|xhigh|max|ultra) · ).*\s*\Z)|^  reverse-i-search:.*\s*\Z|\A\s*\Z'
 # Physical rows needed to draw queued-question controls above the composer (measured on 0.178.0:
 # 105x4 clips to the composer alone while shift+← still opens the queue; 9 rows shows controls).
 queue_rows = 9

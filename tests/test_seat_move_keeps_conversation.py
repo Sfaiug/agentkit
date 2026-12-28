@@ -415,13 +415,16 @@ class SeatMove(Sandbox):
                 "  Shell mode · ⚠ 1 · f2")), prompt + "  reverse-i-search: "):
             self.assertEqual(self.move("opus"), f"{SEAT} stays on astra: its screen does not "
                                                 "show whether a side chat is open")
-        self.pane, handover = prompt, orch.handover
+        handover = orch.handover
+        for now, why in ((hidden, "close its side chat first"),     # as its handover is written
+                         ("", "whether a side chat is open")):      # tmux gives no capture
+            self.pane = prompt
 
-        def opened(*args, **kwargs):        # while its handover is written
-            self.pane = hidden
-            return handover(*args, **kwargs)
-        with patch.object(orch, "handover", side_effect=opened):
-            self.assertIn("close its side chat first", self.move("opus"))
+            def written(*args, now=now, **kwargs):
+                self.pane = now
+                return handover(*args, **kwargs)
+            with patch.object(orch, "handover", side_effect=written):
+                self.assertIn(why, self.move("opus"))
         self.assertEqual((self.respawned, self.record()["orchestrator"]), ([], "astra"))
         self.assertFalse(config.seat_file("handover", SEAT).exists())
         for last in ("  ← for agents · ? for shortcuts", "       ⚠ 1 warning · f2 to view", ""):
