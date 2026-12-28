@@ -86,32 +86,53 @@ class SafetyPauseSetting(unittest.TestCase):
                 if busy:    # a turn that ended since was no refused one, before a look says so
                     self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
 
-    def test_its_process_gone_it_stays_closed_for_its_owner_to_open(self):
-        def back(on=False, paused=False):
-            """How many bring it back, of its pane's end, the tick and a boot."""
-            cfg, self.now = {**self.cfg, "continue_safety_pause": on}, self.now + 60
-            with (patch.object(orch, "resume", return_value=False) as resume, patch.object(orch, "ensure", resume),
-                  patch.multiple(config, load=lambda: cfg, paused=lambda _name: paused),
-                  patch.object(watch, "boot_id", return_value=f"boot {self.now}")):
-                orch.main(["ended", self.name, str(self.now)])
-                watch.revive_seats(cfg, self.lines.append)
-                with patch.object(orch, "sessions", list):
-                    watch.resume_after_boot(cfg, log=self.lines.append)
-            return resume.call_count
-
+    def closed(self, event):
+        """A refused seat whose process is gone, that hook its last."""
         self.refused()
-        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        config.record_hook_fact(self.name, {"event": event, "at": self.now})
         watch.resume_after_boot(self.cfg)       # this boot's
         self.enterContext(patch.dict(self.seat, exited=True))
         self.enterContext(patch.multiple(orch, listing=lambda **_kw: [self.seat], find=lambda _name: self.seat))
-        self.assertEqual((back(paused=True), self.lines), (0, []))
-        self.assertEqual([back(), back(), back(on=True), back()], [0, 0, 3, 0])
+
+    def back(self, on=False, paused=False):
+        """How many bring it back, of its pane's end, the tick and a boot."""
+        cfg, self.now = {**self.cfg, "continue_safety_pause": on}, self.now + 60
+        with (patch.object(orch, "resume", return_value=False) as resume, patch.object(orch, "ensure", resume),
+              patch.multiple(config, load=lambda: cfg, paused=lambda _name: paused),
+              patch.object(watch, "boot_id", return_value=f"boot {self.now}")):
+            orch.main(["ended", self.name, str(self.now)])
+            watch.revive_seats(cfg, self.lines.append)
+            with patch.object(orch, "sessions", list):
+                watch.resume_after_boot(cfg, log=self.lines.append)
+        return resume.call_count
+
+    def test_its_process_gone_it_stays_closed_for_its_owner_to_open(self):
+        self.closed("UserPromptSubmit")
+        self.assertEqual((self.back(paused=True), self.lines), (0, []))
+        self.assertEqual([self.back(), self.back(), self.back(on=True), self.back()], [0, 0, 3, 0])
         rollout = next(self.root.glob("rollout-*"))
         rollout.rename(self.root / "kept")
         rollout.mkdir()     # its record cannot be read
-        self.assertEqual((back(), sum("asked the user" in line for line in self.lines)), (0, 2))
+        self.assertEqual((self.back(), sum("asked the user" in line for line in self.lines)), (0, 2))
         config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
-        self.assertTrue(back())     # that prompt's turn is another
+        self.assertTrue(self.back())     # that prompt's turn is another
+
+    def test_a_goals_refused_turn_that_no_hook_told_of_is_left_to_its_owner_too(self):
+        self.closed("Stop")     # of the turn before
+        self.assertEqual([self.back(), self.back()], [0, 0])
+        self.assertEqual(sum("asked the user" in line for line in self.lines), 1)
+        self.assertEqual(watch.cut_off(self.cfg, self.name), ("turn", watch.MIDTURN_LINE))  # its number's
+        self.assertEqual(self.back(on=True), 2)     # the tick did, so no boot has to
+        self.assertEqual(watch.cut_off({**self.cfg, "continue_safety_pause": True}, self.name), (None, None))
+
+    def test_its_model_off_the_list_since_it_stays_closed_too(self):
+        was = self.cfg["models"]["astra"]
+        self.cfg = {**self.cfg, "models": {k: v for k, v in self.cfg["models"].items() if k != "astra"},
+                    "removed_models": {"astra": [was["provider"], was["harness"], was["model"]]}}
+        with patch.dict(self.cfg["models"], astra=was):
+            self.closed("UserPromptSubmit")
+        with patch.object(watch, "seat_model", return_value=(None, None)):      # as the real one says
+            self.assertEqual([self.back(), self.back(on=True)], [0, 3])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()

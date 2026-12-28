@@ -704,7 +704,8 @@ def cut_off(cfg, name, moved=None):
     the owner, in a turn or not: its question kept or on screen, or its own unanswered `ak notify
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
-    was answered.  A move to another account knows what it cut instead: `moved` says whether
+    was answered -- or one refused and left to its owner (`refusal_left`).
+    A move to another account knows what it cut instead: `moved` says whether
     that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
     relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
@@ -767,7 +768,7 @@ def _cut_line(cfg, name):
     if (looked.get("state") == "asking" or seat_read(name).get("unasked")
             or owner_question(notify.last(name))):
         return ASKED_LINE
-    if _turn_in_flight(harness, looked)[0]:
+    if _turn_in_flight(harness, looked)[0] or refusal_left(cfg, name, harness):
         return MIDTURN_LINE
     return None
 
@@ -8383,6 +8384,19 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
+def refusal_left(cfg, name, harness):
+    """Whether that seat's record ends on a safety refusal left to its owner (`safety_held`): the
+    switch is off, or was when they were told.  Codex runs no hook where a goal begins a turn, nor
+    where a turn fails, so of a goal's only the record tells."""
+    with suppress(config.Error):    # mistyped is off
+        if (config.continue_safety_pause(cfg)
+                and (load_state()["stalls"].get(name) or {}).get("kind") != "safety"):
+            return False
+    with suppress(OSError):
+        return bool(safety_refusal(orch.harness_plugin(harness), name))
+    return False
+
+
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner paused or closed the seat or stopped its
@@ -8462,7 +8476,9 @@ def left_closed(cfg, name, log=None):
     """Whether that seat, its process gone, waits for its owner (`safety_held`) to open it, which gets
     it going (`orch.reopen`).  With `log` they are told, unless they paused it."""
     silent = not log or config.paused(name)
-    return safety_held(cfg, {"name": name}, seat_model(cfg, name)[0], load_state(), silent,
+    # not `seat_model`, which names none once its model has left the list
+    harness = orch.seat_harness(config.session_record(name) or {}, cfg)
+    return safety_held(cfg, {"name": name}, harness, load_state(), silent,
                        (lambda _line: None) if silent else log)
 
 
