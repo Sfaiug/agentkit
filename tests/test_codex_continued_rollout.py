@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from test_seat_error_record import completed
-from agentkit import config, done_check, harness, history
+from agentkit import box, config, done_check, harness, history
 from agentkit.harness import codex
 
 KEYS = ("input_tokens", "cached_input_tokens", "output_tokens")
@@ -172,7 +172,11 @@ class RefusedTurn(Sandbox):
     def thread(self, run):
         first, *refused = (self.turn(f"{run}/round-1/executor{name}", *ended) for name, *ended in (
             ("", T, (1000, 400, 100)), ("-retry1", T + 100), ("-retry2", T + 150)))
-        later = self.turn(f"{run}/round-2/executor", T + 300, (2600, 900, 260))
+        # The second retry went silent but kept spending until the box stopped it.
+        report = refused[1] / box.PROCESSES
+        report.write_text('{"returncode": -15}')
+        os.utime(report, (T + 1350,) * 2)
+        later = self.turn(f"{run}/round-2/executor", T + 1600, (2600, 900, 260))
         rollout = self.root / ".codex/sessions/2026/12/26/rollout-2026-12-26T12-00-00-t.jsonl"
         rollout.parent.mkdir(parents=True, exist_ok=True)
         rollout.write_text("".join(json.dumps({
@@ -180,7 +184,7 @@ class RefusedTurn(Sandbox):
             "payload": {"type": "token_count", "info": {"total_token_usage": dict(zip(KEYS, n))}}})
             + "\n" for at, n in ((T, (1000, 400, 100)), (T + 90, (1500, 600, 150)),
                                  (T + 100.02, (1800, 700, 180)), (T + 101, ()),
-                                 (T + 140, (2000, 800, 200)), (T + 200, (2600, 900, 260)))))
+                                 (T + 900, (2000, 800, 200)), (T + 1500, (2600, 900, 260)))))
         return first, refused, later, rollout
 
     def test_its_rollout_s_growth_is_its_own_and_nothing_counts_twice(self):
@@ -192,7 +196,7 @@ class RefusedTurn(Sandbox):
         self.assertEqual([codex.tokens(out) for out in (*refused, later)], [880, 220, 660])
         # where the rollout is not on this machine it reports nothing, as before
         rollout.rename(rollout.with_name(rollout.stem + "wo.jsonl"))   # thread two, not t
-        codex._rolled_by.cache_clear()
+        codex._rolled.cache_clear()
         self.assertEqual((codex.turn_usage(refused[0]), codex.turn_usage(later)[2]),
                          (None, {"astra": (1100, 0, 500, 160)}))
 

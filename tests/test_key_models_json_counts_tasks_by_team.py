@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
-from test_key_models_json_week_meters import HOUR, THEN, TABLES as BASE, WeekMeters
+from test_key_models_json_week_meters import TABLES as BASE, WeekMeters
 import test_key_models_json_run_usage as run_usage
 from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
 
@@ -363,14 +363,11 @@ class ModelsJsonTeamUsage(WeekMeters):
                  usage=took())])
 
     def test_a_seat_s_final_checks_are_the_reviewing_of_all_it_wrote_whoever_checked(self):
-        # 400,000 tokens of anvil-1 for 40 points: nova's own 10 to the task of its release and
-        # its own change, the 20 its final checks took to its three tasks and the own change
-        # alike, and 10 of a seat whose checks alone used any
+        # Nova's 10 points follow its release, its 20 of checks divide over all four changes.
         self.read(50, 0)
-        self.seat_as(45, 100_000, orchestrator="nova", effort="high")
-        self.rows["seat_usage"] = [*((*row, None) for row in self.rows["seat_usage"]), *(
-            (f"echo:{seat}", THEN - 45 * HOUR, used, "default", "anvil-1", seat, "high",
-             "reviewer") for seat, used in (("nova", 200_000), ("vega", 100_000)))]
+        for seat, used, role in (("nova", 1, None), ("nova", 2, "reviewer"), ("vega", 1, "reviewer")):
+            self.seat_as(45, used * 100_000, orchestrator=seat, effort="high")
+            self.rows["seat_usage"][-1] += (role,)
         self.read(40, 40)
         runs = [run("fix-api", 5, orchestrator_model="anvil-1"),
                 *(run(name, 4, executor_effort="low", orchestrator_model="other")
@@ -385,10 +382,8 @@ class ModelsJsonTeamUsage(WeekMeters):
                                 row["usage"]["reviewer"]) for row in found["teams"]],
                               [("low", acme(0), acme(10)), ("low", acme(0), acme(10)),
                                ("max", acme(5), acme(5))])
-        self.assertEqual([found["own_sizes"][0]["usage"][role] for role in ("orchestrator",
-                                                                           "reviewer")],
-                         [acme(5), acme(5)])
-        # its own turns alone are its seat's; the window's reviewing holds its checks
+        self.assertEqual(found["own_sizes"][0]["usage"],
+                         {**EMPTY, "orchestrator": acme(5), "reviewer": acme(5)})
         self.assertEqual((found["seats"][0]["points"], found["usage"]["orchestrator"],
                           found["usage"]["reviewer"]), (acme(10)["points"], acme(10), acme(30)))
 

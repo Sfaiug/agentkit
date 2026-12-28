@@ -1318,7 +1318,7 @@ def _turn_usage(connection, plugin, run_id, out):
     """(account, model, began, at, input, cache write, cache read, output, machine)
     for each model the turn in `out` reported, as `TURN_USAGE_SCHEMA` keeps them.
 
-    It began when its `harness` receipt was written and ended at its last event.  What a
+    It began when its `harness` receipt was written and ended at `turn_end`.  What a
     session's total exceeds is measured against the rows kept for the session's turns that began
     before it, not against what they report now: a transcript coming home later changes a killed
     turn's report, never its rows.  Turns are counted in whatever order their collectors find
@@ -1357,7 +1357,7 @@ def _turn_usage(connection, plugin, run_id, out):
     except OSError:
         account = None
     machine = _turn_machine(run_id, out)
-    at = _moment(out / "events.jsonl")
+    at = turn_end(out)
     return [(account, model, began, at, *numbers, machine)
             for model, numbers in counts.items()]
 
@@ -1425,6 +1425,17 @@ def _less(counts, off):
                 left[one][kind] -= taken
                 number -= taken
     return {model: tuple(numbers) for model, numbers in left.items()}
+
+
+def turn_end(out):
+    """The box reports on exit, even after long silence. A hard kill can leave only the
+    empty report and the directory's timestamp from cleaning up the box."""
+    from . import box
+    event = _moment(out / "events.jsonl")
+    with contextlib.suppress(OSError):
+        report = (out / box.PROCESSES).stat()
+        return max(event or 0, report.st_mtime if report.st_size else out.stat().st_mtime)
+    return event
 
 
 def _moment(path):

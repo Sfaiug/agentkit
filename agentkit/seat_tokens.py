@@ -79,7 +79,7 @@ def checked(cfg, record, name, out):
     try:
         out, record = Path(out), record if isinstance(record, dict) else {}
         adapter = config.model(cfg, name)["harness"]
-        at = (out / "events.jsonl").stat().st_mtime
+        at = history.turn_end(out)
         account = (out / "account").read_text() if (out / "account").is_file() else None
         repo = Path(raw).name if (raw := _utf8(record.get("repo"))) else ""
         rows = [(f"{adapter}:{out.resolve()}:{model}", repo, at, sum(counts),

@@ -89,7 +89,7 @@ def _thread_turns(run_dir):
     for path in history.event_paths(run_dir):
         if not (thread := _thread_of(path)):
             continue
-        total = _thread_total(path)
+        total, _ = _thread_usage(path)
         if total is not None:
             yield path, total, latest.get(thread)
             latest[thread] = path, total
@@ -112,15 +112,7 @@ def tokens(out):
     for path, _, spent in token_counts(events.parent.parent.parent):
         if path == events:
             return spent
-    return _thread_total(events) if _thread_of(events) else history.event_tokens(events)
-
-
-def _thread_total(events):
-    from .. import history
-    if _completed_counts(events) is not None:
-        return history.event_tokens(events)
-    if counts := _rolled(events):
-        return sum(counts)
+    return _thread_usage(events)[0] if _thread_of(events) else history.event_tokens(events)
 
 
 def later_turns(out):
@@ -139,7 +131,7 @@ def later_turns(out):
 def turn_usage(out):
     """This turn's own counts by type, under the model the worker launched it with
     (`launched_model`), as `Harness.turn_usage` gives them: none where neither its
-    `turn.completed` nor its thread's rollout here tells its thread's counts (`_thread_counts`).
+    `turn.completed` nor its thread's rollout here tells its thread's counts (`_thread_usage`).
 
     Each count is its growth over the same thread's latest earlier turn `token_counts` reads,
     whatever model ran that one, as the turn's sum is.
@@ -147,19 +139,26 @@ def turn_usage(out):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    counts = _thread_counts(events)
+    _, counts = _thread_usage(events)
     if counts is None:
         return None
     earlier = next((earlier for path, _, earlier in _thread_turns(out.parent.parent)
                     if path == events), None)
     if earlier:
         counts = tuple(max(0, now - was) for now, was in zip(
-            counts, _thread_counts(earlier[0]) or (0,) * len(counts)))
+            counts, _thread_usage(earlier[0])[1] or (0,) * len(counts)))
     return None, False, {launched_model(out): counts}
 
 
-def _thread_counts(events):
-    return _completed_counts(events) or _rolled(events)
+def _thread_usage(events):
+    """The thread total and its four counts at the end of this turn."""
+    from .. import history
+    if counts := _completed_counts(events):
+        return history.event_tokens(events), counts
+    with contextlib.suppress(OSError):
+        if counts := _rolled(events, history.turn_end(events.parent)):
+            return sum(counts), counts
+    return None, None
 
 
 def _completed_counts(events):
@@ -175,26 +174,16 @@ def _completed_counts(events):
     return _by_type(_running(done.get("usage")))
 
 
-# Codex writes a request's count to the rollout just after the turn's last event: up to 0.02 s on
-# 39 of 348 turns that ended without a `turn.completed` (20-27 Dec 2026), none later than that.
+# The final request's count can reach the rollout just after the turn ends.
 SETTLE = 5
 
 
-def _rolled(events):
-    """The thread's last counts by type up to `SETTLE` seconds after its last event."""
-    try:
-        return _rolled_by(str(events), Path(events).stat().st_mtime)
-    except OSError:
-        return None
-
-
 @functools.lru_cache(maxsize=256)
-def _rolled_by(events, ended):
-    """`_rolled` of that file as it was at `ended`, read once a process: every turn of a run asks
-    for each of its thread's earlier turns."""
+def _rolled(events, ended):
+    """Read each rollout once per turn, as every later turn asks for its predecessors."""
     from glob import escape, iglob
     from . import entries, moment, token_counts
-    if not (thread := _thread_of(Path(events))) or "/" in thread:
+    if ended is None or not (thread := _thread_of(events)) or "/" in thread:
         return None
     root, last = Path.home() / ".codex" / "sessions", None
     for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
