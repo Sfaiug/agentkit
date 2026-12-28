@@ -241,8 +241,15 @@ def slot_place(state):
 def slot_counts(state, *, remember=False):
     """Live slot owners, top-level receipts ahead of this one (including dead waiters), and
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
-    holders, ahead, others = _slot_census(state, remember=remember)
-    return len(holders), ahead, others
+    holders, ahead, queue, turns = _slot_census(state)
+    if remember:
+        _save_queue(len(holders), queue, turns=turns)
+    return len(holders), ahead, _other_waiters(queue, state)
+
+
+def _other_waiters(queue, state):
+    own = state.get("run_id") or ""
+    return [other for other in queue if other != own]
 
 
 def _slot_places(state):
@@ -251,8 +258,8 @@ def _slot_places(state):
             yield other, slot_place(other)
 
 
-def _slot_census(state, *, remember, green=False):
-    """Keep the owners this claim counted for its memory and load checks."""
+def _slot_census(state, *, green=False):
+    """Keep the owners for the host checks and the ranked batches for the grant."""
     holders, waiting = [], [state]
     for other, place in _slot_places(state):
         if place == "holding":
@@ -298,13 +305,10 @@ def _slot_census(state, *, remember, green=False):
     queue = [order[-1] for order in orders]
     own = state.get("run_id") or ""
     ahead = queue.index(own) if own in queue else None
-    if remember:
-        _save_queue(len(holders), queue, turns=turns)
-    others = [other for other in queue if other != own]
     # Green deliveries can pass every waiter in their own class.
     if green and orders[ahead][0] == orders[0][0]:
         ahead = 0
-    return holders, ahead, others
+    return holders, ahead, queue, turns
 
 
 def seat_full(seat, launches):
@@ -695,13 +699,16 @@ def claim_slot(state, readings=None, launch=False):
     gated `launch` only records why it waits: its waiter owns the start."""
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
-    bypass = state.get("run_depth", 0) or ungated
-    green = landing.green_delivery(state.get("waiting_on") or {})
-    holders, ahead, others = _slot_census(state, remember=not bypass, green=green)
-    if bypass:
+    if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
+    green = landing.green_delivery(state.get("waiting_on") or {})
+    holders, ahead, queue, turns = _slot_census(state, green=green)
     running = len(holders)
+    # The host gates judge a stall on this poll's queue. A green going straight in never
+    # heads that queue: publishing it there would restart the real wait and record a zero.
+    if not green or ahead != 0 or launch:
+        _save_queue(running, queue, turns=turns)
     is_first = not slot_order(state)[0]
     if ahead is None:
         state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
@@ -719,7 +726,7 @@ def claim_slot(state, readings=None, launch=False):
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
-    _save_queue(running + 1, others, let_in=state)
+    _save_queue(running + 1, _other_waiters(queue, state), let_in=state, turns=turns)
     _let_in(state)
     for key in ("reservation_pending", "slot_wait_reason", "slot_wait_kind"):
         state.pop(key, None)

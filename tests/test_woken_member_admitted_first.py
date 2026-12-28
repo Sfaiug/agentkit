@@ -40,13 +40,15 @@ class WokenMemberAdmission(unittest.TestCase):
         # order, not pace: no poll's pause after each start
         self.stack.enter_context(patch.object(gate, "SLOT_POLL", 0))
 
-    def receipt(self, name, queued_at, verdict=None, word="queued"):
+    def receipt(self, name, queued_at, verdict=None, word="queued", seat=None):
         directory = config.RUNS / name
         directory.mkdir(parents=True)
         state = {"run_id": name, "state": word, "run_depth": 0,
                  "started_at": queued_at, "queued_at": queued_at,
                  "slot_waiting": word == "queued", "verdict": None,
                  **record.process_owner()}
+        if seat:
+            state["launched_session"] = seat
         if verdict:
             state["waiting_on"] = {"line": "land-acme.lock", "joined": 1,
                                    verdict: "tree" if verdict == "land" else
@@ -57,12 +59,89 @@ class WokenMemberAdmission(unittest.TestCase):
         (directory / "log.txt").touch()
         return directory
 
-    def claim(self, directory, readings=READINGS):
+    def claim(self, directory, readings=READINGS, *, launch=False):
         with gate.slot_lock():
             state = record.read_state(directory)
-            admitted = gate.claim_slot(state, readings)
+            admitted = gate.claim_slot(state, readings, launch=launch)
             record.save_state(directory, state)
         return admitted
+
+    def clock(self):
+        os.environ["AK_MAX_LOAD"] = "8"
+        self.stack.enter_context(patch.object(gate, "SLOT_POLL", 30))
+        # A measured peak lets the next run start within a poll of the last admission.
+        self.stack.enter_context(patch.object(gate.history, "recent_peak_rss_mb", return_value=1))
+        clock = self.stack.enter_context(patch.object(gate, "time"))
+        clock.time.return_value = 1000
+        return clock.time
+
+    def test_green_leaves_the_waiting_head_and_its_pace_intact(self):
+        now = self.clock()
+        pending = [self.receipt(name, at, seat="acme")
+                   for at, name in enumerate(("one", "two", "three"), 1)]
+        took = []
+        for polls, extra in ((1, 7), (4, 13), (42, 9)):
+            head = pending.pop(0)
+            since = now()
+            self.assertFalse(self.claim(head))
+            for poll in range(polls):
+                now.return_value += 30
+                self.assertFalse(self.claim(head))
+                seat = "docs" if poll % 2 else "acme"
+                green = self.receipt(f"green-{now()}", now(), "land", seat=seat)
+                self.assertTrue(self.claim(green))
+                at, running, queue, start, pace, turns, last = gate.slot_queue()
+                self.assertEqual((at, running, last), (now(), 1, now()))
+                self.assertEqual(queue, [path.name for path in [head, *pending]])
+                self.assertEqual((start, pace), (since, took))
+                (count, batch), = turns.values()
+                self.assertEqual(count, len(took))
+                self.assertCountEqual(batch, queue)
+                with record.record(green) as state:
+                    state["state"] = "pass"
+            now.return_value += extra
+            self.assertTrue(self.claim(head, dict(READINGS, load=1)))
+            took.append(polls * 30 + extra)
+            self.assertEqual(gate.slot_queue()[4], took)
+            with record.record(head) as state:
+                state["state"] = "pass"
+
+    def test_a_green_behind_a_first_seat_times_only_its_wait_at_the_front(self):
+        now = self.clock()
+        config.save_session(config.load(), "docs", "opus", ["opus"])
+        config.set_seat_first("docs", True)
+        first = self.receipt("first", 1, seat="docs")
+        green = self.receipt("green", 2, "land", seat="acme")
+        self.assertFalse(self.claim(green))
+        self.assertEqual(gate.slot_queue()[1:5], (0, ["first", "green"], now(), []))
+        now.return_value += 17
+        self.assertTrue(self.claim(first, dict(READINGS, load=1)))
+        since = now()
+        now.return_value += 23
+        self.assertTrue(self.claim(self.receipt("later", 3, "land", seat="acme")))
+        self.assertEqual(gate.slot_queue()[1:5], (2, ["green"], since, [17]))
+        self.assertEqual(list(gate.slot_queue()[5].values()), [(1, ("green",))])
+        now.return_value += 19
+        self.assertTrue(self.claim(green))
+        self.assertEqual(gate.slot_queue()[1:5], (3, [], now(), [17, 42]))
+
+    def test_a_deferred_green_queues_and_bypasses_cannot_revive_an_old_wait(self):
+        now = self.clock()
+        head = self.receipt("head", 1)
+        self.receipt("next", 2)
+        self.assertFalse(self.claim(head))
+        now.return_value += 30
+        green = self.receipt("green", 3, "land")
+        self.assertFalse(self.claim(green, launch=True))
+        self.assertEqual(gate.slot_queue()[1:5], (0, ["green", "head", "next"], now(), []))
+        now.return_value += 10
+        self.assertTrue(self.claim(green))
+        self.assertEqual(gate.slot_queue()[1:5], (1, ["head", "next"], now(), [10]))
+        (head / "run.json").unlink()
+        for gap in (30, 120):     # first the head disappears, then four polls are missed
+            now.return_value += gap
+            self.assertTrue(self.claim(self.receipt(f"green-{gap}", now(), "land")))
+            self.assertEqual(gate.slot_queue()[2:5], (["next"], now(), [10]))
 
     def test_woken_members_pass_queue_and_load_gate(self):
         self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_LOAD": "8"}))
