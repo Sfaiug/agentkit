@@ -2222,8 +2222,9 @@ def seat_cells(info, widths, over=None):
         line = max(line, at + terminal.cells(mark) + 2)
     if share is not None and line + LINE <= room:
         last.append((line, terminal.share_line(share, room - line, info["word"])))
-    lines = [[cell for cell in cells if cell[1]]
-             for cells in ((head, last) if widths["under"] else (head + last,))]
+    # a session being made has its warning right under it
+    lines = [[cell for cell in cells if cell[1]] for cells in (
+        (head, last) if widths["under"] and "born" not in info else (head + last,))]
     if over:
         lines[0] = sorted([over] + [(at, text) for at, text in lines[0]
                                     if at + terminal.cells(text) <= over[0] or at >= end])
