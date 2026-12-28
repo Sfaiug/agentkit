@@ -54,6 +54,7 @@ GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each re
 CORE_WAIT = 30
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
 HEAVY_MEM_MB = 410
+LEAST_PIECE = 5 * 60  # least seconds of work in a piece cut for turns yet to free: each adds about 20
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
@@ -2650,7 +2651,16 @@ def suite_cost(command, cwd, run_dir):
 
 
 def _a_cost(value):
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+    return run_record.finite_number(value) and value > 0
+
+
+def _long_pairs(path, cpus):
+    """How many pairs of pieces, each LEAST_PIECE long at `cpus`, fit in the work this host did
+    for the suite costed at `path` in its last green whole check, 0 where none was measured."""
+    cost = read_suite_cost(path)
+    green = cost.get("green_seconds"), cost.get("green_cpus")
+    work = math.prod(green) if all(map(_a_cost, green)) else 0
+    return _fits(work, 2 * LEAST_PIECE * cpus) if _a_cost(work) else 0
 
 
 def green_seconds(command, cwd):
@@ -3312,10 +3322,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         prepared = getattr(_GATE_HELD, "prepared", None)
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
-        if away and not hold and (look := getattr(_GATE_HELD, "seen", None)):
+        if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
             readings, memory, running, more = look
-            most = max(1, running + more(cpu, mem))
-            joining = 2 * min(most, _at_rest(readings, memory, cpu, mem, rejoining=True))
+            rest = _at_rest(readings, memory, cpu, mem, rejoining=True)
+            if away:
+                joining = 2 * min(max(1, running + more(cpu, mem)), rest)
+            else:    # a long suite has pieces for the turns that free as it runs
+                count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
 
         with ExitStack() as files, ThreadPoolExecutor(
                 max_workers=2 * (count + joining) + 1) as pool:

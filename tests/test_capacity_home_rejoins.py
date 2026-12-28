@@ -1,4 +1,5 @@
-"""A helper-started suite sizes its queue for both hosts. Each home piece still needs a turn."""
+"""A suite started on a helper, or long and started on a busy home, has pieces for the places home
+has at rest. Each home piece still needs a turn."""
 
 from contextlib import ExitStack, contextmanager
 import fcntl
@@ -42,9 +43,9 @@ class HomeRejoins(unittest.TestCase):
             self.ran.append((place, env["AK_SHARD"], env.get("AK_HEAVY_TURN")))
         return self.piece(place, env["AK_SHARD"]), "", False
 
-    def cost(self, command, cpus, mem=MEM):
+    def cost(self, command, cpus, mem=MEM, **green):
         gate.suite_cost(command, self.repo, None)[0].write_text(
-            json.dumps({"cpus": cpus, "mem_mb": mem}))
+            json.dumps({"cpus": cpus, "mem_mb": mem, **green}))
 
     @contextmanager
     def host(self, readings, rival=None, cpus=1):
@@ -196,6 +197,58 @@ class HomeRejoins(unittest.TestCase):
                 with gate.landing_wait(True, gate.time.time(), "acme", True, False), self.turn():
                     for command, n in zip((SUITE, NEXT), places):
                         self.assertEqual(self.split(command), 2 * (VMS + n))
+
+    def test_a_long_suite_on_a_busy_home_has_pieces_for_its_places_at_rest(self):
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        long, busy = (7200, 1), {**ROOMY, "cpus": 6, "load": 5}
+        for name, readings, cpus, green, pieces in (
+                ("places at rest", busy, 1, long, 12),
+                ("its own price", {**busy, "load": 4}, 2, long, 6),
+                ("a check's quota", {**busy, "check_cpu_limit": 2}, 1, long, 4),
+                ("slice memory", {**busy, "slice_memory_used_mb": 0,
+                                  "slice_memory_high_mb": 3 * MEM}, 1, long, 6),
+                ("five minutes a piece", busy, 1, (900, 2), 6),
+                ("under a second pair", busy, 1, (1199, 1), 2),
+                ("free at once and short", {**busy, "load": 0}, 1, (19, 1), 12),
+                ("nothing read", {}, 1, long, 2),
+                ("both negative", busy, 1, (-7200, -1), 2),
+                ("past a float", busy, 1, (10**400, 1), 2),
+                ("past a float together", busy, 1, (1e300, 1e300), 2)):
+            with self.subTest(name), self.host(readings, cpus=cpus):
+                self.cost(SUITE, cpus, green_seconds=green[0], green_cpus=green[1])
+                with self.turn():
+                    self.assertEqual((self.split(), self.here()), (pieces, ["1"] * pieces))
+        with self.host(busy), self.turn():    # each later command by its own work and price
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            self.cost(NEXT, 1)
+            self.cost(RIVAL, 3, green_seconds=7200, green_cpus=1)
+            self.assertEqual([self.split(command) for command in (SUITE, NEXT, RIVAL, SUITE)],
+                             [12, 2, 4, 12])
+
+    def test_a_long_suite_s_pieces_run_only_on_turns_and_take_those_that_free(self):
+        full, running, over = threading.Barrier(6, timeout=10), 0, []
+
+        def piece(_place, _shard):
+            nonlocal running
+            with self.lock:
+                running += 1
+                over.append(running > len(gate._heavy_held()))
+                first = len(over) == 1
+            if first:    # the host frees once the suite is cut
+                os.environ["AK_HOST_READINGS"] = json.dumps({**ROOMY, "cpus": 6, "load": 0})
+            full.wait()    # passes only with six at once
+            with self.lock:
+                running -= 1
+            return 0
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 6, "load": 5}):
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            with self.turn():
+                self.assertEqual(len(gate._GATE_HELD.hold.slots), 1)
+                self.assertEqual(self.split(), 12)
+        self.assertEqual(over, [False] * 12)
 
     def test_the_first_look_reads_the_reserve_once_with_the_turns_locked(self):
         # The owner changes the reserve as the lock is taken: the claim and the split follow it.
