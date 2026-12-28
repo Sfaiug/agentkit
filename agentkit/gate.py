@@ -903,7 +903,11 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if wait_kind == "paused" and not behind:
                 counted = time.time(), time.monotonic()
             else:
-                counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
+                # Like the lightweight waiter, charge no poll to a launch taken during the sleep.
+                with run_record.recovery_lock(run_dir) if validate else nullcontext():
+                    if validate:
+                        validate(run_record.read_state(run_dir) or {})
+                    counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
                 pick_up(waiting_behind)

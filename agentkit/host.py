@@ -129,6 +129,15 @@ def _stat_fields(process, *parts):
     return fields.decode(locale.getpreferredencoding(False), errors="replace").split()
 
 
+def detached():
+    """Whether this process leads its own session without a controlling terminal."""
+    try:
+        fields = _stat_fields(PROC, "self")
+        return fields[3] == str(os.getpid()) and fields[4] == "0"  # session, tty_nr
+    except (OSError, IndexError):
+        return False
+
+
 def parents():
     """{pid: parent pid} of every process still running, from /proc, or from `ps` where there
     is none (macOS); {} where neither answers."""

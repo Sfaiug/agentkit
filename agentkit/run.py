@@ -763,7 +763,7 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
     reaches the runs already waiting.  Waiting behind the first, with its wait counted up to
     `behind`, it replaces itself
     with a waiter holding next to no memory, which execs the same launch back (`waiter`).
-    Only a detached launch's own process moves (`spawn_bg`); a job's threads share one.
+    Only a detached launch's own process moves; a job's threads share one.
     It moves only while the launch is still its own, judged under the run's lock as the admission
     read judges it (`validate`, `gate.own_launch`) and held to the exec: a launch a stop or a
     successor took while the install was read stops this process, which says nothing in it.
@@ -2252,13 +2252,14 @@ def cmd_merge(argv):
 _RESUME_ORIGINS = frozenset({*run_record.GOING, *run_record.ENDED, "interrupted"} - {"queued", "blocked", "stopped", "not_needed"})
 
 
-def _resume_child_dir(argv):
+def _resume_child_dir(argv, *, adopting=False):
     """This process's queued run directory when `argv` is its own detached resume, else None."""
     if ("--bg" in argv or threading.current_thread() is not threading.main_thread() or getattr(jobs._JOB_MUTE, "depth", 0)
             or (parsed := resume_args(argv)) is None or jobs.receipt_path(config.JOBS / parsed[0]).exists()):
         return None
     run_dir, receipt = config.RUNS / parsed[0], config.RUNS / parsed[0] / "run.json"
-    return run_dir if (os.environ.get(config.RUN_DIR_ENV) == str(run_dir) and not run_dir.is_symlink() and run_dir.is_dir()
+    return run_dir if ((adopting or os.environ.get(config.RUN_DIR_ENV) == str(run_dir))
+                       and not run_dir.is_symlink() and run_dir.is_dir()
                        and not receipt.is_symlink() and receipt.is_file()) else None
 
 
@@ -2520,7 +2521,7 @@ def resume_run(argv, seen=None):
     run_id, n_rounds = parsed
     config.ensure_dirs()
     run_dir, gone = config.RUNS / run_id, f"no resumable run: {run_id} (looked in {config.RUNS})"
-    owns = lambda cur: _resume_child_dir(argv) == run_dir and (
+    owns = lambda cur, adopting=False: _resume_child_dir(argv, adopting=adopting) == run_dir and (
         _owns_granted(run_dir, cur, seen, holds) if holds else _owns_queued_resume(run_dir, cur, seen, for_error=False))
 
     # A continuation must never take up a successor as a direct launch.
@@ -2528,7 +2529,8 @@ def resume_run(argv, seen=None):
         if not owns(current):
             raise run_record.StopRequested
 
-    launch = functools.partial(drive, validate=validate) if returning else drive
+    guarded = functools.partial(drive, validate=validate)
+    launch = guarded if returning else drive
     if returning and _resume_child_dir(argv) != run_dir:
         return 1
     state = run_record.read_state(run_dir) if (run_dir / "run.json").exists() else None
@@ -2617,7 +2619,7 @@ def resume_run(argv, seen=None):
                 state = current
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
                 run_record.save_state(run_dir, state)
-            holds, launch = grant(state), functools.partial(drive, validate=validate)    # the queued receipt it wrote
+            holds, launch = grant(state), guarded    # the queued receipt it wrote
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
         return launch(cfg, run_dir, opts, log, prior=state if wt and not job else None, job=job)
     active = not child and state.get("state") in run_record.ACTIVE
@@ -2890,6 +2892,17 @@ def resume_run(argv, seen=None):
         if not child:
             # the loop goes on from this copy and saves it: it carries the new scope, not the last
             state = place_here(run_dir, log) or state
+            # The tick starts without spawn_bg's marker. Take it only for a launch we can reenter.
+            if (unstarted and state.get("resume_from") == "interrupted" and not versions.pinned(state)
+                    and config.RUN_DIR_ENV not in os.environ and not state.get("job_id")
+                    and not os.environ.get(config.JOB_DIR_ENV) and not os.environ.get(worker.RUN_MARKER)
+                    and lone_run() and sys.argv[1:] == ["run", "resume", *argv]
+                    and log_is_stdout(run_dir) and host.detached() and state.get("process_identity")
+                    and owns(state, adopting=True)):
+                os.environ[config.RUN_DIR_ENV] = str(run_dir)
+                child = True
+                notice = _guarded_logger(run_dir, validate)
+                launch = guarded
         if unstarted and not state.get("launch_opts"):
             notice("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
         if unstarted and (code := judge_queued(run_dir, opts, notice, cfg, validate if child else None)):
