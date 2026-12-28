@@ -1066,6 +1066,9 @@ def check_line(turn, log=lambda _: None):
                         return cut if answers or cut == len(candidates) or any(
                             member not in sent for member, _ in candidates[:cut]) else 0
                     for member, answer in sorted(fresh.items(), key=lambda item: "land" in item[1]):
+                        if owed and "land" in answer and not {"tested", "over"} & answer.keys():
+                            # Its tree passed holding them: its merge settles them (`owe_suite`).
+                            answer = {**answer, "proves": owed}
                         with record.record(member) as current:
                             current["waiting_on"] = {**current["waiting_on"], **answer}
                         # Later answers still compare against this pass's own writes.
@@ -1095,10 +1098,6 @@ def check_line(turn, log=lambda _: None):
                 # A reparked member must retry red suffixes discarded during rebuilding.
                 note(turn, [], directory.name, red_stacks={})
             if checked:
-                if owed and not red and any("land" in answer for answer in verdicts.values()):
-                    # The stack that passed holds them: the tip needs no whole suite of its own.
-                    behind.settle(turn, owed)
-                    log(f"a stack on {upstream} settles the {len(owed)} merged ahead of its whole suite")
                 return
             if green_delivery(state["waiting_on"]):    # as its record took it: a fresh one
                 prefix.append((directory, state))     # it refused stacks nothing
@@ -1122,13 +1121,20 @@ def _fetch_target(state):
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
+def _unproven(turn):
+    """The merges the line owes a suite, bar those a stack that passed settles as it lands."""
+    landing = [merge for _, state in line(turn) if green_delivery(state["waiting_on"])
+               for merge in state["waiting_on"].get("proves", ())]
+    return [merge for merge in behind.owed(turn) if merge not in landing]
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
     the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
     owed before the fetch, as the tip holds them; a red is handled at once as the target's own
     (`_red_tip`).  Nothing runs before it: the merges' likeliest tests once did, one group after
     another on a full machine, and kept the suite waiting for 57 and 124 minutes (28 Dec 2026)."""
-    owed = behind.owed(turn)
+    owed = _unproven(turn)
     # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
     runs = [(directory, {**state, "review_pr": None, "waiting_on": {
                 "line": turn.name, "joined": owed[0]["at"]}}) for merge in reversed(owed)
@@ -1665,7 +1671,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     if os.environ.get("AK_MAX_RUNS") == "0":
         return False
     members = [state for _, state in line(turn)]
-    since = min([merge["at"] for merge in behind.owed(turn)] + [
+    since = min([merge["at"] for merge in _unproven(turn)] + [
                  state["waiting_on"]["joined"] for state in members
                  if state.get("state") == "waiting" and not record.process_active(state)
                  and (state.get("review") or {}).get("verdict") == "PASS"

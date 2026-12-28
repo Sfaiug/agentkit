@@ -814,15 +814,19 @@ def observe_delivery(lp):
 
 def owe_suite(state, repo):
     """Where `state`'s run lands ahead of the whole suite (`behind` beside its `land`), its line
-    owes the target's tip, as `repo`'s origin has it, that suite."""
+    owes the target's tip, as `repo`'s origin has it, that suite.  Its landing settles the merges
+    the stack it passed in held (`proves`): until then the target lacks what passed with them."""
     wait = state.get("waiting_on") or {}
-    if wait.get("behind") and (turn := saved_turn_path(wait.get("line"))):
+    turn = saved_turn_path(wait.get("line"))
+    if turn and wait.get("behind"):
         target = (state.get("target") or state["base"]).removeprefix("origin/")
         try:
             tip = remote_tip(repo, "origin", f"refs/heads/{target}")[1]
         except (OSError, config.Error):
             tip = None      # the merge stands and is owed whatever origin answers
         behind.owe(turn, tip, state["run_id"])
+    if turn and wait.get("proves"):
+        behind.settle(turn, wait["proves"])
 
 
 def _reverted_commits(git_dir, bases, out):
@@ -1366,9 +1370,9 @@ def join_line(lp, upstream, deliver):
 
 
 def _join_line(lp, upstream, deliver):
-    tip, target, again = None, None, 0
+    tip, target, again, proves = None, None, 0, None
     while True:
-        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip):
+        if not (lp.state.get("waiting_on") or {}).get("line") and not _join(lp, upstream, tip, proves):
             return False
         try:
             return land_from_line(lp, upstream, deliver)
@@ -1393,11 +1397,11 @@ def _join_line(lp, upstream, deliver):
                 if again:
                     _wait_out(lp, turns.transient_delay(again))
                 continue
-            lp.state.pop("waiting_on")
+            proves = lp.state.pop("waiting_on").get("proves")
             lp.write()
 
 
-def _join(lp, upstream, tip):
+def _join(lp, upstream, tip, proves=None):
     require_review_pass(lp)
     if not _origin_ready(lp, fetch_only=True):
         return False
@@ -1419,7 +1423,8 @@ def _join(lp, upstream, tip):
     wait = {"line": line, "joined": time.time()}
     ahead, reason = _merges_ahead(lp, tip)
     if ahead:
-        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip,
+                    **({"proves": proves} if proves else {}))
     else:
         lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait

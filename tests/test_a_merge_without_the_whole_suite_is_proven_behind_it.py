@@ -1,7 +1,7 @@
 """A merge made ahead of the whole suite (`behind` beside its `land`) is proven behind it.
 
 It lands on whatever tree its clean rebase gives.  A stack of the line that passes the whole suite
-proves it too, and with no member to check the suite runs on the target's tip.  Offline: real Git
+proves it too once it lands, and with no member to check the suite runs on the target's tip.  Offline: real Git
 and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
 """
 
@@ -33,12 +33,17 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         directory = self.member(name, **{f"{name}.txt": f"{name}\n", **files})
         with record.record(directory) as state:
             state["waiting_on"].update(land="0" * 40, behind=True)
+        return self.land(directory, upstreamed)
+
+    def land(self, directory, upstreamed=False):
         lp = self.delivering(directory, [])
+        ahead = lp.state["waiting_on"].get("behind")
 
         def merge():
             head = lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
             tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
-            self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
+            if ahead:
+                self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
             run.git(self.repo, "push", "origin", "HEAD:main")
             return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
         if upstreamed:      # its merge went through and its record did not
@@ -139,7 +144,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((split["split_suite"], split["followup"]["run"]), (SUITE, "fix-b"))
         self.assertEqual(self.owed(), [])
 
-    def test_a_stack_that_passes_proves_the_merges_its_target_held_and_a_red_one_none(self):
+    def test_a_stack_that_passes_settles_the_merges_its_target_held_as_it_lands_and_a_red_one_none(self):
         self.merge("fix-a")
         red = self.member("fix-c", joined=2, **{"broken.txt": "c\n"})
         land.check_line(self.turn)
@@ -158,7 +163,72 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         with patch.object(self, "gate_run", merging):
             land.check_line(self.turn)
         self.assertIn("land", self.wait(waiting))
-        self.assertEqual((len(self.checks) - before, self.owed()), (1, ["fix-e"]))
+        self.assertEqual((len(self.checks) - before, self.owed()), (1, ["fix-a", "fix-b", "fix-e"]))
+        # The target moved under it, so it merges ahead too, and owes the suite its own tree.
+        lp = self.delivering(waiting, [])
+
+        def deliver_it():
+            run.git(self.repo, "push", "origin", "HEAD:main")
+            lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
+            return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
+
+        def integrate(lp, upstream, *, tip=None):
+            run.git(self.repo, "rebase", tip)
+            lp.state["review"].update(run.commit_identity(self.repo))
+            lp.state["target_sha"] = tip
+            return True
+        with (patch.object(gitcall, "gh", return_value=(1, "no GitHub here")),
+              patch.object(deliver, "_merges_ahead", return_value=(True, "")),
+              patch.object(deliver, "require_review_pass"),
+              patch.object(deliver.roundloop, "current_review", return_value=True),
+              patch.object(deliver.roundloop, "integrate", side_effect=integrate)):
+            self.assertTrue(deliver.join_line(lp, "origin/main", deliver_it))
+        self.assertEqual(self.owed(), ["fix-e", "fix-d"])
+
+    def test_a_stack_that_mends_its_target_settles_nothing_until_it_lands(self):
+        for during in (None, True, False):      # stopped: never, during its check, after it
+            with self.subTest(during=during):
+                name = f"{during}".lower()
+                broke = self.merge(f"breaks-{name}", **{"broken.txt": "broken\n"})
+                mends = self.member(f"mends-{name}", joined=2, **{f"mends-{name}.txt": "b\n"})
+                run.git(self.repo, "checkout", f"ak/mends-{name}")
+                run.git(self.repo, "rm", "broken.txt")
+                self.commit("mends main")
+                head = run.commit_identity(self.repo)
+                run.git(self.repo, "checkout", "main")
+                with record.record(mends) as state:
+                    state["review"].update(head, passed_head_sha=head["head_sha"])
+                check = self.gate_run
+
+                def stop():
+                    with record.record(mends) as state:
+                        state["state"] = "stopped"
+
+                def checking(*args, **kw):
+                    if during:
+                        stop()
+                    return check(*args, **kw)
+                with patch.object(self, "gate_run", checking):
+                    land.check_line(self.turn)
+                self.assertEqual(self.owed(), [broke.name])
+                checks = len(self.checks)
+                if during is None:
+                    land.check_line(self.turn)      # it lands soon: the tip needs no suite
+                    self.assertEqual(len(self.checks), checks)
+                    self.land(mends)
+                    self.assertEqual(self.owed(), [])
+                    continue
+                stop()
+                land.check_line(self.turn)
+                self.assertEqual(self.owed(), [broke.name])
+                self.assertTrue(land._trees(self.turn, "red")[1])
+                # Main is mended from outside for the next case.
+                run.git(self.repo, "rm", "broken.txt")
+                self.commit(f"mended after {name}")
+                run.git(self.repo, "push", "origin", "main")
+                self.base = run.git(self.repo, "rev-parse", "HEAD")
+                land.check_line(self.turn)
+                self.assertEqual(self.owed(), [])
 
     def test_the_newest_run_left_carries_the_tips_check(self):
         self.merge("fix-a")
@@ -248,8 +318,12 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
             waiting = self.member("fix-c", joined=now[0], **{"c.txt": "c\n"})      # as overdue as they are
             now[0] = since + 301
             land.check_line(self.turn)
-        self.assertIn("land", self.wait(waiting))
-        self.assertEqual((len(self.checks), self.owed()), (1, []))
+            self.assertIn("land", self.wait(waiting))
+            self.member("fix-d", joined=now[0], **{"d.txt": "d\n"})
+            land.check_line(self.turn)      # what lands soon proves them: this one waits anew
+            self.assertEqual(len(self.checks), 1)
+            self.land(waiting)
+        self.assertEqual(self.owed(), [])
 
 
 if __name__ == "__main__":
