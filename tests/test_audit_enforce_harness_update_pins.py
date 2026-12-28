@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, statusbar, update
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import Home
+from fixtures.akbin import Home, SOCKET
 from fixtures.gitrig import Rig
 
 
@@ -172,6 +172,33 @@ class HarnessUpdatePins(PinnedHome):
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
+
+    def test_what_a_seat_starts_in_tmux_updates_nothing(self):
+        starts = ("new-session -d -s side '{}'", "new-window -d -t work: '{}'",
+                  "splitw -d -t work:0 '{}'", "respawn-pane -k -t one: '{}'",
+                  "respawn-window -k -t two: '{}'", "run-shell -b '{}'", "if-shell -b '{}' ''")
+        on = {key: "on" for key in config.PINS}     # as in a shell where each harness updates
+        with Home() as home:
+            home.fake("muse", "#!/bin/sh\n"
+                      f'echo "$1 {" ".join(f"${key}" for key in on)}" >>"$HOME/seen"\n')
+            (home.path / "tmux").symlink_to(REPO / "tools/tmux-shim")
+            expected = []
+            for server, up in ((SOCKET, True), ("acme", True), ("new", False)):
+                for name in ("work", "one", "two") if up else ():
+                    home.run("tmux", "-L", server, "new-session", "-d", "-s", name, "sleep 60", env=on)
+                chain = []
+                for start in starts if up else starts[:1]:
+                    tag = f"{server}.{start.split()[0]}"
+                    chain += [*shlex.split(start.format(f"muse {tag}")), ";"]
+                    expected.append(" ".join((tag, *config.PINS.values())))
+                done = home.run(str(home.path / "tmux"), "-L", server, *chain,
+                                env={**on, "AGENTKIT_SESSION": "acme"})
+                self.assertEqual(done.code, 0, done.err)
+            seen, deadline = home.path / "seen", time.monotonic() + 30
+            while not seen.exists() or len(seen.read_text().splitlines()) < len(expected):
+                self.assertLess(time.monotonic(), deadline, "not every muse ran")
+                time.sleep(.02)
+            self.assertCountEqual(seen.read_text().splitlines(), expected)
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing

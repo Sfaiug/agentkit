@@ -21,6 +21,10 @@ else's PR, merged by no one, its ending told to no one.  Each command that start
 command wins, as tmux takes the last.  Out of reach, by design: `run-shell`, `if-shell`,
 `pipe-pane` and `display-popup`.
 
+Nor does what a seat starts in tmux update its harness, whichever server it is on: the server
+itself first gets `config.PINS` (`updates_off`), so a `run-shell` or a popup holds them as a pane
+does.  `pipe-pane` alone does not: its shell gets what its server was started with.
+
 Which session a `-t` names is answered by the real tmux, with a read-only command of the SAME
 target type as the one guarded -- `list-windows -t` (a session target) for `kill-session`,
 `list-panes -t` (a window target) for `kill-window`, `display-message -t` (a pane target) for the
@@ -176,6 +180,20 @@ def tmux_owned(args):
             for index in reversed(shells):
                 result[index:index] = launcher
     return result if changed else args
+
+
+def updates_off(tmux, args):
+    """Set `config.PINS` where what the call starts takes its environment from: its server, or this
+    process where the call starts one.  Only `ak update` moves the machine's harnesses, so a server
+    that is not ak's gets them too.  What a tmux session sets itself still wins.
+    """
+    os.environ.update(config.PINS)
+    pins = [word for key, value in config.PINS.items()
+            for word in ("set-environment", "-g", key, value + ";")]
+    try:
+        subprocess.run([tmux, *server_opts(args)[0], *pins], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass        # the call itself meets that server next, and says what is wrong
 
 
 def guarded(name, known=(*ENDS, *TYPES)):
@@ -604,7 +622,10 @@ def main(args):
     name, real, *rest = args
     try:
         reason = REFUSALS[name](rest, real) if name in REFUSALS else None
-        run = tmux_owned(rest) if name == "tmux" and not reason else rest
+        run = rest
+        if name == "tmux" and not reason:
+            updates_off(real, rest)
+            run = tmux_owned(rest)
     except Exception:
         reason, run = None, rest
     if reason:
