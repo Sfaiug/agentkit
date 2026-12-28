@@ -22,6 +22,7 @@ class SideChat(MainResult):
         super().setUp()
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
+        self.overloaded = False
         self.goal = "usageLimited"
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
@@ -57,6 +58,9 @@ class SideChat(MainResult):
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
             return {"goal": None if self.goal is None else {"status": self.goal}}
+        if method == "thread/queue/add" and self.overloaded:
+            error = {"code": -32001, "message": "Server overloaded; retry later."}
+            return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": error}))
         if method == "thread/queue/add":
             self.queued.append(params["threadId"])
             self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
@@ -129,6 +133,17 @@ class SideChat(MainResult):
             mark = record.read_state(directory).get("decision_typed")
             self.assertEqual((len(self.queued), mark and (mark["seat"], mark["conversation"], mark["text"])),
                              (sent, None if told else (9000, "main", mark["line"])))
+
+    def test_a_line_its_server_refused_goes_at_the_next_try(self):
+        for self.overloaded in True, False:
+            self.assertIs(bool(watch.type_into(self.seats[0], "continue the API", QUIET)), not self.overloaded)
+        self.assertEqual(self.queued.pop(), "main")
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+            (send, mark, told), self.overloaded = caller(), True
+            send()
+            self.assertEqual((told(), mark(), self.queued), (False, None, []))
+            self.overloaded = False
+            self.told_once(send, mark, told)
 
     def test_a_line_main_never_got_is_sent_once_more(self):
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
