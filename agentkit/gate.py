@@ -2857,6 +2857,18 @@ def _a_cost(value):
     return run_record.finite_number(value) and value > 0
 
 
+def chosen_peaks(path):
+    """Peak MiB of the last 20 chosen groups run here, oldest first."""
+    peaks = read_suite_cost(path).get("chosen_mb")
+    return [p for p in peaks if _a_cost(p)][-20:] if isinstance(peaks, list) else []
+
+
+def keep_chosen_peak(path, peak):
+    if _a_cost(peak):
+        with suppress(OSError), watch.state_lock():
+            write_suite_cost(path, {"chosen_mb": (chosen_peaks(path) + [peak])[-20:]})
+
+
 def _long_pairs(path, cpus):
     """How many whole pairs of pieces, each at least LEAST_PIECE long at `cpus`, the work this host
     did for the suite costed at `path` in its last green whole check fills, 0 where none was
@@ -4786,6 +4798,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     continue
                 asked = time.time()
                 if deciding is not None and chosen:
+                    if _a_cost(peak := ended.get("peak_mb")):
+                        deciding["peak_mb"] = max(peak, deciding.get("peak_mb", 0))
                     clean = bool(code and not killed and ran_to_end(code))
                     go_failed = [test for test in failures if test not in missing] if clean else []
                     unrun = [test for test in handed if test not in seen and test not in lacked]

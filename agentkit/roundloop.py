@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
 from pathlib import Path
@@ -682,12 +682,12 @@ class _QuickTests:
         self.cancelled, self.reds = False, {}
         self.target_red = None
         self.group, self.ready = None, threading.Event()
-        self.promoted = None
+        self.promoted = Future()
         self.kills, self.lock = 0, threading.Lock()
 
     def monotonic(self):
         # Neither the silence nor the whole check budget runs while CPU can be withheld.
-        return 0.0 if self.promoted is None else time.monotonic() - self.promoted
+        return time.monotonic() - self.promoted.result() if self.promoted.done() else 0.0
 
     def oom_kills(self):
         from . import host
@@ -748,7 +748,7 @@ class _QuickTests:
     def promote(self):
         # Put running tests back with the run's ordinary checks. A fork or launch racing
         # the move keeps rmdir busy until its child too has moved.
-        if self.promoted is not None:
+        if self.promoted.done():
             return
         while group := self.group:
             for pid in (group / "cgroup.procs").read_text().split():
@@ -763,7 +763,7 @@ class _QuickTests:
             except OSError as exc:
                 if exc.errno != errno.EBUSY:
                     raise
-        self.promoted = time.monotonic()
+        self.promoted.set_result(time.monotonic())
         self.ready.set()
 
 
@@ -829,7 +829,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                        blamed=False, primary=True, flaky=None):
     """Run `tests` dealt into groups on `lp.wt` inside `deadline`, returning
     `(ok, text, red_decidings, confirmed_tests, deadline)`."""
-    from . import gate, helper, machines
+    from . import gate, helper, host, machines
     quick = getattr(lp, "quick", None)
     clock = quick.monotonic if quick else time.monotonic
     def stop_check():
@@ -840,10 +840,12 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     stop_check()
     budget = max(0.0, deadline - clock())
     times = suite_times.handed(lp.wt)
-    cost = gate.suite_cost(command, lp.wt, lp.run_dir)[1:]
+    path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
+    cost = cpus, max(gate.chosen_peaks(path), default=mem) if not heavy else mem
     away = helper.places(*cost, lp.wt)
     deadline = clock() + budget
-    groups = _deal_chosen(tests, suite_times.read(times), lambda: gate.places(*cost) + away)
+    room = host.cpu_count if quick else lambda: gate.places(*cost) + away
+    groups = _deal_chosen(tests, suite_times.read(times), room)
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
                   **({"heavy": True} if heavy else {}), **({"blamed": True} if blamed else {}))
     confirmed_dicts, decidings = [{} for _ in groups], [{} for _ in groups]
@@ -915,11 +917,14 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 [command], lp.wt, logs[index], None, max(0.0, deadlines[index] - clock()), log_fn,
                 only=groups[index], confirmed=confirmed_dicts[index], deciding=decidings[index],
                 checked=group_checked, **common, **extra)
+            if not heavy:
+                gate.keep_chosen_peak(path, decidings[index].get("peak_mb"))
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
         pending = deque([] if away else range(len(groups)))
-        here, results, next_fit = set(), [None] * len(groups), 0.0
+        here, results, next_fit = {}, [None] * len(groups), 0.0
+        promotion = quick.promoted if quick else None
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
             running = {}
             try:
@@ -928,22 +933,33 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         running[pool.submit(run_group, i, True)] = i
                 while pending or running:
                     stop_check()
-                    while pending:
-                        if here and time.monotonic() < next_fit:
-                            break
-                        if here and not gate._piece_fits(*cost, None):
+                    if promotion and promotion.done():
+                        promotion, next_fit = None, 0.0
+                    while pending and time.monotonic() >= next_fit:
+                        # Groups launched together have not yet taken their memory.
+                        starting = sum(at > time.monotonic() - gate.GATE_POLL for at in here.values())
+                        if quick:
+                            fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
+                                cpus, cost[1] * (1 + starting), None, waited=not promotion)
+                        else:
+                            fits = not here or gate._piece_fits(*cost, None)
+                        if not fits and clock() < deadlines[pending[0]]:
                             next_fit = time.monotonic() + gate.GATE_POLL
                             break
                         index = pending.popleft()
                         future = pool.submit(run_group, index)
                         running[future] = index
-                        here.add(future)
-                    timeout = min(CHOSEN_STOP_POLL, max(0.0, next_fit - time.monotonic())) if pending else CHOSEN_STOP_POLL
-                    done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                        here[future] = time.monotonic()
+                    watching = [*running, promotion] if promotion and pending else running
+                    if not watching:
+                        time.sleep(CHOSEN_STOP_POLL)
+                        continue
+                    done, _ = wait(watching, timeout=CHOSEN_STOP_POLL, return_when=FIRST_COMPLETED)
+                    done.discard(promotion)
                     for future in done:
                         index = running.pop(future)
                         if future in here:
-                            here.remove(future)
+                            del here[future]
                             next_fit = 0.0
                         results[index] = future.result()
                         if results[index] is None:
@@ -984,7 +1000,7 @@ def chosen_tests(lp, named, head, *, log_path=None, checked=None, heavy=False,
     replacing "Once, after review passes" (20 Nov 2026).
 
     Dealt longest recorded time first (`suite_times`) into up to `ceil(total / longest)` and
-    the places here and on suite helpers (at least one). Only a clear pass there saves a
+    one per processor for a review. Only a clear pass on a suite helper saves a
     local `gate.run_done_when` (`shard="1/1"`, keeping no times). Red lets siblings end; `None`
     only when every group answers `None`; logs follow dealt order; a stop reaches every group.
     After a red of a round's `chosen` set, tests its deciding go named failed run once on
@@ -1809,9 +1825,16 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
                                                "reason": preface})["parked"] = True
         lp.save()
         raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
-    with ExitStack() as checks:
-        start = checks.enter_context(beside_review.check("base-proof", action))
-        return _review(lp, summary, ok, dw_log, preface, record, checks, start, (base, head))
+    from . import deliver
+    verdict = None
+    try:
+        with ExitStack() as checks:
+            start = checks.enter_context(beside_review.check("base-proof", action))
+            verdict = _review(lp, summary, ok, dw_log, preface, record, checks, start, (base, head))
+        return verdict
+    finally:
+        if verdict != "PASS" or lp.state.get("no_merge"):
+            deliver.restore_weight(lp)
 
 
 def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check, proof_commits):
@@ -2311,6 +2334,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
             pass    # a git that cannot answer leaves the approval unknown, the verdict as it was
     # and with the run at once: those tests may run long, and a run stopped meanwhile writes no review
     if approved_at is not None:
+        from . import deliver
+        deliver.prioritize(lp)
         history.approved(lp.state.get("run_id"), approved_at, at, log=lp.log)
     if verdict == "PASS" and not checkout_changed:
         failed_log = None
@@ -2877,6 +2902,8 @@ def integrate(lp, upstream, *, tip=None):
         abort_stopped_integration(lp, how)
         raise
     if rc != 0:
+        from . import deliver
+        deliver.restore_weight(lp)
         with released_gate_turn():
             resolved = resolve_conflicts(lp, upstream, out, how, tip)
         if not resolved:
@@ -2974,6 +3001,8 @@ def integrate(lp, upstream, *, tip=None):
                     else:
                         # The target moved under work that already passed: fix the
                         # gate before reviewing it, without spending task rounds.
+                        from . import deliver
+                        deliver.restore_weight(lp)
                         lp.rnd = old_rnd
                         reason = f"Re-review after the {how} of {upstream}."
                         lp.state["review_pending"] = {"round": lp.rnd, "summary": "",
