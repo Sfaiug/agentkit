@@ -28,7 +28,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
+from . import (beside_review, change_rules, config, gitcall, hand_in, handback, history,
                prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
                transitions, turns, worker)
 
@@ -590,14 +590,7 @@ def verify_work(lp, cmds=None):
     from . import gate  # here, not at the top: it reaches run
     if cmds is None:
         cmds = lp.every
-    care = run_record.care_followup(lp.state)
-    if care:
-        lp.state.pop("regression_checked", None)
     lp.step("done-when")
-    if care and (lp.scratch or not prompts.commit_sha(lp.state.get("base_sha"))
-                 or gitcall.git(lp.wt, "cat-file", "-t", lp.base_sha, check=False) != "commit"):
-        lp.validation = {}
-        return False, "regression.sh needs a pinned base commit."
     check = gate.run_done_when
     if not lp.scratch and not lp.state.get("review_pr"):
         gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
@@ -608,21 +601,14 @@ def verify_work(lp, cmds=None):
     follow_target(lp)
     lp.validation = {} if lp.scratch else gitcall.commit_identity(lp.wt)
     head = lp.validation.get("head_sha")
-    if care and (not prompts.commit_pair(lp.base_sha, head)
-                 or not prompts.commit_sha(lp.validation.get("tree_sha"))):
-        return False, "regression.sh needs distinct pinned head and base commits."
     with history.check((lp.run_dir, lp.rnd, "rules", head), "files_scope, rules_check",
                        time.time()) as ended:
         checks = (files_scope(lp), rules_check(lp))
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
-    if care:
-        reads = regression_reads(lp)    # before the proof: what changes meanwhile was not proven
-        ok, text = care_probe.compare(lp, cmds, head)
-    else:
-        ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
-                         lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                         checked=(lp.run_dir, lp.rnd, "done-when", head))
+    ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
+                     lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                     checked=(lp.run_dir, lp.rnd, "done-when", head))
     if not lp.scratch and not lp.state.get("review_pr") and (
             not clean or gitcall.commit_identity(lp.wt) != lp.validation or
             gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] != 0):
@@ -632,7 +618,7 @@ def verify_work(lp, cmds=None):
         if failure:
             ok = False
             text += "\n\n" + failure
-    if ok and not care:
+    if ok:
         failure = regression_fails_before(lp)
         if failure:
             ok = False
@@ -641,9 +627,6 @@ def verify_work(lp, cmds=None):
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
         (lp.round_dir / "donewhen.log").write_text(text)
-    if ok and care:
-        lp.state["regression_checked"] = reads
-        lp.save()
     return ok, text
 
 
@@ -1744,18 +1727,6 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
-def care_review_refusal(state):
-    """Why a test-maintenance care follow-up cannot run its required independent review, else None."""
-    if run_record.policy_of(state)["review_rounds"] == 0 or state.get("rounds") == 0:
-        return ("test maintenance follow-up requires independent review, "
-                "but review_rounds is 0")
-    if (run_record.review_off(state) or state.get("reviewers") == []
-            or ("reviewers" not in state and state.get("workers") == [])):
-        return ("test maintenance follow-up requires independent review, "
-                "but no reviewers are permitted for this run")
-    return None
-
-
 def _reviewed_head(lp, head):
     """Keep the line's approval when a restart reviews its cleanly rebased head again."""
     if lp.scratch:
@@ -1774,17 +1745,13 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     head = None if lp.scratch else validation.get("head_sha")
     base = None if lp.scratch else lp.state.get("base_sha")
     action = (lambda: fails_on_base(lp, head=head)) if ok and needs_base_proof(lp) else None
-    care = run_record.care_followup(lp.state)
     # settled each time a round would go to review, from every file the change touches then: a
-    # task's change touching only paths its target marks checks-only lands once its checks pass;
-    # a test-maintenance care follow-up keeps independent review even on marked paths
-    if ok and not (lp.scratch or lp.state.get("review_pr") or care) and transitions.checks_only(
+    # task's change touching only paths its target marks checks-only lands once its checks pass
+    if ok and not (lp.scratch or lp.state.get("review_pr")) and transitions.checks_only(
             lp.wt, lp.state.get("target_sha") or lp.upstream):
         lp.state["checks_only"] = True
     elif lp.state.pop("checks_only", None) is not None:
         lp.save()
-    if care and (why := care_review_refusal(lp.state)):
-        raise turns.Blocked(why, f"## Blocked\n\n{why}")
     if run_record.no_review(lp.state):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")

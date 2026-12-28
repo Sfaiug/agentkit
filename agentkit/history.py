@@ -127,8 +127,8 @@ CREATE TABLE IF NOT EXISTS phases (
 """
 PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 
-# One row per check a round, the lander or a merged run's live probe runs, written where it runs
-# (`check`): `kind` is a round's `done-when`, `chosen`, `rules`, `base-proof` or `replay`, the
+# One row per check a round or the lander runs, and per new answer of a merged run's live probe,
+# written where it runs (`check`): `kind` is a round's `done-when`, `chosen`, `rules`, `base-proof` or `replay`, the
 # lander's `landing` or `tip` (`round` NULL), or the live probe's `health`; `command` the text ak
 # ran (a list a helper ran as one shell, a command a line; a suite's piece its `AK_SHARD=` share
 # before it), `tree` the commit checked (the base's for a base proof, the target's tip for `tip`,
