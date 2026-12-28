@@ -241,6 +241,48 @@ class SuiteHelper(unittest.TestCase):
         self.check({})
         self.assertIn("suite on acme-mac: 3 pieces, 2 CPUs and 1640 MiB each", self.logs)
 
+    def test_a_prepared_suite_uses_the_larger_floor_on_its_next_piece(self):
+        limited, sizes, images = worker.limited, self.fake / "sizes", self.fake / "images"
+        floor = config.STATE / f"helper-memory-{gitcall.repository_id(self.repo)}"
+
+        def run(*args, env, **kwargs):
+            result = limited(*args, env=env, **kwargs)
+            if env["AK_SHARD"] == "1/2":
+                helper.short(away)    # a sibling ran out after the first piece
+                if expired:
+                    os.utime(floor, (0, 0))
+            return result
+
+        for code, expired, second, least in (
+                (helper.SHORT, False, 1640, 3280), (helper.FULL, False, 1640, 1640),
+                (0, False, 1640, 1640), (0, True, 820, 0)):
+            with self.subTest(code=code, expired=expired):
+                floor.unlink(missing_ok=True)
+                sizes.write_text("")
+                images.write_text("")
+                gate.write_suite_cost(gate.suite_cost(SUITE, self.repo, None)[0], {"cpus": 6})
+                with patch.object(worker, "limited", run), \
+                        patch.object(helper, "finish", wraps=helper.finish) as finish, \
+                        gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo):
+                    away = gate._GATE_HELD.away
+                    text, warned = self.check({2: code} if code else {})
+                self.assertEqual(sizes.read_text().splitlines(), ["6 820 1/2", f"6 {second} 2/2"])
+                self.assertEqual(helper._least(away.repo), least)
+                self.assertEqual(images.read_text().splitlines(), [away.image])
+                limits = {"1/2": 820}
+                if code != helper.FULL:
+                    limits["2/2"] = second
+                finish.assert_called_once_with(away, limits=limits)
+                self.assertEqual(warned, [])
+                if code:
+                    self.assertEqual(len(self.turns), 1)
+                    self.assertIn("--- AK_SHARD=2/2 ---\n[exit 0]\npiece 2/2", text)
+                else:
+                    self.assertIn("helper ran 2/2", text)
+                if code == helper.SHORT:
+                    self.assertIn("the suite helper's VMs of 1640 MiB ran out of memory: "
+                                  "its next VMs get 3280 MiB", self.logs)
+
     def test_a_day_after_a_vm_ran_out_of_memory_the_next_vms_are_as_large_as_pieces_need(self):
         self.check({2: helper.SHORT})
         path, = config.STATE.glob("helper-memory-*")

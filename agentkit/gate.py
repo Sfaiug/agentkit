@@ -3754,7 +3754,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 raise
                         finally:
                             # Only FULL guarantees no box could replace a previous receipt.
-                            if there and getattr(there, "key", None) and (killed or code != helper.FULL):
+                            if there and (killed or code != helper.FULL):
                                 with writing:
                                     shards = parcels.setdefault((there.alias, there.key), {})
                                     shards[shard] = (None if shard in shards else ended, there.memory_mb)
@@ -3886,7 +3886,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         try:
                             if not there:
                                 futures.append(pool.submit(place))
-                            result = attempt(shard, first=True, there=there, turn=turn,
+                            request = there and helper.piece_request(there)
+                            result = attempt(shard, first=True, there=request, turn=turn,
                                              why=full and "every place on the suite helper is taken")
                             code, _, killed, tests, _ = result
                             if there and code in (*helper.GONE, helper.FULL) and not killed:
@@ -3905,8 +3906,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
                             home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
-                        if back == helper.SHORT and (least := helper.short(there)) and log:
-                            log(f"the suite helper's VMs of {there.memory_mb} MiB ran out of "
+                        if back == helper.SHORT and (least := helper.short(request)) and log:
+                            log(f"the suite helper's VMs of {request.memory_mb} MiB ran out of "
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.

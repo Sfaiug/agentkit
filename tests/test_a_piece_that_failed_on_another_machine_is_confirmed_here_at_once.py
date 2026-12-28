@@ -4,7 +4,6 @@ Offline, on test_suite_helper's sandbox: a suite in four pieces starts on a mach
 first piece run there is red, and the others there hold their VM until its repeat here has decided.
 """
 
-from collections import namedtuple
 from contextlib import ExitStack
 import io
 from pathlib import Path
@@ -17,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_suite_helper as fixture
 from agentkit import gate, helper, host, worker
 
-Away = namedtuple("Away", "alias count most key memory_mb")
 SHARDS = [f"{k}/4" for k in range(1, 5)]
 
 
@@ -42,8 +40,8 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         begun = {2: threading.Event(), 3: threading.Event()}
         hold = gate._GateHold(ExitStack(), [
             self.stack.enter_context((self.root / "turn").open("a"))])
-        away, stop = Away("vm", 2 - held, 2 - held, "key", 820), gate._Pieces.stop
-        done = gate._Pieces.done
+        away = helper.Away("vm", "key", "acme", "img", 2 - held, 2, 820, 2 - held, "", "", "")
+        stop, done = gate._Pieces.stop, gate._Pieces.done
         if not waits:
             decided.set()
 

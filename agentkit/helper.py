@@ -376,6 +376,12 @@ def _least(repo):
         return 0
 
 
+def piece_request(away):
+    """A sibling may have run short since this suite took its places."""
+    least = _least(away.repo)
+    return away._replace(memory_mb=least) if least > away.memory_mb else away
+
+
 def short(away):
     """A VM of the suite ran out of memory (`SHORT`): its repository's next ones each get twice
     as much; the MiB they get. Measured here, a piece's memory is its share of all the pieces' peak; there, each VM
