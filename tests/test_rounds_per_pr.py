@@ -11,6 +11,7 @@ launch.
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -18,7 +19,7 @@ from unittest.mock import patch
 from fixtures.sandbox import REPO, Sandbox
 from types import SimpleNamespace
 
-from agentkit import config, record, run, transitions
+from agentkit import config, prompts, record, run, transitions
 
 URL = "https://github.com/acme/widget/pull/7"
 OTHER = "https://github.com/acme/widget/pull/8"
@@ -96,6 +97,21 @@ class RoundsPerPr(Sandbox):
         other = self.root / "widget"
         other.mkdir()
         self.assertIsNone(run.change_on("ak/fix-parser", other))
+
+    def test_a_first_review_hears_what_others_of_its_change_or_pull_request_left_broken(self):
+        def found(what, line, proof="false"):
+            return {"kind": "finding", "path": "a.py", "line": line, "what": what,
+                    "evidence": {"run": proof, "commit": "abc"}}
+        self.earlier("20260101-0100-a", 1, review_records=[found("missing", 1), found("mended", 2, "true"), {"kind": "done"}])
+        self.earlier("20260101-0200-b", 1, change="20260101-0100-a", review_records=[found("missing still", 3)])
+        self.earlier("20260101-0300-c", 1, review_pr=URL, review_records=[],
+                     review_pending={"round": 2, "earlier": [found("of its last review", 4)]})
+        self.enterContext(patch.object(prompts, "replay_findings", lambda _lp, rows, _head: [
+            (row, {}, row["evidence"]["run"] == "false") for row in rows]))
+        for state, said in (({"change": "20260101-0100-a"}, "missing still (stood at a.py:3 on abc)"),
+                            ({"review_pr": URL}, "of its last review (stood at a.py:4 on abc)"), ({}, None)):
+            text = prompts.left_broken(SimpleNamespace(state=state, run_dir=config.RUNS / "new"), "head")
+            self.assertEqual(re.findall("\n- (.+)", text), [said] if said else [])
 
     def test_a_run_in_the_repository_itself_is_its_own_change(self):
         repo = self.root / "acme"

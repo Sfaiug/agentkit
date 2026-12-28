@@ -84,6 +84,10 @@ class FromABranch(unittest.TestCase):
         self.assertEqual([summary["verdict"] for summary in self.again["round_summaries"]],
                          ["FAIL"])
 
+    def test_its_first_review_hears_what_the_run_before_left_broken(self):
+        self.assertRegex((self.second / "round-1/reviewer/prompt.md").read_text(),
+                         r"\n- fake defect \(stood at retry\.txt:1 on \w{40}\)\n  proof: false\nHand each in")
+
     def test_the_run_it_took_a_round_from_ends_blocked_before_its_third(self):
         self.assertEqual({key: self.state.get(key) for key in ("state", "verdict", "rounds")},
                          {"state": "blocked", "verdict": "BLOCKED", "rounds": 3})

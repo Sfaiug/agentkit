@@ -639,14 +639,30 @@ def reviewed_before(lp, before, head):
     return before if before and not lp.scratch and before != head else None
 
 
-def earlier_findings(lp):
+def earlier_findings(state):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
-    pending = lp.state.get("review_pending")
+    pending = state.get("review_pending")
     if isinstance(pending, dict) and isinstance(pending.get("earlier"), list):
         return [row for row in pending["earlier"] if isinstance(row, dict)]
-    return [row for row in (lp.state.get("review_records") or [])
+    return [row for row in (state.get("review_records") or [])
             if isinstance(row, dict) and row.get("kind") == "finding"]
+
+
+def left_broken(lp, head):
+    """What the first review of a run hears of the others on its change or pull request: each finding
+    their last reviews blocked on whose proof fails on `head` as it did.  Nobody else says it: of 31
+    that relaunched tasks left out 9 still failed in what merged (Dec 2026).  None blocks by itself,
+    as a task may drop one on purpose."""
+    rows = {(row["path"], row["evidence"]["run"]): row for state in transitions.runs_on(
+        pr=lp.state.get("review_pr"), change=lp.state.get("change"), exclude=lp.run_dir)
+        for row in earlier_findings(state) if "run" in (row.get("evidence") or {})}
+    left = [f"- {row['what']} (stood at {row['path']}:{row['line']} on {row['evidence'].get('commit')})\n"
+            f"  proof: {row['evidence']['run']}"
+            for row, _, failing in replay_findings(lp, list(rows.values()), head) if failing]
+    return ("\n\n## Found by an earlier review of this change, each proof still failing here\n" + "\n".join(left)
+            + "\nHand each in again, with its proof and where it stands now, unless the task leaves it out or "
+              "asks otherwise, or its proof fails for another reason by now." if left else "")
 
 
 def dispute_rows(lp):
@@ -721,7 +737,7 @@ def earlier_sites(lp, head, since):
     """Where the last review's blocking findings can stand on `head` (`moved_lines`: moved, or
     any of the lines the fix put in their place): a finding handed in again there upholds an
     earlier one, in whatever words, inside the fix delta or not."""
-    return {(row["path"], at) for row in earlier_findings(lp)
+    return {(row["path"], at) for row in earlier_findings(lp.state)
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 

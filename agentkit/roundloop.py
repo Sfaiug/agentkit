@@ -1881,7 +1881,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
-    earlier = prompts.earlier_findings(lp)
+    earlier = prompts.earlier_findings(lp.state)
     findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
@@ -1946,6 +1946,8 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
+        elif record and not delta_from:
+            work += prompts.left_broken(lp, at)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
             # Leave room for full names, including git's quoted non-ASCII paths.
