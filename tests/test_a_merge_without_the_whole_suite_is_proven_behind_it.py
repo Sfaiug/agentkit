@@ -66,8 +66,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         line, tree, head = row["line"], row["tree_sha"], row["head_sha"]
         suite = gitcall.declared_at(self.repo, head, "tests")
         seal = landing_history._shadow_payload(line, tree, head, (tree, tree, (suite,)))
-        alert = row.get("verification_alert")
-        return row["outcome"], row.get("verification_shadow") == seal, alert and json.loads(alert)
+        if alert := json.loads(row.get("verification_alert") or "null"):
+            alert["attempts"].sort()    # listed as the pieces end
+        return row["outcome"], row.get("verification_shadow") == seal, alert
 
     def starts(self):
         with patch.object(orch, "start_in_slice", return_value=True):
