@@ -2786,7 +2786,7 @@ def _open_form(fact, seen, when):
     if form is None:
         return None
     since = when if (at := _stamp(form.get("at"))) is None else at
-    identity = {"question_ids": ids}
+    identity = {"question_ids": ids, "back": _stamp(form.get("back"))}
     if ids == _question_ids(fact):
         if len(ids) == 1:
             identity["current_form"] = [ids[0], since]

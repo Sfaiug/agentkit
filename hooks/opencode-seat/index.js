@@ -135,14 +135,16 @@ function titleSync(ctx) {
 
 // The question forms open in each session the receipt has named, as OpenCode 2.4.6 lists them
 // (`ctx.session.form.list`), published in the receipt for opencode.card as `forms.json`:
-// {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
+// {sessionID: [{id, at, text, back}]} in the list's order, `at` when this plugin first saw it and
+// `back` when it found it again after a list published empty.
 // The live list is the one truth: an interrupt leaves opencode.db's question part running.
 // Each session keeps its own list, so a slow read of one the seat left never erases another's,
 // and the server reads one at a time, whichever copy of this module asks (a config reload loads
 // it again, a read perhaps still out), so a slow read never lands after a later one of its session.
 // Once read, a list that fails twice running is published empty until it can be read again: what
-// cannot be read asks nobody (the owner, 21 Dec 2026).  `reads.known` keeps its forms meanwhile,
-// so a question found again is still the one first seen before.
+// cannot be read asks nobody (the owner, 21 Dec 2026).  `reads.known` is what was last published,
+// and `reads.unread` keeps such a list's forms meanwhile, so a question found again is still the
+// one first seen before.
 const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
 async function publishForms(ctx) {
   if (reads.out) {
@@ -153,27 +155,34 @@ async function publishForms(ctx) {
   try {
     const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
     if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
+    const read = async () => (await ctx.session.form.list({ sessionID })).map((form) => ({
+      id: form.id, text: form.fields?.find((field) => typeof field?.description === "string"
+        && field.description.trim())?.description ?? "" }));
+    const listed = await read().catch(read).catch(() => null);
     const file = join(RECEIPT, "forms.json");
+    let known = reads.known;
     let was;
     try {
       was = readFileSync(file, "utf8");
-      reads.known ??= JSON.parse(was);   // published before this module kept them
+      known ??= Object.fromEntries(Object.entries(JSON.parse(was)).filter(([, forms]) =>
+        Array.isArray(forms) && forms.every((form) => form?.id)));
     } catch {
       // none published yet, or none to read back
     }
-    const known = reads.known ??= {};
-    const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
-    const list = async () => (await ctx.session.form.list({ sessionID })).map((form) => ({
-      id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
-      text: form.fields?.find((field) => typeof field?.description === "string"
-        && field.description.trim())?.description ?? "" }));
-    const listed = await list().catch(list).catch(() => null);
-    known[sessionID] = listed ?? known[sessionID];
-    if (!known[sessionID]) return;                     // never read yet: opencode.db speaks for it
-    const shown = JSON.stringify({ ...known, [sessionID]: listed ?? [] });
-    if (shown === was) return;
-    writeFileSync(join(RECEIPT, "forms.next"), shown);
-    renameSync(join(RECEIPT, "forms.next"), file);
+    const unread = reads.unread ??= {};
+    const last = unread[sessionID] ?? known?.[sessionID];
+    if (!listed && !last) return;                      // never read yet: opencode.db speaks for it
+    const now = Date.now() / 1000;
+    const shown = { ...known, [sessionID]: (listed ?? []).map(({ id, text }) => {
+      const seen = last?.find((form) => form.id === id);
+      return { id, at: seen?.at ?? now, text, back: seen && unread[sessionID] ? now : seen?.back };
+    }) };
+    if (JSON.stringify(shown) !== was) {
+      writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(shown));
+      renameSync(join(RECEIPT, "forms.next"), file);
+    }
+    reads.known = shown;
+    unread[sessionID] = listed ? undefined : last;
   } catch {
     // No session yet, or a failed write: the list stays as it was.
   } finally {

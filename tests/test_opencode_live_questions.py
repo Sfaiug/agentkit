@@ -618,19 +618,83 @@ class OpencodeLiveQuestions(Sandbox):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
 
-    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
-        """A form back after its list was published empty is the same question: its alert goes once,
-        a minute after its needs you is back, though no tick saw it gone."""
-        opencode.launched(SEAT, self.root, SESSION)
-        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
-        self.write_hook("Stop", at=9_999)
-        self.status = "delivered"
-        for at, listed, tick, sent in ((0, 1, 1, 0), (30, 0, 0, 0), (40, 1, 0, 0), (61, 1, 1, 0), (99, 1, 1, 0),
-                                       (100, 1, 1, 1), (110, 0, 1, 1), (120, 1, 1, 1), (200, 1, 1, 1)):
+    def unread_forms(self, before=None):
+        """(step, forms.json) of the real plugin: `step(at, items)` has OpenCode list `items`, or
+        refuse with {}, at that second."""
+        env = dict(os.environ, **opencode.launched(SEAT, self.root, SESSION))
+        receipt = opencode.path_for(config.session_record(SEAT))
+        forms = receipt / "forms.json"
+        if before is not None:
+            forms.write_text(before)
+        self.write_hook("UserPromptSubmit", at=9_999)
+        node = self.stack.enter_context(subprocess.Popen(
+            ["node", "--input-type=module", "-e", FORMS, str(REPO / "hooks/opencode-seat/index.js")],
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+        self.stack.callback(node.kill)
+
+        def step(at, items, sid=SESSION, **given):
             self.now = 10_000 + at
-            forms.write_text(json.dumps({SESSION: [{"id": "frm_a", "text": "Size?", "at": 10_000}] * listed}))
-            self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you" if listed else "idle", at)
-            self.assertEqual(self.card_pass(advance=0) if tick else self.posts, [CARD] * sent, at)
+            config.update_session(SEAT, conversation=sid)
+            (receipt / "session").write_text(sid)
+            node.stdin.write(json.dumps({"now": self.now, "lists": {sid: items}, "tick": True, **given}) + "\n")
+            node.stdin.flush()
+            self.assertEqual(node.stdout.readline(), "ok\n")
+
+        return step, forms
+
+    def test_a_form_unread_for_a_moment_waits_its_minute_again(self):
+        """A form found again after its list was unread is the same question: one alert, a minute
+        after it is back, though no look saw it gone, and none while the seat is in another tab."""
+        step, _ = self.unread_forms()
+        size = [form("frm_a", "Size?")]
+        self.status = "delivered"
+        for at, listed, word, sent in ((0, size, "needs you", 0), (58, {}, None, 0), (59, size, "needs you", 0),
+                                       (60, size, "needs you", 0), (118, size, "needs you", 0), (119, size, "needs you", 1),
+                                       (130, {}, "working", 1), (140, size, "needs you", 1), (201, size, "needs you", 1)):
+            step(at, listed, **({} if at else {"release": size}))
+            if word:
+                self.assertEqual((self.look(CLIPPED, advance=0)["word"], self.card_pass(advance=0)), (word, [CARD] * sent), at)
+        step(210, {})
+        step(211, [], OTHER)
+        step(212, {})
+        self.assertEqual(self.look(CLIPPED, advance=0)["word"], "working")
+
+    def test_a_form_unread_for_a_moment_holds_its_late_card_and_alerts_the_terminal_once(self):
+        step, _ = self.unread_forms()
+        size = [form("frm_a", "Size?")]
+        self.status = "pending"
+        notify.terminal_notice.return_value = True
+        step(0, size, release=size)
+        self.assertEqual((self.look(CLIPPED, advance=0)["word"], self.card_pass()), ("needs you", [CARD]))
+        self.status = "delivered"
+        for at, listed, sent in ((115, {}, 1), (119, size, 1), (178, size, 1), (179, size, 2)):
+            step(at, listed)
+            self.look(CLIPPED, advance=0)
+            with patch.object(watch.time, "time", return_value=self.now), \
+                    patch.object(orch, "listing", return_value=[{"name": SEAT, "attached": False}]):
+                notify.retry_pending(log=lambda _: None)
+            self.assertEqual(self.posts, [CARD] * sent, at)
+        # A tick that sees the gap opens another episode, which alerts neither again.
+        for at, listed in ((190, {}), (200, size), (261, size)):
+            step(at, listed)
+            self.look(CLIPPED, advance=0)
+            self.assertEqual(self.card_pass(advance=0), [CARD] * 2)
+        notify.terminal_notice.assert_called_once()
+
+    def test_a_damaged_form_list_is_read_again_once_repaired(self):
+        kept = json.dumps({SESSION: [{"id": "frm_a", "at": 9_000, "text": "Size?"}]})
+        size = [form("frm_a", "Size?")]
+        for bad in ("", json.dumps({SESSION: 1}), json.dumps({SESSION: [None]})):
+            with self.subTest(bad=bad):
+                step, forms = self.unread_forms(before=bad)
+                for _ in range(2):     # OpenCode's list refused twice, the file damaged: nothing is published
+                    step(1, {}, release={})
+                self.assertEqual(forms.read_text(), bad)
+                forms.write_text(kept)
+                step(2, size)
+                self.assertEqual(json.loads(forms.read_text()), json.loads(kept))
+                step(3, [])
+                self.assertEqual(json.loads(forms.read_text()), {SESSION: []})
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only

@@ -1269,15 +1269,18 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) while their conversation's list holds one: not while none is
-    published, and OSError where it cannot be read, so a later retry reads it again.
+    Native forms (`form_ids`) while their conversation's list holds one, a minute after it was
+    found again where it could not be read (`back`): not while none is published, and OSError
+    where it cannot be read, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
+    from . import watch
     seat = conversation_of(session)
     return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
+               and time.time() - (watch._stamp(form.get("back")) or 0) >= CARD_WAIT
                for form in (seat and seat[0].forms(*seat[1:])) or ())
 
 
@@ -1339,6 +1342,8 @@ def _carry_card(session, card):
     if isinstance(terminal := card.get("terminal_queue"), list):
         if kept := [item for item in _pending_question_ids(session).identity() if item in terminal]:
             carried["terminal_queue"] = kept
+    if card.get("terminal_form"):
+        carried["terminal_form"] = card["terminal_form"]
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
             carried[delivered] = question
@@ -1596,12 +1601,14 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             prior = card.get("terminal_queue")
             already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            form = answer.get("current_form") if asking else None
+            already = already or form and _covered(form, card.get("terminal_form"))
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
             if enabled and not already:
-                if terminal_notice(session, title(kind, session)) is True and terminal_queue:
-                    card["terminal_queue"] = terminal_queue
+                if terminal_notice(session, title(kind, session)) is True and (terminal_queue or form):
+                    card.update({"terminal_queue": terminal_queue} if terminal_queue else {"terminal_form": form})
                     with suppress(OSError):
                         _card_write(session, card)
         elif _dropped(event, session) or _asked(session, event, answer) is False:
@@ -1881,9 +1888,8 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
-            elif _form_ids(answer) and not card.get("sent"):
-                # its list could not be read between two ticks: its minute starts again
-                card["since"] = max(card["since"], answer["since"] or 0)
+            if not card.get("sent"):    # a form's list was unread meanwhile: its minute starts again
+                card["since"] = max(card["since"], answer.get("back") or 0)
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)
