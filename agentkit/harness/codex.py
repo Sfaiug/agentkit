@@ -2102,12 +2102,12 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     return _with_main(name, expected, deadline, on_known=read, reopened=True)
 
 
-def _asked(record, read):
+def _asked(record, read, own=True):
     """What `read(client, thread)` gives of that seat's thread, asked of its own app server through
     the connection its launch writes in the seat's home (tools/codex-seat.py `connected`), or
-    None where that server cannot be asked."""
-    thread = conversation(record)
-    sock = thread and connection_socket(record, allow_untagged=True)
+    None where that server cannot be asked.  `own` False asks past that thread, whether proven or not."""
+    thread = conversation(record) if own else ""
+    sock = thread is not None and connection_socket(record, allow_untagged=True)
     if not sock:
         return None
     try:
@@ -2121,6 +2121,15 @@ def holds(record):
     """The type of each piece of background work that seat's thread runs now (`in_flight`), as its
     server says (`_asked`): no work's end starts a turn whose Stop would list it afresh."""
     return _asked(record, lambda client, thread: [task["type"] for task in in_flight(client, thread)])
+
+
+def side_chat_open(record):
+    """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
+    def source(client, thread):
+        with contextlib.suppress(config.Error):     # unloaded since it was listed, or not said: no side chat
+            return client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
+    return _asked(record, lambda client, _: "tui_side_chat" in (
+        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False)
 
 
 def goal(record):

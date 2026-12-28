@@ -3173,6 +3173,13 @@ class Kept(config.Error):
     """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
+def side_chat_kept(name):
+    """Why no restart ends that seat's program now, or "": a side chat is open in it, which nothing keeps.
+    A server that does not say, of a chat or at all, holds none back: silent for good, it would keep the seat."""
+    open_ = seat_plugin(record := config.session_records().get(name) or {}).side_chat_open(record)
+    return "close its side chat first, then wait a minute" if open_ else ""
+
+
 def launch_pane(name, server):
     """The pane our launch created, even if another window is active; None once it is gone."""
     rc, pane = tmux_out("show-options", "-qv", "-t", f"={name}:", PANE_OPTION, socket=server)
@@ -5846,6 +5853,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
+        if why := side_chat_kept(name):
+            return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
