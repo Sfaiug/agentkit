@@ -745,16 +745,14 @@ def marked_line(name):
 
 def waits_behind(name, line):
     """Whether that line waits for another to go into that seat first, read under its send lock:
+    a move's owed it (`switch`), as the turn begun before that runs on the model it leaves; else
     the one a relaunch marked for it (`marked_line`), dropped as told after any other
-    (`continue_turns`), the turn it goes on with left cut off; else a move's owed it (`switch`),
-    as the turn begun before that runs on the model it leaves.  One owed and begun before that
-    move is ahead of it (`owe_line`)."""
-    first = marked_line(name)
-    if first is not None:
-        return line != first
-    owed = seat_read(name).get("owed_lines") or [{}]
-    return (any(each.get("switch") for each in owed)
-            and line != terminal_mod.keyed(owed[0].get("line") or ""))
+    (`continue_turns`), the turn it goes on with left cut off.  One owed and begun before that
+    move is ahead of it (`owe_line`), and behind a relaunch's."""
+    first, owed = marked_line(name), seat_read(name).get("owed_lines") or ()
+    if any(each.get("switch") for each in owed) and (first is None or owed[0].get("switch")):
+        first = terminal_mod.keyed(owed[0]["line"])
+    return first not in (None, line)
 
 
 def last_look(name, harness):
@@ -1004,7 +1002,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
 
     The mark goes on once the relaunch is back and comes off once the line has landed, so a
     send that failed -- or a tick killed in the warmup -- is tried again by the next tick,
-    MIDTURN_TRIES times in all; unread-input deferrals spend none of those tries.
+    MIDTURN_TRIES times in all; unread-input deferrals spend none of those tries, nor does a
+    wait for a move's line (`waits_behind`).
     Only the tick types it, and ticks never overlap, so no two
     passes send the same line.  A mark from another boot, a seat gone again, and a seat that
     has been prompted since it came back -- by the line, or by him, finished or not -- need
@@ -1090,7 +1089,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     continue
                 elif taken(config.resolve_session(name)):
                     log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif sent is None or quiet == [False] or waits_behind(name, line):
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
@@ -6067,11 +6066,19 @@ def _free(harness, found):
     return found.get("state") == "at_prompt" and not _turn_in_flight(harness, found)[0]
 
 
+def _failed_unheard(harness, name, found):
+    """Whether the turn that seat's hook says runs is over, its record ending on an error and its
+    screen showing none run: a harness marking no `failed` event ends a failed turn with no hook.
+    What goes on with that turn waits for a move owed (`waits_behind`), so the move goes in there."""
+    return (found.get("hooked") == "working" and found.get("state") != "working"
+            and bool(recorded_error(harness, name)))
+
+
 def takes_line(session, cfg=None, pane=None, *, switch=False):
     """May a line be typed into that seat now: at its own prompt, or stopped on background work,
     whose composer stays open and sends a typed line at once (`background` on that hook event);
     a move's line (`switch`) also in a turn, of a harness that takes one there (`[switch]
-    midturn`)."""
+    midturn`), or in one that failed unheard (`_failed_unheard`)."""
     if at_prompt(session, cfg=cfg, pane=pane):
         return True
     if any(session.get(key) for key in orch.CLOSED):
@@ -6088,7 +6095,8 @@ def takes_line(session, cfg=None, pane=None, *, switch=False):
     except (config.Error, OSError):
         return False
     return (found.get("hooked_event") in marked_events(harness, "background")
-            or midturn and _turn_in_flight(harness, found)[0])
+            or midturn and _turn_in_flight(harness, found)[0]
+            or switch and _failed_unheard(harness, session["name"], found))
 
 
 def quiet_prompt(session, held, cfg=None, *, switch=False):
@@ -6312,15 +6320,17 @@ def start_carried_back(name):
         return None
 
 
-def _past_text(session, cfg=None):
+def _past_text(session, cfg=None, switch=False):
     """That seat's pane whose editor ak's line goes in through (`seat_editor`), or None: its turn
-    over, its composer read holding text, or read empty with text that editor keeps, which it can
+    over, for a move's line (`switch`) one that failed unheard too (`_failed_unheard`), its
+    composer read holding text, or read empty with text that editor keeps, which it can
     draw late -- on the read its editor may be asked a step on too (`_editor_read`).  The owner:
     text they leave standing in a seat never keeps ak's line out of it (19 Oct 2026).  A composer
     not read whole -- a picker drawn in its place, text too tall for its rows, or scrolled past
     them -- says nothing it holds."""
     def past(harness, pane, found):
-        return found and _composer_open(harness, found) and (
+        return found and (_composer_open(harness, found)
+                          or switch and _failed_unheard(harness, session["name"], found)) and (
             _composer_rows(harness, pane, exact=True)       # rows of text, none left empty
             or composer_draft(harness, pane) == "" and _editor_kept(session))
     try:
@@ -6664,7 +6674,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     if receipt and thread is not False:
         return _offer_main(session, _mark(session, text), receipt, stale, cfg)
     receipt = receipt or (lambda mark: None)
-    where = _past_text(session, cfg)
+    where = _past_text(session, cfg, switch)
     if not where and not takes_line(session, cfg=cfg, switch=switch):
         return False
     if plugin:      # read at its prompt, so past the end of its last turn
@@ -6674,7 +6684,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     mark = _mark(session, text)
     if where:
         with notify.session_lock(session["name"]) as held:
-            if stale(held) or _past_text(session, cfg) != where:
+            if stale(held) or _past_text(session, cfg, switch) != where:
                 return False
             kept_asked_first(dict(session, name=held))
             return _line_through(dict(session, name=held), where, held, mark, log, receipt, cfg,
@@ -8543,10 +8553,11 @@ def safety_continued(cfg, session, harness, dry_run, log):
         log(f"would continue {name} through its own server: a safety check stopped it")
         return True
     with notify.session_lock(name) as held, look.aside():
-        sent = plugin.continue_main(held, found[0], safety_line(held), str(uuid.uuid4()),
+        line = safety_line(held)
+        sent = plugin.continue_main(held, found[0], line, str(uuid.uuid4()),
                                     # the seat and switch as they stand now: this pass read them earlier,
                                     # and the switch last, as the refusal can wait on the seat's server
-                                    lambda: refusal(held) == found
+                                    lambda: refusal(held) == found and not waits_behind(held, line)
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":

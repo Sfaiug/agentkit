@@ -102,6 +102,27 @@ class OwedLineToldOnce(Seats):
         watch.tell_owed(SEAT, lambda _: None, self.cfg)
         self.assertEqual(self.typed, ["/model opus"])
 
+    def test_the_line_a_reopened_seat_goes_on_with_waits_for_a_move_and_spends_no_try(self):
+        go_on = lambda: watch.continue_turns(self.cfg, lambda _: None)
+        begun = watch._mark({**watch.pinned(self.seat), "created": 9}, "acme update")   # and lost
+        for ahead in [], [{"line": "acme update", "typed": begun}]:
+            with self.subTest(ahead=ahead):
+                self.typed.clear()
+                watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, launched=False)
+                for owed in *ahead, {"line": "/model opus", "switch": True}:
+                    watch.owe_line(SEAT, None, owed)
+                self.free = False       # the move cannot go in yet
+                for _ in range(0 if ahead else watch.MIDTURN_TRIES + 1):
+                    go_on()
+                    watch.tell_owed(SEAT, lambda _: None, self.cfg)
+                self.assertEqual(self.typed, [])
+                self.free = True
+                for _ in range(2):
+                    go_on()
+                    watch.tell_moves(SEAT, lambda _: None, self.cfg)
+                self.assertEqual(self.typed, [watch.MIDTURN_LINE, "acme update", "/model opus"] if ahead
+                                 else ["/model opus", watch.MIDTURN_LINE])
+
     def test_late_switch_teller_writes_no_switched_mark_and_logs_nothing(self):
         log, first, second = [], "/model claude-fable-5-1", "/effort xhigh"
         pin = watch.pinned(self.seat)

@@ -309,6 +309,46 @@ class Health(seats.SeatErrorRecord):
                 self.assertEqual((keyed, owed()), (said, None))
             keyed.clear()
 
+    def test_a_model_chosen_goes_into_a_failed_turn_before_what_goes_on_with_it(self, type_into=watch.type_into):
+        prompt, draft = ((seats.REPO / f"tests/fixtures/codex-{pane}-pane.txt").read_text()
+                         for pane in ("prompt", "draft"))
+        went, move = [], "/model gpt-5.6-luna --reasoning=high"
+
+        def tmux(*args, **_kw):
+            if "-l" in args:
+                went.append(args[-1])
+                self.pane = prompt.replace("Ask Codex to do anything", args[-1])
+            elif args[-1] == "Enter":
+                self.pane = prompt
+            return 0, ""
+
+        def goes_on():
+            went.append(self.tries[-1][1])
+            self.records(seats.started("turn-2"))
+
+        self.taken = goes_on
+        self.enterContext(patch.multiple(orch, tmux_out=tmux, find=lambda _name: self.seat))
+        self.enterContext(patch.object(harness.Harness, "queue_result", self.continue_main))
+        self.enterContext(patch.object(watch.time, "sleep"))
+        self.enterContext(patch.multiple(
+            watch, type_into=type_into, sync_title=lambda *_a: None, _wait_ready=lambda ready, name: ready(name),
+            seat_editor=lambda *_a: {"tty": self.rollout}))
+        for kind, line in ("cyber_policy", watch.SAFETY_LINE), ("server_overloaded", "continue"):
+            with self.subTest(kind=kind):
+                went.clear()
+                self.seat_refused(kind=kind)
+                self.hook()         # its prompt's: Codex runs none as a turn fails
+                watch.owe_line(self.name, None, {"line": move, "switch": True})
+                self.pane = draft   # text its owner left there keeps the move out no more than at rest
+                self.assertEqual([bool(watch._past_text(self.seat, self.cfg, switch)) for switch in (False, True)],
+                                 [False, True])
+                self.pane = prompt
+                for _ in range(3):
+                    self.look(watch.STALL_WAIT)
+                    watch.tell_owed(self.name, self.lines.append, self.cfg)
+                self.assertEqual(went, [move, line])
+                self.assertFalse(watch.takes_line(self.seat, self.cfg, switch=True))    # that turn runs
+
     def test_no_try_while_off_dry_or_stopped_otherwise(self):
         self.seat_refused()
         for off in ({}, {"continue_safety_pause": False}, {"continue_safety_pause": "yes"}):
