@@ -4,15 +4,12 @@ A reviewer's PASS hands its chosen test files whole; a first go red by a part of
 not there (`AK_NOT_THERE`) and failed (`AK_FAILED`), and by a test that then passes alone, keeps
 only that test as flaky: the part never ran, and no change fixes it.
 
-Black-box, on the fixtures of tests/test_key_every_change_lands_through_the_whole_suite.py: in a
-project whose time record times `t/flaky.sh` and `t/ok.sh`, a landing on record red on both, a
-change of prose alone is reviewed PASS on an idle host (AK_HOST_READINGS); on its first chosen go
-`t/flaky.sh` fails and `t/ok.sh` names its part `t/ok.sh::gone` as not there and failed, its
-second go passes, and the change merges.
+Recording both files at 0 s keeps them in one group on any processor count. On the first
+chosen go, `t/flaky.sh` fails while `t/ok.sh` reports `t/ok.sh::gone` as missing and failed
+but exits successfully. The retry passes and the change merges.
 """
 
 import contextlib
-import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -36,8 +33,7 @@ class APartNeverRunIsNeverFlaky(unittest.TestCase):
 
     def test_a_chosen_go_red_by_a_part_not_there_keeps_only_the_test_that_passed_after(self):
         line = self.line(OK, **{FLAKY: FAIL_ONCE, OK: GONE_ONCE})
-        line.home.env["AK_HOST_READINGS"] = json.dumps(every.BUSY)
-        line.home.write(".agentkit/state/test-times-0123456789ab.json", {FLAKY: 1, OK: 1})
+        line.home.write(".agentkit/state/test-times-0123456789ab.json", {FLAKY: 0, OK: 0})
         history = line.home.path / ".agentkit/history.db"
         with contextlib.closing(sqlite3.connect(history)) as db, db:
             db.execute("INSERT INTO test_reds (run_id, kind, tree, test, flaky, at) "

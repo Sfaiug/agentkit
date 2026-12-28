@@ -9,6 +9,7 @@ seat.
 
 from contextlib import redirect_stdout
 from functools import partial
+import fcntl
 import io
 import json
 import os
@@ -20,7 +21,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO, Sandbox
 from agentkit import config, deliver, gate, gitcall, handback, host, job, orch, roundloop, run, staffing, transitions, watch, worker
-from agentkit import record
+from agentkit import notify, record
 
 
 class Fixture(Sandbox):
@@ -128,8 +129,18 @@ class LiveRun(Fixture):
             if args[0] == "rename-session":
                 seat["name"] = args[-1]
             return 0, ""
+
+        edit = record.record
+        def before_receipt(directory):
+            # The run can send its ending, but a stop cannot free its seat's old name yet.
+            with notify.name_lock("quay", wait=False) as free, watch.state_lock_path().open("a") as lock:
+                self.assertTrue(free)
+                self.assertRaises(BlockingIOError, fcntl.flock, lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return edit(directory)
+
         with patch.object(orch, "sessions", side_effect=lambda: [dict(seat)]), \
                 patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(record, "record", before_receipt), \
                 patch.object(watch, "announce_state"), patch.object(watch, "sync_title"):
             self.assertEqual(orch.rename("lagoon", "quay", log=lambda _: None), "quay")
         self.assertEqual(self.loop_saves("execute")["launched_session"], "quay")

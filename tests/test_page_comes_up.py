@@ -81,7 +81,7 @@ class PageComesUp(Sandbox):
             self.time.now = OPENED + at * motion.FADE
             written = rows(clock.frame())
             # `agentkit` and the rule stay as drawn; the name writes itself out after it
-            self.assertTrue(written[1].startswith("agentkit"))
+            self.assertTrue(written[1].startswith(terminal.styled("agentkit", "bold")))
             self.assertEqual(terminal.cells(written[1]), terminal.cells(header))
             self.assertEqual(written[2], lines[1])
             if x is not None:
@@ -125,7 +125,7 @@ class PageComesUp(Sandbox):
                 patch.object(terminal, "read_key", side_effect=Left), redirect_stdout(output):
             menu.show_past({"fixture": True}, [seat], keyboard=None)
         clock, = self.made
-        self.assertNotIn("\033[Hagentkit", output.getvalue())     # never first drawn as it is
+        self.assertNotIn("\033[H" + terminal.styled("agentkit", "bold"), output.getvalue())  # never first drawn as it is
         self.assertIn("fix-api", terminal.plain("".join(clock.rising)))
         self.assert_comes_up(clock, "past sessions")
 
@@ -163,7 +163,7 @@ class PageComesUp(Sandbox):
         for name, opens in self.pages():
             with self.subTest(name):
                 output, clock = self.read(opens, [], step=0)
-                self.assertNotIn("\033[Hagentkit", output)      # never first drawn as it is
+                self.assertNotIn("\033[H" + terminal.styled("agentkit", "bold"), output)  # never first drawn as it is
                 self.assert_comes_up(clock, f"config · {name}")
 
     def test_a_cs_page_gone_back_to_from_a_list_or_a_field_is_drawn_as_it_is(self):

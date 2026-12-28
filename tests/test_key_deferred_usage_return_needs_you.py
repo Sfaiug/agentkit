@@ -63,10 +63,16 @@ class DeferredUsageReturn(unittest.TestCase):
             with self.subTest(harness=harness):
                 self.deferred(seat, fakes[harness], before, action, continuing)
 
-        menu = self.home.ak("--dry-run")
-        self.assertEqual(menu.code, 0, menu.err)
+        def check_menu(columns, fold):
+            menu = self.home.ak("--dry-run", env={"COLUMNS": columns, "LINES": "60"})
+            self.assertEqual(menu.code, 0, menu.err)
+            for seat, _, _ in seats.values():
+                self.assertRegex(menu.out, rf"(?m)^ *\d+ +{seat.name} .*{fold} +! needs you\b")
+
+        check_menu("220", "")
+        if len(seats) > 1:
+            check_menu("100", r"\n")
         for seat, prompt, _ in seats.values():
-            self.assertRegex(menu.out, rf"{seat.name}[^\n]*needs you")
             seat.show(prompt)
 
         self.tick_ok(self.home.tick())

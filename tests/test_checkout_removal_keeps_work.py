@@ -201,6 +201,18 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertFalse(record.read_state(directory).get("checkout_kept"))
 
+    def test_new_ignore_rule_keeps_staged_deletions_and_moves(self):
+        _, wt, state = self.checkout()
+        self.git(wt, "rm", "deleted.txt")
+        self.git(wt, "mv", "tracked.txt", "notes.md")
+        (wt / ".gitignore").write_text("*.txt\n")
+        self.git(wt, "add", ".gitignore")
+        (wt / "ignored.txt").write_text("generated\n")
+        expected = self.git(wt, "write-tree")
+        self.assertTrue(worktrees.drop_checkout(state, self.fail, keep_branch=True))
+        self.assertFalse(wt.exists())
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"] + "^{tree}"), expected)
+
     def test_a_name_opening_in_whitespace_is_work_not_junk(self):
         # ` venv` comes first in both listings, where trimming would leave the junk `venv`
         for name in ("tracked", "untracked"):

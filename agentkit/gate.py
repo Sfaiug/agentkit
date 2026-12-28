@@ -36,7 +36,8 @@ from . import land as landing
 from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
-_REFUSAL = threading.local()       # this claim's gate, and the CPUs or pinned load its relief is judged by
+# This claim's gate, and what its relief is judged by: CPUs, a pinned load or a launch (`_relief`).
+_REFUSAL = threading.local()
 _CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"  # a front pickup's wait, named as the code it moves from wrote it
 
 
@@ -149,6 +150,7 @@ def _slot_sessions(waiting):
 # longer than they run (`_starved_reason`): CPU is shared, and a check given less of it only runs
 # slower, while the heavy-suite turns and the line's CPU weights pace the CPU-heavy work.
 MEMORY_PRESSURE_LIMIT = 10   # runs stalled on memory a tenth of the time
+MEMORY_KINDS = "memory", "unit memory"      # the host's gate and its groups', as a wait names them
 
 
 def _total_mb(readings):
@@ -241,8 +243,15 @@ def slot_place(state):
 def slot_counts(state, *, remember=False):
     """Live slot owners, top-level receipts ahead of this one (including dead waiters), and
     the other waiters' run ids in queue order. Under slot_lock, `remember` saves the queue."""
-    holders, ahead, others = _slot_census(state, remember=remember)
-    return len(holders), ahead, others
+    holders, ahead, queue, turns = _slot_census(state)
+    if remember:
+        _save_queue(len(holders), queue, turns=turns)
+    return len(holders), ahead, _other_waiters(queue, state)
+
+
+def _other_waiters(queue, state):
+    own = state.get("run_id") or ""
+    return [other for other in queue if other != own]
 
 
 def _slot_places(state):
@@ -251,8 +260,8 @@ def _slot_places(state):
             yield other, slot_place(other)
 
 
-def _slot_census(state, *, remember, green=False):
-    """Keep the owners this claim counted for its memory and load checks."""
+def _slot_census(state, *, green=False):
+    """Keep the owners for the host checks and the ranked batches for the grant."""
     holders, waiting = [], [state]
     for other, place in _slot_places(state):
         if place == "holding":
@@ -298,13 +307,10 @@ def _slot_census(state, *, remember, green=False):
     queue = [order[-1] for order in orders]
     own = state.get("run_id") or ""
     ahead = queue.index(own) if own in queue else None
-    if remember:
-        _save_queue(len(holders), queue, turns=turns)
-    others = [other for other in queue if other != own]
     # Green deliveries can pass every waiter in their own class.
     if green and orders[ahead][0] == orders[0][0]:
         ahead = 0
-    return holders, ahead, others
+    return holders, ahead, queue, turns
 
 
 def seat_full(seat, launches):
@@ -416,14 +422,17 @@ def frozen_runs(state, holders=None):
 
 
 def _shows_nothing_yet(run):
-    """Has `run` launched no worker since it went in, or its last under `STARTING` ago?  Peaks
-    settled within 110 s on 2 Nov 2026; then the readings show what it holds.  A turn on another
-    machine holds 43 MiB here: counted to a median of 763 for life, 9 such held 22 runs in line."""
+    """inf while `run` launched no worker since it went in, when it last did while that is under
+    `STARTING` ago, else False.  Peaks settled within 110 s on 2 Nov 2026; then the readings show
+    what it holds.  A turn on another machine holds 43 MiB here: counted to a median of 763 for
+    life, 9 such held 22 runs in line."""
     try:
         at = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat().st_mtime
     except OSError:
-        return True
-    return at < (run.get("slot_started_at") or 0) or time.time() - at < STARTING
+        return math.inf
+    if at < (run.get("slot_started_at") or 0):
+        return math.inf
+    return time.time() - at < STARTING and at
 
 
 def _run_peak(run, default, forecasts=None):
@@ -432,16 +441,19 @@ def _run_peak(run, default, forecasts=None):
     return forecasts.get(repo, default) if type(repo) is str else default
 
 
-def _starting(state, peak, holders=None, forecasts=None):
+def _starting(state, peak, holders=None, forecasts=None, growing=None):
     """(MB, runs): what the runs holding a slot that show nothing yet may still grow by, each
-    run's projected peak less its own peak so far, never below 0, and how many may still."""
+    run's projected peak less its own peak so far, never below 0, and how many may still.
+    `growing`, when given, gains the (MB, `_shows_nothing_yet`) of each that may."""
     if holders is None:
         holders = _holders(state)
-    starters = [other for other in holders if _shows_nothing_yet(other)]
-    so_far = history.peaks_so_far([other.get("run_id") for other in starters])
-    growth = [_run_peak(other, peak, forecasts) - (so_far.get(other.get("run_id")) or 0)
-              for other in starters]
-    return sum(mb for mb in growth if mb > 0), sum(mb > 0 for mb in growth)
+    starters = [(other, at) for other in holders if (at := _shows_nothing_yet(other))]
+    so_far = history.peaks_so_far([other.get("run_id") for other, _ in starters])
+    growth = [(mb, at) for other, at in starters if (
+        mb := _run_peak(other, peak, forecasts) - (so_far.get(other.get("run_id")) or 0)) > 0]
+    if growing is not None:
+        growing.extend(growth)
+    return sum(mb for mb, _ in growth), len(growth)
 
 
 def _still(starting):
@@ -564,6 +576,33 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     return None, None
 
 
+def _overlap_reason(readings, minimum, peak, starting):
+    """Overlapping starts must also leave the physical reserve after the next run's peak,
+    or a burst admitted against stale readings spends the reserve before any run grows."""
+    free = _free_mb(readings)
+    if starting[0] > 0 and minimum and minimum > 0 and free is not None:
+        needed = starting[0] + peak + minimum
+        # Fractional reserves (20% of RAM) and summed peaks round in binary float at equality.
+        if free < needed and not math.isclose(free, needed, rel_tol=1e-12):
+            return (f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
+                    f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve", "memory")
+    return None, None
+
+
+def _relief(readings, minimum, peak, growing):
+    """The earliest launch to age past `STARTING` within a poll that, with those before it, takes
+    enough of `growing` (`_starting`) along for these readings to pass every memory gate, or None.
+    Only a hint of when to look again: that look reads and judges everything anew."""
+    now = time.time()
+    for launch in sorted({at for _, at in growing if STARTING - (now - at) < SLOT_POLL}):
+        left = [mb for mb, at in growing if at > launch]
+        starting = sum(left), len(left)
+        if not (_wait_reason(readings, minimum, 0, peak, starting=starting)[0]
+                or _overlap_reason(readings, minimum, peak, starting)[0]):
+            return launch
+    return None
+
+
 def _task_room_reason(readings, holders):
     """(reason, kind) while the runs slice or an ancestor lacks the threads a new run takes beside
     its live siblings (`host._task_room`, each unit once), else (None, None): past a task ceiling
@@ -642,7 +681,9 @@ def _gates_admit(state, readings, is_first, holders):
     forecasts = {}
     global_peak = history.recent_peak_rss_mb(forecasts)
     peak = None if global_peak is None else _run_peak(state, global_peak, forecasts)
-    starting = (0, 0) if global_peak is None else _starting(state, global_peak, holders, forecasts)
+    growing = []
+    starting = (0, 0) if global_peak is None else _starting(
+        state, global_peak, holders, forecasts, growing)
     pinned = config.max_load_is_set()
     if pinned:
         frozen = 0
@@ -664,25 +705,20 @@ def _gates_admit(state, readings, is_first, holders):
             reason = None    # it outweighs the runs that stand still (`run.weigh`)
         if reason:
             _REFUSAL.bound = host._reading(readings, "cpus", "nproc")
+    if not reason:
+        reason, kind = _overlap_reason(readings, minimum, peak, starting)
     if reason:
+        if kind in MEMORY_KINDS:
+            _REFUSAL.bound = _relief(readings, minimum, peak, growing)
         return _held(state, reason, kind)
-    free = _free_mb(readings)
-    # Overlapping starts must also leave the physical reserve after the next run's peak,
-    # or a burst admitted against stale readings spends the reserve before any run grows.
-    if starting[0] > 0 and minimum and minimum > 0 and free is not None:
-        needed = starting[0] + peak + minimum
-        # Fractional reserves (20% of RAM) and summed peaks round in binary float at equality.
-        if free < needed and not math.isclose(free, needed, rel_tol=1e-12):
-            return _held(state, f"waiting for memory · {host._g(free)} G free{_still(starting)}, "
-                         f"a run needs {host._g(peak)} G above {host._g(minimum)} G reserve",
-                         "memory")
     reason, kind = _task_room_reason(readings, holders)
     if reason:
         return _held(state, reason, kind)
     if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.
-        state["slot_wait_reason"] = f"waiting for steady readings · {host._g(free)} G free"
+        free = host._g(_free_mb(readings))
+        state["slot_wait_reason"] = f"waiting for steady readings · {free} G free"
         if pinned:
             load = host._reading(readings, "load", "load1", "load_1m")
             state["slot_wait_reason"] += f", load {_load(load)}"
@@ -695,13 +731,16 @@ def claim_slot(state, readings=None, launch=False):
     gated `launch` only records why it waits: its waiter owns the start."""
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
-    bypass = state.get("run_depth", 0) or ungated
-    green = landing.green_delivery(state.get("waiting_on") or {})
-    holders, ahead, others = _slot_census(state, remember=not bypass, green=green)
-    if bypass:
+    if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
+    green = landing.green_delivery(state.get("waiting_on") or {})
+    holders, ahead, queue, turns = _slot_census(state, green=green)
     running = len(holders)
+    # The host gates judge a stall on this poll's queue. A green going straight in never
+    # heads that queue: publishing it there would restart the real wait and record a zero.
+    if not green or ahead != 0 or launch:
+        _save_queue(running, queue, turns=turns)
     is_first = not slot_order(state)[0]
     if ahead is None:
         state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
@@ -719,7 +758,7 @@ def claim_slot(state, readings=None, launch=False):
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
-    _save_queue(running + 1, others, let_in=state)
+    _save_queue(running + 1, _other_waiters(queue, state), let_in=state, turns=turns)
     _let_in(state)
     for key in ("reservation_pending", "slot_wait_reason", "slot_wait_kind"):
         state.pop(key, None)
@@ -791,10 +830,17 @@ def _load_state(maximum):
 
 def _sleep_poll(kind, bound):
     """Sleep up to SLOT_POLL; after a front refusal for CPU or load, given with the `bound` its
-    relief is judged by, look per step and return the poll's deadline once it may have eased."""
+    relief is judged by, look per step and return the poll's deadline once it may have eased.
+    One for memory, given with the launch in its way (`_relief`), sleeps until that ages out."""
     if not (run_record.finite_number(bound) and bound > 0
             and run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1):
         return time.sleep(SLOT_POLL)
+    if kind in MEMORY_KINDS:
+        deadline = time.monotonic() + SLOT_POLL
+        # The wall clock ages a launch and may drift from the one slept by: ask it again.
+        while (left := min(STARTING - (time.time() - bound), deadline - time.monotonic())) > 0:
+            time.sleep(left)
+        return deadline if time.monotonic() < deadline else None
     on_load = kind == "load"
     t0, before, t1 = time.monotonic(), None if on_load else host.idle_reading(), time.monotonic()
     deadline, step = t0 + SLOT_POLL, SLOT_POLL / waiter.PROBE_PARTS
@@ -1988,9 +2034,10 @@ def _memory_candidates(memory, cost, others=(), starting_mb=0):
             for room, sharing in rooms if run_record.finite_number(room)]
 
 
-def _piece_fits(cpus, mem_mb, landing_since, waited=False):
+def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
-    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one."""
+    share of the CPU beside a waiting run, and a free core, unless it has `waited` for one. A piece
+    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too."""
     if landing_since is None:
         room, shared = (None if waited else host.cpu_room()), None
     else:
@@ -2001,6 +2048,9 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False):
         return False
     readings = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
     if _memory_pressure_reason(readings)[0]:
+        return False
+    used, cap, _ = host._slice_memory(group) or (None, None, None)
+    if used is not None and _fits(cap - used, mem_mb) < 1:
         return False
     memory = _shared_memory(readings, True, ())
     return all(places > 0 for places in _memory_candidates(memory, mem_mb))
@@ -3690,8 +3740,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     log(line)
                 return joined or began + probed >= deadline
 
-            if probe and elsewhere():
-                return joined
+            if probe:
+                if elsewhere():
+                    return joined
+                if reason and log is not None:  # before its wait, as a leading suite's (gate_turn)
+                    log(f"suite runs here: {reason}")
             hold = _GATE_HELD.hold = _GATE_HELD.home(
                 command, elsewhere=elsewhere if waiting else None, keep_log=True)
             queued = max(0.0, time.monotonic() - began - probed)

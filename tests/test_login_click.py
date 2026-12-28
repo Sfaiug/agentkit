@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.subscriptions import number
-from agentkit import config, logins, menu, terminal
+from agentkit import config, logins, menu, terminal, usage
 
 DAY = 86400
 WEEK = {"name": "weekly", "resets_at": 10000 + 3 * DAY, "window_secs": 604800, "used": 50}
@@ -25,6 +25,7 @@ case "$*" in
                  [ ! -e "$FAKE/fail" ] || exit 1
                  cp "$FAKE/renewed" "$FAKE/standing" ;;
   login-end) cat "$FAKE/standing" ;;
+  usage) cat "$FAKE/usage" ;;
   *) exit 2 ;;
 esac
 """
@@ -118,6 +119,29 @@ class LoginClick(Sandbox):
         amber, kept = self.signed_in()
         self.assertEqual(amber, [number(self.cfg, "Claude")])
         self.assertEqual(kept["ends"], 10000 + 2 * DAY)
+
+    def test_a_login_made_again_is_read_at_once(self):
+        read, other = {"meters": [WEEK]}, {"meters": [{**WEEK, "used": 80}]}
+        refused, clock = {"meters": [], "error": "HTTP 429", "retry_after": 3000}, menu.time.time
+
+        def ask(answer, later=10):
+            clock.return_value += later
+            (self.fake / "usage").write_text(json.dumps(answer))
+            usage._probe_gently(self.cfg, "anthropic")
+            return {cell[1]: cell[2] for cell in menu.usage_cells(self.cfg)}["Claude"]
+        # what the last ask before the sign-in's end, another screen's after it, and its own are told
+        for before, after, own in ((refused, None, read), (other, None, read),
+                                   (other, refused, read), (other, read, other)):
+            def ended(*_a):
+                with patch.object(usage, "_cooling", return_value=not after):
+                    ask(after)
+                (self.fake / "usage").write_text(json.dumps(own))
+            with (self.subTest(before=before, after=after), redirect_stdout(io.StringIO()),
+                  patch.object(menu, "_adapter_verbs", lambda *_a, **_k: ask(before, 3600) and ""),
+                  patch.object(menu, "_renewed", ended)):
+                self.assertEqual(menu.sign_in(self.cfg, Mock(), ("anthropic", None, "Claude")), "")
+                # the next ask waits its cadence, and for no refusal of the login before
+                self.assertEqual([ask(other, later) for later in (10, 1200)], [50, 20])
 
 
 if __name__ == "__main__":

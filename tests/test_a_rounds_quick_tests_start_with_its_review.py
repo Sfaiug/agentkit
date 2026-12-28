@@ -1,9 +1,12 @@
 """A review meets its chosen groups on the verified commit, in a checkout of their own."""
 
 import json
+import os
 import subprocess
 import threading
+import time
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from test_delivery_approval import FAIL, PASS, Approving
@@ -11,6 +14,8 @@ from fixtures.hand_in import submitting
 from fixtures.sandbox import account_home
 from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, orch, prompts,
                       record, round_tests, roundloop, run, suite_times, worker)
+
+PIECE_FITS = gate._piece_fits
 
 
 class QuickTests(Approving):
@@ -36,19 +41,55 @@ class QuickTests(Approving):
             quick.yield_cpu()
         return quick, home
 
-    def test_idle_beside_the_runs_slice_then_back_in_the_run(self):
+    def test_idle_beside_the_runs_slice_then_ahead_of_it_until_they_end(self):
+        stopped, held = self.root / "chosen-0-stopped", self.root / f"chosen-{os.getpid()}-held"
+        stopped.mkdir(), held.mkdir()
         quick, home = self.idle()
+        self.assertEqual((stopped.exists(), held.exists()), (False, True))
         self.assertEqual(quick.group.parent, self.root)
         self.assertEqual((quick.group / "cpu.idle").read_text(), "1")
         self.assertEqual((quick.group / "memory.max").read_text(), "1000")
         self.assertEqual((quick.group / "memory.swap.max").read_text(), "max")
         subprocess.run(quick.launch(["true"]), check=True)
         self.assertEqual((quick.group / "cgroup.procs").read_text().strip(), "0")
+        quick.promote()
+        self.assertEqual((quick.group / "cpu.idle").read_text(), "0")
+        self.assertEqual((quick.group / "cpu.weight").read_text(), "1000")
+        self.assertIn(str(quick.group), quick.launch(["true"]))
         (quick.group / "cgroup.procs").write_text("123")
         with patch.object(type(home), "rmdir"):
-            quick.promote()
+            quick.close()
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
+
+    def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
+        quick, _home = self.idle(("suite", ["slow", "red"]))
+        # Full throughout: rewriting these beside the check would let it read an empty file.
+        for name in ("memory.max", "memory.current"):
+            (quick.group / name).write_text(str(1000 << 20))
+        (quick.group / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
+        quick.promote()
+        decided, seen = threading.Event(), []
+        def fits(*args, **kw):
+            fit = PIECE_FITS(*args, **kw)
+            if not fit:
+                decided.set()
+            return fit
+        def group(*_args, **_kw):
+            seen.append("start")
+            if len(seen) > 1:
+                decided.set()
+            self.assertTrue(decided.wait(15))
+            seen.append("end")
+            return True, ""
+        with patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
+                patch.object(gate, "_reserve", return_value=0), \
+                patch.object(helper, "places", return_value=0), \
+                patch.object(gate, "_piece_fits", side_effect=fits), \
+                patch.object(gate, "run_done_when", side_effect=group):
+            ok, text = quick.run()
+        self.assertTrue(ok, text)
+        self.assertEqual(seen, ["start", "end"] * 2)
 
     def test_idle_kill_survives_promotion_and_retry_has_the_full_budget(self):
         log, limits = [], []
@@ -189,6 +230,47 @@ class OnceApproved(Approving):
         self.assertEqual(lp.state["state"], "waiting")
         self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
         self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
+
+    def advance_target(self):
+        git = lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw)    # noqa: E731
+        moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
+        tip = git("commit-tree", moved, "-p", self.lp.base_sha, "-m", "advance target")
+        git("update-ref", "refs/remotes/origin/main", tip)
+
+    def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
+        lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []
+        lp.every, lp.step, meet = ["own"], lambda _: None, [threading.Barrier(2, timeout=15).wait] * 2
+        def group(cmds, cwd, *_args, **_kw):
+            if meet:
+                meet.pop()()
+            ran.extend([(cwd / "moved").exists()] * (cmds == ["own"]))
+            return True, ""
+        self.advance_target()
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "PASS")
+        for change, runs in (("rebase", "origin/main"), 1), (("revert", "--no-edit", "HEAD"), 2):
+            git(*change)
+            with patch.object(gate, "run_done_when", side_effect=group):
+                self.assertTrue(roundloop.verify_work(lp)[0])
+            self.assertEqual(ran, [True] * runs)
+
+    def test_chosen_tests_that_fail_start_no_further_own_check(self):
+        lp, real = self.lp, gate.run_done_when
+        lp.every, lp.step, lp.turn_limit = ["sleep 60", "sleep 61"], lambda _: None, 30
+        self.advance_target()
+        def begun():
+            with closing(history._connect(readonly=True)) as db:
+                return [cmd for cmd, in db.execute("select command from checks where kind='done-when'")]
+        def group(cmds, *args, **kw):
+            if cmds == lp.every:
+                return real(cmds, *args, **kw)
+            until = time.monotonic() + 15
+            while not begun() and time.monotonic() < until:
+                time.sleep(.05)
+            return False, "FAIL  red"
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "FAIL")
+        self.assertEqual(set(begun()), {"sleep 60"})
 
     def test_a_pass_after_rebase_does_not_promote_the_line_fixer(self):
         lp = self.lp

@@ -149,7 +149,7 @@ class TwoLines(Sandbox):
 
     def test_d_a_done_seat_offers_the_menu_key(self):
         top, why, key, title = statusbar.lines("fix-api", "done", "", "astra builds")
-        self.assertIn("#[fg=#000000,bg=#33b65f] ✓ done #[default]", top)
+        self.assertIn("#[fg=#000000,bg=#33b65f] ✓ done    #[default]", top)
         self.assertEqual(drawn(why), "  astra builds")
         self.assertEqual(drawn(key), "Ctrl-b m  menu ")
         self.assertEqual(title, "fix-api · done")

@@ -24,11 +24,11 @@ import threading
 import time
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, care_probe, change_rules, config, gitcall, hand_in, handback, history,
+from . import (beside_review, change_rules, config, gitcall, hand_in, handback, history,
                prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
                transitions, turns, worker)
 
@@ -590,14 +590,7 @@ def verify_work(lp, cmds=None):
     from . import gate  # here, not at the top: it reaches run
     if cmds is None:
         cmds = lp.every
-    care = run_record.care_followup(lp.state)
-    if care:
-        lp.state.pop("regression_checked", None)
     lp.step("done-when")
-    if care and (lp.scratch or not prompts.commit_sha(lp.state.get("base_sha"))
-                 or gitcall.git(lp.wt, "cat-file", "-t", lp.base_sha, check=False) != "commit"):
-        lp.validation = {}
-        return False, "regression.sh needs a pinned base commit."
     check = gate.run_done_when
     if not lp.scratch and not lp.state.get("review_pr"):
         gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
@@ -608,21 +601,17 @@ def verify_work(lp, cmds=None):
     follow_target(lp)
     lp.validation = {} if lp.scratch else gitcall.commit_identity(lp.wt)
     head = lp.validation.get("head_sha")
-    if care and (not prompts.commit_pair(lp.base_sha, head)
-                 or not prompts.commit_sha(lp.validation.get("tree_sha"))):
-        return False, "regression.sh needs distinct pinned head and base commits."
     with history.check((lp.run_dir, lp.rnd, "rules", head), "files_scope, rules_check",
                        time.time()) as ended:
         checks = (files_scope(lp), rules_check(lp))
         ended["exit"] = int(any(checks))
     clean = lp.scratch or lp.state.get("review_pr") or gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0
-    if care:
-        reads = regression_reads(lp)    # before the proof: what changes meanwhile was not proven
-        ok, text = care_probe.compare(lp, cmds, head)
-    else:
-        ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
-                         lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                         checked=(lp.run_dir, lp.rnd, "done-when", head))
+    beside = getattr(lp, "beside", None)
+    if beside and cmds is lp.every and beside[0] == lp.validation.get("tree_sha"):
+        check = lambda *_args, **_kw: (True, beside[1])    # noqa: E731
+    ok, text = check(cmds, lp.wt, lp.round_dir / "donewhen.log", lp.artifacts,
+                     lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                     checked=(lp.run_dir, lp.rnd, "done-when", head))
     if not lp.scratch and not lp.state.get("review_pr") and (
             not clean or gitcall.commit_identity(lp.wt) != lp.validation or
             gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] != 0):
@@ -632,7 +621,7 @@ def verify_work(lp, cmds=None):
         if failure:
             ok = False
             text += "\n\n" + failure
-    if ok and not care:
+    if ok:
         failure = regression_fails_before(lp)
         if failure:
             ok = False
@@ -641,9 +630,6 @@ def verify_work(lp, cmds=None):
         text = (f"Commit: {lp.validation['head_sha']}\nTree: {lp.validation['tree_sha']}\n\n"
                 + text)
         (lp.round_dir / "donewhen.log").write_text(text)
-    if ok and care:
-        lp.state["regression_checked"] = reads
-        lp.save()
     return ok, text
 
 
@@ -724,7 +710,12 @@ class _QuickTests:
         if self.home.parent != orch.run_slice_cgroup():
             self.ready.set()
             return
-        group = self.home.parent.parent / f"chosen-{secrets.token_hex(12)}"
+        slices = self.home.parent.parent
+        for left in slices.glob("chosen-*-*"):    # a run stopped in its review leaves its own
+            if not Path("/proc", left.name.split("-")[1]).exists():
+                with suppress(OSError):
+                    left.rmdir()
+        group = slices / f"chosen-{os.getpid()}-{secrets.token_hex(12)}"
         try:
             group.mkdir()
             self.group = group
@@ -732,6 +723,7 @@ class _QuickTests:
             for name, cap in host.memory_caps(self.home).items():
                 (group / name).write_text(cap)
         except OSError:
+            self.close()
             if self.lp.state.get("scope"):
                 return    # cannot yield on this run's host: wait for approval
         self.ready.set()
@@ -740,16 +732,26 @@ class _QuickTests:
         if self.cancelled:
             raise run_record.StopRequested("review ended")
         if group := self.group:
-            # Join before bwrap forks. Promotion can have removed the group meanwhile.
-            return ["/bin/sh", "-c", 'if [ -d "$0" ]; then echo 0 >"$0/cgroup.procs" || '
-                    '[ ! -d "$0" ] || exit 1; fi; exec "$@"', str(group), *argv]
+            # Join before bwrap forks.
+            return ["/bin/sh", "-c", 'echo 0 >"$0/cgroup.procs" && exec "$@"', str(group), *argv]
         return argv
 
     def promote(self):
-        # Put running tests back with the run's ordinary checks. A fork or launch racing
-        # the move keeps rmdir busy until its child too has moved.
+        # An approved change waits for these tests alone, and they take minutes of CPU where a
+        # suite takes hours: from here on they go ahead of all else in the slice. On 18 busy
+        # cores each of 18 threads got 0.27 of one in the run's own scope beside two suites, 0.44
+        # out here at a live check's 100, 0.76 at 1000, which left all else 4 (28 Dec 2026).
         if self.promoted.done():
             return
+        if group := self.group:
+            (group / "cpu.idle").write_text("0")    # an idle group takes no weight
+            (group / "cpu.weight").write_text("1000")
+        self.promoted.set_result(time.monotonic())
+        self.ready.set()
+
+    def close(self):
+        # What a test left running goes back to its run. A fork racing the move keeps rmdir
+        # busy until it too has moved.
         while group := self.group:
             for pid in (group / "cgroup.procs").read_text().split():
                 try:
@@ -763,8 +765,44 @@ class _QuickTests:
             except OSError as exc:
                 if exc.errno != errno.EBUSY:
                     raise
-        self.promoted.set_result(time.monotonic())
-        self.ready.set()
+
+
+@contextmanager
+def _ahead(lp):
+    """The checks an approved change still runs itself go ahead as its chosen tests do."""
+    checks = _QuickTests(lp, None, None)
+    checks.yield_cpu()
+    checks.promote()
+    gitcall._RUN_CONTEXT.check = checks
+    try:
+        yield
+    finally:
+        del gitcall._RUN_CONTEXT.check
+        checks.close()
+
+
+def _checks_on_target(lp, quick):
+    """An approved change's own checks on the newest target, in a checkout of their own beside its
+    chosen tests: (tree, log) where they pass, for `verify_work` once the change stands there. After
+    those tests they took 112 s more in the median on one project (28 Dec 2026)."""
+    from . import gate
+    if not lp.every or not lp.upstream or any(map(gate.names_shard, lp.every)):
+        return None    # a whole suite: its target moves on meanwhile
+    gitcall.fetch(lp.wt, "origin", lp.upstream.removeprefix("origin/"))
+    tip = gitcall.git(lp.wt, "rev-parse", f"{lp.upstream}^{{commit}}")
+    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, quick.head)
+    if code or tree == gitcall.git(lp.wt, "rev-parse", f"{quick.head}^{{tree}}"):
+        return None    # a conflict, or the tree the round checked
+    merged = gitcall.git(lp.wt, "commit-tree", tree, "-p", tip, "-m", "merged", env=gitcall.STAMP)
+    gitcall._RUN_CONTEXT.check = quick
+    with run_record.scratch(lp.run_dir) as tmp:
+        _check_checkout(lp.wt, Path(tmp, "checkout"), merged)
+        ok, text = gate.run_round(lp.every, Path(tmp, "checkout"), Path(tmp, "own.log"), None,
+                                  lp.done_when_limit, lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                                  checked=(lp.run_dir, lp.rnd, "done-when", merged))
+        ok = ok and not gitcall.git_out(Path(tmp, "checkout"), "diff", "--quiet", merged)[0]
+    lp.log(f"done-when on {lp.upstream} beside the chosen tests: {'all passed' if ok else 'FAILED'}")
+    return (tree, text) if ok else None
 
 
 def _target_reds(lp, command, tests, base, deadline, log_fn):
@@ -942,7 +980,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             # As for held pieces, a poll can pass before a start shows in live use.
                             starting = sum(at > now - gate.GATE_POLL for at in here.values())
                             fits = (not promotion or gate.places(*cost) > starting) and gate._piece_fits(
-                                cpus, mem * (1 + starting), None, waited=not promotion)
+                                cpus, mem * (1 + starting), None, waited=not promotion, group=quick.group)
                         else:
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
@@ -1744,18 +1782,6 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
-def care_review_refusal(state):
-    """Why a test-maintenance care follow-up cannot run its required independent review, else None."""
-    if run_record.policy_of(state)["review_rounds"] == 0 or state.get("rounds") == 0:
-        return ("test maintenance follow-up requires independent review, "
-                "but review_rounds is 0")
-    if (run_record.review_off(state) or state.get("reviewers") == []
-            or ("reviewers" not in state and state.get("workers") == [])):
-        return ("test maintenance follow-up requires independent review, "
-                "but no reviewers are permitted for this run")
-    return None
-
-
 def _reviewed_head(lp, head):
     """Keep the line's approval when a restart reviews its cleanly rebased head again."""
     if lp.scratch:
@@ -1774,17 +1800,13 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     head = None if lp.scratch else validation.get("head_sha")
     base = None if lp.scratch else lp.state.get("base_sha")
     action = (lambda: fails_on_base(lp, head=head)) if ok and needs_base_proof(lp) else None
-    care = run_record.care_followup(lp.state)
     # settled each time a round would go to review, from every file the change touches then: a
-    # task's change touching only paths its target marks checks-only lands once its checks pass;
-    # a test-maintenance care follow-up keeps independent review even on marked paths
-    if ok and not (lp.scratch or lp.state.get("review_pr") or care) and transitions.checks_only(
+    # task's change touching only paths its target marks checks-only lands once its checks pass
+    if ok and not (lp.scratch or lp.state.get("review_pr")) and transitions.checks_only(
             lp.wt, lp.state.get("target_sha") or lp.upstream):
         lp.state["checks_only"] = True
     elif lp.state.pop("checks_only", None) is not None:
         lp.save()
-    if care and (why := care_review_refusal(lp.state)):
-        raise turns.Blocked(why, f"## Blocked\n\n{why}")
     if run_record.no_review(lp.state):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")
@@ -2157,7 +2179,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         else:
             quick = _QuickTests(lp, named, at)
             quick.yield_cpu()
-            checks_stack.callback(quick.promote)
+            checks_stack.callback(quick.close)
             join = checks_stack.enter_context(beside_review.check(
                 "chosen", quick.run, run_id=Path(lp.run_dir).name, cancel=quick.cancel))()
 
@@ -2333,7 +2355,12 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                 failed_log = dw_log
         elif quick:
             quick.promote()
+            own = checks_stack.enter_context(beside_review.check(
+                "own", lambda: _checks_on_target(lp, quick), run_id=Path(lp.run_dir).name,
+                cancel=quick.cancel))()
             passed, more = join()
+            with suppress(config.Error, OSError):    # they run once it is rebased, as they did
+                lp.beside = own(discard=passed is False)
             dw_log = f"{dw_log}\n\n{more}"
             (lp.round_dir / "donewhen.log").write_text(dw_log)
             if lp.state.get("review_pr"):
@@ -2963,7 +2990,9 @@ def integrate(lp, upstream, *, tip=None):
                     old_rnd = lp.rnd
                     lp.rnd = pending_round
                     lp.round_dir.mkdir(parents=True, exist_ok=True)
-                    ok, dw_log = verify_work(lp)
+                    # A landing's fix waits for its review: nothing has approved it yet.
+                    with nullcontext() if landing_review else _ahead(lp):
+                        ok, dw_log = verify_work(lp)
                     lp.log(f"done-when after the {how}: {'all passed' if ok else 'FAILED'}")
                     if ok:
                         new_identity = gitcall.commit_identity(lp.wt)

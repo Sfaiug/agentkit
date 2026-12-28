@@ -52,7 +52,7 @@ def review_pass(state, cfg, ended=False):
         return False
     if state.get("repo") and not all(evidence.get(key) for key in ("head_sha", "tree_sha")):
         return False
-    if run_record.no_review(state) and not run_record.care_followup(state):
+    if run_record.no_review(state):
         return (evidence.get("no_review") is True and evidence.get("done_when") is True
                 and evidence.get("verdict") == "PASS" and evidence.get("returncode") == 0
                 and evidence.get("executor") == state.get("executor")
@@ -341,14 +341,16 @@ def seat_lines(repo, target, head, limit):
     return read, limit == 0 or (limit != "no limit" and read > limit)
 
 
-def reviewed_lines(repo, base, head="HEAD", majority_of=None):
+def reviewed_lines(repo, base, head="HEAD", majority_of=None, diff=None):
     """(the lines a diff adds that a reviewer reads, each as its text with whitespace collapsed,
     counted; how many added lines it carries, `carried_lines`): every added line, generated
     files aside, as `diff_lines` counts them, less the carried ones, so what two pull requests
     share and each one's size are read off the same lines.  With `majority_of`, another change's
-    lines counted alike, None where the diff cannot add more than half of them."""
-    # a submodule reads as its commit line: diff_lines never counts its insides
-    diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
+    lines counted alike, None where the diff cannot add more than half of them.  `diff` is that
+    patch where the caller holds it (`_review_patches`)."""
+    if diff is None:
+        # a submodule reads as its commit line: diff_lines never counts its insides
+        diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
     added, deleted = {}, {}
     for old, new, lines in gitcall.patch_files(diff):
         if new:
@@ -454,15 +456,91 @@ def budget_failed_reviews(repo, budget, exclude=None):
             if key not in merged and spent[key] >= budget]
 
 
+FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+PATCH_BATCH = 12        # patches one Git process is asked for: what is held in memory at once, and
+                        # the fewest worth the two calls that prepare a batch
+WALK_CAP = 256          # commits followed from each side to where a branch left its base
+
+
 def _review_commits(repo, failed):
     """Full commit ids Git confirmed together. Anything else still gets its own check."""
     ids = {sha for _, base, head, _ in failed for sha in (base, head)
-           if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)}
+           if isinstance(sha, str) and FULL_ID.fullmatch(sha)}
     if not ids:
         return set()
     rows = gitcall.git(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)",
                        data="".join(sha + "\n" for sha in ids), check=False).splitlines()
     return {row.removesuffix(" commit") for row in rows if row.endswith(" commit")}
+
+
+def _merge_bases(repo, failed, commits):
+    """{(base, head): the commit `base...head` compares with} for the failed reviews whose patches
+    Git can be asked for together: only where both sides reach it over single parents, so it is
+    their one merge base.  Empty where a batch saves nothing or could print another patch."""
+    pairs = [(base, head) for _, base, head, _ in failed if base in commits and head in commits]
+    if len(pairs) < PATCH_BATCH:
+        return {}
+    tips = {sha for pair in pairs for sha in pair}
+    try:
+        # `diff` obeys settings `diff-tree` ignores, and the last two could change its headers
+        names = gitcall.git(repo, "config", "--list", "--name-only", "-z")
+        if not names.endswith("\0") or any(name.startswith(("diff.", "submodule.", "log.", "format."))
+                                           for name in names.split("\0")):
+            return {}
+        rows = [row.split() for row in gitcall.git(
+            repo, "rev-list", "--parents", f"--max-count={16 * len(tips)}", "--stdin",
+            data="".join(sha + "\n" for sha in tips)).splitlines()]
+    except gitcall.Stopped:
+        raise
+    except config.Error:
+        return {}
+    if not all(row and all(map(FULL_ID.fullmatch, row)) for row in rows):
+        return {}
+    parents = {sha: above for sha, *above in rows}
+
+    def walk(sha):
+        line = [sha]
+        while len(line) < WALK_CAP and len(above := parents.get(line[-1], ())) == 1:
+            line += above
+        return line
+
+    found = {}
+    for base, head in pairs:
+        behind = set(walk(base))
+        if common := next((sha for sha in walk(head) if sha in behind), None):
+            found[base, head] = common
+    return found
+
+
+def _review_patches(repo, failed, commits):
+    """For each failed review in order, the patch `reviewed_lines` would ask Git for, read
+    `PATCH_BATCH` at a time, or None where it has to ask itself."""
+    bases = _merge_bases(repo, failed, commits)
+    for start in range(0, len(failed), PATCH_BATCH):
+        pairs = [(base, head) for _, base, head, _ in failed[start:start + PATCH_BATCH]]
+        asked = [pair for pair in pairs if pair in bases]
+        patches = {}
+        if asked:
+            try:
+                # `diff-tree` reads attributes the checkout lacks from its index, `diff` only once a
+                # submodule changed: no index here, and `--raw` names the patches to ask for alone
+                with tempfile.TemporaryDirectory() as tmp:
+                    _, *parts = gitcall.git(
+                        repo, *gitcall.patch_args("diff-tree", "--stdin", "-r", "--always", "--raw",
+                                                  "--ignore-submodules=none", "--pretty=format:%x00%H%x00"),
+                        env={"GIT_INDEX_FILE": str(Path(tmp) / "absent")},
+                        data="".join(f"{head} {bases[base, head]}\n" for base, head in asked)).split("\0")
+            except gitcall.Stopped:
+                raise
+            except config.Error:
+                parts = []
+            # a NUL inside a patch adds a part, so the ids no longer line up
+            if parts[::2] == [head for _, head in asked] and len(parts) == 2 * len(asked):
+                for pair, part in zip(asked, parts[1::2]):
+                    raw, _, patch = part.strip().partition("\n\n")
+                    if "160000 " not in raw:    # a submodule's mode
+                        patches[pair] = patch
+        yield from map(patches.get, pairs)
 
 
 def replacement_refusal(repo, base, head, number, counted, budget, exclude=None):
@@ -482,12 +560,12 @@ def replacement_refusal(repo, base, head, number, counted, budget, exclude=None)
     written, worst = sum(mine.values()), None
     failed = budget_failed_reviews(repo, budget, exclude)
     commits = _review_commits(repo, failed)
-    for url, their_base, their_head, spent in failed:
+    for (url, their_base, their_head, spent), diff in zip(failed, _review_patches(repo, failed, commits)):
         if not all(sha in commits or gitcall.git(repo, "rev-parse", "--verify", "--quiet",
                                                 f"{sha}^{{commit}}", check=False)
                    for sha in (their_base, their_head)):
             continue
-        reviewed = reviewed_lines(repo, their_base, their_head, majority_of=mine)
+        reviewed = reviewed_lines(repo, their_base, their_head, majority_of=mine, diff=diff)
         if reviewed is None:
             continue
         theirs = reviewed[0]

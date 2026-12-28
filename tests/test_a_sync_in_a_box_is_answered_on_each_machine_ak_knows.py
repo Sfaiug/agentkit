@@ -1,5 +1,5 @@
-"""On each machine ak knows, the program a box loads answers that machine's six sync calls with
-errno 0 and passes every other call and architecture, by Linux's numbers (fixtures/kernel.py)."""
+"""On each machine ak knows, the program a box loads answers that machine's five sync calls
+with errno 0 and passes every other call and architecture, by Linux's numbers (fixtures/kernel.py)."""
 
 import struct
 import sys
@@ -23,7 +23,7 @@ def answer(program, arch, call):
 
 
 class ASyncInABoxIsAnsweredOnEachMachineAkKnows(unittest.TestCase):
-    def test_each_machine_answers_its_six_calls_and_passes_the_rest(self):
+    def test_each_machine_answers_its_five_calls_and_passes_the_rest(self):
         self.assertEqual(syncs.CALLS, SYNCS)
         for machine, (arch, calls) in syncs.CALLS.items():
             for call in range(512):

@@ -1,6 +1,8 @@
 """On the main screen the arrows and the pointer move only the highlight."""
 
+import itertools
 import os
+import re
 import unittest
 from unittest.mock import patch
 
@@ -80,17 +82,23 @@ class Compact(Sandbox):
 
     def test_unsent_text_stands_alone_above_the_keys_its_models_at_the_top(self):
         self.assertNotIn("build", "\n".join(self.screen(62, 8, 2)))
-        self.assertEqual(self.screen(62, 9, 2, drafts=["Deploy?"])[-2], "       ¶ Deploy?")
+        self.assertEqual(self.screen(62, 10, 2, drafts=["Deploy?"])[-2], "       ¶ Deploy?")
         draft = "word " * 17 + "end"
         lines = self.screen(100, 30, 20, drafts=[draft])
         self.assertEqual((seat_models(lines), lines[-3].strip()), (self.CREW, f"¶ {draft}"))
-        lines = self.screen(62, 18, 3, drafts=["word " * 10, "", "more " * 80])
+        lines = self.screen(62, 20, 3, drafts=["word " * 10, "", "more " * 80])
         self.assertEqual((seat_models(lines), lines[-3]), (self.CREW, "       ¶" + " word" * 10))
+
+    def test_a_page_keeps_three_rows_where_the_usage_stands_whole(self):
+        for width, height in itertools.product((40, 62, 80, 100, 104, 120), range(14, 40)):
+            lines = self.screen(width, height, 9)
+            self.assertGreaterEqual(sum(re.match(r"[› ]  \d", line) is not None for line in lines), 3,
+                                    (width, height))
 
     def test_a_wider_page_count_moves_nothing_and_leaves_the_crew_its_line(self):
         nine, ten = [self.screen(66, 10, 30, n) for n in (27, 28)]
         self.assertEqual(nine[-2:], [ten[-2].replace("10 /", " 9 /"), ten[-1]])
-        self.assertEqual(seat_models(self.screen(67, 18, 200)), (
+        self.assertEqual(seat_models(self.screen(67, 20, 200)), (
             "        seat-01   build   opus", "        opus      review  astra"))
 
 

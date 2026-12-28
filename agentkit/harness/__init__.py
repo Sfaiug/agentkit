@@ -1336,6 +1336,11 @@ class Harness:
         hook = self._hook("holds")
         return hook(record) if hook else None
 
+    def side_chat_open(self, record):
+        """Whether a side chat is open in that seat, shown or not; None where its harness cannot say."""
+        hook = self._hook("side_chat_open")
+        return hook(record) if hook else None
+
     def goal(self, record):
         """The goal that seat's harness keeps it at, after how it stands (`active: ...`), or None
         where it has none or cannot be asked now: its conversation may not say it."""
@@ -1381,6 +1386,12 @@ class Harness:
         `version(harness)` how `ak update` reads the installed identity.
         """
         return self._hook("snapshot")(harness, identity, version)
+
+    def signed_in(self, state_dir, account):
+        """A sign-in to `account` ended: drop what this harness kept of the login before it."""
+        hook = self._hook("signed_in")
+        if hook:
+            hook(state_dir, account)
 
     def usage_extra(self, out, data, state_dir):
         """After a usage probe: whatever else this harness knows about what it just said."""

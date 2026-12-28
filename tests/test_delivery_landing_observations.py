@@ -565,7 +565,12 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         with patch.object(verification_patterns, "MAX_OUTPUT", 2):
             self.assertEqual(observe(over, times={**prices, "slow.zz": 40, "b.zz": 1})[1], added)
         self.assertEqual(observe(removed, "gone.zz")[1], added)
-        self.assertEqual(observe(unsafe), (None, None))
+        self.assertEqual(observe(removed, "gone.zz", "a.zz")[1], added)
+        for alerts in (("gone.zz", "missing.zz"), ("missing.zz", "gone.zz")):
+            with self.subTest(alerts=alerts):
+                self.assertEqual(observe(removed, *alerts, times={**prices, "missing.zz": 1}), (None, None))
+        # All three additions fit at 18 seconds each, but one label spans two lines.
+        self.assertEqual(observe(unsafe, times={**prices, "a.zz": 5}), (None, None))
         blob = run.git(self.repo, "rev-parse", f"{removed['tree_sha']}:add.zz")
         (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         for identity in (over, removed):

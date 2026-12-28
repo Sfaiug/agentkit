@@ -271,8 +271,6 @@ def fresh():
     origin = os.environ.get("AK_MUSE_URL") or base or "https://api.meta.ai"
     key = os.environ.get("META_API_KEY") or key
     if not key:
-        if not os.path.exists(AUTH):
-            return result(error="not logged in: Muse auth file is missing")
         key, err = key_from_muse()
         if not key:
             return result(error=err or "could not obtain a Meta credential")
@@ -421,11 +419,14 @@ def cached():
                 # Dated from its request's start, or where it was saved without one, from its save.
                 data.setdefault("measured_at", data.pop("started_at", fetched))
                 return data
+        if not os.environ.get("META_API_KEY") and not os.path.exists(AUTH):
+            # nothing is asked, so nothing holds back the login that comes next
+            return result(error="not logged in: Muse auth file is missing", measured_at=now)
         login = _login()
         save(cache, result(error="Muse usage probe did not complete within its budget"))
         data = fresh()
         # A login can change mid-probe. Date the reading from the start, the cooldown from completion.
-        save(cache, {**data, "started_at": now, **({"login": login} if login is not None else {})})
+        save(cache, {**data, "started_at": now, "login": login})
         return {**data, "measured_at": now}
 
 

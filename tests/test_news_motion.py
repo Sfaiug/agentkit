@@ -106,7 +106,7 @@ class Menu(Sandbox):
                 (menu, "_saving", instant),
                 (terminal, "Keyboard", Keyboard),
                 (terminal, "sense", lambda: None),     # a taken keyboard's, no real terminal's
-                (terminal, "width", lambda *args: 100),
+                (terminal, "width", lambda *args: 120),
                 # blink waits on terminal.sent while the fake clock stands still unless it ticks
                 (terminal, "sent", lambda timeout=0: bool(self.sleep(max(0, timeout)))),
                 (menu, "time", clock), (motion, "time", clock)):
@@ -260,7 +260,7 @@ class NewsMotion(Menu):
         self.assert_still(waits)
 
     def test_a_line_just_done_is_crossed_by_one_light(self):
-        for width in (100, 50):     # the line on the seat's row, or narrow on the line under it
+        for width in (100, 50):     # the line and its word on the seat's row, or narrow under it
             with self.subTest(width=width), patch.object(terminal, "width", lambda *_: width):
                 self.crossed()
 
@@ -271,9 +271,8 @@ class NewsMotion(Menu):
         screen, cells = self.written(waits, at)
         lines = [terminal.ANSI.sub("", line)
                  for line in screen.partition("\033[H")[2].rpartition("\033[J")[0].split("\n")]
-        row = next(n for n, line in enumerate(lines, 1) if "fix-api" in line)
+        row = next(n for n, line in enumerate(lines, 1) if "✓ done" in line)
         self.assert_on_glow(cells, row)     # the `✓`, and the light where it crosses the row
-        row += "━" not in lines[row - 1]
         start = row, terminal.cells(lines[row - 1][:lines[row - 1].index("━")]) + 1
         light = tuple(bytes.fromhex(terminal.colour(RAINBOW[0])))     # its head's
         first = {}
@@ -300,7 +299,7 @@ class NewsMotion(Menu):
         self.assertGreater(len({column for _, column in heads}), 3, heads)
         self.assertEqual([column for _, column in heads], sorted(column for _, column in heads))
         self.assertTrue(0.4 <= heads[-1][0] - heads[0][0] <= 0.9, heads[-1][0] - heads[0][0])
-        self.assertLessEqual(heads[-1][1], 100)     # the line ends on the row's last column
+        self.assertLessEqual(heads[-1][1], 120)     # the line ends on the row's last column
 
     def test_a_line_whose_plan_grows_glides_back_from_its_old_length(self):
         line = terminal.cell_texts(terminal.plan_bar(1, 4, room=15).split(" 1 of 4")[0])

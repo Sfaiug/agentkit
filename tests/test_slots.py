@@ -84,7 +84,7 @@ class Slots(unittest.TestCase):
 
     def test_fifo_waiter_cannot_overtake(self):
         state = {"run_id": "behind", "run_depth": 0}
-        with patch.object(gate, "_slot_census", return_value=([], 1, [])), \
+        with patch.object(gate, "_slot_census", return_value=([], 1, [], {})), \
                 patch.object(host, "host_readings", side_effect=AssertionError("must not read")):
             self.assertFalse(gate.claim_slot(state))
         self.assertEqual(state["slot_wait_kind"], "count")
@@ -130,10 +130,10 @@ class Slots(unittest.TestCase):
         roomy = {**HEALTHY, "free_mb": 8192, "unit_memory_high_mb": 16384}
         with patch.object(history, "recent_peak_rss_mb", return_value=2048), \
                 patch.object(history, "peaks_so_far", return_value={"other": 512}), \
-                patch.object(gate, "_slot_census", return_value=([], 0, [])) as census, \
+                patch.object(gate, "_slot_census", return_value=([], 0, [], {})) as census, \
                 patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTrue(self.claim(roomy, {"run_id": "other"})[0])
-            census.return_value = ([{"run_id": "other"}], 0, [])
+            census.return_value = ([{"run_id": "other"}], 0, [], {})
             self.assertTrue(self.claim(roomy)[0])
             for readings, reason, kind in (
                     ({**roomy, "free_mb": 4096}, "waiting for memory · 4 G free, 1 starting run "

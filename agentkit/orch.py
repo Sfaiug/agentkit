@@ -3173,6 +3173,13 @@ class Kept(config.Error):
     """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
+def side_chat_kept(name):
+    """Why no restart ends that seat's program now, or "": a side chat is open in it, which nothing keeps.
+    A server that does not say, of a chat or at all, holds none back: silent for good, it would keep the seat."""
+    open_ = seat_plugin(record := config.session_records().get(name) or {}).side_chat_open(record)
+    return "close its side chat first, then wait a minute" if open_ else ""
+
+
 def launch_pane(name, server):
     """The pane our launch created, even if another window is active; None once it is gone."""
     rc, pane = tmux_out("show-options", "-qv", "-t", f"={name}:", PANE_OPTION, socket=server)
@@ -4199,7 +4206,7 @@ def rename(old, new, log=print, *, auto=False):
     """
     new = session_name(new)
     from . import notify, watch
-    with watch.state_lock(), ExitStack() as locks:
+    with watch.state_lock(), ExitStack() as moved, ExitStack() as locks:
         old, record = config.followed_session(old)
         session = find(old)
         if not session:
@@ -4224,7 +4231,6 @@ def rename(old, new, log=print, *, auto=False):
         if rc != 0:
             raise config.Error(f"tmux could not rename {old} to {new}: {out}")
         # marked once its records moved too, before any bar is told, or as a failure unwinds
-        moved = locks.enter_context(ExitStack())
         moved.callback(live_sync.touch_seats_moved)
         # A window inheriting the new name before its record exists launches as seatless.
         def publish():
@@ -4246,6 +4252,9 @@ def rename(old, new, log=print, *, auto=False):
         stamp = max(time.time(), math.nextafter(max(state["seen_at"].values(), default=0), math.inf))
         state["seen_at"].update({old: stamp, new: stamp})
         watch._write_state(state)
+        # Keep the lifecycle lock until the old name is off the receipts. A run can
+        # need the send lock to report its ending while it holds its receipt.
+        locks.close()
         for run_dir in run_record.run_dirs():
             try:
                 record = run_record.read_state(run_dir)
@@ -5844,6 +5853,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 return f"{name} stays on {old_model}: tmux named no pane of it"
         pane = (watch.pane_capture(session)
                 if session and not any(session.get(key) for key in CLOSED) else "")
+        if why := side_chat_kept(name):
+            return f"{name} stays on {old_model}: {why}"
         # asking what the seat kept back for its turn's end, as a typer does, before the harness
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]

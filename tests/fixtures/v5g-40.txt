@@ -6,14 +6,16 @@ agentkit                           14:02
 
 
 atoll
-   1   atoll-fix  Fable 5.1  ○ idle
+   1   atoll-fix    Fable 5.1 xhigh
+  ○ idle
        build and review: Opus 5.5 xhigh
-   2   atoll-pr…  Fable 5.1  ! needs you
+   2   atoll-proxy  Fable 5.1 xhigh
+  ! needs you
        build and review: Opus 5.5 xhigh
 
 agentkit
-   3   herdr      Fable 5.1  ● working
-    no plan yet  1 task    ─────────────
+   3   herdr        Fable 5.1 xhigh
+  ● working       no plan yet    ───────
        build and review: Opus 5.5 xhigh
 
   1 / 2   n new   c config   esc leave

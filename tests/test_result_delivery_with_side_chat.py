@@ -24,6 +24,7 @@ class SideChat(MainResult):
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded = False
         self.goal = "usageLimited"
+        self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
         os.utime(self.receipt, (9000, 9000))
@@ -48,6 +49,12 @@ class SideChat(MainResult):
         return sock
 
     def answer(self, method, params=None, **_request):
+        if method == "thread/loaded/list":
+            return {"data": ["main", *self.loaded]}
+        if method == "thread/read" and params["threadId"] in self.loaded:
+            if isinstance(source := self.loaded[params["threadId"]], str):
+                return {"thread": {"threadSource": source}}
+            return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": {"code": source, "message": ""}}))
         if method == "thread/read":
             self.after_read()
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
@@ -197,6 +204,14 @@ class SideChat(MainResult):
                     send()
             self.assertEqual((told(), said(), self.queued), (True, "continue the API" + tail, ["main"]))
             self.queued.clear()
+
+    def test_a_side_chat_keeps_its_seat_while_its_server_has_it_loaded(self):
+        for self.loaded in {"gone": -32600, "named": "thread_title"}, {"an agent": -32603, "side": "tui_side_chat"}:
+            self.assertIs(bool(orch.side_chat_kept("acme")), "side" in self.loaded)
+        self.path.rename(self.root / "archived.jsonl")      # no matter which chat is its own
+        self.assertTrue(orch.side_chat_kept("acme"))
+        self.connection.unlink()        # no server to ask
+        self.assertEqual(orch.side_chat_kept("acme"), "")
 
     def test_a_decision_typed_with_that_sentence_is_known_by_its_mark(self):
         url, keyed = "https://github.com/other/api/pull/3", []

@@ -442,13 +442,13 @@ def first_failure(dw_log):
     return said if len(said) <= 200 else said[:199] + "\u2026"
 
 
-def changed_paths(lp, head, *only, env=None):
+def changed_paths(lp, head, *only):
     """Every path the branch changes from its base to `head`, removed ones included, `only`
-    narrowing git's diff (`--diff-filter=D`) and `env` changing its environment as in `tool_run`.
+    narrowing git's diff (`--diff-filter=D`).
     Each name byte for byte (`git_bytes`): every list of them spells a name alike, and handed
     back to git it is still the file it names."""
     return [p for p in gitcall.git_bytes(lp.wt, "diff", "--name-only", "-z", "--no-renames", *only,
-                                         f"{lp.base_sha}...{head}", env=env).split("\0") if p]
+                                         f"{lp.base_sha}...{head}").split("\0") if p]
 
 
 def changed_test_paths(lp, head="HEAD", named=True, changed=None):

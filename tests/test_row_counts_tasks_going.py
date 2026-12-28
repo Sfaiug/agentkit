@@ -2,7 +2,7 @@
 
 The owner, 11 Nov 2026: the count stays the plan's outcomes, as a task mostly builds a plan
 line, and the row adds the tasks in flight, `3 of 8   2 tasks`, the ones `menu.own_tasks` finds,
-whose squares open under the row.  Short of room the line gives way first, then the tasks.
+whose squares open under the row.  Short of room the tasks give way, never the line.
 Offline: a temporary HOME, a fake plan and run records, `orch.tmux_out` patched.
 """
 
@@ -82,13 +82,13 @@ class RowCountsTasksGoing(Sandbox):
         self.assertEqual(word, "working")
         self.assertRegex(row, r"● working no plan yet 3 tasks ─+$")
 
-    def test_short_of_room_the_line_takes_the_tasks_place_then_goes(self):
+    def test_short_of_room_they_go_under_the_row_then_the_line_takes_their_place(self):
         config.plan_path("fix-api").write_text("- [x] done\n" * 3 + "- [ ] todo\n" * 5)
         self.going("20261111-0900-one", "20261111-0901-two")
-        for width, said in ((80, "3 of 8 2 tasks [━╸]+─+"), (79, "3 of 8 [━╸]+─+"),
-                            (70, "3 of 8 [━╸]+─+"), (69, "3 of 8")):
-            row = terminal.plain(menu.v5o_seat_blocks([self.info()], width)[0][0])
-            self.assertRegex(row, f"● working {said}$")
+        for width, lines, tasks in (86, 1, " 2 tasks"), (85, 2, " 2 tasks"), (50, 2, " 2 tasks"), (49, 2, ""):
+            block = menu.v5o_seat_blocks([self.info()], width)[0]
+            self.assertEqual(len(block), lines)
+            self.assertRegex(terminal.plain(block[-1]), f"● working 3 of 8{tasks} [━╸]+─+$")
 
     def test_without_utf8_it_reads_in_ascii(self):
         config.plan_path("fix-api").write_text("- [x] done\n" * 3 + "- [ ] todo\n" * 5)
