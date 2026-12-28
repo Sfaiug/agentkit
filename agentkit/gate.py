@@ -2591,7 +2591,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         yield
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
-    _GATE_HELD.trees = trees = {}    # one checkout per helper for the list
+    _GATE_HELD.trees = trees = {}    # one reusable checkout per helper
+    _GATE_HELD.retired = retired = []
     _GATE_HELD.prepared = {}
     _GATE_HELD.parcels = parcels = {}
     _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
@@ -2630,11 +2631,11 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         yield
     finally:
         record.close()
-        _GATE_HELD.first = _GATE_HELD.trees = None
+        _GATE_HELD.first = _GATE_HELD.trees = _GATE_HELD.retired = None
         _GATE_HELD.prepared = _GATE_HELD.parcels = _GATE_HELD.seen = None
         _GATE_HELD.away = _GATE_HELD.home = _GATE_HELD.here = None
         release_turn()
-        for tree in trees.values():
+        for tree in (*retired, *trees.values()):
             _finish_suite(tree, parcels)
 
 
@@ -3549,13 +3550,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         reason = getattr(_GATE_HELD, "here", None)
         prepared = getattr(_GATE_HELD, "prepared", None)
         trees = getattr(_GATE_HELD, "trees", None)
+        retired = getattr(_GATE_HELD, "retired", None)
         parcels = getattr(_GATE_HELD, "parcels", None)
         if parcels is None:
             parcels = {}
         deadline = time.monotonic() + limit
-
-        def retire(tree):
-            files.callback(_finish_suite, tree, parcels)
 
         def turn_here(waiting, probe=False):
             """Only queueing for a turn stops the clock. A later command probes first."""
@@ -3576,7 +3575,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
             if probe and elsewhere():
                 return joined
-            began, probed = time.monotonic(), 0.0
             hold = _GATE_HELD.hold = _GATE_HELD.home(
                 command, elsewhere=elsewhere if waiting else None, keep_log=True)
             queued = max(0.0, time.monotonic() - began - probed)
@@ -3739,16 +3737,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with history.check(checked, f"AK_SHARD={shard} {command}",
                                        asked_at.get(shard, asked), there and there.alias,
                                        narrow=only is not None) as ended:
-                        if there and getattr(there, "key", None):
-                            # The helper names only the shard. Even a go with no history can
-                            # replace another's measurement on the same tree.
-                            with writing:
-                                shards = parcels.setdefault((there.alias, there.key), {})
-                                shards[shard] = (None if shard in shards else ended, there.memory_mb)
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended,
                                                  **prepare}
+                        code, killed = None, False
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -3760,7 +3753,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         except (OSError, subprocess.SubprocessError):
                             if not speculative:
                                 raise
-                            code, killed = None, False    # no process exit; retry after siblings
+                        finally:
+                            # Only FULL guarantees no box could replace a previous receipt.
+                            if there and getattr(there, "key", None) and (killed or code != helper.FULL):
+                                with writing:
+                                    shards = parcels.setdefault((there.alias, there.key), {})
+                                    shards[shard] = (None if shard in shards else ended, there.memory_mb)
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -3903,7 +3901,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if there and back == helper.BROKEN and trees is not None:
                             with pieces_left.cond:
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
-                                    retire(trees.pop(there.alias))
+                                    retired.append(trees.pop(there.alias))
                         if there and not back and flaky is not None:
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
@@ -3978,10 +3976,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with pieces_left.cond:
                         if not answer and joined and pieces_left.mine(joined):
                             if trees is None:
-                                retire(joined)
+                                files.callback(_finish_suite, joined, parcels)
                             elif fresh:
                                 if old and trees.get(joined.alias) is old:
-                                    retire(old)
+                                    retired.append(old)
                                 trees[joined.alias] = joined
                             elif trees.get(joined.alias) is not old:
                                 joined = None    # a sibling reported it broken
@@ -4663,6 +4661,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     flakes.extend(tests)
                 return flaky_text(flaky_record(cmd, failed, rerun, log_path, run_dir, log, how))
 
+            local = (heavy and not split(cmd) and getattr(_GATE_HELD, "first", None) is not None
+                     and not _GATE_HELD.hold)
+            if local and clock() < deadline:
+                began = clock()
+                _GATE_HELD.hold = _GATE_HELD.home(cmd, keep_log=True)
+                waited(clock() - began)
             while True:
                 run_record.stop_check(run_dir)
                 left = deadline - clock()
@@ -4784,6 +4788,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):
                     first = []
+            if local:
+                release_turn()
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and (first_span is None or alone):

@@ -81,10 +81,6 @@ class HomeRejoins(unittest.TestCase):
         self.assertEqual(shards, {f"{k}/{count}" for k in range(1, count + 1)})
         return count
 
-    def launches(self, command):
-        self.split(command)
-        return sorted(self.ran)
-
     def here(self):
         return [heavy for place, _, heavy in self.ran if place == "here"]
 
@@ -94,7 +90,8 @@ class HomeRejoins(unittest.TestCase):
         room = {"cpus": 7, "free_mb": 6000, "mem_total_mb": 6000}
         self.cost(NEXT, 1, 3000)
         for command, returned, places in ((SUITE, 0, 7), (SUITE, helper.LOST, 7),
-                                          (SUITE, helper.FULL, 7), (NEXT, 0, 2)):
+                                          (SUITE, helper.FULL, 7), (SUITE, helper.BROKEN, 7),
+                                          (NEXT, 0, 2)):
             joined = threading.Event()
             full = threading.Barrier(places, action=joined.set, timeout=10)
             at_once, most, back = 0, 0, [returned] * bool(returned)
@@ -122,8 +119,12 @@ class HomeRejoins(unittest.TestCase):
 
                 self.assertEqual(len(rival.slots), 7)
                 self.piece = piece
-                with self.turn():
+                held = []
+                def finish(tree, **_kw):
+                    held.append(gate._heavy_held())
+                with patch.object(helper, "finish", finish), self.turn(command):
                     self.split(command)
+                self.assertEqual(held, [[]])
                 self.assertEqual(prices, {3000 if command == NEXT else MEM})
                 self.assertEqual((set(self.here()), most), ({"1"}, places))
                 self.assertEqual(len(self.ran), 2 * (places + VMS) + bool(returned))
@@ -198,52 +199,43 @@ class HomeRejoins(unittest.TestCase):
         cfg = config.HOME / config.CONFIG_NAME
         cfg.write_text('work = ["turns"]\nsuite_helper = "acme-mac"\n')
         self.room.side_effect = ROOM
-        ssh = self.fake / "ssh"
-        ssh.write_text(ssh.read_text().replace("524288", "3000"))
+        (self.fake / "ssh").write_text(fixture.FAKE_SSH.replace("524288", "3000"))
         self.cost(NEXT, 1, 1600)
-
         with self.host({"cpus": 1}), patch.object(gate, "GATE_POLL", 60):
             with self.turn(NEXT):
-                heavy = self.launches(NEXT)
-                self.assertEqual(heavy, [("here", "1/2", "1"), ("here", "2/2", "1")])
-                self.assertEqual(gate._heavy_held(), [])
-                light = self.launches(SUITE)
-                self.assertEqual(light, [("there", f"{i}/6", None) for i in range(1, 7)])
-                self.assertEqual(self.launches(NEXT), heavy)
-                self.assertEqual(gate._heavy_held(), [])
-                self.assertEqual(self.launches(SUITE), light)
+                for _ in range(2):
+                    self.assertEqual((self.split(NEXT), self.here()), (2, ["1", "1"]))
+                    self.assertEqual(gate._heavy_held(), [])
+                    self.assertEqual((self.split(), self.here()), (6, []))
             with self.turn():
-                self.room.reset_mock()
                 cfg.write_text('work = ["turns"]\n[machines.acme-mac]\nwork = ["turns"]\n')
-                self.assertEqual(self.launches(SUITE), heavy)
-                self.room.assert_not_called()
+                self.assertEqual((self.split(), self.here()), (2, ["1", "1"]))
+                self.assertEqual(self.room.call_count, 1)
                 self.assertEqual((self.fake / "calls").read_text().split().count("finish"), 2)
 
     def test_a_later_probe_spends_the_remaining_list_limit(self):
         for miss in (0, 1):    # immediate slow probe, then slow poll during fallback wait
-            calls = 0
-            def slow(*_args, miss=miss):
-                nonlocal calls
-                calls += 1
-                if calls <= miss:
+            def slow(*_args):
+                if self.room.call_count <= 1 + miss:
                     return None, "has no room"
                 self.waited += 30
                 return self.fits()
 
-            with self.subTest(miss=miss):
-                self.ran.clear()
-                self.room.side_effect = self.fits
-                with self.host({"cpus": 1}, rival=1), patch.object(gate, "GATE_POLL", 60), \
-                        patch.object(gate.time, "sleep", lambda _: None), self.turn():
-                    self.room.side_effect = slow
-                    ok, text = gate.run_done_when([SUITE, NEXT], self.repo, self.root / "live.log",
-                                                  set(), limit=20)
-                self.assertFalse(ok, text)
-                self.assertEqual(len(self.ran), 2 * (1 + VMS))
+            self.ran.clear()
+            self.room.side_effect = self.fits
+            with self.host({"cpus": 1}, rival=1), patch.object(gate, "GATE_POLL", 60), \
+                    patch.object(gate.time, "sleep", lambda _: None), self.turn():
+                self.room.side_effect = slow
+                ok, text = gate.run_done_when([SUITE, NEXT], self.repo, self.root / "live.log",
+                                              set(), limit=20)
+            self.assertFalse(ok, text)
+            self.assertEqual(len(self.ran), 2 * (1 + VMS))
 
     def test_waiting_for_a_fallback_turn_keeps_the_log_offsets_for_timings(self):
         def piece(*_args, output, env, **_kw):
-            if not env.get("AK_HEAVY_TURN"):
+            if "AK_SHARD" not in env:
+                self.assertEqual((env.get("AK_HEAVY_TURN"), len(gate._heavy_held())), ("1", 1))
+            elif not env.get("AK_HEAVY_TURN"):
                 output.write(b"output from the first check\n" * 25)
             elif env["AK_SHARD"] == "1/2":
                 output.write(b"PASS  test_new.py (120.0s)\n")
@@ -257,10 +249,9 @@ class HomeRejoins(unittest.TestCase):
         with self.host({"cpus": 1}, rival=1) as rival, patch.object(gate, "GATE_POLL", 60), \
                 patch.object(worker, "limited", piece), patch.object(worker, "boxed", piece), \
                 patch.object(gate.time, "sleep", wait), self.turn():
-            self.room.side_effect = None
-            self.room.return_value = None, "has no room"
-            ok, text = gate.run_done_when([SUITE, NEXT, RIVAL], self.repo, self.root / "live.log",
-                                          set(), limit=20, timings=timings)
+            self.room.side_effect = lambda *_args: (None, "has no room")
+            ok, text = gate.run_done_when([SUITE, NEXT, "make whole"], self.repo, self.root / "live.log",
+                                          set(), limit=20, timings=timings, heavy=True)
         self.assertTrue(ok, text)
         self.assertEqual(timings[NEXT], ({"test_new.py": 120.0}, 2))
 
