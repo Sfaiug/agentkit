@@ -717,12 +717,12 @@ def cut_off(cfg, name, moved=None):
            ) or marked_line(name)
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
+    with suppress(OSError):
+        # only the record tells of a goal's (`refusal_left`): its hooks read as the turn before, over
+        cut = cut or safety_refusal(orch.seat_plugin(config.session_record(name) or {}, cfg=cfg), name)
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
     # what it held, as a mid-turn seat is: background work is never lost silently, and some
     # harnesses say nothing of it themselves.  A watch is not work.
-    with suppress(OSError):
-        # Codex runs no hook where its goal begins a turn: one refused reads as the turn before it, over
-        cut = cut or safety_refusal(orch.seat_plugin(config.session_record(name) or {}, cfg=cfg), name)
     owed = "turn" if cut else "work" if any(kind != WATCH for kind in work) else None
     return owed, (line if owed or moved is not None else None)
 
