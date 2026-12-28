@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import REAL_TMUX
-from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, Sessions
+from test_key_apply_to_all_lists_its_sessions import PAGE, PAGE_KEYS, SEATS, Sessions
 from test_key_defaults_apply_to_all import MODELS, key_line, lines
 
 ONLY_FABLE = "Choose sessions  2 of 3 selected · Fable 5.1 only"
@@ -117,6 +117,19 @@ class InlineSessionSelector(Sessions):
         # opened, the page turns to the list, not to a heading with the list below the screen
         self.assertIn("  − All (3)  Current orchestrator", lines(self.term.wait("› ↓ Choose sessions")))
         self.unwritten()
+
+    def test_a_page_of_one_line_over_the_question_takes_every_press(self):
+        self.up({f"acme-{n}-tools-of-a-long-name": SEATS["acme-docs"] for n in range(6)}, size=(80, 9))
+        self.term.keys("a")
+        self.term.wait("apply to 6")
+        self.term.keys("Right", "Right")
+        self.term.wait("› □ reviews")
+        self.click("orchestrates", "□")
+        self.term.wait("■ builds")
+        self.term.keys("Up", "Right")
+        self.term.wait("[−]")
+        self.term.keys("Space")
+        self.term.wait("[■]")
 
 
 if __name__ == "__main__":

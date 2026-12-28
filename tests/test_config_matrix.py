@@ -665,9 +665,6 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 1, "› Opus"),
                 (15, 40, None, noted, 1, "› Opus"),
-                (8, 40, "fix-api", CHILD, 1, "› Opus"),         # no line for a mark
-                (7, 40, "fix-api", CHILD, 1, "› Opus"),         # nor for the counts alone
-                (7, 80, "fix-api", CHILD, 1, "› Opus"),
                 (12, 46, None, CHILD, 12, "› Limits"),          # a value taller than the page
                 (15, 44, None, CHILD, 12, "› Limits")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
@@ -680,6 +677,22 @@ with closing(""", 1)
                 self.assertRegex("\n".join(lines), "↑ [0-9]+ more")
                 self.assertEqual("worker token expires" in "\n".join(lines), child is noted)
                 screen.leave()
+
+    def test_a_page_of_one_line_has_its_mark_and_the_rule_its_name_and_the_counts(self):
+        for rows, cols, said in ((8, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
+                                 (7, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
+                                 (6, 80, "── ↑ 6 more  ↓ 7 more ─")):
+            with self.subTest(rows=rows, cols=cols):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols)
+                screen.frame()
+                lines = screen.through(RIGHT)
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
+                self.assertTrue(lines[1].startswith(said), lines)
+                screen.through(SPACE)
+                self.assertEqual(screen.record()["workers"], ["opus", "fable"])
+                screen.click(lines[2].index("□") + 1, 3, lambda lines: "■" not in lines[2])
+                screen.leave()
+                self.assertEqual(screen.record()["workers"], ["opus"])
 
     def test_a_card_over_a_short_page_is_clicked_where_the_terminal_shows_it(self):
         child = CHILD.replace("with closing(", """orch.switch_orchestrator = (
