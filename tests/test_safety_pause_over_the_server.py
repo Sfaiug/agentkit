@@ -156,6 +156,16 @@ class Health(seats.SeatErrorRecord):
                 self.assertEqual(self.look(1), tries, (status, at))
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
+    def test_a_goal_its_model_blocked_just_before_a_refused_turn_stays_blocked(self):
+        for status, tries in ("blocked", 0), ("active", 1):     # set going then, and refused
+            goal, at = {"status": status, "updatedAt": self.now}, self.refused()[0]["timestamp"]
+            self.name = self.record("codex", [{**entry, "timestamp": at} for entry in (
+                seats.codex_event("thread_goal_updated", goal=goal), *seats.answered("codex", "No API access."),
+                *self.refused(), seats.started("turn-3"))], "› half a line")
+            with patch.object(codex, "_asked", lambda record, read: read(Mock(call=Mock(
+                    return_value={"goal": {**goal, "status": "blocked"}})), "main")):
+                self.assertEqual(self.look(1), tries, status)
+
     def test_after_forty_minutes_the_next_try_waits_four(self):
         self.seat_refused()
         self.assertEqual([self.look(), self.look(40 * 60)], [1, 1])

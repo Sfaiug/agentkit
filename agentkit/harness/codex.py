@@ -782,8 +782,9 @@ def _last_entry(saved, thread, pick, reset=lambda: None):
 
 def error_at(record, cwd, conversation, field="message", ended=None):
     """(error, moment) from the same `task_complete` entry `error` reads, or from the first with an
-    error stamped in the whole second `ended` or the next, whatever turns ended since; the moment is
-    the entry's own `timestamp`, or None where there is no such error or that entry names none."""
+    error stamped in the whole second `ended` or the next, whatever turns ended since, but none where
+    the model blocked its goal then; the moment is the entry's own `timestamp`, or None where there is
+    no such error or that entry names none."""
     # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
     # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
     # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
@@ -795,6 +796,7 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     from . import SAFETY_REFUSAL, load, moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
+    # A goal its model blocks is a `thread_goal_updated`, one a refusal blocks is none (rollouts of Dec 2026).
     errors = []
 
     def turn(entry):
@@ -804,7 +806,10 @@ def error_at(record, cwd, conversation, field="message", ended=None):
             at = moment(entry.get("timestamp")) or ended + 2
             if ended <= at < ended + 2 and event == "task_complete" and payload.get("error"):
                 errors.append(entry)
-            return at < ended
+            told = ended <= at < ended + 2 and event == "thread_goal_updated"
+            if told and payload["goal"]["status"] == "blocked":
+                errors.clear()      # a later turn's, which found the goal blocked
+            return told or at < ended
         return entry.get("type") == "response_item" or event in ("task_started", "task_complete")
     path = transcript(record, cwd, conversation)
     if not path:
