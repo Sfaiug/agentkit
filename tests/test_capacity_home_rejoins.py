@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -209,11 +210,13 @@ class HomeRejoins(unittest.TestCase):
                 ("slice memory", {**busy, "slice_memory_used_mb": 0,
                                   "slice_memory_high_mb": 3 * MEM}, 1, long, 6),
                 ("five minutes a piece", busy, 1, (900, 2), 6),
+                ("a floor met in decimals", busy, 1.05, (2700, 0.7), 6),
                 ("just under a second pair", busy, 1, (1199.9999999, 1), 2),
                 ("free at once and short", {**busy, "load": 0}, 1, (19, 1), 12),
                 ("nothing read", {}, 1, long, 2),
                 ("both negative", busy, 1, (-7200, -1), 2),
                 ("past a float", busy, 1, (10**400, 1), 2),
+                ("past a float together", busy, 1, (1e300, 1e300), 2),
                 ("past a float at its price", busy, 0.7, (sys.float_info.max, 1), 2)):
             with self.subTest(name), self.host(readings, cpus=cpus):
                 self.cost(SUITE, cpus, green_seconds=green[0], green_cpus=green[1])
@@ -250,6 +253,36 @@ class HomeRejoins(unittest.TestCase):
                 self.assertEqual(len(gate._GATE_HELD.hold.slots), 1)
                 self.assertEqual(self.split(), 12)
         self.assertEqual(over, [False] * 12)
+
+    def test_a_long_queue_keeps_its_place_in_line_from_piece_to_piece(self):
+        # On one turn, each piece but the last runs until the next one is seen waiting for it.
+        full, red, taken = json.dumps({**ROOMY, "cpus": 3, "load": 3}), set(), []
+        real = gate._GateHold.take
+
+        def take(hold, stopped, wanted, **kw):
+            turn = real(hold, stopped, wanted, **kw)
+            if turn:
+                taken.append((wanted() > 0, len(gate._landing_waiters())))
+            return turn
+
+        def piece(_place, shard):    # red on its first go, so the whole queue goes again too
+            until = time.monotonic() + 10
+            while taken[-1][0] and not gate._landing_waiters() and time.monotonic() < until:
+                time.sleep(0.001)
+            passes = shard in red
+            red.add(shard)
+            return int(not passes)
+
+        self.room.side_effect = lambda *_a, **_kw: (None, "has no room")
+        self.piece = piece
+        with self.host({**ROOMY, "cpus": 3, "load": 2}), patch.object(gate._GateHold, "take", take):
+            self.cost(SUITE, 1, green_seconds=7200, green_cpus=1)
+            with gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo, context={
+                    "repo": str(self.repo), "landing": True, "run_id": "acme"}), \
+                    patch.dict(os.environ, AK_HOST_READINGS=full):
+                self.assertEqual(self.split(), 6)
+        # The first turn was free at once; the last piece leaves the line as it takes its own.
+        self.assertEqual(taken, [(True, 0), *[(True, 1)] * 4, (False, 0)] * 2)
 
     def test_a_long_queue_holds_threads_and_open_files_by_its_turns(self):
         used, red = [], set()

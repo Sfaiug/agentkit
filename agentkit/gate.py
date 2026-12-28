@@ -1528,7 +1528,7 @@ class _GateHold:
             self.slots += freed
             self.idle += freed
 
-    def take(self, stopped, wanted=lambda: 1, claim=lambda: True, claims=None):
+    def take(self, stopped, wanted=None, claim=lambda: True, claims=None):
         """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
         `give` it back.
 
@@ -1537,8 +1537,9 @@ class _GateHold:
         turn for it, holding one no piece ran on until it shed it.  While any piece waits, the
         suite is one waiter holding turns, at the place it was admitted at (`queued`), and the
         piece taking asks the host for the turns freed since (`more`), keeping one for each of
-        the `wanted()` pieces that wait for one, its own among them: the others go at once to
-        the next holder in rank.
+        the `wanted()` pieces that wait for one, its own among them until it has it: the others go
+        at once to the next holder in rank.  The place in line lasts from one piece to the next
+        while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
         one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
         joining the host's line, since it already holds a turn. The next piece looks once this one
@@ -1549,13 +1550,14 @@ class _GateHold:
         A turn tries `claims`, which a stop check may hold, then `.heavy-costs`, waiting for either
         holding no lock, line or descriptor a stop check needs; claimed, its mtime is its start.
         """
+        slot = None
+        wanted = wanted or (lambda: int(slot is None))
         with self.lock:
             self.waiting += 1
         try:
             while not self.taking.acquire(timeout=GATE_POLL):
                 if stopped():
                     return None
-            slot = None
             try:
                 fits = running_at_check = busy = since = None
                 while not stopped():
@@ -1635,7 +1637,7 @@ class _GateHold:
         finally:
             with self.lock:
                 self.waiting -= 1
-                if not self.waiting:
+                if not self.waiting and not wanted():
                     self.queue.close()
                     self.shown = False
 
@@ -1649,7 +1651,7 @@ class _GateHold:
         """Unlock each turn no piece runs on, but one for each of `wanted` pieces waiting for one,
         so the first waiter in rank takes it, and the one the suite keeps until it ends, for its
         reruns.  The handles it owns close (`give_back`): left open, a suite that grew and shed
-        filled the table a stop check reads its run in."""
+        filled the table a stop check reads its run in.  With none waiting it leaves the line."""
         with self.lock:
             while len(self.idle) > wanted and len(self.slots) > 1:
                 slot = self.idle.pop()
@@ -1658,6 +1660,9 @@ class _GateHold:
                     self.give_back([slot])
                 else:
                     _unlock(slot)
+            if not wanted:
+                self.queue.close()
+                self.shown = False
 
     def alone(self):
         """One turn kept once a suite's pieces end, and no other taken until a suite starts
@@ -2659,9 +2664,13 @@ def _long_pairs(path, cpus):
     did for the suite costed at `path` in its last green whole check fills, 0 where none was
     measured."""
     cost = read_suite_cost(path)
-    seconds, used = cost.get("green_seconds"), cost.get("green_cpus")
-    alone = seconds / cpus * used if _a_cost(seconds) and _a_cost(used) else 0    # as one piece
-    return int(alone // (2 * LEAST_PIECE)) if _a_cost(alone) else 0
+    green = cost.get("green_seconds"), cost.get("green_cpus")
+    if not all(map(_a_cost, green)):
+        return 0
+    # Each as its decimal was kept: floats put 2700 s at 0.7 CPUs over 1.05 just under 1800 s.
+    seconds, used, price = (Fraction(str(value)) for value in (*green, cpus))
+    alone = int(seconds * used / price)    # the seconds as one piece
+    return alone // (2 * LEAST_PIECE) if _a_cost(alone) else 0
 
 
 def green_seconds(command, cwd):
