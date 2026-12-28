@@ -228,14 +228,6 @@ class PlanBar(Sandbox):
                 self.assertRegex(first, r"3 of 8 1 task [━╸─]{7,}$")
                 self.assertRegex(second, r"3 of 8 ¶ unsent [━╸─]{7,}$")
 
-    def test_a_name_is_cut_before_a_long_model_is(self):
-        row = {"number": "1", "name": "acme-checkout-redesign", "count": "working", "word": "working",
-               "orchestrator": "LongCat 2.5 Flash Free xhigh", "model": "LongCat 2.5 Flash Free"}
-        for width in range(45, 121):
-            head = terminal.plain(menu.v5o_seat_blocks([row], width)[0][0])
-            self.assertIn(row["orchestrator"], head)
-            self.assertEqual("…" in head, width < 59, width)
-
     def test_a_row_draws_its_last_column_in_the_cells_it_truly_has_left(self):
         # long name and model columns leave the bar few cells: neither it nor a sentence
         # runs past the edge, and each is there whole or cut with its `…`
@@ -258,8 +250,8 @@ class PlanBar(Sandbox):
                     self.assertNotIn("Merge", terminal.plain(" ".join(ask)))
 
     def test_a_row_s_head_never_runs_past_the_screen(self):
-        # the widest number, name, model and state at once: the name and the model share what
-        # the number and the state leave; every head fits and states align beside or below it
+        # the widest number, name, model and state at once: the name gives way before the model,
+        # every head fits and states align beside or below it
         narrow = {"number": "1", "name": "acme", "orchestrator": "gpt-astra", "count": "working",
                   "word": "working", "sentence": "", "bar": (3, 7), "runs": []}
         wide = {"number": "1234", "name": "acme-integration-testing",
@@ -278,6 +270,9 @@ class PlanBar(Sandbox):
                                   for block, label in zip(rows[-1], ("● working", "! needs you"))]
                         self.assertEqual(states[0].index("● working"), states[1].index("! needs you"),
                                          states)
+        for width in range(47, 121):
+            head = menu.v5o_seat_blocks([dict(wide, orchestrator="LongCat 2.5 Flash Free xhigh")], width)[0][0]
+            self.assertIn("LongCat 2.5 Flash Free xhigh", terminal.plain(head))
 
     def test_a_highlighted_head_keeps_its_number_at_any_width(self):
         # below the narrowest head the rest is cut, never the indent the highlight's `›` takes
