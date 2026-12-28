@@ -1485,6 +1485,11 @@ class Harness:
         hook = self._hook("turn_usage")
         return hook(Path(out)) if hook else None
 
+    def later_turns(self, out):
+        """Later turns that could have counted this one's usage, nearest first."""
+        hook = self._hook("later_turns")
+        return hook(Path(out)) if hook else ()
+
     def turn_meters(self, out):
         """The meters the turn in `out` reported about its own account, or [].
 

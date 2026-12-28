@@ -12,6 +12,7 @@ evidence: a Codex thread is this seat's only where its own Codex reported it.
 import base64
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -86,25 +87,22 @@ def _thread_turns(run_dir):
 
     latest = {}
     for path in history.event_paths(run_dir):
-        thread = None
-        try:
-            with path.open(errors="replace") as source:
-                for line in source:
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(event, dict) and event.get("type") == "thread.started":
-                        thread = event.get("thread_id")
-                        break
-        except OSError:
+        if not (thread := _thread_of(path)):
             continue
-        if not isinstance(thread, str) or not thread:
-            continue
-        total = history.event_tokens(path)
+        total, _ = _thread_usage(path)
         if total is not None:
             yield path, total, latest.get(thread)
             latest[thread] = path, total
+
+
+def _thread_of(path):
+    """The thread that events file names, or None."""
+    from . import entries
+    with contextlib.suppress(OSError):
+        for event in entries(path, (b'"thread.started"',)):
+            if event.get("type") == "thread.started":
+                thread = event.get("thread_id")
+                return thread if isinstance(thread, str) and thread else None
 
 
 def tokens(out):
@@ -114,13 +112,26 @@ def tokens(out):
     for path, _, spent in token_counts(events.parent.parent.parent):
         if path == events:
             return spent
-    return history.event_tokens(events)
+    return _thread_usage(events)[0] if _thread_of(events) else history.event_tokens(events)
+
+
+def later_turns(out):
+    """Only a turn with no usage could be included in another, up to the next usage."""
+    last = Path(out) / "events.jsonl"
+    if _completed_counts(last) is not None:
+        return
+    for path, _, earlier in _thread_turns(last.parent.parent.parent):
+        if earlier and earlier[0] == last:
+            last = path
+            yield path.parent
+            if _completed_counts(path) is not None:
+                return
 
 
 def turn_usage(out):
     """This turn's own counts by type, under the model the worker launched it with
-    (`launched_model`), as `Harness.turn_usage` gives them: none where it has no
-    `turn.completed`.
+    (`launched_model`), as `Harness.turn_usage` gives them: none where neither its
+    `turn.completed` nor its thread's rollout here tells its thread's counts (`_thread_usage`).
 
     Each count is its growth over the same thread's latest earlier turn `token_counts` reads,
     whatever model ran that one, as the turn's sum is.
@@ -128,15 +139,26 @@ def turn_usage(out):
     from . import launched_model
     out = Path(out)
     events = out / "events.jsonl"
-    counts = _completed_counts(events)
+    _, counts = _thread_usage(events)
     if counts is None:
         return None
     earlier = next((earlier for path, _, earlier in _thread_turns(out.parent.parent)
                     if path == events), None)
     if earlier:
         counts = tuple(max(0, now - was) for now, was in zip(
-            counts, _completed_counts(earlier[0]) or (0,) * len(counts)))
+            counts, _thread_usage(earlier[0])[1] or (0,) * len(counts)))
     return None, False, {launched_model(out): counts}
+
+
+def _thread_usage(events):
+    """The thread total and its four counts at the end of this turn."""
+    from .. import history
+    if counts := _completed_counts(events):
+        return history.event_tokens(events), counts
+    with contextlib.suppress(OSError):
+        if counts := _rolled(events, history.turn_end(events.parent)):
+            return sum(counts), counts
+    return None, None
 
 
 def _completed_counts(events):
@@ -150,6 +172,38 @@ def _completed_counts(events):
     if done is None:
         return None
     return _by_type(_running(done.get("usage")))
+
+
+# The final request's count can reach the rollout just after the turn ends.
+SETTLE = 5
+
+
+@functools.lru_cache(maxsize=256)
+def _rolled(events, ended):
+    """Read each rollout once per turn, as every later turn asks for its predecessors."""
+    from glob import escape, iglob
+    from . import entries, moment, token_counts
+    if ended is None or not (thread := _thread_of(events)) or "/" in thread:
+        return None
+    root, last = Path.home() / ".codex" / "sessions", None
+    for name in iglob(f"*/*/*/rollout-*-{escape(thread)}*.jsonl", root_dir=root):
+        path = root / name
+        if not path.is_file():
+            continue
+        if not path.stem.endswith(f"-{thread}") and not (
+                f"-{thread}_" in path.name and proven(thread, path)):
+            continue
+        for entry in entries(path, (b'"token_count"',)):
+            payload = entry.get("payload")
+            info = payload.get("info") if isinstance(payload, dict) else None
+            at = moment(entry.get("timestamp"))
+            if (entry.get("type") == "event_msg" and isinstance(info, dict)
+                    and payload.get("type") == "token_count"
+                    and (counts := token_counts(info.get("total_token_usage"), RUNNING))
+                    and at is not None and at <= ended + SETTLE
+                    and (last is None or at >= last[0])):
+                last = at, _by_type(counts)
+    return last and last[1]
 
 
 def seat_conversations(remote):

@@ -136,7 +136,8 @@ class SameWork(Sandbox):
             # past a round that passed ak gives an own change no extra one
             launch("own", (0, 2), (0,), limits=(300, 1, 2, 6), kind="seat PR",
                    own_orchestrator="nova", own_orchestrator_effort="high"),
-            seats=({("nova", "high"): points(8)}, (), ()))
+            # its own turns took 5, its final checks 3
+            seats=({("nova", "high"): points(5), ("nova", "high", "reviewer"): points(3)}, (), ()))
         self.assertEqual(at["review_rounds"], {1: (0, 6, 10), 2: (1, 12, 16), 3: (1, 12, 16)})
         self.assertEqual(own, ("nova", {1}, {"orchestrator_lines": {260: (0, 4, 8)}}))
 
