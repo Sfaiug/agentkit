@@ -1278,6 +1278,8 @@ def screen(harness):
              "tray": _pattern("|".join((*filter(None, [block.get("tray")]), *under)), path),
              # the background work it draws running, where it draws it (`screen_holds`)
              "held": _pattern(block.get("held"), path, re.M),
+             # the top row of a pane that draws a side chat (`side_chat`)
+             "side": _pattern(block.get("side"), path),
              # it keeps the terminal cursor in its composer's box while keys go there
              # (`off_composer`)
              "cursor": block.get("cursor") is True,
@@ -1789,6 +1791,12 @@ def pane_text(session):
 
 
 _PANE_TEXT = pane_text
+
+
+def side_chat(harness, pane):
+    """Whether that capture draws a side chat, over its seat's own chat or beside it."""
+    side = screen(harness)["side"]
+    return bool(side and side.fullmatch(strip_sgr(pane).split("\n", 1)[0].rstrip()))
 
 
 def pane_capture(session, *, timeout=None):
@@ -5421,12 +5429,17 @@ def off_composer(session):
     the bottom run of rows its `composer` pattern names, read with the cursor (`pane_cursor`);
     a dialog drawn inside that box itself, in a pane too short for it to clear the box, is not
     told apart.  A cursor or pane that cannot be read is outside, and so is a hidden cursor,
-    which shows no field taking keys, wherever it stands."""
+    which shows no field taking keys, wherever it stands.  So is every key while a side chat shows
+    (`side_chat`): whichever chat has them, a line for the seat is not for that one."""
     try:
         harness = seat_model(config.load(), session["name"])[0]
         chrome = screen(harness) if harness else {}
     except (config.Error, OSError):
         return False
+    if chrome.get("side"):
+        pane = pane_text(session)
+        if side_chat(harness, pane) or not pane.strip():    # a capture that failed shows no chat
+            return True
     if not chrome.get("cursor") or not chrome["composer"]:
         return False
     rows, shown, at, _ = pane_cursor(session) or ([], False, 0, 0)
@@ -7999,7 +8012,7 @@ def dismiss(session, harness):
         # whether tmux gave a screen, not blank, and the rule with an `answer` it reads as
         rc, rows = orch.tmux_out("capture-pane", "-p", "-e", "-t", _pane(session),
                                  socket=orch.seat_socket(session), timeout=timeout, rows=True)
-        shown = rc == 0 and bool(strip_sgr(rows).strip())
+        shown = rc == 0 and not side_chat(harness, rows) and bool(strip_sgr(rows).strip())
         rule = screen_rule(harness, rows)[0] if shown else None
         return shown, rule if rule and rule["answer"] else None
 
