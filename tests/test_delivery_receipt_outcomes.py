@@ -6,14 +6,15 @@ from contextlib import closing
 import hashlib
 import itertools
 import json
+import os
 import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (batch_replay, gate, history, landing_history, verification_patterns,
-                      verification_result)
+from agentkit import (batch_replay, config, gate, history, landing_history, verification_patterns,
+                      verification_result, verification_selection)
 
 SUITE = "python3 tests/landing.py"
 PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
@@ -256,6 +257,122 @@ class DeliveryReceipts(Sandbox):
                     self.assertIsNone(verification_result.tip_reference(other))
         for bad in (None, 0, True, "1"):
             self.assertIsNone(verification_result.tip_reference(bad))
+
+    def propose(self, names, run="land", number=1, head="d" * 40, written=20, **fields):
+        """The receipt a round keeps of its chosen tests, decided at 20 unless `fields` say otherwise."""
+        path = config.RUNS / run / f"round-{number}" / f"selection-{head}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "run_id": run, "round": number, "head_sha": head, "decided_at": 20, "repository_id": "a" * 12,
+            "command_fingerprint": hashlib.sha256(SUITE.encode()).hexdigest(), "budget_seconds": 300,
+            "tests": [{"name": name, "reason": "edited", "estimated_seconds": 3} for name in names], **fields}))
+        os.utime(path, (written, written))
+
+    def approve(self, run="land", number=1, head="d" * 40, at=21, verdict="PASS"):
+        """A review approved at `at` whose chosen tests ran from 22 to 25, of a change merged at 26."""
+        history.start_run(run, repo="acme", started_at=2)
+        history.record_review(run, f"review-{number}-{at}", harness="acme", model="model", blocking=0, followup=0,
+                              note=0, round=number, verdict=verdict, approved_at=at, reviewed_head_sha=head)
+        with history.check((run, number, "chosen", head), SUITE, 20) as ended:
+            ended["exit"] = 0
+        history.observed_merge(run, 26)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET started_at=22, finished_at=25 WHERE kind='chosen'")
+
+    def failed_tip(self):
+        self.sealed_tip(evidence=([{"tests": ["fee.t::null", "fee.t::zero", "worker.t", "bad.t", "volatile.t"]}],
+                                  ["volatile.t"], [[1, 1], [0]]), outcome="fail")
+
+    def test_named_files_are_compared_with_a_tips_alert_by_exact_file(self):
+        self.failed_tip()
+        self.approve()
+        self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
+                     path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
+        extra = dict.fromkeys(verification_selection.PANELS, 0) | {"coedit_matches": 1, "path_matches": 1}
+        expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
+                        choices=2, distinct=2)
+        self.assertEqual(verification_selection.compare(1), expected)
+        with history.check(("land", 1, "chosen", "d" * 40), SUITE, 20):
+            pass    # a retry is no second choice
+        self.approve("older")
+        self.propose(["fee.t", "./bad.t"], "older")
+        self.assertEqual(verification_selection.compare(1), dict(expected, observed=2, choices=4, distinct=3))
+        with patch.object(verification_selection, "MEMBERS", 1):
+            self.assertEqual(verification_selection.compare(1),
+                             dict(expected, extra=dict.fromkeys(extra, 0)))
+
+    def test_a_receipt_or_check_that_does_not_match_leaves_its_run_unknown(self):
+        self.failed_tip()
+        self.approve()
+        other = "python3 tests/other.py"
+        fingerprint = hashlib.sha256(other.encode()).hexdigest()
+        observed = lambda: verification_selection.compare(1)["observed"]
+        for fields in ({"run_id": "older"}, {"round": 2}, {"round": True}, {"head_sha": "e" * 40},
+                       {"decided_at": 22}, {"decided_at": None}, {"decided_at": 10**400}, {"written": 22},
+                       {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
+                       {"tests": [{"name": "::null"}]}, {"coedit_matches": [1]}, {"coedit_matches": "fee.t"}):
+            with self.subTest(str(fields)[:60]):
+                self.propose(["fee.t"], **fields)
+                self.assertEqual(observed(), 0)
+        self.propose(["fee.t"])
+        with patch.object(verification_selection, "RECEIPT", 100):
+            self.assertEqual(observed(), 0)
+        with closing(sqlite3.connect(history.path())) as db:
+            def set_to(table, column, value):
+                where = "run_id='land'" + " AND kind LIKE 'chosen%'" * (table == "checks")
+                kept, = db.execute(f"SELECT {column} FROM {table} WHERE {where}").fetchone()
+                with db:
+                    db.execute(f"UPDATE {table} SET {column}=? WHERE {where}", (value,))
+                return kept
+
+            for table, column, value in (
+                    ("checks", "tree", "e" * 40), ("checks", "round", 2), ("checks", "kind", "chosen-rest"),
+                    ("checks", "command", other), ("checks", "started_at", 19), ("checks", "finished_at", 27),
+                    ("checks", "finished_at", 21), ("checks", "finished_at", None), ("runs", "merge_observed_at", None),
+                    ("runs", "merge_observed_at", 10001), ("runs", "merge_observed_at", 24),
+                    ("reviews", "verdict", "FAIL"), ("reviews", "approved_at", None), ("reviews", "round", 2)):
+                with self.subTest(table, column=column, value=value):
+                    kept = set_to(table, column, value)
+                    self.assertEqual(observed(), 0)
+                    set_to(table, column, kept)
+                    self.assertEqual(observed(), 1)
+            # The change's own evidence agrees, on another command than the tip ran.
+            set_to("checks", "command", other)
+            self.propose(["fee.t"], command_fingerprint=fingerprint)
+            self.assertEqual(observed(), 0)
+            # So does all of it on a head that is no commit.
+            set_to("checks", "command", SUITE)
+            for table, column in (("checks", "tree"), ("reviews", "reviewed_head_sha")):
+                set_to(table, column, "d" * 39)
+            self.propose(["fee.t"], head="d" * 39)
+            self.assertEqual(observed(), 0)
+
+    def test_only_the_last_approval_before_the_merge_names_its_files(self):
+        self.failed_tip()
+        self.approve()
+        self.propose(["fee.t"])
+        self.approve(number=2, head="e" * 40, at=22)
+        self.assertEqual(verification_selection.compare(1)["observed"], 0)
+        self.propose(["worker.t", "bad.t"], number=2, head="e" * 40)
+        self.approve(number=3, head="f" * 40, at=23, verdict="FAIL")
+        self.approve(number=4, head="f" * 40, at=27)
+        found = verification_selection.compare(1)
+        self.assertEqual((found["observed"], found["selected"], found["choices"]), (1, 2, 2))
+        for at in (22, None):   # as late as the last, or perhaps later
+            with self.subTest(at=at):
+                self.approve(number=5, head="f" * 40, at=at)
+                self.assertEqual(verification_selection.compare(1)["observed"], 0)
+                with closing(sqlite3.connect(history.path())) as db, db:
+                    db.execute("DELETE FROM reviews WHERE round=5")
+
+    def test_a_failure_that_names_no_test_is_told_from_a_clean_result(self):
+        self.sealed_tip()
+        self.sealed_tip(evidence=([], [], [[1, 1], [0]]), outcome="fail")
+        for decision, outcome, clean in ((1, "pass", True), (2, "fail", False)):
+            found = verification_selection.compare(decision)
+            self.assertEqual((found["outcome"], found["clean"], found["alerts"], found["observed"]),
+                             (outcome, clean, 0, 0))
+        self.assertIsNone(verification_selection.compare(3))
 
     def measure_pieces(self, db):
         with db:
