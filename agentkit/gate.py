@@ -165,6 +165,8 @@ def _load(value):
 
 
 def _run_readings(**modes):
+    if not modes.get("shared_memory"):
+        modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items() if on})
 
@@ -1832,12 +1834,16 @@ def _unit_group(name, caller):
             return root.joinpath(*parts[:end])
 
 
+def _holders_in(group, others):
+    target = Path(os.path.realpath(group)) if group else None
+    return [cost for cost in others if not cost or len(cost) < 3 or not cost[2]
+            or (target and Path(os.path.realpath(cost[2])).is_relative_to(target))]
+
+
 def _memory_ceilings(readings, check, others):
     """Whether a shared slice or unit bounds the host estimate, and each limit as
     (other turns sharing it, free, ceiling). An unnamed holder may share any group."""
-    def inside(group):
-        return [cost for cost in others if not cost or len(cost) < 3 or not cost[2]
-                or (group and Path(cost[2]).is_relative_to(group))]
+    inside = functools.partial(_holders_in, others=others)
 
     if named := readings.get("memory_groups"):
         return False, [(inside(group), free, cap) for group, free, cap in named]
@@ -2039,7 +2045,7 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
           landing_since=None, seen=None, reserve=None):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers. Save only measured room for repricing in `seen`."""
-    if _memory_pressure_reason(readings)[0]:
+    if readings.get("cpu_moved") or _memory_pressure_reason(readings)[0]:
         return 0
     if (cpu_quota := _effective_cpu(readings)) is not None:
         used = host._reading(readings, "slice_cpu_used")
@@ -2073,6 +2079,17 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_c
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
+    # From the caller outwards, only the part of a reservation not yet visible
+    # in that group's use is missing from each enclosing group's charge.
+    pending = 0
+    for group, cap, used in readings.get("inherited_cpu", ()):
+        inside = _holders_in(group, others)
+        held = mine * job_cpus + sum(cost[0] if cost else job_cpus for cost in inside)
+        if used is not None:
+            pending = max(pending, held - used)
+            held = used + pending
+        if cap is not None:
+            candidates.append(_fits(cap - held, job_cpus))
     for inside, _, ceiling in ceilings:
         if run_record.finite_number(ceiling):
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
