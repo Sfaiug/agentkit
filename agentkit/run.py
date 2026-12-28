@@ -2349,13 +2349,17 @@ def cmd_resume(argv):
     except _UnreadableResume as exc:
         raise config.Error(str(exc)) from None
     except Exception as exc:
-        if starved(exc):
-            end_starved(exc, say)   # what its launch wrote stands, a loop that died
-        if not isinstance(exc, (config.Error, OSError)):
-            raise
+        failed_notice = seen.get("failed_notice")
+        if not failed_notice:
+            if starved(exc):
+                end_starved(exc, say)   # what its launch wrote stands, a loop that died
+            if not isinstance(exc, (config.Error, OSError)):
+                raise
         # A queued child that cannot replay its saved task/workspace must release its
         # place, otherwise every later receipt would wait behind it forever.
         if (directory := _resume_child_dir(argv)) is None:
+            if failed_notice:
+                return 1
             raise
         with ExitStack() as held:
             try:
@@ -2363,15 +2367,19 @@ def cmd_resume(argv):
             except FileNotFoundError:
                 pass  # Collection took the run before we could lock it. Keep the resume error.
             else:
-                state = None if (directory / "run.json").is_symlink() else run_record.read_state(directory)
+                state = _resume_receipt(directory)
                 if granted := seen.get("granted"):
                     if not _owns_granted(directory, state, seen, granted):
                         return 1    # its stderr is the log of a slot taken since it entered: it says nothing there
                 elif _owns_queued_resume(directory, state, seen):
                     # Narrow any real scope on the single error transition so cleanup and reap never expand it.
                     state = mark_state(directory, "error", str(exc), narrow_scope=True)
-                    record_result(directory, state, logger(directory))
+                    # A failed notice must not retry a blocked terminal or an unsafe log under the lock.
+                    record_result(directory, state, None if failed_notice else logger(directory))
                     stop_run_tree(state)
+                    raise
+        if failed_notice:
+            return 1
         raise
 
 
@@ -2390,30 +2398,31 @@ def resume_args(argv):
     return argv[0], n_rounds
 
 
+def _resume_receipt(run_dir):
+    try:
+        with config.open_regular(run_dir / "run.json", nofollow=True) as receipt:
+            return run_record._parsed(receipt.read().decode())
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def _guarded_logger(run_dir, validate):
     """Print without holding up a stop. Only the launch still waiting after the flush may append."""
-    def check():
-        with config.open_regular(run_dir / "run.json", nofollow=True) as receipt:
-            validate(run_record._parsed(receipt.read().decode()))
-
     def log(message):
-        try:
-            if log_is_stdout(run_dir):
-                # Never leave bytes in stdout that a failed flush could retry after handoff.
-                line = f"[{datetime.now():%H:%M:%S}] {message}"
-            else:
-                check()
-                line = say(message)
-            with run_record.recovery_lock(run_dir):
-                check()
-                flags = os.O_NONBLOCK | os.O_NOFOLLOW
-                with open(run_dir / "log.txt", "a", encoding="utf-8", errors="backslashreplace",
-                          opener=lambda path, mode: os.open(path, mode | flags)) as file:
-                    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                        raise run_record.StopRequested
-                    file.write(line + "\n")
-        except (OSError, ValueError, RecursionError):
-            raise run_record.StopRequested from None
+        if log_is_stdout(run_dir):
+            # Never leave bytes in stdout that a failed flush could retry after handoff.
+            line = f"[{datetime.now():%H:%M:%S}] {message}"
+        else:
+            validate(_resume_receipt(run_dir))
+            line = say(message)
+        with run_record.recovery_lock(run_dir):
+            validate(_resume_receipt(run_dir))
+            flags = os.O_NONBLOCK | os.O_NOFOLLOW
+            with open(run_dir / "log.txt", "a", encoding="utf-8", errors="backslashreplace",
+                      opener=lambda path, mode: os.open(path, mode | flags)) as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    raise OSError(f"{file.name} is no regular file")
+                file.write(line + "\n")
     return log
 
 
@@ -2810,6 +2819,10 @@ def resume_run(argv, seen=None):
             notice("old launch receipt has no saved options; recovery keeps work local (--no-merge)")
     except run_record.StopRequested:
         return 1
+    except (OSError, ValueError):
+        if notice is not log:
+            seen["failed_notice"] = True
+        raise
     if unstarted and judge_queued(run_dir, opts, log, cfg):
         return 2
 

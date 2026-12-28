@@ -208,6 +208,22 @@ class ReturningResume(ResumeSandbox):
             self.log_path.write_text("")
         self.assertEqual(self.log_path.read_bytes(), b"")
 
+    def test_an_owned_notice_failure_releases_the_queue_place(self):
+        original = self.unstarted()
+        for error, output in ((OSError(errno.EIO, "terminal lost"), "flush"), (ValueError("terminal closed"), "flush"),
+                              (OSError(errno.ENOSPC, "log full"), "open")):
+            record.save_state(self.target, original)
+            self.stops.clear()
+            with self.subTest(error=error), redirect_stdout(io.StringIO()) as out, \
+                    patch.object(out if output == "flush" else run, output, create=True, side_effect=error):
+                with self.assertRaises(type(error)) as raised:
+                    run.cmd_resume(self.argv)
+                self.assertIs(raised.exception, error)
+                state = record.read_state(self.target)
+                self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, str(error)))
+                self.assertIn(str(error), (self.target / "result.md").read_text())
+                self.assertEqual([s["pid"] for s in self.stops], [os.getpid()])
+
     def test_an_unreadable_receipt_or_unsafe_log_ends_the_notice(self):
         original = self.unstarted()
         for path, kind in itertools.product((self.path, self.log_path), ("link", "fifo")):
@@ -224,7 +240,13 @@ class ReturningResume(ResumeSandbox):
             self.log_path.write_bytes(b"")
             with self.subTest(path=path.name, kind=kind), redirect_stdout(io.StringIO()) as out, \
                     patch.object(out, "flush", side_effect=swap), patch.object(run, "drive") as launch:
-                self.assertEqual(run.cmd_resume(self.argv), 1)
+                if path == self.path:
+                    self.assertEqual(run.cmd_resume(self.argv), 1)
+                else:
+                    with self.assertRaises(OSError) as raised:
+                        run.cmd_resume(self.argv)
+                    state = record.read_state(self.target)
+                    self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, str(raised.exception)))
                 launch.assert_not_called()
                 path.unlink()
                 path.with_suffix(".saved").rename(path)
