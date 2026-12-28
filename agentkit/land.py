@@ -241,18 +241,20 @@ def _first(state):
 
 
 def first_waits(turn):
-    """Whether a change launched under a name marked first waits in the line `turn` for a check."""
-    return any(_first(state) for _, state in line(turn) if unchecked(state["waiting_on"]))
+    """Whether a change launched under a name marked first waits for a check of the line `turn`:
+    in it, or merged ahead of the suite the line owes it (`behind`)."""
+    return any(_first(state) for _, state in line(turn) if unchecked(state["waiting_on"])) or any(
+        _first(record.read_state(config.RUNS / merge["run"]) or {}) for merge in behind.owed(turn))
 
 
 def line(turn):
-    """Green deliveries in tested stack order, then the rest in join order, the fixes of what
-    holds them all first: a held install's (`update.first_place`) and the target's repair
+    """Green deliveries in tested stack order, then the rest.  Among either first the fixes of
+    what holds them all: a held install's (`update.first_place`) and the target's repair
     (`handback.start_followups`), on whose stack every one behind is checked excused none of
     the target's red (`holding`).  Joined 18th of 20, a repair was in neither of two passes
     that found the target red in more tests and moved nobody, checking 9 then 5 from the front
-    (16 Nov 2026).  Behind those, the changes of a name marked first (`_class`).  Their records
-    every reader's, so only read."""
+    (16 Nov 2026).  Behind those, the changes of a name marked first (`_class`), then the
+    others, each in join order.  Their records every reader's, so only read."""
     members = [(directory, state) for directory, state in record.unended_or_snapshot()
                if member(state) and state["waiting_on"]["line"] == turn.name]
     deliveries = {directory.name: state["waiting_on"]["land"] for directory, state in members
@@ -263,9 +265,8 @@ def line(turn):
         not green_delivery(member[1]["waiting_on"]),
         sum(deliveries.get(name) == tree
             for name, tree in member[1]["waiting_on"].get("after", {}).items())
-        if green_delivery(member[1]["waiting_on"])
-        else _class(member[1]),
-        member[1]["waiting_on"]["joined"], member[0].name))
+        if green_delivery(member[1]["waiting_on"]) else 0,
+        _class(member[1]), member[1]["waiting_on"]["joined"], member[0].name))
 
 
 def unchecked(wait):

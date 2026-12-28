@@ -1,5 +1,5 @@
 """The next free heavy-suite turn goes to a check a seat marked first waits for: its own run's, or a
-landing line's while a change of it waits in that line.
+landing line's while a change of it waits in that line or merged ahead of the suite it owes.
 
 The fixture is tests/test_gate_landers.py's: real wait files and records of this process.
 """
@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_gate_landers as landers
-from agentkit import config, gate
+from agentkit import behind, config, gate
 from agentkit import record as run_record
 
 ACME = landers.ACME
@@ -83,6 +83,16 @@ class FirstSeatsTakeTurnsFirst(unittest.TestCase):
             self.change("acme-change", landing_reds=0, waiting_on={
                 "line": ".merge-docs-more.lock", "joined": 1, verdict: {}})
             self.assertEqual(self.next(*asks), ["acme-old"])
+
+    def test_the_check_a_line_owes_its_merged_change_is_its_own(self):
+        asks = (self.line_check("docs-line", 1), self.line_check("docs-more", 9000))
+        self.record("acme-merged", ACME)
+        self.change("acme-merged", state="pass", merged=True)
+        line = config.RUNS / ".merge-docs-more.lock"
+        behind.owe(line, "tip", "acme-merged")
+        self.assertEqual(self.next(*asks), ["docs-more"])
+        behind.settle(line, behind.owed(line))
+        self.assertEqual(self.next(*asks), ["docs-line", "docs-more"])
 
     def test_the_check_stays_its_own_once_the_change_it_runs_on_left_the_line(self):
         self.member("docs-top", "acme")
