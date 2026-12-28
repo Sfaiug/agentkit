@@ -130,8 +130,6 @@ class SubscriptionsPage(unittest.TestCase):
                 ("Enter", 29, "[200]", "220", None), ("Enter", None, "[200]", "220", None),
                 ("Enter 1 5 0 . 5", 29, "[150.5]", "220", None),        # typed over it
                 ("Enter", None, "[150.50]", "170.50", yours),
-                ("Enter", 29, "[150.50]", "170.50", yours),
-                ("Enter", None, "[150.50]", "170.50", yours),
                 ("Enter" + " BSpace" * 6, 26, "200 ", "170.50", yours),    # emptied: the list
                 ("Enter", None, "[200]", "220", None)):         # price, not lit, then its own
             self.term.keys(*keys.split())

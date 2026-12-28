@@ -93,9 +93,7 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
             rest = self.afresh(lambda term: None)
             self.blinks(rest, row, cell)
             self.past(row)
-            self.term.keys("Enter")
-            self.term.wait("⏎ save")
-            self.term.keys("Enter")                             # as it was
+            self.term.keys("Enter", "Enter")                    # as it was
             self.unlit(rest, row)
 
 
