@@ -464,6 +464,21 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 else:
                     self.assertFalse(wt.exists(), self.logs)
 
+    def assert_commits_staged_tree(self, repo):
+        staged = run.git(repo, "write-tree")
+        with gitcall.leftover_tree(repo) as (tree, _index):
+            self.assertEqual(tree, staged)
+        gitcall.commit_leftovers(repo, self.logs.append, set(), {"title": "fix api"})
+        self.assertEqual(run.git(repo, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+
+    def test_staged_submodule_add_and_remove_ignore_diff_settings(self):
+        repo, source = self.repo(), self.repo()
+        run.git(repo, "config", "diff.ignoreSubmodules", "all")
+        run.git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "lib")
+        self.assert_commits_staged_tree(repo)
+        run.git(repo, "rm", "-q", "lib")
+        self.assert_commits_staged_tree(repo)
+
     def test_a_hidden_submodule_move_keeps_both_sides(self):
         source = self.repo()
         run.git(source, "commit", "--allow-empty", "-m", "later")
@@ -544,11 +559,7 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
                 before = (run.git(repo, "rev-parse", "ak/save"),
                           gitcall.git_bytes(wt, "ls-files", "--stage", "-z"))
                 if case in clean:
-                    staged = run.git(wt, "write-tree")
-                    with gitcall.leftover_tree(wt) as (tree, _index):
-                        self.assertEqual(tree, staged)
-                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
-                    self.assertEqual(run.git(wt, "rev-parse", "HEAD^{tree}"), staged, self.logs)
+                    self.assert_commits_staged_tree(wt)
                     self.assertEqual(self.committed(wt), [
                         ".gitmodules", *sorted(["guide/doc", f"{origin}/lib", "manual/doc",
                                                 "manual/lib"])])

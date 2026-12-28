@@ -655,14 +655,10 @@ def dirty_paths(wt, env=None, check=False):
     whose own index is then neither locked nor rewritten. `check` raises on a listing git
     could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
-    # advisories so a checked tracked listing fails only on real read errors.
-    tracked = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
-                       "diff", "--no-renames", "--name-only", "-z", "HEAD", "--",
-                       check=check, env=env)
+    tracked = _diff_paths(wt, "HEAD", check=check, env=env)
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
-    return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
+    return tracked + [p for p in untracked.split("\0") if p]
 
 
 def nested_holds(entry, paths):
@@ -1226,16 +1222,14 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
     git read, `OWN_INDEX` unless given; `check`, for a checkout about to go, raises on any
     of them git could not finish, as in `dirty_paths`, and on work such a commit would leave
-    behind without a word.  A staged deletion such a commit would undo refuses first, and that
-    guard names both sides of a staged submodule move, which `diff.ignoreSubmodules` can keep
-    out of `dirty_paths` (`refuse_undone_deletions`)."""
-    moved = refuse_undone_deletions(wt, artifacts, env)
+    behind without a word."""
+    refuse_undone_deletions(wt, artifacts, env)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
                               lambda path: os.path.lexists(Path(wt, path)))
     env = OWN_INDEX if env is None else env     # only now: the refusal above pins more than the index
-    for path in dict.fromkeys([*dirty_paths(wt, env, check), *moved, *sorted(hidden)]):
+    for path in dict.fromkeys([*dirty_paths(wt, env, check), *sorted(hidden)]):
         if path in artifacts:
             continue
         if leftover_junk(wt, path):
@@ -1257,6 +1251,8 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
 
 
 def _diff_paths(wt, *args, env=None, check=False):
+    # `--` disambiguates `HEAD` from a path of that name; silence ref-ambiguity and CRLF
+    # advisories so a checked tracked listing fails only on real read errors.
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "-c", "core.ignoreStat=false", "-c", "advice.sparseIndexExpanded=false",
                    "-c", f"diff.orderFile={os.devnull}", "diff", "--ignore-submodules=none",
@@ -1311,11 +1307,10 @@ def _refuse_mixed(wt, staged, artifacts, env):
 
 def refuse_undone_deletions(wt, artifacts=(), env=None):
     """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
-    submodule move it would split; returns the paths of such a move, both sides.  Done-when
-    artifacts are left out, and staging adds some names back (`_restaged`).  Junk's own
-    deletions are committed as they are.  `env` is `wt`'s own unless given (`project_env`), as
-    an inherited index is not the checkout's, and git must list every addition and deletion,
-    whatever a caller's `check`."""
+    submodule move it would split.  Done-when artifacts are left out, and staging adds
+    some names back (`_restaged`).  Junk's own deletions are committed as they are.
+    `env` defaults to `project_env(wt)` to read the checkout's own index.  Git must list
+    every addition and deletion, whatever a caller's `check`."""
     # Plumbing reads no diff.orderFile and fails outside a repository, where `git diff` would
     # compare files instead.  An intent-to-add entry counts as absent: a commit leaves it out.
     env = project_env(wt) if env is None else env
@@ -1348,11 +1343,10 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                            "commit the deletion")
     # A submodule may move and change its commit, and its old name may hold something else by
     # now: where submodules changed at two names or more, each is taken as a side of the move.
-    moved = []
-    if old_links and len({*old_links, *new_links}) > 1 and any(
+    links = old_links | new_links
+    if old_links and len(links) > 1 and any(
             path in artifacts or not leftover_junk(wt, path) for path in new_links):
-        moved = [*old_links, *new_links]
-        for path in filter(staged.__contains__, moved):
+        for path in filter(staged.__contains__, links):
             if leftover_junk(wt, path):
                 # unstaged as junk, what replaced the submodule would bring it back
                 split = path in old_links and (path not in new_links
@@ -1363,7 +1357,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
                 raise config.Error(f"a cleanup would split a staged submodule move at {shown(path)}: "
                                    "done-when output, junk, or not checked out at the staged commit")
     if not added or not deleted:
-        return moved
+        return
 
     def file_parents(files, children):
         for path in children:
@@ -1381,7 +1375,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
         new_parents.add(parent)
         replaced_oids.add(deleted[path])
     if not replaced_oids:
-        return moved
+        return
     # Moving over a tracked name modifies it or changes its type.
     exact = {path for path, oid in staged.items() if oid in replaced_oids}
     for path in artifacts:
@@ -1392,7 +1386,6 @@ def refuse_undone_deletions(wt, artifacts=(), env=None):
     # Staging a former file by name also stages its children, unlike unrelated artifacts.
     if any(not leftover_junk(wt, path) for path in old_parents | new_parents):
         _refuse_mixed(wt, added.difference(artifacts) | children | exact, artifacts, env)
-    return moved
 
 
 def _checked_out(wt, path, oid):
