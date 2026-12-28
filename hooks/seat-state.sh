@@ -207,15 +207,17 @@ main() {
   # answers only the questions it names: by their words, or by an id its call gives the words
   # of, each beside the choices the card showed with it (`notify.replied`).  A card cancelled
   # or left empty, any other event, and a sub-agent's tool say nothing of theirs.
+  # `asked` is all that card asked, so one it left unanswered stays open.
   elif [[ $event != PostToolUse || $sub = true ]] ||
-    ! said=$("$jq" -ec '. as $call | (.tool_input.answers // .tool_response.answers)
-                        | objects | [to_entries[] | select([.value | .. | strings
-                                                           | select(test("\\S"))] != [])
-                          | .key as $id
-                          | (first($call.tool_input.questions[]?, $call.tool_response.questions[]?
-                                   | objects | select(.id == $id or .question == $id)) // {})
-                          | [(.question | strings) // $id, (.options[]? | .label? // . | strings)]]
-                        | select(. != [])' <<<"$payload" 2>/dev/null); then
+    ! said=$("$jq" -ec '. as $call
+                        | [(.tool_input.answers // .tool_response.answers | objects | to_entries[]
+                            | .key as $id | .card = (first($call.tool_input.questions[]?, $call.tool_response.questions[]?
+                                | objects | select(.id == $id or .question == $id)) // {})),
+                           (.tool_response.UserAnswered?.answers[]? | {key: .question, value: [.picked, .typed], card: .})
+                           | select([.value | .. | strings | select(test("\\S"))] != [])
+                           | [(.card.question | strings) // .key, (.card.options[]? | .label? // . | strings)]]
+                        | select(. != [])
+                        | {said: ., asked: [$call.tool_input.questions[]?.question? | strings]}' <<<"$payload" 2>/dev/null); then
     owner=false
   fi
   # A prompt's news is the hook's output; nothing else it hears says anything.

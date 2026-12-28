@@ -37,6 +37,7 @@ import stat
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -370,7 +371,7 @@ def resolved(data):
                 for n in stamps) and stamps[0] <= stamps[1] < stamps[2])
 
 
-def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
+def _answered_kept(name, replies, at, renewed, renewed_at, left=(), *, after=None):
     """Answer kept questions matching `replies`, keeping each exact wording's latest native card
     even when a trailing plain copy follows it, and record waits not covered by the notice."""
     from . import watch
@@ -383,7 +384,8 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
         def answers(reply, q):
             key = question_key(q["text"])
             cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
-            return q.get("at", at) < at and any(replied([reply], q["text"], card) for card in cards)
+            return q["text"] not in left and q.get("at", at) < at and any(
+                replied([reply], q["text"], card) for card in cards)
 
         found = [q for q in kept if any(answers(reply, q) for reply in replies)]
         before = again(found)
@@ -443,7 +445,7 @@ def _prune_delivered(session, removed):
     return False
 
 
-def answered(session, at, typed=None, replies=None):
+def answered(session, at, typed=None, replies=None, asked=()):
     """The owner submitted a prompt; only the seat's question already standing is answered.
 
     The hook owns this fact. Keep it on the notice so a later line of ak's own or a rename
@@ -457,7 +459,8 @@ def answered(session, at, typed=None, replies=None):
     `typed` dates a message of the owner's read from the seat's conversation (`answer_written`):
     it answers each question said before it (`said`), judged here, where the seat cannot
     ask another meanwhile.  `replies` name what a native card's answer answered (`replied`):
-    only those, and those one takes the place of (`again`).  True once one was answered.
+    only those, and those one takes the place of (`again`), but none that card `asked` too and
+    got no answer to, however alike the two read.  True once one was answered.
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
@@ -474,7 +477,8 @@ def answered(session, at, typed=None, replies=None):
                     else:
                         renewed_at.pop(key, None)
         reply_at = typed or at
-        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, after=after) if replies is not None else []
+        left = Counter(asked) - Counter(title for title, *_ in replies or () if asked)
+        took = _answered_kept(session, replies, reply_at, renewed, renewed_at, left, after=after) if replies is not None else []
         partial = bool(took)
         ask_kept(session, ended=True)
         previous = dict(last(session) or {})      # its own: what is answered goes in below
@@ -492,7 +496,8 @@ def answered(session, at, typed=None, replies=None):
 
         if (replies is not None or typed is not None) and previous:
             matched = ([q for q in questions(previous) if said(previous, q) < typed] if replies is None
-                       else card_answered(previous, replies, reply_at, renewed, again(took), renewed_at))
+                       else [q for q in card_answered(previous, replies, reply_at, renewed, again(took), renewed_at)
+                             if q not in left])
             if not matched:
                 return partial
             notice_ids = set(notice_question_ids(previous))
