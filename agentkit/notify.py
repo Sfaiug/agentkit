@@ -1246,12 +1246,14 @@ class _PendingIds(list):
         return seen if {item[0] for item in seen} == wanted else []
 
 
-def _pending_question_ids(session):
-    """Native ids of the questions the seat's record keeps, in the order asked."""
-    from . import watch
+def _pending_question_ids(session, *, skipped=True):
+    """Native ids of the questions the seat's record keeps, in the order asked.  Those its owner
+    `skipped` stay there for Stop, though they are drawn no more."""
+    from . import questions, watch
     record = watch.seat_read(session)
+    kept = watch.questions_kept(record.get("unasked"))
     return _PendingIds(dict.fromkeys(
-        qid for q in watch.questions_kept(record.get("unasked"))
+        qid for q in (kept if skipped else questions.unskipped(session, kept))
         if isinstance(qid := q.get("id"), str) and qid), record)
 
 
@@ -1264,7 +1266,7 @@ def _skipped(record, unasked):
 
 def _queue_asked(session, event, *, retry=True):
     """Does the seat or its unresolved Stop notice still ask one of the queue's ids?
-    Skipped ids stay kept for Stop, so only retries consult the launch receipt.
+    Skipped ids stay kept for Stop: `retry` insists on reading which they are.
     Return None for other events. An unreadable file raises config.Error so a later read decides."""
     if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
             or not event.get("question_ids")):
@@ -1276,9 +1278,11 @@ def _queue_asked(session, event, *, retry=True):
     ids = set(event["question_ids"])
     if ids.intersection(notice_question_ids(notice)):
         return True
+    if not retry:
+        return not ids.isdisjoint(_pending_question_ids(session, skipped=False))
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
-    if retry and ids and (record := config.session_record(session)):
+    if ids and (record := config.session_record(session)):
         try:
             ids.difference_update(_skipped(record, unasked))
         except (OSError, ValueError, RecursionError) as exc:
@@ -1320,9 +1324,9 @@ def _queue_event_ids(card, statuses):
 
 
 def _queue_card_open(session, card, *, notice=None):
-    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
+    """Whether `card` holds a confirmed queue event with an id still open in `unasked` or `notice`."""
     ids = _queue_event_ids(card, ("pending", "blocked", "delivered"))
-    return bool(ids) and not set(ids).isdisjoint([*_pending_question_ids(session), *notice_question_ids(notice)])
+    return bool(ids) and not set(ids).isdisjoint([*_pending_question_ids(session, skipped=False), *notice_question_ids(notice)])
 
 
 def _queue_notice_open(session, card):
@@ -1439,6 +1443,10 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
             answer["terminal_queue"] = identity
         return ids, ids
     queue = _launch_queue(session, answer, recheck=recheck)
+    left = queue and _pending_question_ids(session, skipped=False)
+    if left and not queue[0] and len(left) == queue[2] and set(left) <= set(queue[1]):
+        answer["terminal_queue"] = left.identity()      # one skipped is not drawn, so these are
+        return left, left
     return queue and queue[:2]
 
 
@@ -1566,11 +1574,11 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or _dialog_answered(session, went))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
-            or event["status"] != "delivered" and _queue_asked(session, event, retry=False) is not False):
+            or event["status"] not in ("delivered", "disabled") and _queue_asked(session, event, retry=False) is not False):
         return False
     delivered = set(event["question_ids"])
     ids = (_confirmed_question_ids(session, answer)[0]
-           if delivered.isdisjoint(_pending_question_ids(session)) else [])
+           if delivered.isdisjoint(_pending_question_ids(session, skipped=False)) else [])
     return bool(ids) and delivered.isdisjoint(ids)
 
 

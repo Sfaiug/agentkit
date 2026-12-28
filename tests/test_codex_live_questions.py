@@ -550,7 +550,7 @@ class CodexLiveQuestions(Sandbox):
             tick(PANES["counting"]), stale(6)
             receipt["skipped_questions"] = [a, a2]
         tick(PANES["counting"])
-        self.assertNotIn("question_ids", self.card_event())
+        self.assertEqual(self.card_event()["question_ids"], [a3])       # the one left, drawn alone
         self.assertIsNone(self.mismatch_episode(7))
         self.assertIsNone(self.mismatch_episode(7, "queued"))
         path.write_text("{")
@@ -613,6 +613,37 @@ class CodexLiveQuestions(Sandbox):
         self.fact["event"] = "UserPromptSubmit"
         kept(8)                         # that card came from the chat, not from a queue
         look(7), look(7)
+
+    def test_one_asked_right_after_a_skip_gets_an_alert_of_its_own(self):
+        """A card the owner skipped holds back no later question's alert, though no look came
+        between, and what they left open pages them once."""
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        path, ids = codex.prepare(SEAT, self.root, None), [codex.question_id("call", n) for n in range(6)]
+        self.status, notify.terminal_notice.return_value = "disabled", True
+
+        def look(skipped, asked, *alerts, name="counting", again=0):
+            for n in range(len(notify._pending_question_ids(SEAT)), asked):
+                watch.keep(SEAT, f"Which option {n}?", ids[n])
+            with codex._locked_receipt(path) as receipt:
+                receipt["skipped_questions"] = ids[:skipped]
+            for posts in alerts:
+                self.assertEqual((self.looked(name)[0], len(self.posts), notify.terminal_notice.call_count),
+                                 ("needs you", posts, posts - again))
+
+        self.status = look(0, 1, 0, 1) or "delivered"      # with no webhook the notice on the desktop is the alert
+        look(1, 2, 1, 2)
+        look(1, 3, 2, 2, name="queued")     # joins the one alerted
+        look(2, 3, 2, 3)                    # until that one is skipped too
+        self.looked("worked-on"), look(2, 3, 3, 3)      # drawn again, no news
+        look(2, 4, 4), self.looked("worked-on"), look(3, 4, 4, 5)   # one was drawn, so the other is news
+        self.status = "pending"
+        look(4, 5, 5, 6), look(5, 6, 6, 7)      # the one before never went out
+        self.assertEqual(self.card_event()["question_ids"], ids[5:])
+        self.looked("worked-on"), look(5, 6, 7), look(5, 6, 8, again=1)     # tried anew, but told once here
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which port?")      # in the chat, not on a card
+        look(6, 6, 8, 9, name="worked-on", again=1)
 
     def test_case_sensitive_queue(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
