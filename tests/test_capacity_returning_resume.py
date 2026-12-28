@@ -325,62 +325,50 @@ class ReturningResume(ResumeSandbox):
                 work.assert_not_called()
 
     def test_a_refusal_is_logged_once_its_locks_are_released(self):
-        original = self.unstarted()
+        original, opening = self.unstarted(), open
 
         def hand_back(_state, run_dir, log, _cfg):
             self.assertFalse(self.locked())
             with handback.delivery_lock(run_dir):
                 log("the seat is busy")
-                self.assertNotIn("the seat is busy", self.log_path.read_text())
+                self.assertFalse(self.log_path.is_file() and "the seat is busy" in self.log_path.read_text())
 
         self.spies[1].side_effect = lambda _seat: self.assertFalse(self.locked())
-        for lost in (None, OSError(errno.EIO, "terminal lost"), ValueError("terminal closed"), "detached"):
-            refused = []
-
-            def say(message):
-                self.assertNotEqual(lost, "detached")   # its stdout is the log, which takes each line once
-                if refused and lost:
-                    raise lost
-                return gitcall.say(message)
-
-            self.rejudged(original)
-            with self.subTest(lost=lost), self.log_path.open("a") as log, \
-                    redirect_stdout(log if lost == "detached" else io.StringIO()), patch.object(run, "say", side_effect=say), \
-                    patch.object(run.taskfile, "checks_refusal", side_effect=lambda _: refused.append(1) or "too many checks"), \
-                    patch.object(run, "announce_safely", side_effect=hand_back):
-                self.assertEqual(run.cmd_resume(self.argv), 2)
-            said = [line[11:] for line in self.log_path.read_text().splitlines()]
-            self.assertEqual(said, [f"resume target: {self.target / 'task.md'}", "ERROR too many checks", "the seat is busy"])
-            self.spies[1].assert_called_once()
-            state = record.read_state(self.target)
-            self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, "too many checks"))
-            self.assertIn("too many checks", (self.target / "result.md").read_text())
-
-    def test_a_refusal_ends_its_launch_though_the_log_cannot_take_it(self):
-        original, opening = self.unstarted(), open
-        for kind in ("full", "fifo"):
+        opened, told = f"resume target: {self.target / 'task.md'}", ["ERROR too many checks", "the seat is busy"]
+        for fault, said in ((None, told), (OSError(errno.EIO, "terminal lost"), told), (ValueError("terminal closed"), told),
+                            ("detached", told), ("full", []), ("fifo", None)):
             refused = []
 
             def refuse(_every):
                 refused.append(1)
-                if kind == "fifo":
+                if fault == "fifo":
                     self.log_path.unlink()
                     os.mkfifo(self.log_path)
                 return "too many checks"
 
-            def full(path, *args, **kw):
-                if refused and kind == "full":
+            def say(message):
+                self.assertNotIn(fault, ("detached", "full"))   # their stdout is the log, which takes each line once
+                if refused and isinstance(fault, Exception):
+                    raise fault
+                return gitcall.say(message)
+
+            def append(path, *args, **kw):
+                if refused and fault == "full":
                     raise OSError(errno.ENOSPC, "log full")
                 return opening(path, *args, **kw)
 
             self.rejudged(original)
-            with self.subTest(log=kind), self.log_path.open("a") as log, redirect_stdout(log), \
-                    patch.object(run, "open", full, create=True), \
-                    patch.object(run.taskfile, "checks_refusal", side_effect=refuse):
+            with self.subTest(fault=fault), self.log_path.open("a") as log, \
+                    redirect_stdout(log if isinstance(fault, str) else io.StringIO()), patch.object(run, "say", side_effect=say), \
+                    patch.object(run, "open", append, create=True), patch.object(run.taskfile, "checks_refusal", side_effect=refuse), \
+                    patch.object(run, "announce_safely", side_effect=hand_back):
                 self.assertEqual(run.cmd_resume(self.argv), 2)
-            self.assertEqual(record.read_state(self.target)["error"], "too many checks")
-            if kind == "full":      # nor was it left in stdout for its close to write
-                self.assertNotIn("ERROR", self.log_path.read_text())
+            if said is not None:
+                self.assertEqual([line[11:] for line in self.log_path.read_text().splitlines()], [opened, *said])
+            self.spies[1].assert_called_once()
+            state = record.read_state(self.target)
+            self.assertEqual((state["state"], state["slot_waiting"], state["error"]), ("error", False, "too many checks"))
+            self.assertIn("too many checks", (self.target / "result.md").read_text())
 
     def test_a_launch_lost_behind_a_history_writer_leaves_the_replacements_row(self):
         original, writing = self.unstarted(), history._writing
