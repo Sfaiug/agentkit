@@ -74,7 +74,7 @@ class TypedLineFitsComposer(Sandbox):
                     said = []
                     if standing:
                         with patch.object(update, "_gate_hand_back", return_value=False):
-                            update.live_standing(check, 0, said.append)
+                            update.live_standing([(count, check)], 0, said.append)
                         check = check.parent / "standing"
                         output = check / "output"
                     else:

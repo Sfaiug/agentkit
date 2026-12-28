@@ -74,8 +74,11 @@ class LiveRedOnlyOnRegression(Sandbox):
         update.go_live(self.said.append, self.now)
 
     def test_shared_failures_move_and_hand_back_each_label_and_first_line(self):
-        self.check(TIP)
-        self.check(HEAD, (*LABELS, "6"), started=9800)
+        labels = (*LABELS, "31d", "31e")
+        shared = "FAIL  31d/31e MCP registration"
+        with (self.check(TIP, labels) / "output").open("a") as out:
+            print(shared, file=out)
+        self.check(HEAD, (*labels, "6"), started=9800)
         update.live_tick(self.said.append, self.now, fetched=True)
         self.assertEqual(update.live_target(), TIP)
         self.assertEqual(update.owed_live(self.now), (TIP, 9950))
@@ -84,9 +87,9 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.deliver.assert_called_once()
         line = self.deliver.call_args.args[3]
         self.assertIn("standing faults", line)
-        for label in LABELS:
-            self.assertIn(f"FAIL  {label}: refused", line)
-            self.assertEqual(self.said.count(f"  FAIL  {label}: refused"), 1)   # in two ticks
+        for title in [shared, *(f"FAIL  {label}: refused" for label in LABELS)]:
+            self.assertEqual(line.count(title), 1)
+            self.assertEqual(self.said.count(f"  {title}"), 1)   # in two ticks
 
     def test_any_regression_or_missing_failure_evidence_holds(self):
         for tip_labels, head_labels, head_code in (
@@ -166,6 +169,12 @@ class LiveRedOnlyOnRegression(Sandbox):
         return [[label for label in LABELS if f"FAIL  {label}: refused" in line] for line in self.lines]
 
     def test_a_fault_gone_before_its_line_was_told_is_told_to_nobody(self):
+        # Comparing the oldest check last cannot displace a newer clean pass.
+        self.check(TIP, started=9700, ended=9750)
+        self.check(HEAD, (), started=9800, ended=9850, code=0)
+        self.check(HEAD)
+        self.tick()
+        self.deliver.assert_not_called()
         self.assertEqual(self.release("3", "4", told=False), [["3", "4"]] * 2)
         for moved in (False, True):
             self.assertEqual(self.release("4", told=False), [["4"]] * 2)
@@ -180,7 +189,12 @@ class LiveRedOnlyOnRegression(Sandbox):
                               (("3", "4"), [["3"]]), ((), []), (("3",), [["3"]]), (("3",), [])):
             with self.subTest(labels=labels):
                 self.assertEqual(self.release(*labels), lines)
-        self.now += update.RETRY_AFTER      # and nobody repaired it
+        self.said.clear()
+        self.assertEqual(self.release("3", "4", told=False), [["4"]] * 2)
+        self.assertEqual(self.said.count("  FAIL  3: refused"), 1)
+        self.assertEqual(self.release("3", "4"), [["4"]])
+        self.now += update.RETRY_AFTER - 2000   # two more releases to the day since that line
+        self.assertEqual(self.release("3", "4"), [])
         self.assertEqual(self.release("3", "4"), [["3", "4"]])
 
     def test_a_line_in_a_composer_is_entered_as_it_is_whatever_passes(self):

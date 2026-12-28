@@ -1430,7 +1430,7 @@ def live_tick(log, now, fetched, pushes=None):
     tip, head = _git("rev-parse", "HEAD")[1], _published()
     if not pushes:
         tip, head = head, tip
-    had, running, over, newest, done = {}, False, [], None, []
+    had, running, over, passes, done = {}, False, [], [], []
     for started, commit, check in live_checks():
         if commit not in had:
             had[commit] = (head and not _git("merge-base", "--is-ancestor", commit, head)[0]
@@ -1447,7 +1447,7 @@ def live_tick(log, now, fetched, pushes=None):
             alive = _alive(check, started, now)
         if not alive and _live_passed(check, started):
             _note_live(check, started)
-            newest = check
+            passes.append((started, check))
         if alive:
             running = True
         elif (had[commit] and not baseline) or (pushes and (check / "local").exists()):
@@ -1481,8 +1481,8 @@ def live_tick(log, now, fetched, pushes=None):
             if same and failed <= _live_failed(other):
                 _put(check / "baseline", other.name + "\n")
                 _note_live(check, started)
-                newest = check
-    live_standing(newest, now, log)
+                passes.append((started, check))
+    live_standing(passes, now, log)
     for check in over:
         shutil.rmtree(check, ignore_errors=True)
     if over:
@@ -1603,8 +1603,8 @@ def _label_titles(said, labels):
             for label in sorted(labels)]
 
 
-def live_standing(check, now, log):
-    """Hand back the standing faults of `check`, the newest pass of tests/live.sh on disk, if any.
+def live_standing(passes, now, log):
+    """Hand back the standing faults of the newest pass of tests/live.sh on disk, if any.
 
     `standing` beside the checks keeps one line and the output it names, as a check goes once its
     release is live. Each pass is read once and writes that line anew until a composer holds it,
@@ -1616,22 +1616,27 @@ def live_standing(check, now, log):
     """
     kept = config.STATE / LIVE / "standing"
     record = _handed(kept) or dict(read=0, at=0, known=[], failed=[], typed=None, told=True)
-    began = int(check.name.rpartition("-")[2]) if check else 0
+    began, check = max(passes, default=(0, None))
     if began > record["read"] and (record["told"] or not record["typed"]):
         failed, said, commit, line = _live_failed(check), _live_said(check)[1], check.name[:12], ""
+
+        def titles(labels):
+            # One FAIL line can name several checks, as for 31d/31e.
+            return list(dict.fromkeys(_label_titles(said, labels)))
+
         known = failed.intersection(record["failed" if record["told"] else "known"]
                                     if now < record["at"] + RETRY_AFTER else ())
         new = failed - known
         kept.mkdir(exist_ok=True)
         if failed:
             log(f"WARN tests/live.sh has standing faults at {commit}:")
-            for title in _label_titles(said, failed):
+            for title in titles(failed):
                 log(f"  {title}")
         if new:
             (kept / "output").write_text(said)
             line = _fitted("tests/live.sh has standing faults on agentkit's main at "
                            f"{commit}, also failed on the comparison commit",
-                           _label_titles(said, new),
+                           titles(new),
                            f"Output: {config.tilde(kept / 'output')}. Fix the standing faults.")
         record = dict(read=began, at=now if line else record["at"], known=sorted(known),
                       failed=sorted(failed), line=line, typed=None, told=not line)
