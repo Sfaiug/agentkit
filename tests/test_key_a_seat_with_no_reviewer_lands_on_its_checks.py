@@ -21,6 +21,8 @@ from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
+RULES = ("---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\n"
+         "Suite-Passed-Tree\n# Widgets\n")
 FAILING = {"final": "Found one.", "hand_in": [
     ["finding", "retry.txt:1", "fake defect", "it matters", "--run", "false"], ["done"]]}
 
@@ -33,8 +35,7 @@ class SeatWithNoReviewer(unittest.TestCase):
                         AK_HOST_READINGS=json.dumps({"cpus": 4, "load": 0, "free_mb": 16000}))
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                        settings={"review_rounds": 3})
-        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\nSuite-Passed-Tree\n# Widgets\n"
-        rig = Rig(home, "widgets", files={"AGENTS.md": rules})
+        rig = Rig(home, "widgets", files={"AGENTS.md": RULES})
         rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         gh = GitHub(home)
         gh.grant(rig.slug, "WRITE")
@@ -131,8 +132,7 @@ class SeatWithNoReviewer(unittest.TestCase):
                         AK_HOST_READINGS=json.dumps({"cpus": 4, "load": 0, "free_mb": 16000}))
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                        settings={"review_rounds": 3})
-        rules = "---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\nSuite-Passed-Tree\n# Widgets\n"
-        rig = Rig(home, "widgets", files={"AGENTS.md": rules})
+        rig = Rig(home, "widgets", files={"AGENTS.md": RULES})
         rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         GitHub(home).grant(rig.slug, "WRITE")
         release = home.root / "adapters" / "release"

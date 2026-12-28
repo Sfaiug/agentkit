@@ -23,8 +23,8 @@ class Rig:
         self.path = home.path / "code" / name
         self._git(home.path, "init", "-q", "--bare", "-b", "main", str(self.bare))
         self._git(home.path, "clone", "-q", str(self.bare), str(self.path))
-        self.commit({".keep": "", "AGENTS.md": "---\ntests: true\nhealth: none\nusers: real\n---\nSuite-Passed-Tree\n",
-                     **(files or {})}, "init", push=False)
+        rules = "---\ntests: true\nhealth: none\nusers: real\n---\nSuite-Passed-Tree\n"
+        self.commit({".keep": "", "AGENTS.md": rules, **(files or {})}, "init", push=False)
         self.git("push", "-q", "-u", "origin", "main")
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 

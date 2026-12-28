@@ -1324,15 +1324,17 @@ def _approval(state):
 def _merges_ahead(lp, tip, passed=None):
     """Whether to merge ahead of the suite on `tip`, and why to wait if risky."""
     def grep(stamp):
-        return gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")[0]
+        code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
+        if error or code not in (0, 1):
+            raise config.Error("cannot read the target's release stamps")
+        return code == 0
 
     try:
         users = worker.users_declared(lp.wt, tip)
         if users not in ("real", "none"):
             return False, ""
         # A host running the old release kit would never take these merges.
-        follows = grep("Suite-Follows-Tree")
-        if follows != 0 and (follows != 1 or grep("Suite-Passed-Tree") != 1):
+        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
         if users == "real" and not (passed and passed == _approval(lp.state)):
             if reason := _risk(lp):
@@ -1595,12 +1597,12 @@ def land_from_line(lp, upstream, deliver):
                 if tip is None:
                     return False
                 if (not wait.get("behind") and _merges_ahead(lp, tip, _approval(lp.state))[0]
-                        and roundloop.current_review(lp)
-                        and gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")[1].strip()
-                        != wait["land"] and _predecessors_landed(wait)):
-                    # Where merges go ahead of the suite, every approval moves the target: another
-                    # whole check would end as this one did. `_join` asks what it asks of a new change.
-                    raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
+                        and roundloop.current_review(lp) and _predecessors_landed(wait)):
+                    # A moving target could cost the same approval a whole suite forever.
+                    # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
+                    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
+                    if code in (0, 1) and tree.strip() != wait["land"]:
+                        raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:

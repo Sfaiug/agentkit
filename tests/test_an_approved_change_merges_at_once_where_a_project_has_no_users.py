@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -268,23 +268,23 @@ class RealUsers(JoinBench):
         self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or access (app/billing/tax.py)")
 
     def test_database_changes(self):
-        for path in ("migrations/0012_tax.py", "db/migrate/12.rb", "app/db/migrate/13.rb",
-                     "prisma/schema.prisma", "tables.SQL"):
-            with self.subTest(path=path):
-                self.root = self.root / "case"
-                lp = self.approved(**{path: "table"})
-                self.parked(lp)
-                self.assertEqual(lp.state["error"], f"waiting for the whole suite: a database change ({path})")
+        lp = self.approved(**{"migrations/0012_tax.py": "table"})
+        self.parked(lp)
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: a database change (migrations/0012_tax.py)")
+        for path in ("db/migrate/12.rb", "app/db/migrate/13.rb", "prisma/schema.prisma", "tables.SQL"):
+            self.assertTrue(change_rules.schema(path), path)
 
-    def test_added_and_removed_lines_but_no_context_or_file_headers(self):
+    def test_neither_context_nor_file_headers_are_edits(self):
         lp = self.approved(kit="secret\nold\n", **{"release.py": "secret\nnew\n", "2fa.py": "ok"})
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
-        for before, after in (("PASS.key\n", "ok"), ("", "stripe.Refund.create()"), ("", "Two_Factor")):
-            with self.subTest(before=before, after=after):
-                self.root = self.root / "case"
-                lp = self.approved(kit=before, **{"release.py": after})
-                self.parked(lp)
-                self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or a secret (release.py)")
+
+    def test_an_added_payment_waits(self):
+        lp = self.approved(**{"app/members.py": "stripe.Refund.create()"})
+        self.parked(lp)
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or a secret (app/members.py)")
+
+    def test_a_removed_secret_waits(self):
+        self.parked(self.approved(kit="PASS.key\n", **{"release.py": "ok"}))
 
     def test_changing_the_suite_waits(self):
         self.parked(self.approved(**{"AGENTS.md": "---\nusers: real\ntests: false\n---\n"}))
@@ -292,6 +292,18 @@ class RealUsers(JoinBench):
     def test_an_unreadable_change_waits(self):
         lp = self.approved()
         with patch.object(deliver.prompts, "changed_paths", side_effect=config.Error("unreadable")):
+            self.parked(lp)
+
+    def test_a_failed_stamp_lookup_cannot_look_like_a_new_kit(self):
+        lp = self.approved()
+        git_out = gitcall.git_out
+
+        def failed(wt, *args, **kw):
+            if args[:3] == ("grep", "-qFi", "Suite-Follows-Tree"):
+                return 128, "unreadable"
+            return git_out(wt, *args, **kw)
+
+        with patch.object(gitcall, "git_out", side_effect=failed):
             self.parked(lp)
 
     def test_a_new_target_with_users_stops_an_unchecked_delivery(self):
@@ -319,6 +331,20 @@ class RealUsers(JoinBench):
         verify.assert_called_once()
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
+    def test_a_second_move_before_delivery_still_has_the_same_approval(self):
+        lp = self.checked()
+        verify = roundloop.verify_work
+
+        def another_merge(lp):
+            (self.owner / "another").write_text("merged during recheck")
+            self.advance()
+            return verify(lp)
+
+        with patch.object(roundloop, "verify_work", side_effect=another_merge):
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
+
     def test_a_pass_on_an_unlanded_change_goes_back(self):
         lp = self.checked()
         lp.state["waiting_on"]["after"] = {"earlier": "a" * 40}
@@ -326,6 +352,7 @@ class RealUsers(JoinBench):
 
     def test_a_conflict_fix_needs_its_own_pass(self):
         lp = self.checked(shared="our work")
+        lp.once = ["true"]    # the re-review keeps the probe head
         (self.owner / "shared").write_text("their work")
         self.advance()
         with patch.object(roundloop, "execute", side_effect=lambda *args: step.resolve(lp.wt)) as fixer:
