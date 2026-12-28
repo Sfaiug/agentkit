@@ -550,10 +550,10 @@ ak() { printf '%s\\n' "$ROW"; }
         # Its silence with none lent is a skip too: a new HOME's first OpenCode is slow to start.
         out, _, _, _ = gate('claude opencode', {'.agentkit/secrets/claude_oauth_token': 'fixture token'},
                             {'claude': '0 fixture: worker token',
-                             'opencode': '2 opencode: provider discovery unavailable for mimo'})
+                             'opencode': '2 opencode: OpenCode did not say'})
         self.assertIn('HERE= claude:anthropic\nSEAT=\nbad=\n', out)
         self.assertIn("SKIP  c: opencode's login is not on this host, and its auth gave no answer: "
-                      "opencode: provider discovery unavailable for mimo", out)
+                      "opencode: OpenCode did not say", out)
         # A lent login refused or unanswered in time, a lend that fails, or a worker token unreadable
         # or that cannot be linked fails, for every harness; no harness at all fails.
         codex, token = {'.codex/auth.json': CODEX}, '.agentkit/secrets/claude_oauth_token'

@@ -41,8 +41,7 @@ OPENCODE = """#!/bin/sh
 echo "$*" >> %s
 case "$*" in
   "api integration.list") echo '%s' ;;
-  "api provider.list"|"api model.list") echo '{"data": []}' ;;
-  "api config.get"|"api --standalone config.get") echo '[]' ;;
+  "api model.list") echo '{"data": []}' ;;
   "auth list"*) echo '[]' ;;
   "auth login"*) ;;
   *) exit 1 ;;
