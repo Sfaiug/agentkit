@@ -29,17 +29,19 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
     def check_page(self, lines, focus, *expected):
         self.assertEqual(lines.lit, focus, lines)
         self.assertTrue(all(terminal.cells(line) <= 40 for line in lines), lines)
-        self.assertEqual([terminal.plain(line) for line in lines[2:lines.index("", 2)]],
+        self.assertEqual([terminal.plain(line) for line in lines[2:lines.index("", 2)]
+                          if not line.endswith(" more")],
                          list(expected), lines)
 
     def test_open_then_builds_and_reviews_with_and_without_the_pointer(self):
         screen = self.screen(12, TWO, TWO)
         self.check_page(screen.frame(), (3, "▒"), "› Fable 5.1", "orchestrates ▒ xhigh in use")
-        for role in ("builds", "reviews"):
-            line = f"{role} ■ high, xhigh in use"
-            self.check_page(screen.through(RIGHT * 2), (2, "■"), line)
+        shown = ("› Fable 5.1", "orchestrates ▒ xhigh", "builds ■ high, xhigh",
+                 "reviews ■ high, xhigh in use")
+        for at in (4, 5):
+            self.check_page(screen.through(RIGHT * 2), (at, "■"), *shown)
             away = screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
-            self.check_page(away, None, line)
+            self.check_page(away, None, "Fable 5.1", *shown[1:])
         screen.leave()
 
     def test_left_keeps_the_status_on_the_following_role(self):
@@ -49,27 +51,28 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
                 screen.frame()
                 build = "builds ■ " + ("low, high – max" if builds == WIDE else "high, xhigh")
                 review = "reviews ■ xhigh in use"
-                self.check_page(screen.through(RIGHT * 5), (3, "xhigh"), build, review)
+                self.check_page(screen.through(RIGHT * 5), (3, "xhigh"), "› Fable 5.1", review)
                 lines = screen.through(LEFT * steps)
                 if steps == 2:
-                    self.check_page(lines, (2, "max"), build, review)
+                    self.check_page(lines, (3, "max"), "› Fable 5.1 in use", build)
                 else:
-                    self.check_page(lines, (2, "xhigh"), "orchestrates ▒ xhigh", build, review)
+                    self.check_page(lines, (3, "xhigh"), "› Fable 5.1", "orchestrates ▒ xhigh in use")
                 screen.leave()
 
     def test_meters_scroll_with_the_models_and_only_orch_has_room(self):
-        screen = self.screen(14, WIDE, WIDE, meter=True)
+        screen = self.screen(16, WIDE, WIDE, meter=True)
         screen.frame()
-        self.check_page(screen.through(RIGHT * 5), (4, "max"), "orchestrates ▒ xhigh in use",
-                        "builds ■ low, high – max", "reviews ■ low, high – max")
+        self.check_page(screen.through(RIGHT * 5), (5, "max"), "› Fable 5.1",
+                        "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
         self.assertRegex(screen.through(UP * 9)[2], r"Claude .*75% left")
         screen.leave()
 
-    def test_no_room_leaves_the_status_on_its_own_page(self):
+    def test_a_press_turns_the_page_to_the_status_on_its_own_line(self):
         screen = self.screen(12, WIDE, WIDE)
         screen.frame()
-        self.check_page(screen.through(RIGHT * 5), (2, "max"), "reviews ■ low, high – max")
-        self.check_page(screen.through(DOWN), None, "in use")
+        self.check_page(screen.through(RIGHT * 5), (5, "max"), "› Fable 5.1",
+                        "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
+        self.check_page(screen.through(DOWN), None, "› Fable 5.1", "in use", "Opus 5.5", "orchestrates ○")
         screen.leave()
 
     def test_a_list_dropped_open_leaves_the_status_beside_it(self):

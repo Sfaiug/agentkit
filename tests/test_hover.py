@@ -343,9 +343,9 @@ class Screens(Sandbox):
         def switch(cfg, name, model, providers=None, ask=None):
             self.assertEqual(model, "opus")
             menu.restart_asked(cfg, name, model, ask)(False)
-        def draw(clock, title, lines, at, card, keys, places=None):
+        def draw(clock, title, lines, at, card, keys, *rest):
             backing.append([terminal.plain(line, False) for line in lines[:at]])
-            return framed(clock, title, lines, at, card, keys, places)
+            return framed(clock, title, lines, at, card, keys, *rest)
         with patch.object(terminal, "height", return_value=18), \
                 patch.object(menu, "config_meters", return_value=([], {})), \
                 patch.object(menu, "switch_waited", side_effect=switch), \

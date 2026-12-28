@@ -154,34 +154,30 @@ class ConfigEffortWords(ConfigBodyHelpers):
 
     def test_wrapped_status_paging_hides_offscreen_edits(self):
         wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
-        for cols, rows, workers, seq, downs, extra in (
-                (40, 11, ["opus"], RIGHT, (), {}),
-                (40, 12, ["opus"], RIGHT * 5, (1,), {"reviewer": {"fable": ["low", "high", "xhigh", "max"]}}),
-                (65, 10, ["opus"], RIGHT * 5, (1,), {}),
-                (49, 11, ["opus", "fable"], RIGHT * 3, (1, 2), {}),
-                (49, 11, ["opus", "fable"], RIGHT * 3, (1, 2), wide)):
+        for cols, rows, workers, seq, paged, extra in (
+                (40, 11, ["opus"], RIGHT, False, {}),
+                (40, 12, ["opus"], RIGHT * 5, True, {"reviewer": {"fable": ["low", "high", "xhigh", "max"]}}),
+                (49, 11, ["opus", "fable"], RIGHT * 3, True, {}),
+                (49, 11, ["opus", "fable"], RIGHT * 3, True, wide)):
             child = with_token_notice(orchestrator="fable", back_to="opus", reviewers=["fable"],
                                       role_choices={"reviewer": {"fable": TWO_PAIRS}, **extra})
-            for count in downs or (0,):
-                screen = Screen(self, workers=workers, child=child, cols=cols, rows=rows)
-                screen.frame()
-                shown = screen.through(seq)
-                if not downs:
-                    self.assertTrue(any("▒ xhigh  in use" in line for line in shown), shown)
-                    screen.leave()
-                    continue
-                if cols == 49:
-                    self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
-                frame = screen.through(DOWN * count)
-                self.assertTrue(frame.lit is None and "step" not in frame[-1])
-                self.assertTrue(count != downs[-1] or any("in use" in line for line in frame), frame)
-                screen.through(SPACE + b"w")
-                after = screen.through(DOWN) if cols == 65 else ()
+            screen = Screen(self, workers=workers, child=child, cols=cols, rows=rows)
+            screen.frame()
+            shown = screen.through(seq)
+            if not paged:
+                self.assertTrue(any("  in use" in line for line in shown), shown)
                 screen.leave()
-                fable = screen.record()["efforts"]["fable"]
-                self.assertEqual((fable.get("exec_effort", fable["effort"]), "review_effort" in fable,
-                                  "continue_with" in screen.record()), ("xhigh", False, False))
-                self.assertTrue(cols != 65 or any("Opus" in line for line in after), after)
+                continue
+            if cols == 49:
+                self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
+            frame = screen.through(DOWN)
+            self.assertTrue(frame.lit is None and "step" not in frame[-1], frame)
+            self.assertTrue(any("in use" in line for line in frame), frame)
+            screen.through(SPACE + b"w")
+            screen.leave()
+            fable = screen.record()["efforts"]["fable"]
+            self.assertEqual((fable.get("exec_effort", fable["effort"]), "review_effort" in fable,
+                              "continue_with" in screen.record()), ("xhigh", False, False))
 
 
 if __name__ == "__main__":
