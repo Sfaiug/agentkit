@@ -72,7 +72,21 @@ class ListTrees(unittest.TestCase):
                 away, why, _ = self.start(1)
                 self.assertIsNotNone(away, why)
                 self.assertEqual((away.count, away.cpus), (count, cpus))
-                self.assertEqual(self.holds.pop(), (cpus, "quote") if count == 1 else ())
+                self.assertEqual(self.holds.pop(), (cpus, "quote", 1000) if count == 1
+                                 else ("", "", 1000))
+
+    def test_only_a_suite_quotes_the_first_vm_including_its_memory_floor(self):
+        self.configure(TAKES + '[machines."acme-mac"]\nwork = ["tests", "turns"]\n')
+        self.probes["acme-mac"] = "cpus 8\nload 0\nroom_mb 8192\nturns 1\n"
+        commit = subprocess.check_output([*self.git, "rev-parse", "HEAD"], text=True).strip()
+        with patch.object(helper, "_least", return_value=3120):
+            for kw, quote in (({}, ("", "", 3120)), ({"one": True}, (4, "", 3120)),
+                              ({"one": True, "warm": True, "commit": commit}, (4, "warm", 3120)),
+                              ({"turn": lambda tar: None}, (2,))):
+                with self.subTest(quote=quote):
+                    away, why = helper.start(2, 450, self.repo, lambda _: None, "true", **kw)
+                    self.assertIsNotNone(away, why)
+                    self.assertEqual(self.holds.pop(), quote)
 
     def test_each_command_asks_for_room_at_its_own_price_and_reuses_the_tree(self):
         # six idle CPUs: VMs of two CPUs at least, a piece's memory twice over
