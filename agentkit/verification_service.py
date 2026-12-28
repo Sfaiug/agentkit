@@ -455,7 +455,7 @@ def _launch(module, request):
             inp.write(payload)
             inp.flush()
             inp.seek(0)
-            subprocess.Popen(
+            return subprocess.Popen(
                 [sys.executable, "-s", "-E", "-m", module],
                 cwd=config.REPO, env=_child_env(), stdin=inp,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

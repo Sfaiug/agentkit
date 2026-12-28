@@ -25,6 +25,7 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
     delivering = behind_test.ProvenBehind.delivering
     merge = behind_test.ProvenBehind.merge
     owed = behind_test.ProvenBehind.owed
+    observed = behind_test.ProvenBehind.observed
 
     def seed_suite(self, suite=SUITE, times=TIMES, **extra):
         files = {
@@ -84,6 +85,7 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
 
     def test_red_in_first_step_repairs_and_blames_at_once_while_whole_suite_still_runs(self):
         self.seed_suite()
+        history.start_run("fix-c", started_at=1)
         self.merge("fix-a", **{"sums.py": "add_sums = 0\n"})
         self.merge("fix-b", **{"tax.py": "calc_tax = 2\n"})
         self.merge("fix-c", **{"ship.py": "ship_box = 0\n"})
@@ -104,6 +106,7 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
                           (tip, SUITE, "2/2", ["test_ship.sh"])])
         self.assertEqual((len(self.prepared), land.red_tests(self.turn, tree), self.owed()),
                          (1, ["test_ship.sh", "test_sums.sh"], ["fix-a", "fix-b", "fix-c"]))
+        self.assertEqual(self.observed(), ("fail", False, None))
 
     def test_sole_first_step_red_blames_its_merge_once_and_runs_whole_suite(self):
         self.seed_suite()

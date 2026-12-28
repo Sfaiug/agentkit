@@ -58,7 +58,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import (LIMITED, SAFETY_REFUSAL, SPENT, _plugins, entries, input_receipt,
-                      load as harness_load, says)
+                      load as harness_load, says, strictly)
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import (LIVE, WATCH, facts as hook_facts, held_work, may_ask as hook_may_ask,
                         state as hook_state)
@@ -704,17 +704,22 @@ def cut_off(cfg, name, moved=None):
     the owner, in a turn or not: its question kept or on screen, or its own unanswered `ak notify
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
-    was answered.  A move to another account knows what it cut instead: `moved` says whether
+    was answered -- or one refused and left to its owner (`refusal_left`).
+    A move to another account knows what it cut instead: `moved` says whether
     that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
     relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
-    idle or done and held nothing.
+    idle or done and held nothing.  A turn a safety check refused owes `turn` as well, without a
+    line where no hook told of it and `health` goes on with it.
     """
     cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
            ) or marked_line(name)
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
+    with suppress(OSError):
+        # only the record tells of a goal's (`refusal_left`): its hooks read as the turn before, over
+        cut = cut or safety_refusal(orch.seat_plugin(config.session_record(name) or {}, cfg=cfg), name)
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
     # what it held, as a mid-turn seat is: background work is never lost silently, and some
     # harnesses say nothing of it themselves.  A watch is not work.
@@ -767,7 +772,7 @@ def _cut_line(cfg, name):
     if (looked.get("state") == "asking" or seat_read(name).get("unasked")
             or owner_question(notify.last(name))):
         return ASKED_LINE
-    if _turn_in_flight(harness, looked)[0]:
+    if _turn_in_flight(harness, looked)[0] or refusal_left(cfg, name, harness):
         return MIDTURN_LINE
     return None
 
@@ -784,6 +789,7 @@ def resume_after_boot(cfg, dry_run=False, log=print):
 
     The watch lock is shared with the menu. Claims survive a killed recovery pass; the boot
     is complete only after all candidates were considered. No run is launched or retried.
+    A seat left to its owner stays closed until they open it (`left_closed`).
     A seat the owner closed stays closed, and so does one that owes nothing (`owes_work`) and
     was cut off owing nothing (`cut_off`) when the host went down: it reopens with its number,
     like any closed seat. A seat that died owing and came back on its own conversation is marked
@@ -819,7 +825,7 @@ def resume_after_boot(cfg, dry_run=False, log=print):
         index, now = transitions.supersession_index(records), time.time()
         for name, record in sorted(config.session_records().items()):
             if (name in present or name in attempted or not orch.resumable(record)
-                    or seat_closed_by_owner(name)):
+                    or seat_closed_by_owner(name) or left_closed(cfg, name)):
                 continue
             owed, line = cut_off(cfg, name)   # read before the relaunch writes anything
             if not owed and not owes_work(name, own_runs(name, records), index, now):
@@ -6954,7 +6960,7 @@ def tell_gone(kind, state, directory, name, line, log, busy=None, *, prepare, wa
 
 
 def revive(name, line, log, cfg=None, *, prepare, typed=None):
-    """Bring a gone seat back on its own conversation, and owe it one line.
+    """Bring a gone seat back on its own conversation, and owe it one line, or none.
 
     The way its number in the menu opens it: the saved conversation where the record holds
     one, and fresh where it does not -- then the line says so.  The line, once `prepare` fits it
@@ -6967,6 +6973,8 @@ def revive(name, line, log, cfg=None, *, prepare, typed=None):
         back = orch.ensure(config.load() if cfg is None else cfg, name, log, saved=True)
     except (config.Error, OSError) as exc:
         return str(exc)
+    if not line:
+        return None
     if back == "fresh":
         line = line.removesuffix(FRESH_NOTE) + FRESH_NOTE
     name = config.resolve_session(name)
@@ -8382,6 +8390,19 @@ def safety_refusal(plugin, name, queues=False):
     return (main, at) if at else None
 
 
+def refusal_left(cfg, name, harness):
+    """Whether that seat's record ends on a safety refusal left to its owner (`safety_held`): the
+    switch is off, or was when they were told.  Codex runs no hook where a goal begins a turn, nor
+    where a turn fails, so of a goal's only the record tells."""
+    with suppress(config.Error):    # mistyped is off
+        if (config.continue_safety_pause(cfg)
+                and (load_state()["stalls"].get(name) or {}).get("kind") != "safety"):
+            return False
+    with suppress(OSError):
+        return bool(safety_refusal(orch.harness_plugin(harness), name))
+    return False
+
+
 def refused_goes_on(plugin, name, cfg=None):
     """Whether that seat's last turn is one its provider's safety check refused and ak is to go on
     with: not with the switch off, nor where its owner paused or closed the seat or stopped its
@@ -8423,12 +8444,13 @@ def safety_held(cfg, session, harness, state, dry_run, log):
     # its hooks' own word, which no look may have written down yet; and before its record, which has
     # a line before its hook runs
     heard = (last_look(name, harness) or {}).get("hooked_at") or 0
-    try:
-        found = None if on else safety_refusal(orch.harness_plugin(harness), name)
-    except OSError:
-        return False        # says nothing of a safety check, nor that one is over
     entry = state["stalls"].get(name) or {}
     told = entry.get("kind") == "safety"
+    try:
+        with strictly(check_lines=False):
+            found = None if on else safety_refusal(orch.harness_plugin(harness), name)
+    except (OSError, ValueError):       # unread: what its owner was told of this turn stands
+        return told and entry.get("heard") == heard
     if not found:
         if told and not dry_run:
             forget(name, acknowledge=False, notice=entry["notice"])
@@ -8454,6 +8476,16 @@ def safety_held(cfg, session, harness, state, dry_run, log):
         else:
             log(f"WARN {name}: notification was not accepted; retry required")
     return True
+
+
+def left_closed(cfg, name, log=None):
+    """Whether that seat, its process gone, waits for its owner (`safety_held`) to open it, which gets
+    it going (`orch.reopen`).  With `log` they are told, unless they paused it."""
+    silent = not log or config.paused(name)
+    # not `seat_model`, which names none once its model has left the list
+    harness = orch.seat_harness(config.session_record(name) or {}, cfg)
+    return safety_held(cfg, {"name": name}, harness, load_state(), silent,
+                       (lambda _line: None) if silent else log)
 
 
 def safety_continued(cfg, session, harness, dry_run, log):
@@ -10353,6 +10385,7 @@ def revive_seats(cfg, log):
     each death since the seat was last seen live, written before the launch so one that fails
     is not repeated every tick: one still dead DEAD_BACKOFF after the last is a new death, and
     the third inside DEAD_WINDOW is not reopened but asked of the owner, once, as runs are bounded.
+    One left to its owner stays closed, and they are told so (`left_closed`).
     A seat the owner stopped stays stopped.  The owner hears only when the reopen fails or the
     seat keeps dying.  tmux is asked only with something to do: a run going, a seat not
     closed that died owing, or a marker to clear.  Every tick files a seat with
@@ -10398,6 +10431,8 @@ def revive_seats(cfg, log):
             if (failed := marks.get("unopened")) and (closed or failed["run"]):
                 seat_write(name, unopened=None)
             continue
+        if left_closed(cfg, name, log):
+            continue
         died, deaths = time.time(), marks.get("reopened_at") or []
         deaths = deaths if isinstance(deaths, list) else [deaths]   # an older install kept one
         if deaths and died - deaths[-1] < DEAD_BACKOFF or len(deaths) > 2:
@@ -10417,7 +10452,7 @@ def revive_seats(cfg, log):
         seat_write(name, reopened_at=[*deaths, died], unopened=None)
         if len(deaths) == 2:
             why = "it died again both times it was reopened within the hour"
-        elif line:
+        elif cutoff:
             asking_again(name, line)
             why = revive(name, line, log, cfg, prepare=lambda line: line)
         else:
@@ -10427,7 +10462,7 @@ def revive_seats(cfg, log):
                              line, state, run_dir, f"run {run_id} is still going.",
                              "Pick up where you left off."))
         if why is None:
-            log(f"reopened {name} and asked it to {about}")
+            log(f"reopened {name}" + (f" and asked it to {about}" if line or not cutoff else ""))
             continue
         text = (f"Its orchestrator session {name} is gone {owed}. agentkit tried to reopen the "
                 f"seat and could not: {why}. Press its number in the menu, then say: {say}.")

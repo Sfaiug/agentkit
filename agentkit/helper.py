@@ -209,7 +209,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
 
 
 def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
-          prepared=None, useful=None, trees=None, commit=None, warm=False):
+          prepared=None, useful=None, trees=None, commit=None, warm=False, retire=None):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
@@ -223,6 +223,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
     tree one prepared on a machine serves the next there, each asking for room anew; the list
     finishes them, those of a machine that had no room or role for a command too.
+    `retire` takes over finishing a replaced tree, whose pieces may still be running.
     `warm` is for an optional probe that must take seconds: `one` piece of `commit`, a full commit
     ID, sent only where the image, that commit and origin's default branch's are already. It
     declines rather than build an image or send any history."""
@@ -327,7 +328,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                 sent = LOST
             elapsed = time.monotonic() - began
         if sent == 0 and not kept and alias in trees and alias in _takers(work):
-            finish(trees.pop(alias))
+            (retire or finish)(trees.pop(alias))
         if sent == 0 and alias in _takers(work):
             if prepared is not None and not kept:
                 prepared[away.key] = elapsed
@@ -433,12 +434,12 @@ def reports(away, shard):
     return tuple(parts[:-1])
 
 
-def finish(away):
+def finish(away, *, limits=None):
     """The suite's tree leaves the helper; one that does not answer clears it a day later. What
     its pieces' boxes used, checkout included (piece.sh), {shard: (CPU seconds, peak MiB rounded
     up)}, to look at alone: it decides no result and no room. A piece counts only where its
-    box's limit was the MiB it was given and the reply ended well, naming its shard on one whole
-    line alone."""
+    box's limit was the MiB it was given (`limits` by shard on a shared tree) and the reply
+    ended well, naming its shard on one whole line alone."""
     try:
         reply = _remote(away.alias, "finish", away.key, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -450,4 +451,5 @@ def finish(away):
              for line in parts[:-1] if shards[line.split(" ")[0]] == 1)
     return {f"{index}/{total}": (int(usec) / 1e6, -(-int(peak) // 2 ** 20))
             for index, total, usec, peak, limit in (cost.groups() for cost in costs if cost)
-            if int(index) <= int(total) and int(limit) == away.memory_mb * 2 ** 20}
+            if int(index) <= int(total) and int(limit) == 2 ** 20 * (
+                away.memory_mb if limits is None else limits.get(f"{index}/{total}", 0))}

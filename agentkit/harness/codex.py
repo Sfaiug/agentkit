@@ -1285,6 +1285,10 @@ def _remaining(deadline, timeout=None):
     return left if timeout is None else min(left, timeout)
 
 
+class _TooLarge(config.Error):
+    """A server's message longer than ak reads at once."""
+
+
 class MainTarget(NamedTuple):
     socket: str
     rollout: Path
@@ -1502,7 +1506,9 @@ class Client:
                 size = struct.unpack("!H", read(2))[0]
             elif size == 127:
                 size = struct.unpack("!Q", read(8))[0]
-            if second & 128 or size + len(fragments) > 16 * 1024 * 1024:
+            if size + len(fragments) > 16 * 1024 * 1024:
+                raise _TooLarge("Codex app server message too large")
+            if second & 128:
                 raise config.Error("Invalid Codex WebSocket frame")
             data = read(size)
             opcode = first & 15
@@ -2051,6 +2057,15 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
 
     def read(client, target):
         absent = False if unqueued(client) else None
+        found = pages(client, params, absent)
+        # A summary gives a turn's first message alone: one that went into a turn its owner had
+        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Where that whole
+        # turn is too large to read, what its summary said stands.
+        with contextlib.suppress(_TooLarge):
+            return found or pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
+        return found
+
+    def pages(client, params, absent):
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()
         while True:
             turns, cursor = page.get("data"), page.get("nextCursor")
@@ -2148,8 +2163,9 @@ def trust(hooks, matchers=None):
 
 
 def ask(event):
-    """Keep each async question before letting Codex draw its native cards. A completed
-    plan still refuses unnecessary questions; recording failure asks the model to retry."""
+    """Keep each async question before letting Codex draw its native cards, and tell the model
+    what a message does to them: Codex puts every card away for one. A completed plan still
+    refuses unnecessary questions; recording failure asks the model to retry."""
     if not isinstance(event, dict) or not re.fullmatch(QUESTIONS, str(event.get("tool_name"))):
         return None
     if side(event) or os.environ.get("AK_RUN_ROLE") == "worker" or not config.current_session():
@@ -2184,7 +2200,7 @@ def ask(event):
                 "reason": f"ak did not ask the owner this: {str(exc).rstrip('.')}. Ask again"}
     if failed:
         return {"decision": "block", "reason": "ak could not record this question. Ask again"}
-    return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notify.AGAIN}}
 
 
 def answered(event):
@@ -2455,7 +2471,7 @@ def main(argv, launch=None):
             answer = None
         if answer:
             print(json.dumps(answer))
-        else:
+        if "decision" not in (answer or {}):
             # the call goes up, so the seat asks: written down only now, as a refused one asks
             # nothing; stdout is Codex's to read the decision from, and nothing else.  The
             # script, and the look it leaves running, hold what this hook was handed, as one

@@ -536,7 +536,8 @@ class SelectionEvidence(Selection):
         sample = self._trial()
         for bad in (None, dict(kind="whole"), dict(rules="wrong"), dict(commit=self.base), dict(tree=""),
                     dict(command_sha256=""), dict(asked=[]), dict(outcome="short"), dict(seconds=True),
-                    dict(box_cpu_seconds=-1), dict(peak_mb=float("inf")), dict(labels=["whole_edit.py"])):
+                    dict(box_cpu_seconds=-1), dict(peak_mb=float("inf")), dict(labels=["whole_edit.py"]),
+                    *(dict(place=place) for place in (None, True, "other", []))):
             reply = None if bad is None else self.reply | bad
             probe = Mock(return_value=reply)
             verification_trial.observe(*self.inputs, sample, probe)
@@ -548,7 +549,7 @@ class SelectionEvidence(Selection):
         raw, forecast, outcome, end = self.db.execute(
             "SELECT verification_trial, verification_forecast, outcome, finished_at FROM landing_decisions").fetchone()
         self.assertEqual((forecast, outcome, end), (self.forecast, None, None))
-        self.assertEqual(json.loads(raw)["result"], self.reply)
+        self.assertEqual((json.loads(raw)["v"], json.loads(raw)["result"]), (1, self.reply))
         self.assertFalse(json.loads(raw)["late"])
         self.assertIsNone(verification_result.reference(sample[0]))
 
@@ -607,7 +608,8 @@ class SelectionEvidence(Selection):
             report = json.dumps({"files": ["file.py"] * 30000})
             self.db.execute("UPDATE landing_decisions SET finished_at=?, outcome='pass', through_check=1, "
                             "maintenance=? WHERE rowid=?", (at + 2, report, sample[0]))
-            return self.reply | verification_result.selected(names, [], [], [], names, None, True)
+            return self.reply | verification_result.selected(names, [], [], [], names, None, True) | dict(
+                place="helper")
         with patch.object(verification_trial, "time") as clock:
             clock.time.side_effect = [at + 1, at + 3]
             verification_trial.observe(*self.inputs, sample, finish)
@@ -616,9 +618,10 @@ class SelectionEvidence(Selection):
             "SELECT verification_trial, outcome, finished_at FROM landing_decisions ORDER BY rowid")
         self.assertEqual(other, (None, None, None))
         self.assertEqual((outcome, end), ("pass", at + 2))
-        self.assertEqual(json.loads(raw), dict(v=1, forecast=sample[3], started_at=at + 1, finished_at=at + 3,
+        self.assertEqual(json.loads(raw), dict(v=2, forecast=sample[3], started_at=at + 1, finished_at=at + 3,
                                                late=True, result=dict(self.reply, reported=0, outcome="unknown",
-                                                                      labels=[], absent=self.reply["asked"])))
+                                                                      labels=[], absent=self.reply["asked"],
+                                                                      place="helper")))
 
 
 if __name__ == "__main__":

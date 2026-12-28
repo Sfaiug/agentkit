@@ -4009,7 +4009,8 @@ jq -e '.renamed == "smoke-shape-renamed"' "$NSH/.agentkit/state/session-smoke-sh
 jq -e '.orchestrator == "astra"' "$NSH/.agentkit/state/session-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
 [ -e "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" ] || RN=1
 [ "$(HOME="$NSH" AGENTKIT_SESSION=smoke-shape ak usage --json 2>/dev/null | jq -c .pick_order)" = '["opus","spark"]' ] || RN=1
-HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= AGENTKIT_SESSION=smoke-shape ak notify needs "still me?" >"$WORK/rename-notify.log" 2>&1 || RN=1
+HOME="$NSH" AGENTKIT_DISCORD_WEBHOOK= AGENTKIT_SESSION=smoke-shape ak notify needs "still me?" >"$WORK/rename-asked.log" 2>"$WORK/rename-notify.log" || RN=1
+grep -q 'ask again at once any it leaves open' "$WORK/rename-asked.log" || RN=1   # still the seat's own question
 [ ! -s "$WORK/rename-notify.log" ] || RN=1   # same needs-you episode across the rename: recorded, not reposted
 jq -e '.text == "Which branch? Also: still me?"' "$NSH/.agentkit/state/notify-smoke-shape-renamed.json" >/dev/null 2>&1 || RN=1
 HOME="$NSH" ak orch rename smoke-shape-renamed smoke-shape-final >"$WORK/rename2.log" 2>&1 || RN=1

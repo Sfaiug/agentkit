@@ -18,6 +18,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.hookdrive import ROOT, Hooks
+from test_codex_question_cards import ALLOWED
 
 THREAD, SIDE = str(uuid.uuid4()), str(uuid.uuid4())
 QUESTION = {"title": "Which colour should acme use?", "options": ["Blue", "Green"]}
@@ -81,7 +82,7 @@ class CodexSideChat(unittest.TestCase):
         self.assertEqual([said["decision"] for said in judged], ["block"])
         asked = self.fire("PreToolUse", THREAD, tool_name="request_user_input_async",
                           tool_use_id="call-acme", tool_input={"questions": [QUESTION]})
-        self.assertEqual((asked.out, self.pending()), ("", str([ASKED])))
+        self.assertEqual((asked.said, self.pending()), ([ALLOWED], str([ASKED])))
         self.aside(("PreToolUse", {"tool_name": "request_user_input_async", "tool_use_id": "call-side",
                                    "tool_input": {"questions": [dict(QUESTION, title="Tea?")]}}),
                    ("PreToolUse", {"tool_name": "request_user_input", "tool_use_id": "call-plan",
