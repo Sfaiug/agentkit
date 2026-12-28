@@ -5463,9 +5463,10 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     """Type one literal line; the caller waits KEY_GAP before sending its Enter.
 
     `typed` is told the moment the text is in, before the Enter that can still fail.
-    `source="owner"` marks an owner's reply relayed unchanged, including from Discord.
+    `source="owner"` marks an owner's reply relayed unchanged, including from Discord, "move" a
+    line that moves the seat's model.
     None means unread input, a cursor off the composer (`off_composer`) or, for ak's own line,
-    the owner's pause deferred this line before any receipt or key was written.
+    the owner's pause deferred it before any receipt or key was written.
     `put`, where given, puts the text in in place of its keys, and says whether it did.
     `receipt_fields`, where given, adds caller metadata to the input receipt before typing, so
     it survives a failed `typed` callback.
@@ -5475,7 +5476,7 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     name = session["name"]
     record = config.session_records().get(name, {})
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
-    # continue".  Every line ak went on typing into them began another turn.
+    # continue".  Every line ak typed into them began another turn; a move's begins none.
     if source == "ak" and config.paused(name):
         return None
     plugin = orch.seat_plugin(record)
@@ -6640,8 +6641,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     text, overtaken = line, stale
+    # a move's line begins no turn, so it waits for no relaunch's and for no pause's end
+    source = "move" if switch else source
 
-    def stale(held):    # a move's line begins no turn, so it waits for no relaunch's
+    def stale(held):
         return overtaken(held) or not switch and relaunch_first(held, line)
 
     if not switch and usage_out(session["name"]):
