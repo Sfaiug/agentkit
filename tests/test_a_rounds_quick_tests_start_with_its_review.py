@@ -190,6 +190,17 @@ class OnceApproved(Approving):
         self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
         self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
 
+    def test_a_pass_after_rebase_does_not_promote_the_line_fixer(self):
+        lp = self.lp
+        lp.context = "context"
+        deliver.prioritize(lp)
+        def fix(*args, **_kw):
+            self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
+            self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
+            raise record.StopRequested("cut off")
+        with patch.object(roundloop, "execute", fix), self.assertRaises(record.StopRequested):
+            roundloop.fix_final_check(lp, lp.upstream, "FAIL t/api.py")
+
     def test_one_idle_group_then_only_memory_holds_back_a_sibling_and_red_yields(self):
         gate.write_suite_cost(self.path, {"chosen_mb": [81, 60]})
         self.memory.return_value = {"free_mb": 162}

@@ -3065,6 +3065,8 @@ def integrate(lp, upstream, *, tip=None):
 
 def fix_final_check(lp, upstream, text):
     """Repair failing landing output and re-review, without recording a task round."""
+    from . import deliver
+    deliver.restore_weight(lp)
     fix = (f"{lp.context}\n\n## The final check failed. Fix the root cause.\n```\n"
            f"{prompts.failing_blocks(text, lp.run_dir)}\n```")
     lp.state["review_pending"] = {"round": lp.rnd, "summary": "",
