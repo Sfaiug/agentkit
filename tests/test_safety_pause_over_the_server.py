@@ -24,8 +24,9 @@ class Health(seats.SeatErrorRecord):
         self.taken = bool       # what an accepted try does at once: queued only, nothing
         self.switch.write_text("continue_safety_pause = true\n")
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None, **_kw):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, beside=False, **_kw):
         self.tries.append((name, line))     # asked at all, whatever `allow` then says
+        self.beside = beside
         self.meanwhile()
         sent = self.answer if allow() else "unsent"
         if sent == "accepted":
@@ -57,7 +58,7 @@ class Health(seats.SeatErrorRecord):
     def test_it_goes_on_through_its_server_and_nothing_is_typed(self):
         self.seat_refused()
         self.assertEqual([self.look(), self.look(60)], [1, 0])
-        self.assertEqual(self.tries, [(self.name, watch.SAFETY_LINE)])
+        self.assertEqual((self.tries, self.beside), ([(self.name, watch.SAFETY_LINE)], False))
         self.refuse_again()
         self.assertEqual([self.look(60), self.look(60), self.look(60)], [0, 1, 0])
         self.answer = "uncertain"       # it may have been taken: it counts too
@@ -133,6 +134,63 @@ class Health(seats.SeatErrorRecord):
             for after in watch.GIVE_UP, 60:     # any other error: until the seat is opened
                 self.assertIn("stalled on Declined", asked(after))
 
+    def row(self, after):
+        """Its row as anything draws it once that look has ended."""
+        self.look(after)
+        return watch.session_state(self.name)["word"]
+
+    def hook(self, event="UserPromptSubmit"):
+        config.record_hook_fact(self.name, {"event": event, "at": config.heard_at(self.name)})
+
+    def test_once_asked_about_a_refusal_it_needs_its_owner(self, shaped=watch.notify.shaped):
+        self.enterContext(patch.object(watch.notify, "shaped", shaped))
+        self.answer = "unsent"
+        for kind, asked in ("cyber_policy", "needs you"), ("server_overloaded", "working"):
+            self.seat_refused(kind=kind)
+            self.hook()
+            self.assertEqual([self.row(0), self.row(watch.GIVE_UP), self.row(60)], ["working", asked, asked])
+            self.assertIn("for an hour", watch.notify.last(self.name)["text"])
+            self.records(seats.started("turn-2"))       # its goal's, which runs no hook as it begins
+            self.assertEqual(self.row(60), "working")
+
+    def test_it_is_asked_once_while_they_only_look_in_and_later_turns_are_refused(self, shaped=watch.notify.shaped):
+        def looked_into():
+            orch.seen_by_user(self.name, self.seat)
+
+        def tried():        # ak's next try: its line's hook looks, and the cards are read, as it runs
+            self.records(seats.started("turn-2"))
+            self.hook()
+            self.assertEqual(watch.announce_state(self.seat, look=True)["word"], "working")
+            episode()
+            self.refuse_again()
+            self.pane = "■ Declined twice.\n› half a line"
+
+        def went_on():      # a line's turn ends well, then its goal's, which runs no hook, is refused
+            self.hook()
+            self.hook("Stop")
+            self.records(*seats.answered("codex", "Noted."))
+            self.refuse_again()
+
+        def episode():      # one card goes out for each
+            watch.notify.transition(self.name, seat=self.seat)
+            return watch.notify._card_read(self.name)["episode"]
+
+        self.enterContext(patch.multiple(watch.notify, shaped=shaped, _send_card=Mock(return_value=0)))
+        self.answer = "unsent"
+        self.seat_refused()
+        self.pane = "■ Declined.\n› half a line"
+        self.hook()
+        self.assertEqual([self.row(0), self.row(watch.GIVE_UP)], ["working", "needs you"])
+        asked, card = watch.notify.last(self.name), episode()
+        for later in looked_into, tried, went_on:
+            with self.subTest(later=later.__name__):
+                later()
+                self.assertEqual([watch.notify.last(self.name), self.row(60), self.row(60), episode()],
+                                 [asked, "needs you", "needs you", card])
+        self.records(*seats.answered("codex", "Done."))
+        self.hook("Stop")
+        self.assertEqual((self.row(60), watch.notify.last(self.name)), ("idle", None))
+
     def test_a_goal_a_refusal_left_blocked_goes_on_after_the_turn_of_a_line(self):
         refused, turns, client = self.now, self.refused(), Mock()
         # Lines went in as the refused turn ended: two were done within its window of two seconds.
@@ -154,6 +212,7 @@ class Health(seats.SeatErrorRecord):
                                       ("blocked", refused, 1), ("blocked", refused, 0)):
                 client.call.return_value = {"goal": {"status": status, "updatedAt": at}}
                 self.assertEqual(self.look(1), tries, (status, at))
+        self.assertTrue(self.beside)
         self.assertEqual((self.look(watch.GIVE_UP), self.typed), (0, []))   # its server cannot say
 
     def test_after_forty_minutes_the_next_try_waits_four(self):

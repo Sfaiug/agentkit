@@ -6217,6 +6217,7 @@ def cmd_ended(argv):
     finds it closed.  It is left as it is with no record, closed by the owner, live again or
     gone, or ended inside its warm-up, so a harness that cannot start never loops.  A launch
     under way writes its moment under the seat's lock: it is read under that lock too.
+    One left to its owner is left as it is too (`watch.left_closed`).
     """
     if len(argv) != 2:
         raise config.Error("usage: ak orch ended NAME WHEN")
@@ -6231,7 +6232,8 @@ def cmd_ended(argv):
             record = config.session_records().get(name)
         session = find(name)
         if (not record or watch.seat_closed_by_owner(name) or not (session and session["exited"])
-                or died - (record.get("launched") or 0) < watch.INBOX_WARMUP):
+                or died - (record.get("launched") or 0) < watch.INBOX_WARMUP
+                or watch.left_closed(cfg, name)):
             return 0
         reopen(cfg, name)
     return 0

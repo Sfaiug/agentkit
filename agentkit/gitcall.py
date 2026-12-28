@@ -1020,7 +1020,7 @@ def leftover_junk(wt, path):
     Names match, not targets: a dependency symlink is junk even when Git ignores only directories."""
     parts = path.rstrip("/").split("/")
     return (parts[0].startswith(SANDBOX_PREFIX)
-            or any(part in (run_record.RECOVERY_LOCK, "delivery.lock", "node_modules", "venv", ".venv")
+            or any(part in (run_record.RECOVERY_LOCK, run_record.DELIVERY_LOCK, "node_modules", "venv", ".venv")
                    for part in parts)
             or go_build_cache(wt, path))
 

@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (behind, config, gitcall, handback, history, land as landing, local_clone, prompts,
+from . import (behind, change_rules, config, gitcall, handback, history, land as landing, local_clone, prompts,
                record as run_record, roundloop, task as taskfile, transitions, turns, worker)
 
 
@@ -1279,15 +1279,76 @@ def forget_landing_counts(state):
         state.pop(key, None)
 
 
-def _suite_follows(wt, tip):
-    if worker.users_declared(wt, tip) != "none":
-        return False
+RISK_PATH = re.compile(
+    r"payment|paypal|payout|billing|invoice|check[-_. ]?out|stripe|subscri|refund|auth|log[-_. ]?(in|out)|"
+    r"sign[-_. ]?(in|up|out)|session|passw|pass[-_. ]?key|permission|credential|secret|securit", re.I)
+RISK_LINE = re.compile(
+    r"payment|paypal|payout|billing|invoice|check[-_. ]?out|stripe|subscription|refund|passw|"
+    r"pass[-_. ]?key|oauth|credential|secret|2fa|two[-_ ]?factor", re.I)
 
-    # A host running the old release kit would never take these merges.
+
+def _landing_rules(wt, ref):
+    front = gitcall.FRONT.match(gitcall.agents_text(wt, ref))
+    return [line for line in (front[1].splitlines() if front else ())
+            if re.match(r"\s*(tests|users)\s*:", line)]
+
+
+def _risk(lp):
+    paths = prompts.changed_paths(lp, "HEAD")
+    if "AGENTS.md" in paths:
+        before = _landing_rules(lp.wt, lp.base_sha)
+        if not before or before != _landing_rules(lp.wt, "HEAD"):
+            return "tests or users (AGENTS.md)"
+    tests = set(prompts.changed_test_paths(lp, named=False, changed=paths))
+    for path in paths:
+        if path in tests or path.lower().endswith(change_rules.PROSE):
+            continue
+        if change_rules.schema(path):
+            return f"a database change ({path})"
+        if RISK_PATH.search(path):
+            return f"payments or access ({path})"
+        # Mark both sides alike so neither file headers nor hunk context count as edits.
+        diff = gitcall.git_bytes(lp.wt, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                                 "--no-renames", "--text", "-U0", "--output-indicator-new=!",
+                                 "--output-indicator-old=!", lp.base_sha, "HEAD", "--", f":(literal){path}")
+        if any(RISK_LINE.search(line) for line in diff.split("\n") if line.startswith("!")):
+            return f"payments or a secret ({path})"
+    return ""
+
+
+def _approval(state):
+    # A landing fix can keep an earlier passed head for target probes.
+    review = state["review"]
+    return review.get("clean_from") or review.get("reviewed_head_sha") or roundloop.passed_review_head(state)
+
+
+def _merges_ahead(lp, tip, *, checked=False):
+    """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
+
+    The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
+    real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
     def grep(stamp):
-        return gitcall.git_out(wt, "grep", "-qFi", stamp, tip, "--")[0]
+        code, error = gitcall.git_out(lp.wt, "grep", "-qFi", stamp, tip, "--")
+        if error or code not in (0, 1):
+            raise config.Error("cannot read the target's release stamps")
+        return code == 0
 
-    return grep("Suite-Follows-Tree") == 0 or grep("Suite-Passed-Tree") == 1
+    try:
+        users = worker.users_declared(lp.wt, tip)
+        if users not in ("real", "none"):
+            return False, ""
+        # A host running the old release kit would never take these merges.
+        if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
+            return False, ""
+        passed = lp.state.get("line_pass")
+        if users == "real" and not checked and not (passed and passed == _approval(lp.state)):
+            if reason := _risk(lp):
+                return False, "waiting for the whole suite: " + gitcall.shown(reason)
+        # Only the line runs task # once checks.
+        suite = gitcall.declared_suite(lp.wt, ref=tip)
+        return all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)), ""
+    except (config.Error, OSError, ValueError):
+        return False, ""
 
 
 class _Reintegrate(Exception):
@@ -1349,17 +1410,14 @@ def _join(lp, upstream, tip):
     if digest is not None:
         lp.state["delivery_origin_digest"] = digest
         lp.state["delivery_fetch_digest"] = fetch_digest
-    # Owner, 25 Dec 2026: every new project gets the fastest deployment automatically.
-    # With users: none, merge after approval and chosen tests. Only the line runs task # once checks.
     tip = lp.state.get("target_sha") or upstream
     wait = {"line": line, "joined": time.time()}
-    if _suite_follows(lp.wt, tip):
-        suite = gitcall.declared_suite(lp.wt, ref=tip)
-        if all(cmd == suite for cmd in landing.once_commands(lp.run_dir, lp.state, lp.wt, tip)):
-            wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    ahead, reason = _merges_ahead(lp, tip)
+    if ahead:
+        wait.update(land=lp.state["review"]["tree_sha"], behind=True, tip=tip)
+    else:
+        lp.state.update(state="waiting", error=reason or "waiting for the lander", finished_at=None)
     lp.state["waiting_on"] = wait
-    if not wait.get("behind"):
-        lp.state.update(state="waiting", error="waiting for the lander", finished_at=None)
     lp.state.pop("recovery_pending", None)
     lp.write()
     return landing.green_delivery(wait)
@@ -1515,6 +1573,14 @@ def _line_target_ready(lp, upstream, *, fetch):
     return True
 
 
+def _predecessors_landed(wait):
+    for name in wait.get("after", ()):
+        state = run_record.read_state(config.RUNS / name) or {}
+        if not (state.get("merged") or state.get("on_target")):
+            return False
+    return True
+
+
 def land_from_line(lp, upstream, deliver):
     """Consume the lander's verdict in this run; only delivery holds the plain merge flock."""
     wait = lp.state["waiting_on"]
@@ -1532,6 +1598,14 @@ def land_from_line(lp, upstream, deliver):
                 tip = _fetch_target_tip(lp, upstream, turn)
                 if tip is None:
                     return False
+                if (not wait.get("behind") and _merges_ahead(lp, tip, checked=True)[0]
+                        and roundloop.current_review(lp) and _predecessors_landed(wait)):
+                    # A moving target could cost the same approval a whole suite forever.
+                    # Rejoin outside the lock on a new tree or a conflict, never on a failed read.
+                    code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
+                    if code in (0, 1) and tree.strip() != wait["land"]:
+                        lp.state.update(line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                        raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
                 try:
@@ -1571,10 +1645,12 @@ def land_from_line(lp, upstream, deliver):
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
                 # set_base has already saved the new target, even on a retry after a crash.
-                if wait.get("behind") and wait.get("tip", tip) != tip and not _suite_follows(lp.wt, tip):
-                    wait.pop("behind")
-                    return rejoin_line(lp, upstream, "the target now requires the suite before merging",
-                                       checked_turn=turn)
+                if wait.get("behind") and wait.get("tip", tip) != tip:
+                    ahead, reason = _merges_ahead(lp, tip)
+                    if not ahead:
+                        wait.pop("behind")
+                        reason = reason or "the target now requires the suite before merging"
+                        return rejoin_line(lp, upstream, reason, checked_turn=turn)
                 final_check = {"where": "behind"} if wait.get("behind") else {
                     "outcome": "passed", "where": "landing",
                     "sha": identity["head_sha"], "tree_sha": identity["tree_sha"],

@@ -1,4 +1,4 @@
-"""`Your runs` is the last row of `c`, after `Money`, with no value and no key of its own:
+"""`Your runs` is the last row of `c`, with no value and no key of its own:
 `c`'s key line holds no `r your runs`, typing `r` on `c` leaves `c` on the screen, and Enter on
 `Your runs` opens `config · your runs`.
 Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
@@ -32,10 +32,9 @@ class YourRunsIsARowOfC(unittest.TestCase):
         term.keys("c")
         return term, lines(term.wait("Your runs"))
 
-    def test_your_runs_is_last_after_money_r_does_nothing_and_enter_opens_it(self):
+    def test_your_runs_is_last_r_does_nothing_and_enter_opens_it(self):
         term, shown = self.open_c()
         at = shown.index("  Your runs")
-        self.assertTrue(shown[at - 1].startswith("  Money "), shown)
         self.assertEqual(shown[at + 1], "", shown)
         self.assertTrue(shown[at + 2].startswith("  Version"), shown)
         self.assertNotIn("r your runs", last_line(shown))

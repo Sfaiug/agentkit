@@ -488,7 +488,8 @@ for name in pathlib.Path(os.environ["AK_ONLY"]).read_text().splitlines():
         continue
     if not unnamed:
         print(name, file=open(os.environ["AK_RAN"], "a"))
-    print(f"PASS  {name} ({float(seconds)}s)")
+    if pathlib.Path(os.environ.get("AK_TIMES", "")).is_file():     # only then ak keeps them
+        print(f"PASS  {name} ({float(seconds)}s)")
 raise SystemExit(code)
 """
 

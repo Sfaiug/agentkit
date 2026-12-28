@@ -31,11 +31,10 @@ README_WORDS = 300
 
 
 def schema(path):
-    """Does `path` change a database's schema, which putting code back cannot undo: a part
-    `migrations` or `alembic`, or the suffix `.sql` in any case?  ak reverts no release naming one
-    (`watch.after_merge_revert`)."""
+    """Putting code back cannot undo a database change (`watch.after_merge_revert`)."""
     path = PurePosixPath(path)
-    return bool({"migrations", "alembic"} & {*path.parts}) or path.suffix.lower() == ".sql"
+    return (bool({"migrations", "alembic"} & set(path.parts)) or path.suffix.lower() == ".sql"
+            or "/db/migrate/" in f"/{path}" or path.name == "schema.prisma")
 
 
 def _diff_refs(wt, base_sha, head):

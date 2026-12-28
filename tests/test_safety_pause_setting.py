@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_seat_error_record as seats
-from agentkit import config, harness, notify, record, watch
+from agentkit import config, harness, notify, orch, record, watch
 
 
 class SafetyPauseSetting(unittest.TestCase):
@@ -83,8 +83,60 @@ class SafetyPauseSetting(unittest.TestCase):
                 self.assertEqual([row(60, 60), row(), row(-1), row(60, blank=True), row(60, on=True)],
                                  ["needs you", else_reads, "needs you", "needs you", else_reads])
                 self.assertEqual(sum("asked the user" in line for line in self.lines), 3)   # once a line
-                if busy:    # a turn that ended since was no refused one, before a look says so
-                    self.assertEqual([row(60), row(event="Stop")], ["needs you", else_reads])
+                told, first = row(60), notify.last(self.name)
+                watch.forget(self.name, acknowledge=False, opening=True)    # they look in, and leave
+                self.assertEqual([told, watch.session_state(self.name)["word"], self.look(60), self.look(60)],
+                                 ["needs you", "needs you", first, first])
+                # a turn that ended since was no refused one, before a look says so
+                self.assertEqual(row(event="Stop"), else_reads if busy else "idle")
+
+    def closed(self, event):
+        """A refused seat whose process is gone, that hook its last."""
+        self.refused()
+        config.record_hook_fact(self.name, {"event": event, "at": self.now})
+        watch.resume_after_boot(self.cfg)       # this boot's
+        self.enterContext(patch.dict(self.seat, exited=True))
+        self.enterContext(patch.multiple(orch, listing=lambda **_kw: [self.seat], find=lambda _name: self.seat))
+
+    def back(self, on=False, paused=False):
+        """How many bring it back, of its pane's end, the tick and a boot."""
+        cfg, self.now = {**self.cfg, "continue_safety_pause": on}, self.now + 60
+        with (patch.object(orch, "resume", return_value=False) as resume, patch.object(orch, "ensure", resume),
+              patch.multiple(config, load=lambda: cfg, paused=lambda _name: paused),
+              patch.object(watch, "boot_id", return_value=f"boot {self.now}")):
+            orch.main(["ended", self.name, str(self.now)])
+            watch.revive_seats(cfg, self.lines.append)
+            with patch.object(orch, "sessions", list):
+                watch.resume_after_boot(cfg, log=self.lines.append)
+        return resume.call_count
+
+    def test_its_process_gone_it_stays_closed_for_its_owner_to_open(self):
+        self.closed("UserPromptSubmit")
+        self.assertEqual((self.back(paused=True), self.lines), (0, []))
+        self.assertEqual([self.back(), self.back(), self.back(on=True), self.back()], [0, 0, 3, 0])
+        rollout = next(self.root.glob("rollout-*"))
+        rollout.rename(self.root / "kept")
+        rollout.mkdir()     # its record cannot be read
+        self.assertEqual((self.back(), sum("asked the user" in line for line in self.lines)), (0, 2))
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": self.now})
+        self.assertTrue(self.back())     # that prompt's turn is another
+
+    def test_a_goals_refused_turn_that_no_hook_told_of_is_left_to_its_owner_too(self):
+        self.closed("Stop")     # of the turn before
+        self.assertEqual([self.back(), self.back()], [0, 0])
+        self.assertEqual(sum("asked the user" in line for line in self.lines), 1)
+        self.assertEqual(watch.cut_off(self.cfg, self.name), ("turn", watch.MIDTURN_LINE))  # its number's
+        self.assertEqual(self.back(on=True), 3)
+        self.assertEqual(watch.cut_off({**self.cfg, "continue_safety_pause": True}, self.name), ("turn", None))
+
+    def test_its_model_off_the_list_since_it_stays_closed_too(self):
+        was = self.cfg["models"]["astra"]
+        self.cfg = {**self.cfg, "models": {k: v for k, v in self.cfg["models"].items() if k != "astra"},
+                    "removed_models": {"astra": [was["provider"], was["harness"], was["model"]]}}
+        with patch.dict(self.cfg["models"], astra=was):
+            self.closed("UserPromptSubmit")
+        with patch.object(watch, "seat_model", return_value=(None, None)):      # as the real one says
+            self.assertEqual([self.back(), self.back(on=True)], [0, 3])
 
     def test_told_anew_where_its_notice_is_gone(self):
         self.refused()
@@ -95,6 +147,17 @@ class SafetyPauseSetting(unittest.TestCase):
             self.look(60)       # passed over right after an open
             self.assertIn("safety check", self.look(60)["text"])
 
+    def test_a_goals_refused_turn_that_no_hook_told_of_brings_it_back_too(self):
+        for turn, owed in ((seats.answered("codex", "Fixed."), None),
+                           (seats.failed("codex", "cyber_policy", None, "Declined."), "turn")):
+            name, cfg = self.record("codex", turn, "› Ask Codex"), {**self.cfg, "continue_safety_pause": True}
+            self.assertEqual(watch.cut_off(cfg, name), (owed, None))
+            with (patch.object(orch, "listing", return_value=[{**self.seat, "exited": True}]),
+                  patch.object(orch, "ensure", return_value="resumed") as back):
+                watch.revive_seats(cfg, self.lines.append)
+            self.assertEqual((back.called, watch.seat_read(name).get("owed_lines")), (bool(owed), None))
+        self.assertEqual(self.lines, [f"reopened {name}"])
+
     def test_a_question_that_stands_beside_a_refused_line_is_in_no_turn(self):
         self.refused()
         notify.record(self.name, "needs", "Which port?")
@@ -103,6 +166,8 @@ class SafetyPauseSetting(unittest.TestCase):
             row = watch.announce_state(self.seat, look=True)
             self.assertEqual((row["reason"], row.get("in_turn")), ("Which port?", in_turn))
             self.look()
+        config.record_hook_fact(self.name, {"event": "UserPromptSubmit", "at": config.heard_at(self.name)})
+        self.assertEqual(watch.announce_state(self.seat, look=True)["reason"], "Which port?")   # still
 
     def test_its_notice_goes_once_its_record_ends_otherwise_and_it_is_typed_at(self):
         self.refused()

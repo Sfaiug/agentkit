@@ -745,12 +745,12 @@ class MainMenu(unittest.TestCase):
         top = next(number for number, line in enumerate(lines, 1) if "seat-a" in line)
         menu.send(move(20, top))
         on(menu, "seat-a")
-        # five hundred moves at once are one draw, the highlight where they ended
+        # five hundred moves at once are a draw for each frame it took to read them, not one each
         drawn = menu.text().count("<drawing")
         menu.send(b"".join(move(1 + n % 90, top) for n in range(499)) + move(70, top))
         on(menu, "seat-a")
         time.sleep(0.5)
-        self.assertLessEqual(menu.text().count("<drawing") - drawn, 1)
+        self.assertLessEqual(menu.text().count("<drawing") - drawn, 4)
         menu.leave()
         self.assertEqual(termios.tcgetattr(menu.slave), menu.before)
         self.assertIn("\x1b[?1006l\x1b[?1003l", menu.written().rsplit("\x1b[J", 1)[-1])

@@ -270,6 +270,7 @@ def timed(cwd, versions, command):
     change adds, and would drop their times from the record."""
     from . import gate, record, worker
     found = []
+    times = handed(cwd)
     config.ensure_dirs()
     with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
         checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
@@ -283,7 +284,7 @@ def timed(cwd, versions, command):
                 # run of named tests lets it.
                 worker.boxed(["bash", "-c", command], 3600 * record.CEILING_HOURS,
                              cwd=str(checkout), env={**gate.suite_env(), "AK_SHARD": "1/1"},
-                             only=list(files), ran=[], activity=log, output=output,
+                             times=times, only=list(files), ran=[], activity=log, output=output,
                              silence=60 * record.SILENCE_MINUTES, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)
             kept = (gitcall.git(checkout, "rev-parse", "HEAD", check=False) == sha

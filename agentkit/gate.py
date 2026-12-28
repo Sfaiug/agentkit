@@ -53,8 +53,14 @@ GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each re
 # ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
 # held and 6 ran a piece.
 CORE_WAIT = 30
+
+
+class _Estimate(int):
+    """MiB nobody measured of the suite they price: its turns reserve no live room (`_held_cost`)."""
+
+
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
-HEAVY_MEM_MB = 410
+HEAVY_MEM_MB = _Estimate(410)
 LEAST_PIECE = 5 * 60  # least seconds of work in a piece cut for turns yet to free: each adds about 20
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
@@ -165,6 +171,11 @@ def _load(value):
 
 
 def _run_readings(**modes):
+    if not modes.get("shared_memory"):
+        modes["inherit_cpu"] = modes.get("check") or (lambda: not orch.user_manager())
+        # Only hints for sampling. Admission reads the actual reservations under _place_costs.
+        modes["cpu_peers"] = lambda: {c[2] for c in _held_prices(_heavy_max_existing() + 1).values()
+                                      if c and c[2]}
     return host.host_readings(slice_dir=orch.slice_cgroup, cpu_dir=orch.run_slice_cgroup,
                               **{mode: on for mode, on in modes.items() if on})
 
@@ -178,7 +189,7 @@ def host_status_line():
     A third names each seat holding a core (`cores.holding`), while one is: a seat's own shell
     takes from the room `derived_heavy_limit` reads, and only that seat is told.
     """
-    readings = _run_readings()
+    since, readings = time.time(), _run_readings()
     minimum, maximum = resource_limits(readings)
     cpus = host._reading(readings, "cpus", "nproc") or 1
     gates, signal = [], ""
@@ -198,7 +209,7 @@ def host_status_line():
         heavy = ("heavy suites: no cap (pinned)" if not pinned else
                  f"heavy suites: {pinned} at once (pinned)")
     else:
-        heavy = f"heavy suites: {derived_heavy_limit(readings)} at once (derived)"
+        heavy = f"heavy suites: {derived_heavy_limit(readings, since=since)} at once (derived)"
     segment = ""
     unit = host._unit_memory(readings)
     if unit and len(unit) > 3 and unit[3]:
@@ -898,7 +909,11 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             if wait_kind == "paused" and not behind:
                 counted = time.time(), time.monotonic()
             else:
-                counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
+                # Like the lightweight waiter, charge no poll to a launch taken during the sleep.
+                with run_record.recovery_lock(run_dir) if validate else nullcontext():
+                    if validate:
+                        validate(run_record.read_state(run_dir) or {})
+                    counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
             waiting_behind = behind_first(run_dir.name)
             if between is not None:
                 pick_up(waiting_behind)
@@ -1007,14 +1022,14 @@ def _heavy_max_existing():
         return -1
 
 
-def _heavy_held():
+def _heavy_held(since=math.inf):
     """What one piece of each held turn's holder costs (`_held_cost`), including high slots left
     by a larger limit."""
     with _place_costs():
-        return list(_held_prices(_heavy_max_existing() + 1).values())
+        return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False):
+def _held_prices(count, vouched=False, since=math.inf):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
     turns held now, read inside `_place_costs`; `vouched`, None for one no holder vouches for
     (`_vouch`).
@@ -1033,7 +1048,7 @@ def _held_prices(count, vouched=False):
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     held[index] = (None if vouched and not _vouched(slot) else
-                                   _held_cost(slot))
+                                   _held_cost(slot, since))
         except OSError:
             pass
     return held
@@ -1051,9 +1066,19 @@ def _place_costs(wait=True):
         yield
 
 
+def _measured(cost):
+    return not isinstance(cost[1], _Estimate)
+
+
+def _stamp(slot):
+    """The mtime of the turn file `slot` in ns, or None where it cannot be read."""
+    with suppress(OSError):
+        return os.fstat(slot.fileno()).st_mtime_ns
+
+
 def _say_cost(slot, cost, start=False):
-    """Write `cost`, (cpus, mem_mb) of one piece run on the held turn `slot`, and the cgroup this
-    process runs in, into its lock file, inside `_place_costs`.
+    """Write `cost`, (cpus, mem_mb) of one piece run on the held turn `slot`, whether its memory
+    was measured, and the cgroup this process runs in, into its lock file, inside `_place_costs`.
 
     Each holder writes on taking a turn and only a held turn is read: the lock says whether its
     holder lives, the text what it costs.  A failed write costs the count's accuracy, never the
@@ -1062,17 +1087,17 @@ def _say_cost(slot, cost, start=False):
     whole = False
     try:
         group = host.process_cgroup()
-        said = json.dumps({"cpus": cost[0], "mem_mb": cost[1],
+        said = json.dumps({"cpus": cost[0], "mem_mb": cost[1], "measured": _measured(cost),
                            "cgroup": group and str(host.cgroup_path(group))}).encode()
-        kept = os.fstat(slot.fileno())
+        kept = None if start else _stamp(slot)
         try:    # unbuffered: a refused write leaves no bytes to land once the lock is gone
             os.ftruncate(slot.fileno(), 0)
             while said and (written := os.write(slot.fileno(), said)):
                 said = said[written:]
             whole = not said
-        finally:    # a price alone starts no piece: the mtime says when one last started
-            if not start:
-                os.utime(slot.fileno(), ns=(kept.st_atime_ns, kept.st_mtime_ns))
+        finally:    # a price alone starts nothing: the mtime says when the turn or a piece did
+            if kept is not None:
+                os.utime(slot.fileno(), ns=(kept, kept))
     except OSError:
         pass
     return _vouch(slot, whole)
@@ -1116,18 +1141,32 @@ def _unlock(slot):
     fcntl.flock(slot, fcntl.LOCK_UN)
 
 
-def _held_cost(slot):
-    """What one piece of the holder of the turn open at `slot` costs and the cgroup it runs in
-    (`_say_cost`), or None where the file says nothing: a holder on code from before 11 Nov 2026.
-    One on code from before groups names no cgroup: None in its place."""
+def _held_cost(slot, since):
+    """What one piece of the holder of the turn open at `slot` costs, the cgroup it runs in
+    (`_say_cost`) and the MiB a sample begun at `since` may not show yet, or None where the file
+    says nothing: a holder on code from before 11 Nov 2026.
+    One on code from before groups names no cgroup: None in its place.
+
+    A measured piece's memory shows within a poll of its turn's grant or its own start, the
+    file's mtime: until then two holders each took two turns at 500 MiB in the same 1,050 free.
+    An mtime a poll ahead is from before the clock was set back; one unread may be new."""
     try:
         said = json.load(slot)
     except (OSError, ValueError):
         said = None
     said = said if isinstance(said, dict) else {}
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
-    return (*cost, Path(group) if isinstance(group, str) and group else None) if all(
-        map(_a_cost, cost)) else None
+    if not all(map(_a_cost, cost)):
+        return None
+    starting = said.get("measured") is True and (
+        (at := _stamp(slot)) is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL)
+    return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
+            cost[1] if starting else 0)
+
+
+def _starting_mb(costs):
+    """The MiB these turns may yet take of the live room (`_held_cost`); a bare price says none."""
+    return sum(sum(cost[3:]) for cost in costs if cost)
 
 
 def _first_landing_wait(run_dir):
@@ -1382,29 +1421,30 @@ class _Pieces:
         self.cond, self.hold = threading.Condition(), None
         self.red, self.early, self.stopped = None, None, False
 
-    def sendable(self):
+    def sendable(self, alias=None):
         """Those a machine asked now may take: an early repeat runs here alone (`repeat`)."""
-        return [index for index in self.waiting if index != self.early]
+        return [index for index in self.waiting
+                if index != self.early and alias not in self.lost.get(index, ())]
 
     def mine(self, there):
         if not there:
             return sorted((index for index in self.waiting
                            if index == self.early or not (self.defer and self.there)),
                           key=lambda index: index != self.early)
-        return [index for index in self.sendable() if there not in self.lost.get(index, ())]
+        return self.sendable(there)
 
     def useful(self, alias, times, preparations):
         """Estimate the same pull on a snapshot. A reservation that lost a piece skips
         that one but can still take the next in queue order."""
         with self.cond:
-            waiting = self.sendable()
+            waiting = self.sendable(alias)
             if not waiting:
                 return False
             places = [(there, set(mine)) for there in self.out.values()
                       if (there or not self.defer) and (mine := self.mine(there))]
         try:
             first = preparations[alias] + times[alias]
-            seconds = [times[history.machine_name(there and there.alias)] for there, _ in places]
+            seconds = [times[history.machine_name(there)] for there, _ in places]
         except KeyError:
             return True
         finishes = seconds.copy()
@@ -1520,8 +1560,9 @@ class _GateHold:
         first was: its own piece's `cost` decides its places and its turns, which say it
         (`_say_cost`), and those free now join the hold.  A hold taken for no pieces has no way
         to ask for them (`more`) and stays one place."""
-        if self.more and cost != self.cost:
-            with _place_costs():
+        if self.more and (cost != self.cost or _measured(cost) != _measured(self.cost)):
+            # The costs lock itself can take the last descriptor.
+            with host.pinned_cgroup(), _place_costs():
                 self.cost = cost
                 for slot in self.slots:
                     _say_cost(slot, cost)
@@ -1684,7 +1725,7 @@ class _GateHold:
 
 def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
                         job_mem_mb=HEAVY_MEM_MB, *, unit=False, others=(), check=False,
-                        landing_since=None, seen=None, reserve=None):
+                        landing_since=None, seen=None, reserve=None, starting_mb=0, since=None):
     """Running suites plus how many more the live headroom fits; at least one.
 
     The runs slice's idle cores over one suite's 0.7, and free memory over 0.4 GB,
@@ -1706,14 +1747,23 @@ def derived_heavy_limit(readings=None, running=None, job_cpus=HEAVY_CPUS,
     two lines whose pieces cost 2.0 and 0.7 counted each other's at their own and put 25.9
     cores' worth on 18 (11 Nov 2026).  With no `running` given, every held turn is another's.
     A `reserve` read already (`_reserve`) is not read again.
+    What turns starting may yet use (`_held_cost`, for a sample begun at `since`) comes off the
+    live room they share: the `others`' as said, the caller's own as `starting_mb`.
     """
-    if running is None:
-        others = _heavy_held()
-        running = len(others)
+    since, memory = time.time() if since is None else since, None
     if readings is None:
         readings = _run_readings(check=unit or check)
-    more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check,
-                 landing_since=landing_since, seen=seen, reserve=reserve)
+    if running is None:    # once sampled, as turns come and go meanwhile
+        others = _heavy_held(since)
+        if not (unit or check) and _starting_mb(others):    # its sample leaves out groups here
+            around = host.host_readings(slice_dir=orch.slice_cgroup, check=True, memory_only=True)
+            others = _heavy_held(since)
+            memory = _shared_memory(readings, False, others, reserve)
+            memory[-1].extend((inside, free, None) for inside, free, _ in _memory_ceilings(
+                around, True, others)[1] if _starting_mb(inside))
+        running = len(others)
+    more = _more(readings, running, job_cpus, job_mem_mb, unit, others, check, memory=memory,
+                 landing_since=landing_since, seen=seen, reserve=reserve, starting_mb=starting_mb)
     return 1 if more is None else max(1, running + more)
 
 
@@ -1721,8 +1771,9 @@ def places(piece_cpus, piece_mem_mb):
     """How many pieces of that cost this host fits now beside the turns held here, as a line's
     check reads its room: a red stack's narrowing runs as many probes here in a round where no
     suite helper has a place (land._round). 0 where none fits."""
-    others = _heavy_held()
-    return _more(_room_readings(), len(others), piece_cpus, piece_mem_mb, True, others) or 0
+    since = time.time()
+    readings, others = _room_readings(), _heavy_held(since)
+    return _more(readings, len(others), piece_cpus, piece_mem_mb, True, others) or 0
 
 
 def fits_whole(command, cwd):
@@ -1733,7 +1784,8 @@ def fits_whole(command, cwd):
     not cut into pieces is one.
     Where neither resource answers it has, as the derived limit fails open."""
     cpus, mem_mb = suite_cost(command, cwd, None)[1:]
-    readings, others = _run_readings(check=True), _heavy_held()
+    since = time.time()
+    readings, others = _run_readings(check=True), _heavy_held(since)
     memory = _shared_memory(readings, True, others)
     room = _more(readings, len(others), cpus, mem_mb, True, others, memory=memory)
     every = _at_rest(readings, memory, cpus, mem_mb) if names_shard(command) else 1
@@ -1842,8 +1894,14 @@ def _memory_ceilings(readings, check, others):
     if named := readings.get("memory_groups"):
         return False, [(inside(group), free, cap) for group, free, cap in named]
     if not check:
-        if group := host._slice_or_unit_memory(readings):
-            return True, [(others, group[1] - group[0], group[1])]
+        if pool := host._slice_or_unit_memory(readings):
+            used, high, *_ = pool
+            of_slice = all(host._usable_mb(host._reading(readings, f"slice_memory_{part}_mb"))
+                           for part in ("used", "high"))
+            # It holds every turn at rest, but one starting takes live room of its own groups:
+            # a slice's here, a unit's as `derived_heavy_limit` reads those around this process.
+            live = inside(orch.slice_cgroup()) if of_slice else []
+            return True, [(others, None, high), (live, high - used, None)]
         return False, []
 
     usable = host._usable_mb
@@ -1855,7 +1913,9 @@ def _memory_ceilings(readings, check, others):
     high = readings.get("slice_memory_high_mb")
     unit = host._unit_memory(readings, require_used=False)
     cap = host._reading(readings, "unit_memory_max_mb")
-    relative = host.process_cgroup() if usable(high) or unit or usable(cap) else None
+    free = host._reading(readings, "unit_memory_max_headroom_mb")
+    measured = run_record.finite_number(free)
+    relative = host.process_cgroup() if usable(high) or unit or usable(cap) or measured else None
     caller = (host.cgroup_path(relative) if relative and
               not {".", ".."}.intersection(relative.split("/")) else None)
     ceilings = []
@@ -1867,8 +1927,7 @@ def _memory_ceilings(readings, check, others):
         used, high, _, name, _ = unit
         ceilings.append(limit(_unit_group(name, caller), used, high))
     shared = bool(ceilings)
-    free = host._reading(readings, "unit_memory_max_headroom_mb")
-    if run_record.finite_number(free):
+    if measured:
         # A measured aggregate charges named holders only in the caller's known subtree.
         ceilings.append((inside(caller), free, cap))
     elif usable(cap):
@@ -1907,11 +1966,13 @@ def _shared_memory(readings, check, others, reserve=None):
     return room, whole, *_memory_ceilings(readings, check, others)
 
 
-def _memory_candidates(memory, cost):
-    """How many pieces fit now under each measured limit, before counting reservations."""
+def _memory_candidates(memory, cost, others=(), starting_mb=0):
+    """How many pieces fit now under each measured limit, before counting reservations, beside
+    what is starting there: of the `others` those that share it, and the caller's `starting_mb`."""
     free, _, _, ceilings = memory
-    rooms = [free, *(room for _, room, _ in ceilings)]
-    return [_fits(room, cost) for room in rooms if run_record.finite_number(room)]
+    rooms = [(free, others), *((room, inside) for inside, room, _ in ceilings)]
+    return [_fits(room - starting_mb - _starting_mb(sharing), cost)
+            for room, sharing in rooms if run_record.finite_number(room)]
 
 
 def _piece_fits(cpus, mem_mb, landing_since, waited=False):
@@ -2036,10 +2097,10 @@ def _shared_cpu_free(readings, effective, landing_since):
 
 
 def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *, memory=None,
-          landing_since=None, seen=None, reserve=None):
+          landing_since=None, seen=None, reserve=None, starting_mb=0):
     """How many more jobs fit beside `running`, as `derived_heavy_limit` weighs them; None where
     neither resource answers. Save only measured room for repricing in `seen`."""
-    if _memory_pressure_reason(readings)[0]:
+    if readings.get("cpu_moved") or _memory_pressure_reason(readings)[0]:
         return 0
     if (cpu_quota := _effective_cpu(readings)) is not None:
         used = host._reading(readings, "slice_cpu_used")
@@ -2058,21 +2119,43 @@ def _more(readings, running, job_cpus, job_mem_mb, unit, others, check=False, *,
             cpu_free = None
         cpu_whole = cpus
     memory = memory or _shared_memory(readings, unit or check, others, reserve)
-    more = functools.partial(_more_at, readings, running, unit, others, cpu_free, cpu_whole, memory)
+    more = functools.partial(_more_at, readings, running, unit, others, cpu_free, cpu_whole, memory,
+                             starting_mb)
     result = more(job_cpus, job_mem_mb)
     if seen is not None and result is not None:
         seen[:] = readings, memory, running, more
     return result
 
 
-def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_cpus, job_mem_mb):
+def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, starting_mb,
+             job_cpus, job_mem_mb):
     _, mem_whole, _, ceilings = memory
-    candidates = _memory_candidates(memory, job_mem_mb)
+    candidates = _memory_candidates(memory, job_mem_mb, others, starting_mb)
     if cpu_free is not None:
         candidates.append(_fits(cpu_free, job_cpus))
     mine = max(0, running - len(others))
     if unit and (own_cpu := _check_cpu_limit(readings)) is not None:
         candidates.append(_fits(own_cpu, job_cpus) - mine)
+    if limits := readings.get("inherited_cpu"):
+        # Only CPU use in the holder's own group can offset its reservation.
+        own = limits[0][0]
+        held = Counter({own: mine * job_cpus})
+        for cost in others:
+            path = os.path.realpath(cost[2]) if cost and len(cost) > 2 and cost[2] else own
+            held[path] += cost[0] if cost else job_cpus
+        pending = held - Counter(readings["holder_usage"])
+        for group, cap, used in limits:
+            if cap is not None:
+                inside = [p for p in held if not group or Path(p).is_relative_to(group)]
+                charge = max(sum(held[p] for p in inside), (used or 0) + sum(pending[p] for p in inside))
+                candidates.append(_fits(cap - charge, job_cpus))
+        if shared := readings.get("cpu_sets"):
+            # Groups with no limit in common still meet on the processors both may use.
+            sets, idle = shared
+            if not held.keys() <= sets.keys():    # one took turns since: the next look samples it too
+                return 0
+            for amounts, room in ((held, dict.fromkeys(idle, 1.0)), (pending, idle)):
+                candidates.append(_fits(_spare_cpus(sets, own, amounts, room), job_cpus))
     for inside, _, ceiling in ceilings:
         if run_record.finite_number(ceiling):
             candidates.append(_fits(ceiling - sum(cost[1] for cost in inside if cost), job_mem_mb)
@@ -2085,6 +2168,56 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, job_c
                                                         (mem_whole, job_mem_mb)))
                    if total is not None]
     return max(0, min(candidates))
+
+
+def _spare_cpus(sets, own, amounts, room):
+    """How many more cores group `own` can use on its processors once every group in `sets`, {group:
+    its processors}, has its share of `amounts` on its own, each processor holding its `room`.  A
+    group whose processors are unknown, an empty set, takes none.
+
+    Three sets can fill a processor that any two of them leave free, so the amounts are placed, the
+    caller's last: each goes by the shortest path to room, moving what is in its way to another
+    processor of its own set.
+    """
+    mine, wanted, dust = sets[own], Counter(), 1e-12
+    for group, cpus in sets.items():
+        wanted[cpus] += amounts[group]
+    kept = wanted.pop(mine)
+    # Off the caller's processors first: what lands on them only has to be moved off again.
+    order = {cpus: sorted(cpus, key=mine.__contains__) for cpus in (*wanted, mine)}
+    left, placed = dict(room), {cpu: Counter() for cpu in room}
+
+    def path(start):
+        """From a processor with room back to the set `start`: processor, set, processor, ..."""
+        came, queue = {start: None}, [start]
+        for cpus in queue:    # grows by each set found in the way
+            for cpu in order[cpus]:
+                if cpu in came:
+                    continue
+                came[cpu] = cpus
+                if left[cpu] > dust:
+                    found = [cpu]
+                    while (back := came[found[-1]]) is not None:
+                        found.append(back)
+                    return found
+                movable = [other for other, cores in placed[cpu].items()
+                           if cores > dust and other not in came]
+                came.update(dict.fromkeys(movable, cpu))
+                queue += movable
+        return None
+
+    for cpus, amount in (*wanted.items(), (mine, math.inf)):
+        got = 0.0
+        while amount - got > dust and (found := path(cpus)):
+            onto, off = zip(found[::2], found[1::2]), [*zip(found[2::2], found[1::2])]
+            step = min(amount - got, left[found[0]], *(placed[cpu][who] for cpu, who in off))
+            got += step
+            left[found[0]] -= step
+            for cpu, who in onto:
+                placed[cpu][who] += step
+            for cpu, who in off:
+                placed[cpu][who] -= step
+    return got - kept
 
 
 def _fits(room, cost):
@@ -2109,7 +2242,7 @@ def whole_checks_that_fit(command=None):
 
 
 def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None,
-                       elsewhere=None, until=None, wait=True, seen=None, spare=None):
+                       elsewhere=None, until=None, wait=True, seen=None, spare=None, keep_log=False):
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
@@ -2171,7 +2304,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         waiting.enter_context(filed(False))
         # Only turns granted stay open between looks, one handle each: probes left open filled
         # the table the next look read the minimum in.
-        seen_slots, owned = 0, {}
+        seen_slots, owned, granted = 0, {}, {}
         slot_lock = nullcontext()
 
         def close_owned():
@@ -2181,14 +2314,19 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
         files.callback(close_owned)
 
         def give_back(turns):
-            """Close turns lost on rank or shed so the next look can read the reserve."""
+            """Close turns lost on rank or shed so the next look can read the reserve.  One no
+            piece started on leaves its file the time it had before its grant."""
             for fh in turns:
+                before, grant = granted.pop(fh, (None, None))
+                if before is not None and _stamp(fh) == grant:
+                    with suppress(OSError):
+                        os.utime(fh.fileno(), ns=(before, before))
                 _unlock(fh)
                 with suppress(OSError):    # a price left unwritten (`_say_cost`) fails no wait
                     owned.pop(fh.name).close()
             return []
 
-        def admit(mine=(), idle=0, cost=cost, seen=None):
+        def admit(mine=(), idle=(), cost=cost, seen=None):
             """`idle` of `mine` run no piece: they are of those the headroom fits, not running."""
             nonlocal seen_slots
             try:
@@ -2199,16 +2337,19 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                     log(f"done-when: {exc} · the heavy suite takes a derived turn")
                 pinned = None
             # CPU sampling sleeps; locking free slots across it would count them as running.
+            since = time.time()
             readings = _room_readings() if pinned is None and not spare else None
             # A shed must finish unlocking before growth can reuse or close the same handle.
-            with slot_lock, _place_costs(wait=not spare):
+            # Keep membership for _say_cost before turns fill the table. A spare rechecks it live.
+            with slot_lock, _place_costs(wait=not spare), \
+                    (nullcontext() if spare else host.pinned_cgroup()):
                 total = max(1, _heavy_max_existing() + 1, seen_slots)
                 # Read before the turn files open: they can fill the descriptor table, and a
                 # minimum left unread for want of a descriptor spent the whole reserve.
                 reserve = (None if readings is None or _memory_pressure_reason(readings)[0]
                            else _reserve(_total_mb(readings)))
                 # holders say theirs only under this lock
-                prices = _held_prices(total, vouched=bool(spare))
+                prices = _held_prices(total, vouched=bool(spare), since=since)
                 opened = []
 
                 def open_slot(index):
@@ -2238,9 +2379,11 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         new_limit = held + spare[1](others)
                     else:
                         new_limit = pinned if pinned is not None else derived_heavy_limit(
-                            readings, held - idle, *cost, unit=pieces, others=others, check=True,
-                            seen=seen, landing_since=landing_since if rank[3] else None,
-                            reserve=reserve)
+                            readings, held - len(idle), *cost, unit=pieces, others=others,
+                            check=True, seen=seen, reserve=reserve,
+                            landing_since=landing_since if rank[3] else None,
+                            starting_mb=_starting_mb(prices.get(index) for index, fh in enumerate(
+                                slots) if fh in mine and fh not in idle))
                     while len(slots) < new_limit:
                         slots.append(open_slot(len(slots)))
                     seen_slots = len(slots)
@@ -2262,8 +2405,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         except OSError as exc:
                             if exc.errno == errno.EMFILE:
                                 candidates.remove(new[-1])
-                    for fh in candidates:
-                        said = _say_cost(fh, cost, start=not pieces)    # pieces start as they claim
+                    for fh in candidates:    # taken from now, and again as a piece claims it
+                        before = _stamp(fh)
+                        said = _say_cost(fh, cost, start=True)
+                        granted[fh] = before, _stamp(fh)
                         if spare and not said:    # others would count it at a price not its own
                             return [], new_limit, held
                         owned[fh.name] = fh
@@ -2296,7 +2441,10 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             turnless = False
             try:
                 while True:
-                    log_path.write_text(said + "\n")
+                    if keep_log:    # earlier pieces' output and timing offsets still count
+                        log_path.touch()
+                    else:
+                        log_path.write_text(said + "\n")
                     run_record.stop_check(run_dir)
                     if (until or time.sleep)(GATE_POLL):
                         turnless = True
@@ -2367,7 +2515,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
 
     def more(mine, idle, cost):
         refresh()
-        freed, limit, _ = admit(mine, idle, cost)
+        freed, limit, _ = admit(mine, hold.idle[:idle], cost)
         return beyond(freed), limit
 
     @contextmanager
@@ -2444,9 +2592,17 @@ def _spare_hold(repo, log_path, command):
                               spare=(cost, fits))
 
 
+def _finish_suite(away, parcels):
+    shards = parcels.pop((away.alias, away.key), {})
+    costs = helper.finish(away, limits={shard: mb for shard, (_, mb) in shards.items()})
+    if costs and shards:
+        history.helper_costs((ended, costs[shard]) for shard, (ended, _) in shards.items()
+                             if ended and ran_to_end(ended.get("exit")) and shard in costs)
+
+
 @contextmanager
 def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, commit=None):
-    """One host-wide heavy-suite turn, held for as long as the list runs.
+    """One host-wide heavy-suite turn for a list, or a helper placement per sharded command.
 
     Only the heavy suite -- the `# once` line, the repository's `tests:` suite --
     takes one at landing; every other done-when command
@@ -2492,7 +2648,10 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         yield
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
-    _GATE_HELD.prepared = {}    # one tree can serve several commands of the list
+    _GATE_HELD.trees = trees = {}    # one reusable checkout per helper
+    _GATE_HELD.retired = retired = []
+    _GATE_HELD.prepared = {}
+    _GATE_HELD.parcels = parcels = {}
     _GATE_HELD.seen = []    # what the first look here saw (`_acquire_gate_turn`)
     record = ExitStack()
     try:
@@ -2501,13 +2660,15 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         sharded = command and cwd and names_shard(command)
         _GATE_HELD.hold = (_GATE_HELD.home(command, wait=False, seen=_GATE_HELD.seen)
                            if sharded and _home_tests() else None)
+        if sharded:    # even a helper joining later shares the list's AK_TIMES
+            _, times = record.enter_context(_record(cwd))
         if sharded and not _GATE_HELD.hold:
             cost = suite_cost(command, cwd, run_dir)[1:]
-            _, times = record.enter_context(_record(cwd))
+            _GATE_HELD.first = command, cost
             line, files = pinned(command, times)
             def ask(say):
                 _GATE_HELD.away, _GATE_HELD.here = helper.start(
-                    *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared,
+                    *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared, trees=trees,
                     **({"commit": commit} if commit else {}))
                 return _GATE_HELD.away
             if not ask(log or (lambda line: None)):
@@ -2527,14 +2688,12 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
         yield
     finally:
         record.close()
-        current, _GATE_HELD.hold = getattr(_GATE_HELD, "hold", None), None
-        away = _GATE_HELD.away
-        _GATE_HELD.prepared = _GATE_HELD.seen = None
+        _GATE_HELD.first = _GATE_HELD.trees = _GATE_HELD.retired = None
+        _GATE_HELD.prepared = _GATE_HELD.parcels = _GATE_HELD.seen = None
         _GATE_HELD.away = _GATE_HELD.home = _GATE_HELD.here = None
-        if current is not None:
-            current.release()
-        if away is not None:
-            helper.finish(away)
+        release_turn()
+        for tree in (*retired, *trees.values()):
+            _finish_suite(tree, parcels)
 
 
 @contextmanager
@@ -2640,11 +2799,9 @@ def busy_turn(run_dir, log_path, log, command=None, cwd=None):
     time.sleep(GATE_POLL)
     if hold is None:
         return 0.0
-    kept = log_path.read_bytes()
     began = time.monotonic()
     _GATE_HELD.hold = _acquire_gate_turn(run_dir, log_path, log, command, cwd,
-                                      context=hold.context)
-    log_path.write_bytes(kept)
+                                         context=hold.context, keep_log=True)
     return time.monotonic() - began
 
 
@@ -2684,7 +2841,8 @@ def suite_cost(command, cwd, run_dir):
     cost = read_suite_cost(path)
     def measured(name, estimate):
         value = cost.get(name)
-        return max(estimate, value) if _a_cost(value) else estimate
+        # `+` makes a measure no more than the estimate a plain number too, no `_Estimate`.
+        return +max(estimate, value) if _a_cost(value) else estimate
     return path, measured("cpus", HEAVY_CPUS), measured("mem_mb", HEAVY_MEM_MB)
 
 
@@ -3015,12 +3173,15 @@ def check_cheaper(argv):
     with tempfile.TemporaryDirectory(prefix="cheaper-", dir=config.TMP) as scratch:
         checkout = Path(scratch, "checkout")
         roundloop._check_checkout(here, checkout, tip)
+        # Handed over as every suite's is: a runner may print its times only where ak gives it these.
+        record = Path(scratch, "AK_TIMES")
+        record.write_text(suite_times.handed(here))
         for side, root in (("target", checkout), ("here", here)):
             asked = [file for file in files if (root / file).is_file()]
             only, *told = (Path(scratch, f"{side}-{key}") for key in (
                 "AK_ONLY", "AK_RAN", "AK_FAILED", "AK_NOT_THERE"))
             only.write_text("".join(f"{file}\n" for file in asked), errors="surrogateescape")
-            env = {**suite_env(), "AK_SHARD": "1/1",
+            env = {**suite_env(), "AK_SHARD": "1/1", "AK_TIMES": str(record),
                    **{path.name.removeprefix(f"{side}-"): str(path) for path in (only, *told)}}
             # a branch that took each of its files out has nothing to run
             command = (gitcall.declared(root, "tests") or "false") if asked else "true"
@@ -3276,7 +3437,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               confirmed, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
-              inventory_seconds=None, commit=None, clashed=None, **kwargs):
+              commit=None, clashed=None, before_replay=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3337,6 +3498,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     again alone on the turn here a waiting piece would take, its runner ending them, settle the
     suite red: no waiting piece starts after, those started end as they would, and the output
     names those never started, which leave no exit, row or pace.
+    `before_replay` is called before each wave of whole pieces going again (`go_again`), with
+    nothing running and no turn asked for it: what it raises ends the suite there.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3439,13 +3602,60 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         if measured:
             measured.overflowed(path, planned)
         return result
-    with gate_turn(run_dir, activity, log, command, cwd, **remote_commit):
+    with gate_turn(run_dir, activity, log, command, cwd, **remote_commit), ExitStack() as files:
         hold = getattr(_GATE_HELD, "hold", None)
         away = getattr(_GATE_HELD, "away", None)
         path, cpu, mem = suite_cost(command, cwd, run_dir)
+        there_command, there_files = pinned(command, times)
+        reason = getattr(_GATE_HELD, "here", None)
+        prepared = getattr(_GATE_HELD, "prepared", None)
+        trees = getattr(_GATE_HELD, "trees", None)
+        retired = getattr(_GATE_HELD, "retired", None)
+        deadline = time.monotonic() + limit
+
+        def turn_here(waiting, probe=False):
+            """Only queueing for a turn stops the clock. A later command probes first."""
+            nonlocal hold, reason, deadline, env
+            joined, began, probed = None, time.monotonic(), 0.0
+
+            def elsewhere():
+                nonlocal joined, reason, probed
+                started, said = time.monotonic(), []
+                joined, reason = helper.start(
+                    cpu, mem, cwd, said.append, there_command, files=there_files, prepared=prepared,
+                    trees=trees, useful=None if probe else pieces_left.sendable,
+                    retire=retired.append if trees is not None else None, **remote_commit)
+                probed += time.monotonic() - started
+                for line in said if joined and log else ():
+                    log(line)
+                return joined or began + probed >= deadline
+
+            if probe and elsewhere():
+                return joined
+            hold = _GATE_HELD.hold = _GATE_HELD.home(
+                command, elsewhere=elsewhere if waiting else None, keep_log=True)
+            queued = max(0.0, time.monotonic() - began - probed)
+            deadline += queued
+            if on_wait is not None:
+                on_wait(queued)
+            env = suite_env()
+            return joined
+
+        first = getattr(_GATE_HELD, "first", None)
+        if away or first is not None:
+            files.callback(release_turn)    # a fallback belongs to this command alone
+        if first is not None:
+            _GATE_HELD.first = ()
+            # An unused preparation reserves CPUs against the next probe.
+            if first != (command, (cpu, mem)) or (
+                    trees and away.alias not in helper._takers("tests")):
+                if first and trees:
+                    helper.finish(trees.pop(away.alias))
+                release_turn()
+                hold = None
+                away = turn_here(True, probe=True)
         if hold:
             hold.suite((cpu, mem))
-        there_command, there_files = pinned(command, times)
         # Twice the places it starts with, so a faster machine takes more and every place ends
         # near the others; without a turn every piece runs at once.  The helper's count as many
         # as it fits empty: a suite starting on its little room grows into what frees there.
@@ -3458,7 +3668,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         at_once = len(hold.slots) if hold else count
         # the piece threads do not inherit this thread's held turn
         env = suite_env()
-        deadline = time.monotonic() + limit
         cancel, writing = threading.Event(), threading.Lock()
         last_shard = None
         measure = _SuiteMeasure(run_dir)
@@ -3467,10 +3676,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
-        home_reason = getattr(_GATE_HELD, "here", None) or (
+        home_reason = reason or (
             "no place is left on the suite helper" if away else "a turn here was free first")
         home_reasons = {}
-        prepared = getattr(_GATE_HELD, "prepared", None)
+        parcels = getattr(_GATE_HELD, "parcels", None)
+        if parcels is None:
+            parcels = {}
         # Reprice the first look for this command. Sampling again spends the helper's deadline.
         joining = 0
         if bool(away) != bool(hold) and (look := getattr(_GATE_HELD, "seen", None)):
@@ -3481,8 +3692,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             else:    # a long suite has pieces for the turns that free as it runs
                 count = max(count, 2 * min(rest, _long_pairs(path, cpu)))
 
-        with ExitStack() as files, ThreadPoolExecutor(
-                max_workers=2 * (count + joining) + 1) as pool:
+        with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool:
             early = None
             starts, helper_starts, first_shards = 0, 0, set()
 
@@ -3590,6 +3800,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended,
                                                  **prepare}
+                        code, killed = None, False
                         try:
                             code, _, killed = (worker.limited if there else worker.boxed)(
                                 helper.piece(there, shard, there_command)
@@ -3601,7 +3812,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         except (OSError, subprocess.SubprocessError):
                             if not speculative:
                                 raise
-                            code, killed = None, False    # no process exit; retry after siblings
+                        finally:
+                            # Only FULL guarantees no box could replace a previous receipt.
+                            if there and (killed or code != helper.FULL):
+                                with writing:
+                                    shards = parcels.setdefault((there.alias, there.key), {})
+                                    shards[shard] = (None if shard in shards else ended, there.memory_mb)
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -3720,8 +3936,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     at a time waits for a piece and its turn, and once it has them the next waits:
                     a thread for each waiting piece grew with the cut, not with the turns."""
                     nonlocal early
-                    stays = True
-                    while stays and (taken := pieces_left.next(over, there)) is not None:
+                    stays, alias = True, there and there.alias
+                    while stays and (taken := pieces_left.next(over, alias)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
                         if index == pieces_left.early:
                             early = pool.submit(repeat, shard, results[index][3], turn)
@@ -3730,7 +3946,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         try:
                             if not there:
                                 futures.append(pool.submit(place))
-                            result = attempt(shard, first=True, there=there, turn=turn,
+                            request = there and helper.piece_request(there)
+                            result = attempt(shard, first=True, there=request, turn=turn,
                                              why=full and "every place on the suite helper is taken")
                             code, _, killed, tests, _ = result
                             if there and code in (*helper.GONE, helper.FULL) and not killed:
@@ -3740,13 +3957,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 reserve = ((hold or there) and code and ran_to_end(code)
                                            and not killed and bool(set(tests) - set(known)))
                         finally:
-                            pieces_left.done(index, back, turn, there, reserve)
+                            pieces_left.done(index, back, turn, alias, reserve)
+                        if there and back == helper.BROKEN and trees is not None:
+                            with pieces_left.cond:
+                                if (stale := trees.get(there.alias)) and stale.key == there.key:
+                                    retired.append(trees.pop(there.alias))
                         if there and not back and flaky is not None:
                             flaky.extend(helper.failed(there, shard, "flaky") or [])
                         if there and code and log is not None:
                             home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
-                        if back == helper.SHORT and (least := helper.short(there)) and log:
-                            log(f"the suite helper's VMs of {there.memory_mb} MiB ran out of "
+                        if back == helper.SHORT and (least := helper.short(request)) and log:
+                            log(f"the suite helper's VMs of {request.memory_mb} MiB ran out of "
                                 f"memory: its next VMs get {least} MiB")
                         elif back == helper.LOST and log:
                             # Without this a suite the helper lost reads as one it ran.
@@ -3773,11 +3994,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 lambda: ended() or pieces_left.mine(None), GATE_POLL)
                     return False
 
-                def let_go():    # a turn taken mid-pass ends with the suite, not with its list
-                    taken, _GATE_HELD.hold = _GATE_HELD.hold, None
-                    if taken is not None:
-                        taken.release()
-
                 @stops_all
                 def ask():
                     asked = time.monotonic()    # as the suite went
@@ -3802,24 +4018,41 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 pieces_left.cond.wait(GATE_POLL)
                             answer.append(None)
                         if joined := answer[0]:
-                            files.callback(helper.finish, joined)
                             for line in said if log else ():
                                 log(line)
                             run_there(joined)
 
                 def start(said, answer):
+                    # A late answer may outlive the list. Only an accepted offer can
+                    # replace one of its trees, which a sibling may still be using.
+                    with pieces_left.cond:
+                        previous = (trees or {}).copy()
                     joined = helper.start(cpu, mem, cwd, said.append, there_command,
                                           files=there_files, prepared=prepared, useful=useful,
+                                          trees=previous.copy(), retire=lambda _: None,
                                           **remote_commit)[0]
+                    old = joined and previous.get(joined.alias)
+                    fresh = joined and (not old or old.key != joined.key)
                     with pieces_left.cond:
-                        answer.append(joined)
+                        if not answer and joined and pieces_left.sendable(joined.alias):
+                            if trees is None:
+                                files.callback(_finish_suite, joined, parcels)
+                            elif fresh:
+                                if old and trees.get(joined.alias) is old:
+                                    retired.append(old)
+                                trees[joined.alias] = joined
+                            elif trees.get(joined.alias) is not old:
+                                joined = None    # a sibling reported it broken
+                            answer.append(joined)
+                        else:
+                            answer.append(None)
                         pieces_left.cond.notify_all()
-                    if joined and answer[0] is None:
+                    if fresh and not answer[0]:
                         helper.finish(joined)
 
                 def run_there(there):
                     with pieces_left.cond:
-                        vms = min(there.count, len(pieces_left.mine(there)))
+                        vms = min(there.count, len(pieces_left.sendable(there.alias)))
                         pieces_left.there += vms
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
@@ -3837,7 +4070,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         hold = _GATE_HELD.hold = _GATE_HELD.home(
                             command, path=Path(os.devnull), until=until)
                         if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
-                            files.callback(let_go)
                             hold.uneven, pieces_left.hold, env, here = (
                                 True, hold, suite_env(), True)
                             pieces_left.spare()    # its last may have started there meanwhile
@@ -3875,32 +4107,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     result and not result[0] and not result[2] for result in results):
                 log(f"every piece passed on the suite helper {machines.label(next(filter(None, where)).alias)}"
                     f"{' and this host' if not all(where) else ''}")
-            again, joined, retried = [], [None], set()
+            again, retried = [], set()
             settled = False
             turned = False    # a wait for a turn here is over, none taken where turns are off
-
-            def elsewhere():    # asked while waiting for a turn here
-                said = []
-                if pieces_left.waiting:
-                    joined[0] = helper.start(cpu, mem, cwd, said.append, there_command,
-                                             files=there_files, prepared=prepared,
-                                             **remote_commit)[0]
-                if joined[0]:
-                    files.callback(helper.finish, joined[0])
-                    for line in said if log else ():
-                        log(line)
-                return joined[0]
-
-            def turn_here():    # as busy_turn's: no ceiling is charged with the wait
-                nonlocal hold, deadline, env
-                joined[0] = None
-                began = time.monotonic()
-                hold = _GATE_HELD.hold = _GATE_HELD.home(command, elsewhere=elsewhere)
-                queued = time.monotonic() - began
-                deadline += queued
-                if on_wait is not None:
-                    on_wait(queued)
-                env = suite_env()
 
             def wait_busy():
                 nonlocal hold, deadline, env
@@ -3960,10 +4169,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 if hold or turned or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
                     break
-                turn_here()
-                turned = not joined[0]
-                if joined[0]:
-                    away = joined[0]
+                away = turn_here(pieces_left.waiting)
+                turned = not away
+                if away:
                     pull(hold)
             if not cancel.is_set() and (whole := [index for index in again if index not in named]):
                 attempts(whole)
@@ -4121,8 +4329,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             answer(index, repeated[index])
                     if not going:
                         break
+                    if before_replay is not None:
+                        before_replay()
                     if hold is None and not over():
-                        turn_here()
+                        turn_here(False)
                     if hold is not None:
                         hold.suite((cpu, mem))
                     whole = sorted(going)
@@ -4201,11 +4411,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if sample is not None:
                             clean_timings[command] = sample
                 finally:
-                    elapsed = time.monotonic() - began
                     if on_wait is not None:
-                        on_wait(elapsed)
-                    if inventory_seconds is not None:
-                        inventory_seconds.append(elapsed)
+                        on_wait(time.monotonic() - began)
             return next((code for code, *_ in started.values() if code), 0), text, any(
                 killed for _, _, killed, _, _ in started.values())
 
@@ -4347,7 +4554,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   run_dir=None, heavy=False, marks=None, shard=None, pieces=None, only=None,
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
-                  clean_timings=None, inventory_seconds=None, fill=(), deciding=None):
+                  clean_timings=None, excluded=None, fill=(), deciding=None,
+                  before_replay=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4435,8 +4643,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     a part not there by that rule.
     `clean_timings`, a dict cleared on every use, gets after the whole list passes each
     unique, clean local full-landing split's `suite_times.inventory` tuple by command.
-    `inventory_seconds` gets the time spent collecting each sample even if the list fails,
-    so the lander can exclude it from the cost of retrying the check.
+    `excluded` gets the seconds outside the ceiling and the cost of retrying the check,
+    spent waiting for turns and collecting those samples.  `before_replay` is `_run_suite`'s.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -4470,6 +4678,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         def waited(seconds):
             nonlocal deadline
             deadline += seconds
+            if excluded is not None:
+                excluded.append(seconds)
         log_path.write_text("")
         for cmd in cmds:
             # its own stops alone: a hang can end in tests that failed alone, and the list go on
@@ -4509,6 +4719,16 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     flakes.extend(tests)
                 return flaky_text(flaky_record(cmd, failed, rerun, log_path, run_dir, log, how))
 
+            placement = getattr(_GATE_HELD, "first", None)
+            if placement and not split(cmd):
+                _GATE_HELD.first = ()
+                if _GATE_HELD.trees:
+                    helper.finish(_GATE_HELD.trees.pop(_GATE_HELD.away.alias))
+            local = heavy and not split(cmd) and placement is not None and not _GATE_HELD.hold
+            if local and clock() < deadline:
+                began = clock()
+                _GATE_HELD.hold = _GATE_HELD.home(cmd, keep_log=True)
+                waited(clock() - began)
             while True:
                 run_record.stop_check(run_dir)
                 left = deadline - clock()
@@ -4542,7 +4762,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         absent=held, lacked=lacked, seen=seen, missing=missing,
                         failures=failures, replayed=replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
-                        inventory_seconds=inventory_seconds, clashed=clashed)
+                        clashed=clashed, before_replay=before_replay)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - clock())
@@ -4554,7 +4774,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         log(f"done-when: busy: {cmd} exited {SUITE_BUSY}; it runs again "
                             "each poll, its heavy suite turn given back meanwhile")
                     busy = True
-                    deadline += busy_turn(run_dir, log_path, log)
+                    waited(busy_turn(run_dir, log_path, log))
                     del named[:]
                     continue
                 asked = time.time()
@@ -4629,6 +4849,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # A whole retry can clear an interruption without proving any named test failed.
                 if killed or not ran_to_end(code):
                     first = []
+            if local:
+                release_turn()
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and (first_span is None or alone):

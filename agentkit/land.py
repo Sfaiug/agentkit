@@ -12,7 +12,7 @@ process or delivery.  Merges that went ahead of the suite are proven behind it (
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import copy
 import fcntl
 from fractions import Fraction
@@ -1256,9 +1256,13 @@ def _prove_tip(turn, held, log):
                 _put_back(scratch, tip)
             identity = gitcall.commit_identity(scratch)
             batch = [merge["run"] for merge in owed], len(owed)
-            with landing_history.check(directory, state, identity, "behind", batch) as attempt:
+            # After a red first step the suite runs over known failures: no fresh observation.
+            shadow = None if first_red else (tree, tree, (suite,))
+            with landing_history.check(directory, state, identity, "behind", batch,
+                                       shadow=shadow) as attempt:
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                       log, suite=suite, kind="tip", over=known, attempt=attempt)
+                                       log, suite=suite, kind="tip", exits=[], parts=[], over=known,
+                                       attempt=attempt)
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
@@ -1344,19 +1348,20 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None, clean_timings=None, checked_target=None):
+           attempt=None, clean_timings=None, checked_target=None, before_replay=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
-    pieces that confirmed tests where those cost less together than the commands took); with
-    `shard` every command runs as that one piece alone, on one turn, and with `only` just those
-    tests, on none, `absent` getting those not there where it passed the rest
-    (`gate.passes_what_it_holds`).
+    pieces that confirmed tests, a landing check's where those cost less together than the
+    commands took); with `shard` every command runs as that one piece alone, on one turn, and
+    with `only` just those tests, on none, `absent` getting those not there where it passed the
+    rest (`gate.passes_what_it_holds`).
     Each command, or piece of one, leaves its `kind` row in history under the member's run, on
     the commit checked: `landing`, its reds kept by the verdict that blames them on a change
     (`check_line`), or `tip` for a probe of the target's. `exits` keeps each
     piece's attempt exits and `flaky` the tests that failed, then passed; a moved checkout
-    clears the exits and `absent`.  `over`, the target's own red tests, is `red_part`'s and
-    `run_suite`'s `known`."""
+    clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
+    the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
+    `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s."""
     from . import gate, run
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
@@ -1367,7 +1372,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     sharded = None if shard else next((cmd for cmd in cmds if gate.names_shard(cmd)), None)
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
-    timings, lengths, inventory_seconds = {}, {}, []
+    timings, lengths, excluded = {}, {}, []
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
@@ -1393,8 +1398,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
-            clean_timings=clean_timings, inventory_seconds=inventory_seconds)
-        took = time.monotonic() - started - sum(inventory_seconds)
+            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay)
+        took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
             ok = False
@@ -1432,10 +1437,13 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # Parts run alone one after another, at what the record holds for their tests, where the
     # check runs its pieces at once: a change that broke every piece left 22 parts, close to two
     # hours, ahead of a whole check that took one (14 Nov 2026).
-    if parts:
+    # A tip's parts are only recorded.
+    if parts and kind == "landing":
         times = suite_times.read(suite_times.handed(scratch))
         if sum(times.get(test, 0) for part in parts for test in part["tests"]) > took:
             parts.clear()
+    if attempt and not any(map(red.get, ("short", "interrupted", "excused"))):
+        attempt.evidence = parts, flaky, exits
     return ok, text, red and {**red, "commit": identity["head_sha"]}
 
 
@@ -1672,27 +1680,50 @@ def _round(stacks, floor, high, command, tests, log, batch):
     return answers
 
 
+class _Obsolete(Exception):
+    """A run in the stack under check was stopped: no answer for that stack is worth a retry."""
+
+
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
                 target_tree=None, checked_target=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
-    (`red_part`), or {} where it ran out of memory again."""
+    (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
+    stopped before its red pieces went whole again: they had hours to go for a tree nobody will
+    land, so the check ends there, interrupted in history, its runs' rows kept."""
     log_path = directory / f"lander-{tree}.log"
     parts, exits, flaky = [], [], []
     identity = gitcall.commit_identity(scratch)
     clean_timings = None if over else {}
     shadow = None if over or target_tree is None else (target_tree, tree, checks)
-    with landing_history.check(directory, state, identity, "check", batch,
-                               collect=clean_timings is not None, shadow=shadow, scratch=scratch) as attempt:
+    names = batch[0] if batch else [directory.name]
+    # those after its own member only share the answer: the tree holds none of them
+    included = names[:names.index(directory.name) + 1]
+
+    def still_wanted():
+        for name in included:
+            try:
+                record.stop_check(directory.parent / name)
+            except record.StopRequested as exc:
+                # one already on the target holds its place under the stack, as the pass
+                # reads it (`publish`): its stop leaves the tree as wanted as before
+                stopped = record.read_state(directory.parent / name) or {}
+                if stopped.get("merged") or stopped.get("on_target"):
+                    continue
+                log(f"{exc} during its check: the stack's red pieces do not run whole again")
+                raise _Obsolete from exc
+
+    with suppress(_Obsolete), landing_history.check(
+            directory, state, identity, "check", batch, collect=clean_timings is not None,
+            shadow=shadow, scratch=scratch) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
                                exits=exits, flaky=flaky, parts=parts, over=over, attempt=attempt,
-                               clean_timings=clean_timings, checked_target=checked_target)
+                               clean_timings=clean_timings, checked_target=checked_target,
+                               before_replay=still_wanted)
         if red.get("short"):
             log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
                 "alone: nobody is blamed; the next pass checks it again")
             attempt.outcome = "short"
             return {}
-        if not red.get("interrupted") and not red.get("excused"):
-            attempt.evidence = parts, flaky, exits
         if ok and clean_timings:
             attempt.maintenance = suite_maintenance.observation(
                 scratch, identity["tree_sha"], clean_timings)
@@ -1982,6 +2013,8 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
             def answer_tree(index, checks, check, failed=None):
                 nonlocal short
                 answer = check.result()
+                if answer is None:      # a run in it was stopped: `stopped` rebuilds without it
+                    return
                 if failed is not None:
                     passed_alone[index, failed] = "land" in answer
                     if "fix" not in answer:

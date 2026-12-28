@@ -33,6 +33,7 @@ ROOM = {"cpus": 4, "load": 0, "free_mb": 820,
         "slice_memory_high_mb": 820, "slice_memory_used_mb": 0}
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 WHOLE = "echo whole"
+AWAY = helper.Away("acme-mac", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
 HERE = "check runs here: command is not sent to the suite helper (does not name AK_SHARD)"
 NOBODY = 2 ** 22 + 1    # past any pid_max: a stopped command with no children to name
 
@@ -110,8 +111,7 @@ class SilenceLimitFollowsItsPace(unittest.TestCase):
 
     def test_a_piece_its_pace_stopped_on_the_helper_goes_again_here_on_a_turn(self):
         turns = []
-        with patch.object(gate._GATE_HELD, "away", SimpleNamespace(alias="acme-mac", count=1, most=1),
-                          create=True), \
+        with patch.object(gate._GATE_HELD, "away", AWAY, create=True), \
                 patch.object(gate._GATE_HELD, "home", lambda _, **_kw: turns.append(1), create=True), \
                 patch.object(gitcall, "_RUN_CONTEXT", SimpleNamespace(state={"run_id": "fixture"})), \
                 patch.object(helper, "piece", lambda _away, _shard, _command: ["true"]):
@@ -142,10 +142,9 @@ class SilenceLimitFollowsItsPace(unittest.TestCase):
             return (1 if shard == "1/2" else 0), "", False
 
         hold = SimpleNamespace(slots=[1, 2], pieces=2, alone=lambda: None, shed=lambda: None,
-                               suite=lambda cost: None,
+                               suite=lambda cost: None, release=lambda: None,
                                take=lambda stopped, **_kw: True, give=lambda slot: None)
-        with patch.object(gate._GATE_HELD, "away", SimpleNamespace(alias="acme-mac", count=1, most=1),
-                          create=True), \
+        with patch.object(gate._GATE_HELD, "away", AWAY, create=True), \
                 patch.object(gate._GATE_HELD, "hold", None, create=True), \
                 patch.object(gate._GATE_HELD, "home", lambda _, **_kw: hold, create=True), \
                 patch.object(helper, "piece", lambda _away, _shard, _command: ["true"]), \

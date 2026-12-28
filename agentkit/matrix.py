@@ -122,19 +122,6 @@ def dumped(value, at="\n"):
     return json.dumps(value, allow_nan=False)
 
 
-def plans(cfg, until=None):
-    """{(provider, plan): share counted} over the ledger's window, in order of first use: 0 where
-    a meter rose and no fitted rate counts any of it, None where none rose.  A provider whose
-    readings and logins name no plan has no entry, there being none to hold its rise against."""
-    from . import ledger, week_meters
-    until = time.time() if until is None else until
-    days = week_meters.days(cfg, until - ledger.WINDOW, until)
-    meters = by_plan(days)
-    found = {(provider, plan): meters[provider][plan] for provider, plan, *_ in days}
-    return {key: 0 if plan["counted"] is None and plan["points"] > 0 else plan["counted"]
-            for key, plan in found.items()}
-
-
 def counted(cfg, until=None, *, with_own=False):
     """`(runs, plans, paid)` (plus the own teams, `worked` and launches when `with_own`) over the
     ledger's window ending at `until` (now): the shared week meters read once, models' rates

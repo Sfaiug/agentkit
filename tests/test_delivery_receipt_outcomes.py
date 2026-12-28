@@ -4,6 +4,7 @@ they are one whole check."""
 
 from contextlib import closing
 import hashlib
+import itertools
 import json
 import sqlite3
 import sys
@@ -407,27 +408,31 @@ class DeliveryReceipts(Sandbox):
             self.attach_trial([a], "pass", result_changes=dict(box_cpu_seconds=1.25, peak_mb=64.0))
             res = verification_result.comparison(1)["result"]
             self.assertEqual((res["box_cpu_seconds"], res["peak_mb"]), (1.25, 64.0))
-            for outcome, labels, late, finish, expected in (
+            origins = (1, {}), (2, dict(place="helper"))
+            for (v, origin), (outcome, labels, late, finish, expected) in itertools.product(origins, (
                     ("fail", [a], False, 10010, ("extra", [], False, 10)),
                     ("unknown", [a], False, 10010, ("unknown", [], False, 10)),
                     ("pass", [], True, 10010, ("agree", [], True, 10)),
-                    ("pass", [], False, 10013, ("agree", [], True, 13))):
-                self.attach_trial([a], outcome, labels, late=late,
-                                  trial_changes=dict(started_at=10001, finished_at=finish))
+                    ("pass", [], False, 10013, ("agree", [], True, 13)))):
+                self.attach_trial([a], outcome, labels, late=late, result_changes=origin,
+                                  trial_changes=dict(v=v, started_at=10001, finished_at=finish))
                 got = verification_result.comparison(1)
                 self.assertEqual((got["verdict"], got["missed"], got["late"], got["elapsed"]), expected)
+                self.assertEqual({k: got["result"].get(k) for k in ("place", "box_cpu_seconds", "peak_mb")},
+                                 dict(place=None, box_cpu_seconds=None, peak_mb=None) | origin)
             # Named and unnamed failures survive deleted check rows; late results keep their verdict.
             with db:
                 db.execute("DELETE FROM checks")
                 db.execute("UPDATE landing_decisions SET outcome='fail', verification_alert=? WHERE rowid=1",
                            (json.dumps(dict(v=1, labels=[a, b], flaky=[], attempts=[1, 1])),))
-            for outcome, labels, verdict, missed in (
+            for (v, origin), (outcome, labels, verdict, missed) in itertools.product(origins, (
                     ("pass", [], "miss", [a, b]), ("fail", [a, b], "caught", []),
                     ("fail", [a], "different", [b]), ("fail", [a, b, c], "different", []),
-                    ("fail", [c], "different", [a, b]), ("unknown", [a], "unknown", [])):
-                self.attach_trial([a], outcome, labels, late=True,
-                                  trial_changes=dict(started_at=10000, finished_at=10012))
+                    ("fail", [c], "different", [a, b]), ("unknown", [a], "unknown", []))):
+                self.attach_trial([a], outcome, labels, late=True, result_changes=origin,
+                                  trial_changes=dict(v=v, started_at=10000, finished_at=10012))
                 got = verification_result.comparison(1)
+                self.assertEqual(got["result"].get("place"), origin.get("place"))
                 self.assertEqual((got["verdict"], got["missed"], got["late"]), (verdict, missed, True))
             with db:
                 db.execute("UPDATE landing_decisions SET verification_alert=? WHERE rowid=1",
@@ -549,6 +554,11 @@ class DeliveryReceipts(Sandbox):
             for changes in cases:
                 self.attach_trial([a], "pass", **{kw: changes})
                 self.assertIsNone(verification_result.comparison(1), changes)
+        for v, changes in ((1, dict(place="helper")), (1, dict(place=None)), (2, dict(place="local")),
+                           (2, dict(place=None)), (2, dict(place=["helper"])), (2, dict(place="helper", id="host")),
+                           (2.0, dict(place="helper")), (3, dict(place="helper"))):
+            self.attach_trial([a], "pass", trial_changes=dict(v=v), result_changes=changes)
+            self.assertIsNone(verification_result.comparison(1), (v, changes))
         # Stale forecast bytes and invalid decisions fail without harming reference().
         self.attach_trial([a], "pass")
         with closing(sqlite3.connect(history.path())) as db:

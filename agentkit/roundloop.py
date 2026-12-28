@@ -1749,6 +1749,16 @@ def care_review_refusal(state):
     return None
 
 
+def _reviewed_head(lp, head):
+    """Keep the line's approval when a restart reviews its cleanly rebased head again."""
+    if lp.scratch:
+        return {}
+    reviewed = {"reviewed_head_sha": head}
+    if head and head == lp.state.get("line_head"):
+        reviewed["clean_from"] = lp.state["line_pass"]
+    return reviewed
+
+
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
     validation = getattr(lp, "validation", None) or {}
@@ -1780,12 +1790,10 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
             if ok:
                 record_base_proof(lp, why, base=base, head=head)
         verdict = "PASS" if ok else "FAIL"
-        # Kept across clean rebases, final_check and message-only amends, which copy `review`.
-        reviewed_head = {} if lp.scratch else {"reviewed_head_sha": head if ok else None}
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
                                 "verdict": verdict, "returncode": 0, "done_when": ok,
-                                **validation, **reviewed_head})
+                                **validation, **_reviewed_head(lp, head if ok else None)})
         lp.state.pop("review_pending", None)
         transitions.drop_error_retry(lp.state, episode=True)
         lp.log(f"no review: checks {'passed' if ok else 'FAILED'}")
@@ -2379,8 +2387,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     if verdict == "FAIL":
         # A fixer clears the review and a handover can change who holds the role.
         lp.state["findings_by"] = staffing.model_identity(reviewed)
-    reviewed_head = {} if lp.scratch else {
-        "reviewed_head_sha": None if checkout_changed else validation.get("head_sha")}
+    reviewed_head = _reviewed_head(lp, None if checkout_changed else validation.get("head_sha"))
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok,
@@ -2878,6 +2885,9 @@ def integrate(lp, upstream, *, tip=None):
         lp.checked_every_sha = gitcall.git(lp.wt, "rev-parse", "HEAD")
     else:
         old_base = lp.state.get("base_sha")
+        # A re-review after a red target keeps the line's approval only across clean rebases.
+        if old_head and old_head == lp.state.get("line_head"):
+            lp.state["line_head"] = gitcall.git(lp.wt, "rev-parse", "HEAD")
         set_base(lp, tip)
         if current_review(lp) and not landing_review:
             lp.log("--- merge: unchanged commit; reusing done-when and review evidence")

@@ -1,6 +1,6 @@
 """A subscription whose plan changed to one `money.price` cannot price asks for its price beside
-its meter, opens `Subscriptions` lit on `→ enter its price` into `Money`'s shared field, and goes
-quiet on every login of that plan once priced; on drawn screens with invented readings.
+its meter, opens `Subscriptions` lit on its price, typed in its own cell, and goes quiet on every
+login of that plan once priced; on drawn screens with invented readings.
 """
 
 from contextlib import redirect_stdout
@@ -119,18 +119,18 @@ class SubscriptionPriceQuestion(Sandbox):
         sub = [(b, k) for t, b, k in frames if t == "config · subscriptions"]
         self.assertIn("needs you: plan changed from ULTRA to Max 40x, no price in euros",
                       " ".join(terminal.plain(sub[0][0]).split()))
-        self.assertIn("⏎ price", sub[0][1])
-        self.assertIn("a month · empty: the list price", terminal.plain(sub[1][0]))
-        self.assertIn("price remove", terminal.plain(sub[4][0]))   # Esc kept cue and act
+        self.assertIn("⏎ change the price", sub[0][1])
+        self.assertIn("Max 40x ━", terminal.plain(sub[1][0]))      # typed where the `?` stood
+        self.assertIn("needs you:", sub[4][0])       # Esc kept the cue, its acts and the price lit
+        self.assertRegex(terminal.plain(sub[4][0]), "› Claude II .* remove Claude III")
+        self.assertIn("⏎ change the price", sub[4][1])
         self.assertNotIn(self.amber, sub[-1][0])
         self.assertIn(terminal.styled("?", "amber"), sub[0][0])
         self.assertNotIn("needs you:", terminal.plain(sub[-1][0]))
         saved = config.load()
         self.assertEqual(saved["money"]["paid"], {"EUR": {"anthropic": {"Max 40x": 360}}})
         self.assertNotIn(self.amber, self.cell(saved, "Claude II") + self.cell(saved, "Claude III"))
-        rows = menu.plan_rows(saved, {("anthropic", "pro"): 1, ("anthropic", "Max 40x"): 2},
-                              {}, lambda *_: "")
-        self.assertEqual(rows[-1][:2], ("In all", "€738 a month"))
+        self.assertIn(" 738 ", terminal.plain(sub[-1][0]))      # with €18 for pro
 
     def test_ending_soon_comes_first_and_offers_both_acts(self):
         self.cfg["providers"]["anthropic"]["accounts"] = ["default", "second"]
@@ -140,7 +140,7 @@ class SubscriptionPriceQuestion(Sandbox):
         detail = terminal.plain(menu.usage_detail(self.cfg, number(self.cfg, "Claude II")))
         self.assertLess(detail.index("ends "), detail.index("needs you: enter its price"))
         frames, real_frame = [], terminal.frame
-        keys = iter(map(terminal.Key, ("down", "right", "enter", "esc", "esc")))
+        keys = iter(map(terminal.Key, ("down", "left", "enter", "esc", "esc")))
         with patch.object(terminal, "frame", side_effect=lambda t, b, k, *a, **kw: (
                 frames.append((terminal.plain("\n".join(b)), terminal.plain(k)))
                 or real_frame(t, b, k, *a, **kw))), \
@@ -148,8 +148,23 @@ class SubscriptionPriceQuestion(Sandbox):
                 redirect_stdout(io.StringIO()):
             menu.config_subscriptions(self.cfg, None)
         self.assertLess(frames[1][0].index("ends "), frames[1][0].index("needs you: plan changed"))
-        self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ price" in frames[2][1])
-        self.assertIn("a month · empty: the list price", frames[3][0])
+        self.assertTrue("⏎ sign in" in frames[1][1] and "⏎ change" in frames[2][1])
+        self.assertIn("⏎ save", frames[3][1])
+
+    def test_a_price_asked_for_is_a_word_of_its_row_where_its_column_has_no_room(self):
+        self.write_state({"default": ("pro", None), "second": ("Max 40x", 10000 + 2 * DAY)},
+                         [("second", 9000, "pro")])
+        keys = iter(map(terminal.Key, ("down", "right", "enter", "esc")))
+        with patch.multiple(terminal, width=lambda: 40, colour_depth=lambda: 0,
+                            read_key=lambda *_a, **_kw: next(keys)), \
+                patch.object(menu, "price_field",
+                             side_effect=lambda *args: args[3]("36") and "") as field, \
+                patch.object(terminal, "frame", return_value={}) as frame:
+            menu.config_subscriptions(self.cfg, None)
+        first, _, asked, typed = ("\n".join(call.args[1]) for call in frame.call_args_list[:4])
+        self.assertRegex(asked, r"› Claude II .* sign in \[price\] remove")
+        self.assertRegex(typed, r"(?m)^ +€ a month$(.*\n)+› Claude II +\[36\]")
+        self.assertEqual((first.count("price"), field.call_args.args[2]), (0, "Max 40x"))
 
     def test_a_price_typed_says_it_changed_only_where_its_save_changed_it(self):
         path, plan = config.HOME / config.CONFIG_NAME, "Max\x7f 40x"
@@ -158,7 +173,7 @@ class SubscriptionPriceQuestion(Sandbox):
         sys.set_int_max_str_digits(640)             # an int of more digits is never written out
         for kept, typed, said, left in (
                 ("180", None, "", 180), ("180", "", changed, None), ("180.0", "180", "", 180),
-                ("180.0000000000000000000001", "180", changed, 180), ("true", "1", changed, 1),
+                ("180", "180.0", "", 180), ("true", "1", changed, 1),
                 (hex(10 ** 640), None, "", None), (hex(10 ** 640), "19.50", changed, 19.5),
                 ("", "", "", None), ("", "0", changed, 0),
                 *(("", bad, "a price is a number like 180 or 180.50", None)
@@ -167,9 +182,8 @@ class SubscriptionPriceQuestion(Sandbox):
                 path.write_text(base + (kept and "\n[money.paid.EUR.anthropic]\n"
                                                  f'"Max\\u007f 40x" = {kept}\n'))
                 cfg = config.load()
-                write = menu.setting(cfg, "subscriptions", "money", money.currency)[2]
                 with patch.object(terminal, "field", return_value=typed):
-                    answer = menu.price_field(cfg, "anthropic", plan, write, None)
+                    answer = menu.price_field(cfg, "anthropic", plan, None, 6)
                 self.assertEqual((answer, type(answer)), (said, type(said)))
                 self.assertEqual(money.typed(config.load(), "anthropic", plan, "EUR"), left)
 

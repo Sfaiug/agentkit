@@ -4,13 +4,13 @@ The owner, 10 Nov 2026: "when hoverign here, it looks and feels like you can pre
 cant."  docs/cli-design.md, Keys: "The pointer lights what a click acts on, never a second
 highlight."
 
-On `config · money` (`plan not read yet` and `In all`), on a machine's page (`short of first`,
+On a machine's page (`short of first`,
 `sessions at once`, `last 24 hours` and `last 7 days`), and on Features (a switch drawn `—`,
 `you_switchable` false), the pointer lights nothing and moves no highlight -- the screen is the
 one with the pointer on a line of the page that holds nothing, colours and all -- and a click
 changes nothing on the screen or in config.toml.  With the keys on a switch that cannot be
 switched, the key line names no `␣`.  Black-box on `AK_BIN` over the homes of
-tests/test_key_config_money.py, tests/test_key_a_machine_s_page_shows_its_last_24_hours.py and
+tests/test_key_a_machine_s_page_shows_its_last_24_hours.py and
 tests/test_key_features_screen.py, the pointer typed as the SGR reports a terminal sends
 (tests/test_key_one_highlight.py's).  This test fails against `/bin/false`.
 """
@@ -25,7 +25,6 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_machine_s_page_shows_its_last_24_hours as machine_key
-import test_key_config_money as money_key
 import test_key_features_screen as features_key
 import test_key_one_highlight as one_highlight
 from test_key_one_highlight import click, lit_rows, point, starts
@@ -76,34 +75,6 @@ class _PointerChecks:
                 self.term.type(point(*back))
                 self.calm(lambda shown: list(lit_rows(shown)) == [keys_row])
                 check_unchanged()
-
-
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class MoneyPointer(_PointerChecks, unittest.TestCase):
-    setUp = money_key.ConfigMoney.setUp
-    plans = money_key.ConfigMoney.plans
-
-    def money(self, value, env=COLOUR, lit="›"):
-        return money_key.ConfigMoney.money(self, value, env=env, lit=lit)
-
-    def test_money_non_acting_rows_ignore_pointer_and_click(self):
-        self.plans({"anthropic": {"default": "pro"}, "openai": {"default": None}})
-        shown = self.calm(lambda s: starts(s, "› Currency")
-                          and any("In all" in plain(line) for line in s)
-                          and any("plan not read yet" in plain(line) for line in s))
-        saved = (self.home.path / ".agentkit" / "config.toml").read_bytes()
-        active = self.row(shown, "VAT")
-        unread_label = self.row(shown, "OpenAI")
-        unread_value = self.row(shown, "plan not read yet")
-        in_all = self.row(shown, "In all")
-        self.check_ignored(
-            active,
-            [("plan not read yet (label)", unread_label[0] + 2, unread_label[1]),
-             ("plan not read yet (value)", unread_value[0] + 2, unread_value[1]),
-             ("In all", in_all[0] + 2, in_all[1])],
-            lambda: self.assertEqual((self.home.path / ".agentkit" / "config.toml").read_bytes(),
-                                     saved),
-        )
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

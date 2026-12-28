@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -44,18 +44,19 @@ class Approved(unittest.TestCase):
         self.assertFalse(turn.with_suffix(".behind").exists())
 
 
-class Join(unittest.TestCase):
+class JoinBench(unittest.TestCase):
     setUp = step.MergeStep.setUp
     review_call = step.MergeStep.review_call
 
-    def passed(self, users="none", kit="", once="true", **files):
+    def passed(self, users="none", kit="", once="true", body="", **files):
         _, self.owner, wt = step.make_repos(self.root)
-        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n")
+        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
         (self.owner / "release.py").write_text(kit)
         self.advance()
         run.git(wt, "fetch", "origin")
         run.git(wt, "rebase", "origin/main")
         for path, text in files.items():
+            (wt / path).parent.mkdir(parents=True, exist_ok=True)
             (wt / path).write_text(text)
         if files:
             run.git(wt, "add", ".")
@@ -78,6 +79,8 @@ class Join(unittest.TestCase):
     def merge(self, lp):
         return deliver.push(lp) and deliver.do_merge(lp, step.URL, lp.upstream)
 
+
+class Join(JoinBench):
     def test_github_is_asked_ever_later_while_it_calls_an_up_to_date_head_behind(self):
         lp, asked, waits = self.passed(), [], []
         clock, run_id = Clock(waits.append), lp.state["run_id"]
@@ -150,6 +153,38 @@ class Join(unittest.TestCase):
     def test_own_once_still_needs_the_line(self):
         self.parked(self.passed(once="test -f work.txt"))
 
+    def passed_by_the_line(self, users="none", once="true"):
+        """It waited for the suite; as that passed, another change merged and the project has `users`."""
+        old = "Suite-Passed-Tree\n"
+        lp = self.passed(users="real", once=once, body=old)
+        body = old if users == "real" else ""
+        self.parked(lp)
+        lp.state["waiting_on"]["land"] = run.git(lp.wt, "rev-parse", "HEAD^{tree}")
+        (self.owner / "AGENTS.md").write_text(f"---\nusers: {users}\ntests: true\n---\n{body}")
+        (self.owner / "other").write_text("merged meanwhile\n")
+        self.advance()
+        return lp
+
+    def test_one_the_line_passed_lands_on_that_where_its_target_stood_still(self):
+        lp = self.passed()
+        lp.state["waiting_on"] = {"line": deliver.turn_path(lp, lp.upstream).name, "joined": 1,
+                                  "land": run.git(lp.wt, "rev-parse", "HEAD^{tree}")}
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"]["where"], "landing")
+
+    def test_one_the_line_passed_merges_though_its_target_moved(self):
+        lp = self.passed_by_the_line()
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: not deliver.owe_suite(lp.state, lp.wt)))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        owed, = behind.owed(deliver.turn_path(lp, lp.upstream))
+        self.assertEqual(owed["run"], lp.state["run_id"])
+
+    def test_one_the_line_passed_goes_back_where_its_project_waits_for_the_suite(self):
+        self.parked(self.passed_by_the_line("real"))
+
+    def test_one_the_line_passed_goes_back_for_a_check_only_the_line_runs(self):
+        self.parked(self.passed_by_the_line(once="test -f work.txt"))
+
     def test_a_branch_cannot_switch_off_real_users(self):
         self.parked(self.passed(users="real", **{"AGENTS.md": RULES}))
 
@@ -213,6 +248,131 @@ class Join(unittest.TestCase):
         self.assertTrue(roundloop.current_review(lp))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
         self.assertNotIn("waiting_on", lp.state)
+
+
+class RealUsers(JoinBench):
+    def approved(self, **files):
+        return self.passed(users="real", **files)
+
+    def test_ordinary_code_tests_and_prose_go_ahead(self):
+        lp = self.approved(**{"web/table.css": "width: auto", "app/table.py": "login(session)",
+                              "tests/billing/a.sql": "payment", "auth.spec.js": "password",
+                              "docs/stripe.MD": "refund", "app/test_checkout.py": "secret",
+                              "AGENTS.md": "---\nusers: real\ntests: true\n---\n# Payments\n"})
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_risky_path_says_why(self):
+        lp = self.approved(**{"app/billing/tax.py": "tax"})
+        self.parked(lp)
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or access (app/billing/tax.py)")
+
+    def test_database_changes(self):
+        lp = self.approved(**{"migrations/0012_tax.py": "table"})
+        self.parked(lp)
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: a database change (migrations/0012_tax.py)")
+        for path in ("db/migrate/12.rb", "app/db/migrate/13.rb", "prisma/schema.prisma", "tables.SQL"):
+            self.assertTrue(change_rules.schema(path), path)
+
+    def test_neither_context_nor_file_headers_are_edits(self):
+        lp = self.approved(kit="secret\nold\n", **{"release.py": "secret\nnew\n", "2fa.py": "ok"})
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+
+    def test_an_added_payment_waits(self):
+        lp = self.approved(**{"app/members.py": "stripe.Refund.create()"})
+        self.parked(lp)
+        self.assertEqual(lp.state["error"], "waiting for the whole suite: payments or a secret (app/members.py)")
+
+    def test_a_removed_secret_waits(self):
+        self.parked(self.approved(kit="PASS.key\n", **{"release.py": "ok"}))
+
+    def test_changing_the_suite_waits(self):
+        self.parked(self.approved(**{"AGENTS.md": "---\nusers: real\ntests: false\n---\n"}))
+
+    def test_an_unreadable_change_waits(self):
+        lp = self.approved()
+        with patch.object(deliver.prompts, "changed_paths", side_effect=config.Error("unreadable")):
+            self.parked(lp)
+
+    def test_a_failed_stamp_lookup_cannot_look_like_a_new_kit(self):
+        lp = self.approved()
+        git_out = gitcall.git_out
+
+        def failed(wt, *args, **kw):
+            if args[:3] == ("grep", "-qFi", "Suite-Follows-Tree"):
+                return 128, "unreadable"
+            return git_out(wt, *args, **kw)
+
+        with patch.object(gitcall, "git_out", side_effect=failed):
+            self.parked(lp)
+
+    def test_a_new_target_with_users_stops_an_unchecked_delivery(self):
+        lp = self.passed(**{"author.py": "new"})
+        with patch.object(deliver, "merge_lock", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            deliver.join_line(lp, lp.upstream, self.fail)
+        (self.owner / "AGENTS.md").write_text("---\nusers: real\ntests: true\n---\n")
+        self.advance()
+        self.parked(lp)
+        self.assertIn("payments or access (author.py)", lp.state["error"])
+
+    def checked(self, **files):
+        lp = self.approved(**{"app/Sign_In.py": "work", **files})
+        self.parked(lp)
+        lp.state["waiting_on"].update(land=lp.state["review"]["tree_sha"], after={})
+        (self.owner / "other").write_text("merged meanwhile")
+        self.advance()
+        return lp
+
+    def test_a_pass_counts_after_a_clean_rebase_even_over_a_red_target(self):
+        lp = self.checked()
+        lp.state["waiting_on"]["over"] = {"tests": ["old"]}
+        with patch.object(roundloop, "verify_work", wraps=roundloop.verify_work) as verify:
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        verify.assert_called_once()
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_pass_outlives_a_park_on_a_red_target(self):
+        lp = self.checked()
+        with patch.object(roundloop, "verify_work", return_value=(False, "red")), \
+                patch.object(roundloop, "target_fails", return_value="red"):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
+        lp.state = record.read_state(lp.run_dir)
+        self.assertEqual(lp.state.pop("waiting_on"), {"ref": lp.upstream, "sha": lp.base_sha})
+        (self.owner / "other").write_text("mended")
+        self.advance()
+        lp.state["state"] = "running"
+        roundloop.rounds(lp)
+        self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+
+    def test_a_second_move_before_delivery_still_has_the_same_approval(self):
+        lp = self.checked()
+        verify = roundloop.verify_work
+
+        def another_merge(lp):
+            (self.owner / "another").write_text("merged during recheck")
+            self.advance()
+            return verify(lp)
+
+        with patch.object(roundloop, "verify_work", side_effect=another_merge):
+            self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
+        self.assertEqual(lp.state["final_check"], {"where": "behind"})
+        self.assertEqual(lp.base_sha, run.git(self.owner, "rev-parse", "HEAD"))
+
+    def test_a_pass_on_an_unlanded_change_goes_back(self):
+        lp = self.checked()
+        lp.state["waiting_on"]["after"] = {"earlier": "a" * 40}
+        self.parked(lp)
+
+    def test_a_conflict_fix_needs_its_own_pass(self):
+        lp = self.checked(shared="our work")
+        lp.once = ["true"]    # the re-review keeps the probe head
+        (self.owner / "shared").write_text("their work")
+        self.advance()
+        with patch.object(roundloop, "execute", side_effect=lambda *args: step.resolve(lp.wt)) as fixer:
+            self.parked(lp)
+        fixer.assert_called_once()
+        self.assertIn("payments or access (app/Sign_In.py)", lp.state["error"])
 
 
 if __name__ == "__main__":
