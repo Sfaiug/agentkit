@@ -738,6 +738,39 @@ class InheritedCpuPlacement(CpuPlacement):
                     self.confine(self.work, cpus)
                     self.fits(7, more)
 
+    def test_a_slice_keeps_the_scope_inside_it_to_its_processors(self):
+        first, second = self.cgroups / "a.slice/a.scope", self.cgroups / "b.slice/b.scope"
+        for theirs, held, more in (("0-1", 2, 0), ("2-3", 4, 2)):
+            for scope, cpus in ((second, "0-1"), (first, theirs)):    # only the slice lists them
+                self.confine(scope.parent, cpus)
+                self.join(scope)
+            rates = {self.cgroups: 1, **dict.fromkeys((first, second, first.parent, second.parent), 0)}
+            with self.subTest(theirs=theirs), self.clock(rates, self.ticking({0: 1})), self.hold() as other:
+                self.assertEqual(len(other.slots), held)
+                self.affinity.return_value = {0, 1}
+                self.join(second)
+                self.fits(held, more)
+
+    def test_a_scope_that_takes_turns_during_a_sample_is_counted_at_the_next_look(self):
+        rates = {self.cgroups: 1, self.work: 0, self.other: 0}
+        for theirs, held, more in (("0-1", 2, 0), ("2-3", 4, 2)):
+            tick, taken = self.ticking({0: 1}), []
+
+            def start():
+                tick()
+                if not taken:
+                    taken.append(None)    # its own sample comes back here
+                    self.confine(self.other, theirs)
+                    taken[0] = turns.enter_context(self.hold())
+                    self.confine(self.work, "0-1")
+
+            self.confine(self.other, theirs)
+            self.confine(self.work, "0-1")
+            with self.subTest(theirs=theirs), ExitStack() as turns, self.clock(rates, start):
+                self.assertIsNone(gate._acquire_gate_turn(self.run_dir, None, None, SUITE, self.repo, wait=False))
+                self.assertEqual(len(taken[0].slots), held)
+                self.fits(held, more)
+
     def test_a_scope_whose_processors_cannot_be_read_is_not_charged_for_them(self):
         def replace():
             self.other.rename(self.root / "retired")

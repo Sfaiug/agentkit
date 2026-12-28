@@ -838,6 +838,19 @@ def _direct_group(path, root=None):
             yield fd
 
 
+def _effective_cpus(path, root, cpus, identity):
+    """The processors the group at `path`, still `identity`, may use; empty where that is unknown.
+    The kernel lists them only for a group given the cpuset controller, and the nearest one above
+    says it for those below."""
+    listed, last = [], None
+    for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+        count = _parse_cpuset_effective(_read_cgroup_file(fd, "cpuset.cpus.effective"), ranges := [])
+        if count is not None and count <= cpus:    # a bad list, longer than the host, is never spelled out
+            listed = ranges
+        last = group, _cpu_identity(group, fd)
+    return frozenset(cpu for span in listed for cpu in span) if last == (path, identity) else frozenset()
+
+
 def _direct_identity(path):
     return next((_cpu_identity(path, fd) for fd in _direct_group(path)), None)
 
@@ -1765,7 +1778,8 @@ def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=
     ran on and waited for (`_building`); memory and CPU used outside the containing slice still
     read `slice_dir`, so sibling CPU is reclaimable. With `inherit_cpu`, work outside
     `cpu_dir` shares the caller's limits and samples the groups named by `cpu_peers()`; where the
-    caller is kept to some processors, `cpu_sets` holds the set of each group and each one's idle share.
+    caller is kept to some processors, `cpu_sets` holds each of those groups' own, none where
+    unknown, and each processor's idle share.
     `pressure_window` samples live CPU stalls on the host, slice and caller's cgroup in the
     same sample window before memory is read;
     `all_limits` includes hard memory caps and enclosing groups. For nonpriority checks,
@@ -1998,18 +2012,16 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             busy = _mask_busy(ticks, after, mask, used.get(group))
             limits.append((group and os.path.realpath(group), len(mask), busy))
         if allowed := masks and frozenset.intersection(*masks):
-            sets = {}
-            for path in peers & used.keys():
-                for fd in _direct_group(path, whole):
-                    count = _parse_cpuset_effective(_read_cgroup_file(fd, "cpuset.cpus.effective"), ranges := [])
-                    # No list is longer than the host, so a bad one is never spelled out.
-                    if count is not None and count <= cpus and _cpu_identity(path, fd) == sampled[path]:
-                        sets[os.path.realpath(path)] = frozenset(cpu for span in ranges for cpu in span)
+            # Every holder asked about is named, so one that is not took its turns since.
+            sets = dict.fromkeys(map(os.path.realpath, cpu_peers), frozenset())
+            sets |= {os.path.realpath(path): _effective_cpus(path, whole, cpus, sampled[path])
+                     for path in peers & used.keys()}
             sets[limits[0][0]] = allowed
             idle = {cpu: 1 - busy for cpu in frozenset().union(*sets.values())
                     if (busy := _mask_busy(ticks, after, (cpu,), None)) is not None}
             if allowed <= idle.keys():
-                readings["cpu_sets"] = {path: mask for path, mask in sets.items() if mask <= idle.keys()}, idle
+                readings["cpu_sets"] = {path: mask if mask <= idle.keys() else frozenset()
+                                        for path, mask in sets.items()}, idle
         readings.update(cpus=cpus, check_cpu_limit=limit)
     if background:
         readings.update(_cpu_limits(slice_dir, cpu_dir, cgroup_root, cgroup_file=cgroup_file,

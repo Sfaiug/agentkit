@@ -2152,6 +2152,8 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, start
         if shared := readings.get("cpu_sets"):
             # Groups with no limit in common still meet on the processors both may use.
             sets, idle = shared
+            if not held.keys() <= sets.keys():    # one took turns since: the next look samples it too
+                return 0
             for amounts, room in ((held, dict.fromkeys(idle, 1.0)), (pending, idle)):
                 candidates.append(_fits(_spare_cpus(sets, own, amounts, room), job_cpus))
     for inside, _, ceiling in ceilings:
@@ -2170,7 +2172,8 @@ def _more_at(readings, running, unit, others, cpu_free, cpu_whole, memory, start
 
 def _spare_cpus(sets, own, amounts, room):
     """How many more cores group `own` can use on its processors once every group in `sets`, {group:
-    its processors}, has its share of `amounts` on its own, each processor holding its `room`.
+    its processors}, has its share of `amounts` on its own, each processor holding its `room`.  A
+    group whose processors are unknown, an empty set, takes none.
 
     Three sets can fill a processor that any two of them leave free, so the amounts are placed, the
     caller's last: each goes by the shortest path to room, moving what is in its way to another
