@@ -2440,8 +2440,11 @@ subprocess.run(sys.argv[2:])
 def scope_ends(unit, systemctl="systemctl"):
     """The shell words that start `SCOPE_ENDS` in the background, for a shell in `unit` about
     to exec the work: its `$$` is then the work's own pid.  The stop is asked of `systemctl`."""
+    from . import worker
     stop = [systemctl, "--user", "stop", "--no-block", f"{unit}.scope"]
-    return (f"{shlex.join([sys.executable, '-I', '-c', SCOPE_ENDS])} \"$$\" {shlex.join(stop)} "
+    # marked_pids reads the environment at exec, and cleanup outlives the work.
+    helper = shlex.join([sys.executable, "-I", "-c", SCOPE_ENDS])
+    return (f'{{ unset {worker.RUN_MARKER}; exec {helper} "$$" {shlex.join(stop)}; }} '
             "</dev/null >/dev/null 2>&1 &")
 
 
