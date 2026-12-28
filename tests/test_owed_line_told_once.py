@@ -74,6 +74,27 @@ class OwedLineToldOnce(Seats):
                 watch.continue_turns(self.cfg, lambda _: None)
                 send()
                 self.assertEqual((self.typed[0], len(self.typed)), (watch.ACCOUNT_LINE, 2))
+            # nor before a model chosen for it: the turn begun first would run on the old one
+            with self.subTest(sender=sender.__name__, first="/model opus"):
+                self.typed.clear()
+                watch.owe_line(SEAT, None, {"line": "/model opus", "switch": True})
+                send = sender()
+                send()
+                watch.tell_moves(SEAT, lambda _: None, self.cfg)
+                send()
+                self.assertEqual((self.typed[0], len(self.typed)), ("/model opus", 2))
+
+    def test_a_move_goes_in_behind_a_line_begun_before_it_and_none_is_tried_while_paused(self):
+        begun = watch._mark({**watch.pinned(self.seat), "created": 9}, "acme update")   # and lost
+        for owed in {"line": "acme update", "typed": begun}, {"line": "/model opus", "switch": True}:
+            watch.owe_line(SEAT, None, owed)
+        config.set_seat_paused(SEAT, True)
+        with patch.object(watch.time, "sleep", side_effect=AssertionError("it waits for play")):
+            watch.tell_moves(SEAT, lambda _: None, self.cfg)
+        self.assertEqual(self.typed, [])
+        config.set_seat_paused(SEAT, False)
+        watch.tell_moves(SEAT, lambda _: None, self.cfg)
+        self.assertEqual(self.typed, ["acme update", "/model opus"])
 
     def test_a_moves_line_waits_for_no_relaunch(self):
         watch.owe_line(SEAT, None, {"line": "/model opus", "switch": True})

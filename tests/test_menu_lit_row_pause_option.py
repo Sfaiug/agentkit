@@ -13,6 +13,7 @@ from test_pages_turn import RIGHT
 CHILD = pty.CHILD.replace("cfg = config.load()\n", """cfg = config.load()
 from agentkit import front, watch
 watch.start_tick = lambda: print("<tick>", flush=True)
+watch.move_behind = lambda name: print(f"<{name}'s model>", flush=True)
 front.once = lambda: print("<weighed>", flush=True)
 """)
 
@@ -46,6 +47,7 @@ class PauseOption(LitRow):
         self.lit("seat-02", "║ pause", "␣ pause")
         self.assertNotIn("seat_paused", self.record("seat-02"))
         self.menu.saw("<tick>")
+        self.assertIn("<seat-02's model>", self.menu.text())
         self.assertNotIn("<opened", self.menu.text())
 
     def test_a_press_of_first_has_what_runs_weighed_on_and_off(self):

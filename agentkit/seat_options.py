@@ -109,7 +109,8 @@ def press(row, option, daemon=True):
     if option == "first":      # beside the screen: a tick comes to it a minute after its start
         from . import front
         threading.Thread(target=front.once, daemon=daemon).start()
-    elif not marked:       # what waited for the play goes on now
+    elif not marked:       # what waited for the play goes on now, on the model chosen meanwhile
         from . import watch
+        watch.move_behind(row["name"])
         watch.start_tick()
     return {field: marked}
