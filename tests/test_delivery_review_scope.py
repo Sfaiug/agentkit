@@ -115,6 +115,14 @@ class FixerReport(unittest.TestCase):
         del state["findings_file"]
         self.assertEqual(prompts.saved_findings(self.directory, state), self.lp.findings)
 
+    def test_what_a_review_could_not_prove_stays_in_a_later_ones_result_once(self):
+        note, other = (proof.finding(f"api.py:{line}", "design note", quote=quote) for line, quote in ((5, "tail = True"), (1, "mode")))
+        defect, proven = (proof.finding(*where, self.fails) for where in (("api.py:1", "defect"), ("api.py:5", "design note")))
+        for commands, kept in ((note, other, defect), 2), ((), 2), ((note,), 1), ((), 1), ((proven,), 0):
+            self.review(*commands)
+            self.assertNotIn("design note", prompts.without_followups(self.lp.findings))    # its fixer never hears it
+            self.assertEqual(["design note" in text for text in self.lp.state["notes"]].count(True), kept)
+
     def test_legacy_answers_match_the_tail_the_worker_read_from_final_md(self):
         answer = self.lp.round_dir / "reviewer" / "final.md"
         answer.parent.mkdir(parents=True)

@@ -1482,6 +1482,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy
             return None
         checks = {} if request else state.get("followup_checks") or {}
         items = [request["text"]] if request else state["followups"]
+        settled = [] if request else taskfile.settled(run_dir / "task.md")     # holds for its fixes too
         record = config.session_records().get(config.resolve_session(session), {})
         executors = record.get("workers") != []      # a seat that marks none gets no new run
         handed, repo = {"followup_runs": []}, None
@@ -1551,6 +1552,8 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy
                         '`ak hand-in blocked "<question>"`.\n\n'
                         f"## Done when\n```bash\nbash {check}\n```\n")
                     (directory / turns.REGRESSION.parent).mkdir()
+                if settled:
+                    task += "\n## Decided\n" + "\n".join(settled) + "\n"
                 (directory / "task.md").write_text(task)
                 (directory / "log.txt").touch()
                 if split:

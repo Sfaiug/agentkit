@@ -221,6 +221,19 @@ class Review:
     def notes(self):
         return [item_text(row) for row in self.records if row["kind"] == "note"]
 
+    @property
+    def unproven(self):
+        """By the defect it names, as `followup_defects`, each note of it: no fixer is told of one
+        (`prompts.without_followups`), so none has mended it.  None are left of what is proven or fixed."""
+        kept = {}
+        for row in self.records:
+            if "what" in row:
+                now = row["evidence"] if row.get("replayed") else {}
+                fixed = now.get("returncode") == 0 and not now.get("killed")
+                kept.setdefault(json.dumps([row["path"], row["what"]]), []).extend(
+                    [item_text(row)] if row["kind"] == "note" and not fixed else [])
+        return kept
+
     def text(self, verdict=None):
         """The records as text, under the round's `verdict` where ak turned the reviewer's PASS
         to FAIL: a failed review whose own text says PASS misleads whoever reads it."""

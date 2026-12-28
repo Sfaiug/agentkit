@@ -2445,7 +2445,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         overridden_log = None
         lp.log(f"WARN {overridden}; overriding to FAIL")
     prompts.record_findings(lp, review_dir, submitted, verdict)
-    lp.state["notes"] = submitted.notes
+    unproven = {**(lp.state.get("unproven") or {}), **submitted.unproven}       # of every round
+    lp.state["unproven"] = unproven = {defect: items for defect, items in unproven.items() if items}
+    lp.state["notes"] = list(dict.fromkeys([*sum(unproven.values(), []), *submitted.notes]))
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
     # to what merges

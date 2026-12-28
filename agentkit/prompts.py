@@ -87,9 +87,7 @@ def linked_outcome(state, task_body):
 
 def decided_section(path):
     """Read only the task: the worker body also carries repository rules."""
-    if not path.is_file():
-        return ""
-    lines = taskfile.decided(taskfile.parse_task(path)[1])
+    lines = taskfile.settled(path)
     if not lines:
         return ""
     return ("## Decided before the build\n"
