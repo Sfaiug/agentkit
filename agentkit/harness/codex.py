@@ -2400,9 +2400,11 @@ def config_entries():
             "mcp": "mcp_servers"}
 
 
+@contextlib.contextmanager
 def _config_lock(path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return config.harness_lock(path)
+    with config.harness_lock(path):
+        config.make_dir(path.parent)
+        yield
 
 
 def _same_toml(a, b):
@@ -2476,7 +2478,7 @@ def install_defaults():
                 if not _same_toml(after, expected):
                     raise config.Error(f"{path}: merging defaults would change other settings, "
                                        "so nothing was changed")
-                _replace(path, text)
+                config.replace_config(path, text)
             else:
                 text = raw
     except OSError as exc:
@@ -2551,7 +2553,7 @@ def _register_mcp(path, servers):
                            f"{BEGIN!r} and {END!r} and run this again")
     if text == raw:
         return f"already registered in {path}"
-    _replace(path, text)
+    config.replace_config(path, text)
     return f"registered in {path}"
 
 
@@ -2563,20 +2565,6 @@ def _outside(data, names):
     kept = {name: entry for name, entry in servers.items() if name not in names}
     rest = {key: value for key, value in data.items() if key != "mcp_servers"}
     return {**rest, "mcp_servers": kept} if kept else rest
-
-
-def _replace(path, text, mode=0o600):
-    """Replace a config file without ever leaving a half-written one behind."""
-    if path.exists():
-        mode = path.stat().st_mode & 0o777
-    temp = path.with_name(path.name + ".ak-tmp")
-    try:
-        temp.write_text(text, encoding="utf-8")
-        temp.chmod(mode)
-        temp.replace(path)
-    except OSError:
-        temp.unlink(missing_ok=True)
-        raise
 
 
 def trust_here():
@@ -2593,14 +2581,31 @@ def trust_here():
     path, here = config_entries()["file"], str(Path.cwd().resolve())
     entry = f"\n[projects.{json.dumps(here, ensure_ascii=False)}]\ntrust_level = \"trusted\"\n"
     try:
-        with _config_lock(path), path.open("a+", encoding="utf-8") as fh:
-            fh.seek(0)
-            text = fh.read()
-            projects = tomllib.loads(text).get("projects", {})
-            if not isinstance(projects, dict) or here in projects:
-                return
-            tomllib.loads(text + entry)
-            fh.write(entry)
+        with _config_lock(path):
+            created = False
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            except FileNotFoundError:
+                try:
+                    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+                    created = True
+                except FileExistsError:
+                    fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            try:
+                fh = os.fdopen(fd, "a+", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with fh:
+                if created:
+                    os.fchmod(fh.fileno(), 0o600)
+                fh.seek(0)
+                text = fh.read()
+                projects = tomllib.loads(text).get("projects", {})
+                if not isinstance(projects, dict) or here in projects:
+                    return
+                tomllib.loads(text + entry)
+                fh.write(entry)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return
 

@@ -240,6 +240,72 @@ class SeatTrustsItsFolder(unittest.TestCase):
                     codex.install_defaults()
                 self.assertEqual(path.read_bytes(), raw)
 
+    def test_first_launch_under_restrictive_umask_leaves_config_usable(self):
+        cases = (
+            (REPO / "tools/codex-seat.py", ".codex/config.toml", tomllib.loads,
+             "trust_level", "trusted", "", 0o200, True),
+            (REPO / "tools/codex-seat.py", ".codex/config.toml", tomllib.loads,
+             "trust_level", "trusted", "", 0o177, False),
+            (claude.__file__, ".claude.json", json.loads,
+             "hasTrustDialogAccepted", True, "", 0o400, True),
+            (claude.__file__, ".claude-harbor/.claude.json", json.loads,
+             "hasTrustDialogAccepted", True, "harbor", 0o177, False),
+        )
+        for script, rel, parser, field, value, account, mask, existing_parent in cases:
+            with self.subTest(rel=rel, mask=oct(mask)):
+                with tempfile.TemporaryDirectory(prefix="ak-umask-") as tmp:
+                    home = Path(tmp).resolve()
+                    path = home / rel
+                    if existing_parent and path.parent != home:
+                        path.parent.mkdir()
+                        path.parent.chmod(0o755)
+                    folders = []
+                    for name, umask in (("acme", mask), ("quay", 0o022)):
+                        work = home / name
+                        work.mkdir()
+                        folders.append(str(work))
+                        subprocess.run(
+                            [sys.executable, script, "--", "true"], cwd=work, check=True,
+                            env=dict(HOME=str(home), PATH=os.defpath, AGENTKIT_ACCOUNT=account),
+                            umask=umask)
+                    if path.parent != home:
+                        expected_dir = 0o755 if existing_parent else 0o700
+                        self.assertEqual(path.parent.stat().st_mode & 0o777, expected_dir)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    projects = parser(path.read_text())["projects"]
+                    for folder in folders:
+                        self.assertEqual(projects[folder][field], value)
+
+    def test_replacing_or_pruning_preserves_mode_under_restrictive_umask(self):
+        codex_dir = self.root / ".codex"
+        codex_dir.mkdir()
+        codex_dir.chmod(0o755)
+        stale = f"{self.root / '.agentkit' / 'wt' / 'gone'}"
+        cases = (
+            (self.root / ".claude.json", json.dumps({"projects": {stale: {}}}), 0o600),
+            (codex_dir / "config.toml", f'[projects."{stale}"]\ntrust_level = "trusted"\n', 0o640),
+        )
+        with patch.object(config, "HOME", self.root / ".agentkit"):
+            for path, text, mode in cases:
+                with self.subTest(path=path.name, mode=oct(mode)):
+                    path.write_text(text)
+                    path.chmod(mode)
+                    previous = os.umask(0o400)
+                    try:
+                        self.assertTrue(retention.prune_harness(path))
+                    finally:
+                        os.umask(previous)
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+            previous = os.umask(0o400)
+            try:
+                claude.account_config()
+                codex.install_defaults()
+            finally:
+                os.umask(previous)
+        self.assertEqual((self.root / ".claude.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((codex_dir / "config.toml").stat().st_mode & 0o777, 0o640)
+        self.assertEqual(codex_dir.stat().st_mode & 0o777, 0o755)
+
 
 if __name__ == "__main__":
     unittest.main()

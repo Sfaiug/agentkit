@@ -871,14 +871,16 @@ def prune_harness(path):
     if not pruned:
         return False
     identity, text = pruned[:2]
+    mode = stat.S_IMODE(identity[2])
     part = path.with_name(f".{path.name}.agentkit-gc")
     part.unlink(missing_ok=True)
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                 stat.S_IMODE(identity[2]))
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             output.write(text)
             output.flush()
+            # os.open applies umask; restore the original file's exact mode before replacing it.
+            os.fchmod(output.fileno(), mode)
             os.fsync(output.fileno())
         with config.harness_lock(path):
             if fingerprint(path) != identity:

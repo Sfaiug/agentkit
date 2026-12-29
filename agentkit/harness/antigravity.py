@@ -628,7 +628,6 @@ def register_mcp(servers):
     A URL is agy's `serverUrl`.  An entry of the same name keeps what else agy wrote there, the
     `disabled` of one its owner turned off among it.  The file is empty as agy first makes it.
     """
-    from .. import orch
     path = config_entries()["file"]
     try:
         data = json.loads((path.read_bytes() if path.exists() else b"").strip() or b"{}")
@@ -638,8 +637,8 @@ def register_mcp(servers):
             for name, server in servers.items()}
         if held == merged:
             return f"already registered in {path}"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        orch.replace_file(path, json.dumps({**data, "mcpServers": merged}, indent=2).encode())
+        config.make_dir(path.parent)
+        config.replace_config(path, json.dumps({**data, "mcpServers": merged}, indent=2))
     except json.JSONDecodeError as exc:     # agy reads comments too, but a rewrite would lose them
         raise config.Error(f"{path} is not plain JSON, without comments or trailing commas, "
                            f"so nothing was changed: {exc}") from None
