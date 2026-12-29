@@ -38,15 +38,16 @@ linux() {
   # Unlimited turns can fill the machine. Sample across the inventory read to see cores
   # they have just freed, without waiting for the minute average to catch up.
   sample() {
-    local line
+    local data line
+    # Stop on NUL before a line read can silently drop it and change a count.
+    IFS= read -r -d '' data 2>/dev/null </proc/stat && return 1
+    [[ $data == *$'\n' ]] || return 1
     while IFS= read -r line; do
       case $line in
         [[:space:]]*) return 1 ;;
         cpu*|procs_running*) printf '%s\n' "$line" ;;
       esac
-    done 2>/dev/null </proc/stat || return
-    # A short read can turn 12 runnable processes into 1. Require the final newline.
-    [ -z "$line" ]
+    done <<<"$data"
   }
   # Read claims first so a handoff cannot hide both the claim and the container.
   # A counted test piece replaces its suite's claim.

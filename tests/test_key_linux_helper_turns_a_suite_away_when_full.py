@@ -393,6 +393,7 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         (self.machine / "load").write_text("3.50, 1.00, 0.50")
         self.assertEqual(self.probe(), (1, 4))
         for bad in ("", stat(running=5), stat(running="?"), stat(cpus=(0, 1, 2)),
+                    stat(idle="\0" + "100"), stat(running="\0" + "2"),
                     stat(cpus=(0, 1, 1, 3)), stat(cpus=(0, 1, 2, 4)),
                     stat(running=1).split("\nprocs_blocked")[0],
                     stat() + "  procs_running 12\n", stat() + "  cpu4 25 0 0 25 0 0 0 0 0 0\n",
