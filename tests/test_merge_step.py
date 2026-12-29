@@ -1046,6 +1046,125 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
             self.assertEqual(len(attempts), 1, change)
 
+    def test_upstream_sha_refuses_branch_switch_under_onbranch_config(self):
+        project, wt = self.root / "team", self.root / "work"
+        nested = wt / "origin"
+        for repo in (project, wt, nested):
+            run.git(self.root, "init", "-b", "main", str(repo))
+            run.git(repo, "commit", "--allow-empty", "-m", repo.name, env=gitcall.STAMP)
+        expected, other = (run.git(r, "rev-parse", "HEAD") for r in (project, nested))
+        self.assertNotEqual(expected, other)
+        run.git(wt, "branch", "topic")
+        run.git(wt, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        rules = str(self.root / "main.config")
+        run.git(wt, "config", "--file", rules, "remote.origin.url", str(project))
+        run.git(wt, "config", "includeIf.onbranch:main.path", rules)
+        real_run = gitcall.run_capped
+
+        def around(hide, restore=None, repo=wt):
+            def intercept(cmd, *args, **kwargs):
+                if "ls-remote" not in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                hide(repo)
+                try:
+                    return real_run(cmd, *args, **kwargs)
+                finally:
+                    if restore:
+                        restore(repo)
+            return intercept
+
+        def refused(hide, restore, repo=wt):
+            with patch.object(gitcall, "run_capped", side_effect=around(hide, restore, repo)):
+                self.assertIsNone(transitions.upstream_sha(repo, "origin/main"))
+
+        def touch_status(repo):
+            lock = gitcall.git_dir(repo) / "index.lock"
+            lock.write_bytes(b"")
+            lock.unlink()
+            run.git(repo, "status")
+
+        # Background status / index locks in .git must not block a stable onbranch query.
+        with patch.object(gitcall, "run_capped", side_effect=around(touch_status)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        detach = lambda r: run.git(r, "switch", "--detach")
+        attach = lambda r: run.git(r, "switch", "main")
+        # Ordinary, symlink+packed, and intermediate symbolic-ref branch switches are refused.
+        for setup, hide, restore in (
+            (lambda: None, detach, attach),
+            (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "true"), detach(wt), attach(wt),
+                      run.git(wt, "pack-refs", "--all")), detach, attach),
+            (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "false"),
+                      run.git(wt, "symbolic-ref", "refs/heads/current", "refs/heads/main"),
+                      run.git(wt, "symbolic-ref", "HEAD", "refs/heads/current")),
+             lambda r: run.git(r, "symbolic-ref", "refs/heads/current", "refs/heads/topic"),
+             lambda r: run.git(r, "symbolic-ref", "refs/heads/current", "refs/heads/main")),
+        ):
+            setup()
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            refused(hide, restore)
+
+        # Rewrite, URL reset, and unmatched onbranch (hidden until branch switch) are refused.
+        run.git(wt, "symbolic-ref", "HEAD", "refs/heads/main")
+        run.git(wt, "config", "--file", rules, "--unset-all", "remote.origin.url")
+        run.git(wt, "config", "remote.origin.url", "./origin")
+        run.git(wt, "config", "--file", rules, f"url.{project}.insteadOf", "./origin")
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(detach, attach)
+
+        run.git(wt, "config", "--file", rules, "--unset-all", f"url.{project}.insteadOf")
+        run.git(wt, "config", "--file", rules, "--add", "remote.origin.url", "")
+        run.git(wt, "config", "--file", rules, "--add", "remote.origin.url", str(project))
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(detach, attach)
+
+        run.git(wt, "config", "--unset-all", "includeIf.onbranch:main.path")
+        run.git(wt, "config", "remote.origin.url", str(project))
+        topic_rules = str(self.root / "topic.config")
+        run.git(wt, "config", "--file", topic_rules, f"url.{nested}.insteadOf", str(project))
+        run.git(wt, "config", "includeIf.onbranch:topic.path", topic_rules)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(lambda r: run.git(r, "switch", "topic"), attach)
+
+        # A branch switch before a timeout retry aborts before the second attempt.
+        attempts = []
+        def switch_on_timeout(cmd, *args, **kwargs):
+            if "ls-remote" in cmd:
+                attempts.append(cmd)
+                run.git(wt, "switch", "topic")
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return real_run(cmd, *args, **kwargs)
+        with patch.object(gitcall, "run_capped", side_effect=switch_on_timeout), patch.object(gitcall.time, "sleep"):
+            self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+        self.assertEqual(len(attempts), 1)
+
+        # A cyclic symref chain fails safely instead of walking forever.
+        run.git(wt, "symbolic-ref", "refs/heads/loop_a", "refs/heads/loop_b")
+        run.git(wt, "symbolic-ref", "refs/heads/loop_b", "refs/heads/loop_a")
+        run.git(wt, "symbolic-ref", "HEAD", "refs/heads/loop_a")
+        self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+
+        # Reftable repositories (main and linked worktree) watch their reftable stacks.
+        rt, rt_wt = self.root / "reftable-work", self.root / "reftable-wt"
+        run.git(self.root, "init", "--ref-format=reftable", "-b", "main", str(rt))
+        run.git(rt, "commit", "--allow-empty", "-m", "rt", env=gitcall.STAMP)
+        run.git(rt, "branch", "topic")
+        run.git(rt, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        rt_rules = str(self.root / "rt.config")
+        run.git(rt, "config", "--file", rt_rules, "remote.origin.url", str(project))
+        run.git(rt, "config", "includeIf.onbranch:main.path", rt_rules)
+        run.git(rt, "config", "includeIf.onbranch:wtb.path", rt_rules)
+        with patch.object(gitcall, "run_capped", side_effect=around(touch_status, repo=rt)):
+            self.assertEqual(transitions.upstream_sha(rt, "origin/main"), expected)
+        refused(detach, attach, repo=rt)
+        run.git(rt, "worktree", "add", "-b", "wtb", str(rt_wt))
+        run.git(rt_wt, "symbolic-ref", "refs/heads/rt_cur", "refs/heads/wtb")
+        run.git(rt_wt, "symbolic-ref", "HEAD", "refs/heads/rt_cur")
+        self.assertEqual(transitions.upstream_sha(rt_wt, "origin/main"), expected)
+        refused(lambda _r: run.git(rt, "symbolic-ref", "refs/heads/rt_cur", "refs/heads/topic"),
+                lambda _r: run.git(rt, "symbolic-ref", "refs/heads/rt_cur", "refs/heads/wtb"),
+                repo=rt_wt)
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)
