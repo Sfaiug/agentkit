@@ -384,7 +384,7 @@ class RealUsers(JoinBench):
                 lp, lp.upstream, lambda: lp.state.update(merged=True) or lp.write() or True))
             self.assertEqual(woken, [("later", True)])
             for change, anew in (({}, {"run"}), ({"step": "merge"}, {"run"}), ({"step": "executor"}, set()),
-                                 ({"state": "waiting"}, set()), ({"merged": True}, set())):
+                                 ({"state": "waiting"}, set()), ({"on_target": True}, set()), ({"merged": True}, set())):
                 record.save_state(lp.run_dir, {**lp.state, "merged": False, "step": "done-when", **change})
                 ahead = deliver.members_ahead(Mock(run_dir=later, state=on_top), later.with_name(wait["line"]))
                 self.assertEqual((land.landing_anew(), ahead), (anew, len(anew)), change)   # woken early, it waits

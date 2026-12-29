@@ -341,7 +341,7 @@ def landing_anew():
     not landed and go back for another suite, as 23 of a green 24 did in 3 min (29 Dec 2026)."""
     return {directory.name for directory, state in record.unended_or_snapshot()
             if state.get("line_pass") and state.get("state") == "running"
-            and state.get("step") in ("merge", "done-when") and not state.get("merged")}
+            and state.get("step") in ("merge", "done-when") and not (state.get("merged") or state.get("on_target"))}
 
 
 def deliver_next(turn, log=lambda _: None, launched=None, members=None):
