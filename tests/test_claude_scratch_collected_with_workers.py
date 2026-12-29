@@ -89,6 +89,36 @@ class ScratchWithWorkers(Sandbox):
         gc.gc(lambda _: None)
         return planned
 
+    def test_numeric_lookalikes_and_a_file_are_never_walked_or_collected(self):
+        uid = os.getuid()
+        for suffix in (uid + 1, f"0{uid}", "１２", "²"):
+            folder = self.tmp / f"claude-{suffix}"
+            folder.mkdir()
+            (folder / "inner").write_text("temp\n")
+        (self.tmp / f"claude-{uid}").write_text("temp\n")
+        ordinary = self.tmp / "claude-notes"
+        ordinary.write_text("temp\n")
+        self.now += 3 * DAY
+        for automatic, expected in ((True, []), (False, [str(ordinary)])):
+            with patch.object(gc, "tmp_listdir", wraps=gc.tmp_listdir) as listed:
+                plan = gc.stale_tmp_entries(self.now, automatic=automatic)
+                self.assertEqual([item["path"] for item in plan], expected)
+                listed.assert_called_once_with(self.tmp)
+
+    def test_link_in_place_of_scratch_is_never_listed_even_on_recheck(self):
+        root = self.scratch(self.seat_cwd, "sess-ended").parents[1]
+        self.now += 3 * DAY
+        plan = gc.stale_tmp_entries(self.now, automatic=True)
+        self.assertEqual([item["path"] for item in plan], [str(root)])
+        target = root.rename(self.root / "target")
+        root.symlink_to(target)
+        with patch.object(gc, "tmp_listdir", wraps=gc.tmp_listdir) as listed:
+            self.assertEqual(gc.stale_tmp_entries(self.now), [])
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                self.assertEqual(gc.gc(lambda _: None), [])
+            listed.assert_called_once_with(self.tmp)
+        self.assertTrue(root.is_symlink())
+
     def test_gone_sessions_go_while_a_headless_worker_runs(self):
         live_seat = self.scratch(self.seat_cwd, "sess-seat")
         live_worker = self.scratch(self.worker_cwd, "sess-worker")
@@ -96,7 +126,7 @@ class ScratchWithWorkers(Sandbox):
                 self.scratch(self.worker_cwd, "sess-earlier-turn")}
         self.seat("sess-seat")
         self.worker("sess-worker")
-        self.now += DAY + 3600
+        self.now += 3 * DAY     # Even when the whole tree is old enough.
         self.assertEqual(self.collect(), set(map(str, gone)))
         self.assertFalse(any(path.exists() for path in gone))
         self.assertTrue(live_seat.is_dir())
