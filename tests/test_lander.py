@@ -17,7 +17,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -680,12 +680,33 @@ class Lander(LanderFixture, unittest.TestCase):
         copies.assert_called_once()  # only the initial empty mapping
         self.assertIn("land", self.wait(directory))
 
-    def test_a_display_failure_building_or_entering_a_report_leaves_the_verdict_alone(self):
+    def test_a_failed_display_update_never_writes_a_clear(self):
+        directory = self.member()
+        with land.check_activity.prepare([(directory, record.read_state(directory))]):
+            publish = land.check_activity.on_child.get()
+            with patch.object(activity, "_copy", side_effect=OSError) as writes:
+                publish(os.getpid())
+                with patch.object(activity, "_encode", side_effect=MemoryError):
+                    publish(os.getpid())
+            writes.assert_called_once()
+            self.assertTrue(any(writes.call_args.args[2]))
+
+    def test_display_failures_leave_the_verdict_and_stops_alone(self):
         members = [self.member("first"), self.member("later", 2, more="yes")]
         self.advance()
+        with patch.object(land.check_activity, "ExitStack", side_effect=MemoryError):
+            with land.check_activity.prepare([(d, record.read_state(d)) for d in members]):
+                self.assertIsNone(land.check_activity.on_child.get())
         with patch.object(activity, "progress", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 land.check_line(self.turn)
+        first, second = MagicMock(), MagicMock()
+        first.__exit__.side_effect = MemoryError
+        second.__exit__.side_effect = record.StopRequested
+        with patch.object(activity, "progress", side_effect=[first, second]):
+            with self.assertRaises(record.StopRequested):
+                land.check_line(self.turn)
+        first.__exit__.assert_called_once()
         with patch.object(activity, "progress") as progress:
             broken = progress.return_value
             broken.__enter__.side_effect = MemoryError

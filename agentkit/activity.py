@@ -61,9 +61,10 @@ def scope(run_dir, kind, **identity):
     return _report(run_dir, kind, identity, changing=False)
 
 
-def progress(run_dir, kind, **identity):
-    """Prepare a report. show(**fields) replaces the current attempt and show() clears it."""
-    return _report(run_dir, kind, identity, changing=True)
+def progress(run_dir, kind, *, clear_on_error=True, **identity):
+    """Prepare a report. show(**fields) replaces the current attempt and show() clears it.
+    A reader that independently invalidates old attempts can skip clearing failed updates."""
+    return _report(run_dir, kind, identity, changing=True, clear_on_error=clear_on_error)
 
 
 class _IOVec(ctypes.Structure):
@@ -97,7 +98,7 @@ def _encode(row, *, changing=False):
 
 
 @contextmanager
-def _report(run_dir, kind, identity, changing):
+def _report(run_dir, kind, identity, changing, clear_on_error=True):
     owner, held = os.getpid(), ExitStack()
     guard = threading.Lock()
     path = address = None
@@ -123,9 +124,12 @@ def _report(run_dir, kind, identity, changing):
             return
         data = _CLEAR
         if fields:
-            with suppress(*_ERRORS):
+            try:
                 work = Work(base.kind, time.time(), fields | base.identity)
                 data = _encode((*work, owner, address), changing=True)
+            except _ERRORS:
+                if not clear_on_error:
+                    return
         # An iterator can fork during encoding. The child can reuse the address
         # and inherit a guard held by a thread that no longer exists there.
         if os.getpid() != owner:
@@ -135,6 +139,8 @@ def _report(run_dir, kind, identity, changing):
                 return
             with suppress(*_ERRORS):
                 _copy(write, address, data)
+                return
+            if fields and not clear_on_error:
                 return
             # A failed copy may have left the previous attempt intact. Drop the
             # mapping if even clearing fails. Unlink still belongs to scope exit.
