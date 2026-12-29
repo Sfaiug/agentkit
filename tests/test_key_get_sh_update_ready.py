@@ -78,6 +78,15 @@ class UpdateReady(unittest.TestCase):
             self.assertEqual(self.get().stdout, "live\n")
             shutil.rmtree(self.dir)
 
+    def test_another_download_finishing_first_stays_clean(self):
+        self.remote("main", "live")
+        (self.home / "get.sh").write_text(GET)
+        script(self.bin / "mv", 'export PATH="$ORIGINAL"\nsh get.sh || exit 1\nexec mv "$@"')
+        path = self.env["PATH"]
+        self.assertEqual(self.get(status=1, PATH=f"{self.bin}:{path}", ORIGINAL=path).stdout, "live\n")
+        self.assertEqual(self.git("-C", self.dir, "status", "--porcelain"), "")
+        self.assertEqual(list(self.home.glob("agentkit*")), [self.dir])
+
     def test_a_named_ref_is_kept(self):
         self.remote("main", "live")
         self.assertEqual(self.get(AK_REF="live").stdout, "live\n")

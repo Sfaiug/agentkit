@@ -55,12 +55,15 @@ clone_one() {
     fi
     absent "$2" || die "Already exists: $2"
     # It gets its name once it is whole and at live: one cut off on the way is just made again.
-    mkdir -p "$(dirname "$2")" && part=$(mktemp -d "$2.XXXXXX") || return 1
+    parent=${2%/*}/
+    mkdir -p "$parent" && part=$(mktemp -d "$2.XXXXXX") || return 1
+    # Move into the parent so mv cannot nest our clone in one that finished first.
+    checkout=$part/${2##*/}
     # ak updates only a checkout on main (update.py's left_as_is), so a fresh one is main at live.
-    git clone -o origin --branch "$branch" -- "$1" "$part/ak" && case $live:$branch in
-        live:main) git -C "$part/ak" reset -q --hard refs/remotes/origin/live ;;
-        live:live) git -C "$part/ak" checkout -q -B main refs/remotes/origin/live && git -C "$part/ak" branch -q -D live ;;
-    esac && absent "$2" && mv "$part/ak" "$2" && rmdir "$part" && return 0
+    git clone -o origin --branch "$branch" -- "$1" "$checkout" && case $live:$branch in
+        live:main) git -C "$checkout" reset -q --hard refs/remotes/origin/live ;;
+        live:live) git -C "$checkout" checkout -q -B main refs/remotes/origin/live && git -C "$checkout" branch -q -D live ;;
+    esac && mv -n "$checkout" "$parent" && rmdir "$part" && return 0
     rm -rf "$part"
     return 1
 }

@@ -31,7 +31,7 @@ class InstallLineGetsGit(unittest.TestCase):
             "sbin", "events.log", "git", "install.sh"))
         sbin.mkdir()
         home.env.update(PATH=str(fake_bin), USER=ACCOUNT, FAKE_UID=str(uid))
-        for tool in ("sh", "grep", "dirname", "mkdir", "mktemp", "mv", "rmdir", "rm"):
+        for tool in ("sh", "grep", "mkdir", "mktemp", "mv", "rmdir", "rm"):
             (fake_bin / tool).symlink_to(shutil.which(tool))
         home.fake("uname", "#!/bin/sh\necho Linux\n")
         home.fake("id", '#!/bin/sh\ncase "$1" in -u) echo "$FAKE_UID" ;; *) echo "$USER" ;; esac\n')

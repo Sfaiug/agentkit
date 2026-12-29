@@ -574,8 +574,10 @@ require_python
 if [ "$MACHINE" = 1 ]; then
   linux_machine_up ||
     { printf '%s\n' "install.sh: this Mac's Linux machine is not up; see above, then run $INSTALL_RERUN again" >&2; exit 1; }
-  if ! linux_machine_run test -e agentkit/.git; then
+  linux_machine_run test -e agentkit/.git || (
+    [ "$?" -eq 1 ] || exit 1    # a lost connection says nothing about the checkout
     copy=$(mktemp -d)
+    trap 'rm -rf -- "$copy"' EXIT
     # Named origin whatever clone.defaultRemoteName says, so the lines below act on it.
     git clone -q --depth 1 --origin origin -- "file://$REPO" "$copy/agentkit"
     # The clone's own origin is this Mac's folder, which the machine does not mount.
@@ -584,13 +586,20 @@ if [ "$MACHINE" = 1 ]; then
     else
       git -C "$copy/agentkit" remote remove origin
     fi
-    # It gets its name once it is whole, so one cut off is made again. A folder of that name
-    # without a .git goes beside it: an older copy cut off, or not ak's.
-    tar -C "$copy/agentkit" -cf - . | linux_machine_run sh -c 'rm -rf agentkit.part && mkdir agentkit.part && tar -xf - -C agentkit.part'
-    linux_machine_run sh -c '[ ! -e agentkit ] || mv agentkit "$(mktemp -d agentkit.XXXXXX)" && mv agentkit.part agentkit'
-    rm -rf -- "$copy"
+    # Each sender gets its own folder. Even a successful extraction needs the sender's exit.
+    part=agentkit.${copy##*/}
+    linux_machine_run mkdir -m 700 "$part"
+    trap 'linux_machine_run rm -rf -- "$part"' ERR
+    tar -C "$copy/agentkit" -cf - . | linux_machine_run tar -xf - -C "$part"
+    # Check and rename together so two installs cannot move each other's checkout aside.
+    linux_machine_run flock . sh -ec '
+      [ ! -e agentkit/.git ] || exit 1
+      if [ -e agentkit ]; then mv agentkit "$(mktemp -d agentkit.XXXXXX)"; fi
+      mv -T "$1" agentkit
+    ' sh "$part"
+    trap - ERR
     echo "linux: ak $(git -C "$REPO" rev-parse --short HEAD) copied into this Mac's Linux machine"
-  fi
+  )
   # Failing here records no server, so the next install sets the machine up again.
   linux_machine_run bash agentkit/install.sh --server ||
     { printf '%s\n' "install.sh: the server install in this Mac's Linux machine did not finish; run $INSTALL_RERUN again" >&2; exit 1; }

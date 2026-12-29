@@ -365,26 +365,66 @@ class CutOff(unittest.TestCase):
         copy = str(mac.guest / "agentkit")
         (mac.guest / "agentkit").mkdir(parents=True)
         (mac.guest / "agentkit/gone.txt").write_text("half of an older copy\n")
+        notes = mac.guest / "agentkit.part/notes"
+        notes.parent.mkdir()
+        notes.write_text("keep me")
         self.assertNotEqual(mac.home.run("bash", str(mac.script), "--server").code, 0)
         self.assertEqual(mac.inside(), [])
         mac.install()
+        self.assertEqual(notes.read_text(), "keep me")
         self.assertEqual(len([*mac.guest.glob("agentkit.*/agentkit/gone.txt")]), 1)
         self.assertEqual(git("-C", copy, "rev-parse", "HEAD"), git("-C", str(mac.script.parent), "rev-parse", "HEAD"))
         self.assertEqual(git("-C", copy, "status", "--porcelain"), "")
 
+    def test_a_second_copy_cut_off_cannot_take_the_place_of_the_first(self):
+        mac = Mac()
+        self.addCleanup(mac.close)
+        mac.own_checkout()
+        tar = shlex.quote(shutil.which("tar"))
+        mac.home.fake("limactl", f"""#!/bin/bash
+{shlex.quote(str(mac.home.root / "limactl"))} "$@" || exit $?
+if [[ ! $RETRY && $1 == shell && "$*" == *"tar -xf"* ]]; then
+  RETRY=1 bash {shlex.quote(str(mac.script))} --server </dev/null && exit 1
+fi
+exit 0
+""")
+        mac.home.fake("tar", f"""#!/bin/bash
+if [[ $RETRY && $3 == -cf ]]; then
+  {tar} -C "$2" -cf - ./.git && touch "$HOME/cut"
+  exit 1
+fi
+exec {tar} "$@"
+""")
+        mac.install("--server")
+        self.assertTrue((mac.home.path / "cut").exists())
+        self.assertTrue((mac.guest / "agentkit/install.sh").is_file())
+        self.assertEqual(list(mac.guest.iterdir()), [mac.guest / "agentkit"])
+
 
 class KeptMachine(unittest.TestCase):
-    def test_a_version_it_swapped_in_stays_and_a_failed_server_install_records_no_server(self):
+    def setUp(self):
         mac = Mac()
         self.addCleanup(mac.close)
         version = mac.guest / "agentkit/.git"       # a worktree of ~/agentkit.git (versions.py)
         version.parent.mkdir(parents=True)
         version.write_text("gitdir: /home/acme/agentkit.git/worktrees/acme\n")
-        mac.home.env["INSIDE_EXIT"] = "23"
-        done = installer.run(mac.home)
+        self.mac, self.version = mac, version
+
+    def test_a_lost_connection_cannot_displace_the_server_checkout(self):
+        home = self.mac.home
+        home.fake("limactl", f"""#!/bin/bash
+if [[ $1 == shell && $5 == test && $7 == agentkit/.git ]]; then exit 255; fi
+exec {shlex.quote(str(home.root / "limactl"))} "$@"
+""")
+        self.assertNotEqual(installer.run(home, "--server").code, 0)
+        self.assertEqual(self.version.read_text(), "gitdir: /home/acme/agentkit.git/worktrees/acme\n")
+
+    def test_a_version_it_swapped_in_stays_and_a_failed_server_install_records_no_server(self):
+        self.mac.home.env["INSIDE_EXIT"] = "23"
+        done = installer.run(self.mac.home)
         self.assertNotEqual(done.code, 0, done.out)
-        self.assertEqual(version.read_text(), "gitdir: /home/acme/agentkit.git/worktrees/acme\n")
-        self.assertIsNone(mac.server())
+        self.assertEqual(self.version.read_text(), "gitdir: /home/acme/agentkit.git/worktrees/acme\n")
+        self.assertIsNone(self.mac.server())
 
 
 class MadeBefore(unittest.TestCase):
