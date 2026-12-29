@@ -373,6 +373,20 @@ class SeatTitle(Sandbox):
         self.assertEqual(self.typed, ["/rename quay"] * 3 + ["/rename harbor"])
         self.assertEqual(self.record()["session_title"], "harbor")
 
+    def test_a_late_receipt_lets_the_owner_restore_the_old_name(self):
+        self.confirm_title = False
+        orch.rename("lagoon", "quay")
+        for _ in range(3):
+            watch.sync_title(self.seat)
+        self.assertTrue(self.record()["title_sync"]["failed"])
+        self.title("quay")
+        self.tick()
+        self.assertNotIn("title_sync", self.record())
+        self.assertEqual(self.typed, ["/rename quay"] * 3)
+        self.title("lagoon")
+        self.tick()
+        self.assertEqual(self.seat["name"], "lagoon")
+
     def test_third_typing_gets_its_dropped_enter_on_the_next_tick(self):
         self.wrap_at = 10
         self.confirm_title = False

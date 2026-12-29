@@ -97,8 +97,10 @@ def menu_input(*, wait=None, **read_kw):
 
 
 class Sandbox(unittest.TestCase):
+    sandbox_dir = REPO
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-sandbox-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-sandbox-", dir=self.sandbox_dir)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         # the machine's `agentkit-test` server is every test's at once: a session another holds

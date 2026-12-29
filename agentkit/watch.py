@@ -6057,13 +6057,12 @@ def sync_title(session, log=lambda _: None, *, force=False):
         record = title_record(name)
         plugin = orch.seat_plugin(record)
         attempt = record.get("title_sync")
-        tries = (attempt or {}).get("tries", 0) if (attempt or {}).get("name") == name else 0
-        if tries and attempt.get("failed"):
-            return False
 
-        def refused(count):
-            mark = {"name": name, "tries": count, "pending": False}
-            if count >= 3:
+        def refused(mark):
+            if mark.get("failed"):
+                return False
+            mark = dict(mark, pending=False)
+            if mark["tries"] >= 3:
                 log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
                 mark["failed"] = True
             config.update_session(name, title_sync=mark, title_conversation=record.get("conversation"))
@@ -6079,8 +6078,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
                 composed.append(True)    # our line still needs Enter, even after its seat changes name
         if not composed:
             synced = plugin.sync_title(name, record)
-            if synced == "refused":
-                return refused(tries + 1)
+            if isinstance(synced, dict):
+                return refused(synced)
             if synced is not None:
                 if synced:
                     config.update_session(name, session_title=name, title_sync=None)
@@ -6088,6 +6087,8 @@ def sync_title(session, log=lambda _: None, *, force=False):
         line = pending if composed else plugin.title_command(name)
         if not line:
             return False
+        tries = (attempt.get("tries", 0) if attempt and attempt.get("name") == name
+                 and not attempt.get("server_thread") else 0)
         title = plugin.session_title(record)
         # A harness whose own naming can replace an acknowledged name restores it: an
         # empty receipt means our name is absent again, so repair it with the same cap.
@@ -6100,7 +6101,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
             config.update_session(name, session_title=name, title_sync=None)
             return True
         if tries >= 3 and not composed:
-            return refused(tries)
+            return refused(attempt)
 
     session = _harness_session(session)
 

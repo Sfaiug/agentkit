@@ -495,11 +495,11 @@ def issued(name, conversation, **fields):
 
 
 @contextlib.contextmanager
-def claims():
+def claims(*, wait=True):
     """Held while a seat claims a conversation (`claim`) and while a seat is renamed
     (`orch.rename`): two claiming one would each see it free, and a claim names its seat."""
     with (config.STATE / "conversations.lock").open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        fcntl.flock(held, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
 
 
@@ -897,7 +897,7 @@ class Harness:
         return hook(name) if hook else None
 
     def sync_title(self, name, record):
-        """Set a title without typing: True confirmed, False pending, 'refused' costs a try, None unsupported."""
+        """Set a title without typing: True confirmed, False pending, a refused attempt, or None unsupported."""
         hook = self._hook("sync_title")
         return hook(name, record) if hook else None
 

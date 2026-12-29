@@ -997,16 +997,34 @@ def title_command(name):
 def sync_title(name, record):
     """Name the verified main thread even when a side chat has the keyboard. A partial append
     can leave session_index.jsonl showing an old name after Codex generates a new one."""
+    from . import claims
     thread = _server_thread(record)
     if thread is False:
         return None
 
-    def named(client, _target, title):
-        if title != name:
-            try:
-                client.call("thread/name/set", {"threadId": thread, "name": name})
-            except InvalidRequest:
-                return "refused"
+    def named(client, target, title):
+        if title == name:
+            return True
+        # SessionStart can prove this thread before the seat record names it.
+        attempt = record.get("title_sync") or {}
+        if attempt.get("name") != name or attempt.get("server_thread") != thread:
+            attempt = {"name": name, "server_thread": thread, "tries": 0}
+        if attempt.get("failed"):
+            return False
+
+        @contextlib.contextmanager
+        def write_window():
+            # A /new hook can claim another thread without taking the seat lock.
+            with claims(wait=False):
+                if Client.main_target(name, thread, deadline=client.deadline) != target:
+                    raise config.Error("Codex rename withdrawn")
+                with client._exchange():
+                    yield
+
+        try:
+            client.call("thread/name/set", {"threadId": thread, "name": name}, write_window=write_window)
+        except InvalidRequest:
+            return dict(attempt, tries=attempt["tries"] + 1)
         return True
     return thread and _with_main(name, thread, time.monotonic() + 1, on_known=named) or False
 
@@ -1017,7 +1035,7 @@ def title_ready(record, state):
     # Inline /rename works during a turn, but a cleared composer alone can also be a
     # refusal. Without its receipt, wait for the prompt before spending another try.
     attempt = record.get("title_sync") or {}
-    return not (state == "working" and attempt.get("tries")
+    return not (state == "working" and attempt.get("tries") and not attempt.get("server_thread")
                 and not attempt.get("pending", True))
 
 

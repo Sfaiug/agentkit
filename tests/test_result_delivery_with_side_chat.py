@@ -18,6 +18,9 @@ QUIET = lambda *_args, **_kw: None
 
 
 class SideChat(MainResult):
+    # Hundreds of atomic receipt replacements can stall behind other tests' disk writes.
+    sandbox_dir = "/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else REPO
+
     def setUp(self):
         super().setUp()
         self.title, self.named = None, []
@@ -433,6 +436,20 @@ class SideChat(MainResult):
         self.assertFalse(watch.sync_title(self.seats[0]))
         self.assertEqual(self.title, "Prior work")
 
+    def test_a_switch_while_framing_the_rename_withdraws_it(self):
+        send = codex.Client.send
+
+        def prepare(client, value, *args, **kw):
+            if value.get("method") == "thread/name/set":
+                self.goes_on_in("next")
+            return send(client, value, *args, **kw)
+
+        with patch.object(codex.Client, "send", prepare):
+            self.assertFalse(watch.sync_title(self.seats[0]))
+        self.assertEqual(self.named, [])
+        self.assertTrue(watch.sync_title(self.seats[0]))
+        self.assertEqual(self.named, [{"threadId": "next", "name": "acme"}])
+
     def test_server_name_wins_over_an_old_index_receipt(self):
         with codex._locked_receipt(self.receipt) as receipt:
             receipt["home"] = str(self.root)
@@ -449,7 +466,8 @@ class SideChat(MainResult):
     def test_a_server_before_queueing_or_after_a_typed_attempt(self):
         self.pane = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
         orch.records()
-        for marked, attempt in ((None, None), (True, {"name": "acme", "tries": 1, "pending": True})):
+        for marked, attempt in ((None, None), (True, {"name": "acme", "tries": 1, "pending": True}),
+                                (True, {"name": "acme", "tries": 3, "pending": False, "failed": True})):
             config.update_session("acme", codex_queues=marked, title_conversation="main",
                                   title_sync=attempt, session_title=None)
             self.title = "Fix the API"
@@ -477,6 +495,12 @@ class SideChat(MainResult):
         self.assertEqual(calls, [-32001] * 4 + [-32602] * 3)
         self.assertTrue(config.session_record("acme")["title_sync"]["failed"])
         self.assertEqual(len(warnings), 1)
+        # SessionStart named main before its seat record did. Its refusals belong to main alone.
+        self.assertNotIn("conversation", config.session_record("acme"))
+        self.goes_on_in("next")
+        self.answer = answer
+        self.assertTrue(watch.sync_title(self.seats[0]))
+        self.assertEqual(self.named, [{"threadId": "next", "name": "acme"}])
 
     def test_a_go_on_line_reaches_main_once(self):
         self.pane, stall = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text(), {"since": 9000}
