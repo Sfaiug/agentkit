@@ -1643,7 +1643,7 @@ def gc(report, automatic=False):
                         if not retention.safe(directory):
                             continue
                         done = stop.stop_job(
-                            directory, False, why=item["why"], say=lambda _line: None,
+                            directory, keep=kept_checkout, why=item["why"], say=lambda _line: None,
                             only_if=lambda job: job_aged_out(directory, job, time.time()))
                     elif "job" in item:
                         directory = Path(item["job"])
