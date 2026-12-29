@@ -41,6 +41,7 @@ set -uo pipefail
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
 program agy || PATH="$HOME/.local/bin${PATH:+:$PATH}"   # its installer puts it here: the fallback when PATH has no answer
+# agy's only switch, with no lasting one: a terminal opened by hand has it from install.sh's aliases
 export AGY_CLI_DISABLE_AUTO_UPDATE=true   # `ak update` owns that; nothing mid-run moves
 # The login `agy` keeps: an hour-long access token beside the refresh token it renews that
 # one with, itself, whenever it runs.  Asked whether a refresh token is there, and `usage`

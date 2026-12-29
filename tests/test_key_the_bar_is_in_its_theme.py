@@ -30,7 +30,7 @@ SIZE = (100, 30)
 # role: its colour in the black theme, and in the white
 BLACK = {"text": "e2e8ef", "muted": "acb4bd", "dim": "868d97", "selection": "08305d"}
 WHITE = {"text": "181c22", "muted": "535962", "dim": "6f757e", "selection": "dcecff"}
-CHIP, KEY, WORD = "● working", "Ctrl-b m", "menu"
+CHIP, KEY, WORD = "● working", "□", "menu"
 STYLES = ("status-style", "message-style", "message-command-style", "mode-style")
 
 

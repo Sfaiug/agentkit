@@ -37,27 +37,22 @@ FIXTURES = REPO / "tests/fixtures"
 
 STUB = """#!/usr/bin/env bash
 # canned opencode for tests/test_opencode.py: run cats $STUB_EVENTS and exits $STUB_RC,
-# session export cats $STUB_EXPORT, auth list prints $STUB_AUTH_LIST, `api model.list` cats
-# $STUB_MODEL_LIST and exits $STUB_LIST_RC (and fails without one), `api integration.list`,
-# `api provider.list` and `api config.get` print $STUB_INTEGRATION_LIST, $STUB_PROVIDER_LIST
-# and $STUB_CONFIG_GET, `api --standalone config.get` $STUB_STANDALONE_CONFIG_GET, else the
-# same; provider.list lists none until integration.list was asked under this HOME, as a fresh
-# service lists none before its plugins are active.  Every argv lands in $STUB_ARGV_LOG, and
-# run's OPENCODE_CONFIG_CONTENT in $STUB_ARGV_LOG.content.
+# session export cats $STUB_EXPORT, auth list prints $STUB_AUTH_LIST and exits $STUB_AUTH_RC,
+# `api model.list` cats $STUB_MODEL_LIST and exits $STUB_LIST_RC (and fails without one), `api
+# integration.list` prints one line of $STUB_COLD per call, then $STUB_INTEGRATION_LIST.
+# Every argv lands in $STUB_ARGV_LOG, and run's OPENCODE_CONFIG_CONTENT in $STUB_ARGV_LOG.content.
 [ -n "${STUB_ARGV_LOG:-}" ] && printf '%s\\n' "$*" >>"$STUB_ARGV_LOG"
 [ "$1" = api ] && [ "${STUB_API_RC:-0}" -ne 0 ] && exit "$STUB_API_RC"
 case "$1 ${2:-}" in
   run*) [ -n "${STUB_ARGV_LOG:-}" ] && printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" >"$STUB_ARGV_LOG.content"
         cat -- "$STUB_EVENTS"; exit "${STUB_RC:-0}" ;;
   "api model.list") cat -- "$STUB_MODEL_LIST" && exit "${STUB_LIST_RC:-0}" ;;
-  "api integration.list") : >"$HOME/.stub-plugins-active"; printf '%s' "${STUB_INTEGRATION_LIST:-}" ;;
-  "api provider.list") [ -e "$HOME/.stub-plugins-active" ] || STUB_PROVIDER_LIST='{"data":[]}'
-                       printf '%s' "${STUB_PROVIDER_LIST:-}" ;;
-  "api config.get") printf '%s' "${STUB_CONFIG_GET:-}" ;;
-  "api --standalone") printf '%s' "${STUB_STANDALONE_CONFIG_GET:-${STUB_CONFIG_GET:-}}" ;;
+  "api integration.list")
+        [ -n "${STUB_COLD:-}" ] && early=$(sed -n "$(grep -cx "$*" "$STUB_ARGV_LOG")p" <<<"$STUB_COLD")
+        printf '%s' "${early:-$STUB_INTEGRATION_LIST}" ;;
   session*) cat -- "$STUB_EXPORT" ;;
   "auth export"*) printf '%s' "${STUB_AUTH_EXPORT:-[]}" ;;
-  auth*) printf '%s' "${STUB_AUTH_LIST:-[]}" ;;
+  auth*) printf '%s' "${STUB_AUTH_LIST:-[]}"; exit "${STUB_AUTH_RC:-0}" ;;
   --version*) echo "opencode v9.9.9-test" ;;
   *) echo "stub opencode: $*" >&2; exit 2 ;;
 esac
@@ -104,8 +99,7 @@ class OpenCodeFixture(unittest.TestCase):
         (self.bin / "opencode").chmod(0o755)
         # every verb here is asked about MiMo, as ak names the provider of a mimo/ model
         self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
-                    "AGENTKIT_SESSION": "fakesession", "AGENTKIT_PROVIDER": "mimo",
-                    "STUB_PROVIDER_LIST": '{"data":[]}', "STUB_CONFIG_GET": "[]"}
+                    "AGENTKIT_SESSION": "fakesession", "AGENTKIT_PROVIDER": "mimo"}
         self.cfgdir = self.home / ".config" / "opencode"
         self.argv_log = self.root / "argv.log"
 
@@ -556,48 +550,32 @@ class OpenCode(OpenCodeFixture):
                         self.assertIn(provider, adata["error"])
                         self.assertNotIn("none", adata)
 
-    def test_provider_discovery_failure_is_unknown(self):
-        for code in ("7", "124"):
-            proc = self.adapter("auth", env={"AGENTKIT_PROVIDER": "opencode", "STUB_API_RC": code})
-            self.assertEqual(proc.returncode, 2, (proc.stdout, proc.stderr))
-            self.assertIn("unavailable", proc.stderr)
-            self.assertNotIn("auth login", proc.stderr)
+    def test_auth_asks_no_shared_service_and_an_unanswered_list_is_no_answer(self):
+        # the background service holds one port of the whole machine: one that another HOME left
+        # there answers nobody else, and a login is there or not all the same
+        proc = self.adapter("auth", env={"STUB_API_RC": "7", "STUB_ARGV_LOG": str(self.argv_log)})
+        self.assertEqual(proc.returncode, 1, (proc.stdout, proc.stderr))
+        self.assertEqual(self.argv_log.read_text(), "auth list --standalone --format json\n")
+        # an OpenCode that cannot list its saved logins does not say there is none
+        proc = self.adapter("auth", env={"STUB_AUTH_RC": "7"})
+        self.assertEqual(proc.returncode, 2, (proc.stdout, proc.stderr))
+        self.assertNotIn("auth login", proc.stderr)
 
     def test_a_provider_opencode_runs_on_its_own_needs_no_login(self):
-        # OpenCode enables its own free provider with no entry in any config document it merged
-        # and no saved login; an entry alone enables one too, key or not, and is no login, in
-        # whichever document it is; the first query here is a fresh service's
-        own = {"STUB_PROVIDER_LIST": json.dumps({"data": [
-            {"id": "opencode", "activation": "enabled"}, {"id": "nova", "activation": "enabled"},
-            {"id": "zeta", "activation": "auto"}]}), "STUB_CONFIG_GET": json.dumps([
-                {"type": "document", "path": "opencode.json", "info": {}},
-                {"type": "document", "path": "opencode.jsonc",
-                 "info": {"providers": {"nova": {"settings": {}}}}}])}
+        # OpenCode runs its own provider's free models with none, named in its config or not;
+        # an entry holding no key is no login for another
+        self.cfgdir.mkdir(parents=True, exist_ok=True)
+        (self.cfgdir / "opencode.json").write_text(json.dumps(
+            {"providers": {"nova": {"settings": {}}, "opencode": {}}}))
         for named, rc in (("opencode", 0), ("nova", 1), ("zeta", 1), ("opencode nova", 1)):
-            proc = self.adapter("auth", env={**own, "AGENTKIT_PROVIDER": named})
+            proc = self.adapter("auth", env={"AGENTKIT_PROVIDER": named})
             self.assertEqual(proc.returncode, rc, (named, proc.stdout, proc.stderr))
-        # A service that did not answer cannot say whether a login is missing.
-        proc = self.adapter("auth", env={**own, "STUB_CONFIG_GET": "",
-                                         "AGENTKIT_PROVIDER": "opencode"})
-        self.assertEqual(proc.returncode, 2, proc.stdout)
-        # the service's documents are the ones it started with, a turn's this environment's
-        proc = self.adapter("auth", env={**own, "AGENTKIT_PROVIDER": "opencode",
-                                         "STUB_STANDALONE_CONFIG_GET": json.dumps([{
-                                             "type": "document",
-                                             "info": {"providers": {"opencode": {}}}}])})
-        self.assertEqual(proc.returncode, 1, proc.stdout)
-        # a saved login answers before the service is asked, which may not answer at all
-        proc = self.adapter("auth", env={**own, "AGENTKIT_PROVIDER": "zeta",
-                                         "STUB_AUTH_LIST": listed("zeta"),
-                                         "STUB_ARGV_LOG": str(self.argv_log)})
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertNotIn("provider.list", self.argv_log.read_text())
-        proc = self.adapter("auth", env={**own, "AGENTKIT_PROVIDER": "opencode"})
+        own = {"AGENTKIT_PROVIDER": "opencode"}
+        proc = self.adapter("auth", env=own)
         self.assertEqual(proc.stdout.strip(), "opencode: OpenCode runs opencode with no login")
-        out = json.loads(self.adapter("usage", env={**own, "AGENTKIT_PROVIDER": "opencode"}).stdout)
+        out = json.loads(self.adapter("usage", env=own).stdout)
         self.assertEqual((out["meters"], out["error"]), ([], None))
-        proc = self.adapter("login", env={**own, "AGENTKIT_PROVIDER": "opencode"},
-                            stdin=subprocess.DEVNULL)
+        proc = self.adapter("login", env=own, stdin=subprocess.DEVNULL)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_providers_lists_the_logged_in_first_with_the_mode_their_prices_say(self):
@@ -614,7 +592,7 @@ class OpenCode(OpenCodeFixture):
         self.cfgdir.mkdir(parents=True, exist_ok=True)
         (self.cfgdir / "opencode.json").write_text(json.dumps({"provider": {
             "acme": {"options": {"apiKey": "acme-dummy"}}, "nova": {"options": {}}}}))
-        # and OpenCode runs its own free one, enabled with no entry in its config, with none;
+        # and OpenCode runs its own free one with none;
         # nova takes an account's sign-in beside a key, and coda a key alone
         key, env_key = {"type": "key", "label": "API key"}, {"type": "env", "names": ["KEY"]}
         methods = {"nova": [key, {"id": "nova-account", "type": "oauth", "label": "Sign in"}],
@@ -622,11 +600,7 @@ class OpenCode(OpenCodeFixture):
         env = {"STUB_AUTH_LIST": listed("zeta", "vega"), "STUB_MODEL_LIST": str(models),
                "STUB_INTEGRATION_LIST": json.dumps({"data": [
                    {"id": name, "name": name.title(), "methods": methods.get(name, [key])}
-                   for name in ("vega", "nova", "zeta", "opencode", "acme", "coda")]}),
-               "STUB_PROVIDER_LIST": json.dumps({"data": [
-                   {"id": name, "activation": "enabled"} for name in ("acme", "nova", "opencode")]}),
-               "STUB_CONFIG_GET": json.dumps([{"type": "document", "info": json.loads(
-                   (self.cfgdir / "opencode.json").read_text())}])}
+                   for name in ("vega", "nova", "zeta", "opencode", "acme", "coda")]})}
         proc = self.adapter("providers", env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         # a plan prices every model at nothing behind a login, and OpenCode's own free provider
@@ -637,6 +611,13 @@ class OpenCode(OpenCodeFixture):
             ["vega", "Vega", "payg", ""], ["opencode", "Opencode", "free", ""],
             ["nova", "Nova", "", "sign-in"], ["coda", "Coda", "", "key"]])
         self.assertNotIn("dummy", proc.stdout + proc.stderr)
+        # A new service lists nova before its sign-in or coda appears.
+        cold = '{"data":[]}\n' * 2 + json.dumps({"data": [{"id": "nova", "name": "Nova", "methods": [key]}]})
+        self.assertEqual(self.adapter("providers", env={**env, "STUB_ARGV_LOG": str(self.argv_log),
+                                                        "STUB_COLD": cold}).stdout, proc.stdout)
+        # OpenCode's own needs no login, listed or not
+        proc = self.adapter("providers", env={**env, "STUB_INTEGRATION_LIST": '{"data":[]}'})
+        self.assertIn("opencode\topencode\tfree\t\n", proc.stdout)
         proc = self.adapter("providers", env={**env, "STUB_INTEGRATION_LIST": ""})
         self.assertEqual((proc.returncode, proc.stdout), (1, ""))
         self.assertIn("did not list its providers", proc.stderr)
@@ -1015,10 +996,15 @@ class OpenCode(OpenCodeFixture):
         proc, logins = login()
         self.assertEqual((proc.returncode, logins),
                          (0, [["auth", "login", "--method", "mimo-account", "mimo"]]), proc.stderr)
-        # a list that does not answer starts no login, never the key prompt in its place
-        proc, logins = login(STUB_API_RC="7")
-        self.assertEqual((proc.returncode, logins), (1, []))
-        self.assertIn("did not list how mimo signs in", proc.stderr)
+        # The provider list can stay the same size while sign-in methods appear.
+        partial = '{"data":[{"id":"mimo","methods":[{"type":"key"}]}]}'
+        self.assertEqual(login(STUB_COLD=partial)[1], logins)
+        # A failed, empty or still changing list must never start the key prompt.
+        for unavailable in ({"STUB_API_RC": "7"}, {"STUB_INTEGRATION_LIST": '{"data":[]}'},
+                            {"STUB_COLD": '{"data":[]}\n' * 4 + partial}):
+            proc, logins = login(**unavailable)
+            self.assertEqual((proc.returncode, logins), (1, []))
+            self.assertIn("did not list how mimo signs in", proc.stderr)
 
     # --- accounts ------------------------------------------------------------
     def test_a_named_account_is_refused_by_every_other_verb(self):
@@ -1132,7 +1118,22 @@ class OpenCode(OpenCodeFixture):
             history.start_run("r1")
             transitions.history_role_tokens("r1", "executor", out)
             row = history.get("r1")
-        self.assertEqual(row["executor_tokens"], 190)
+            # the next round resumes the session, whose total holds the first turn again
+            resumed = self.root / "round-2-executor"
+            resumed.mkdir()
+            (resumed / "events.jsonl").write_text(json.dumps({
+                "type": "result", "sessionID": "ses_last", "usage": {
+                    "input_tokens": 130, "output_tokens": 35, "cache_read_input_tokens": 60}}) + "\n")
+            for began, turn in enumerate((out, resumed)):
+                (turn / "harness").write_text("opencode")
+                os.utime(turn / "harness", (began, began))
+            both = []
+            for run_id, turns in (("r2", (out, resumed)), ("r3", (resumed, out))):   # counted in either order
+                history.start_run(run_id)
+                for turn in turns:
+                    history.add_turn_tokens(run_id, "executor", [turn], harness="opencode")
+                both.append(history.get(run_id)["executor_tokens"])
+        self.assertEqual((row["executor_tokens"], *both), (190, 225, 225))
 
     def test_step_tokens_alone_report_nothing(self):
         # OpenCode streams per-step tokens on tool turns and none at all on trivial ones;

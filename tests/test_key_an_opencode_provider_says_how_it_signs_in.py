@@ -41,8 +41,7 @@ OPENCODE = """#!/bin/sh
 echo "$*" >> %s
 case "$*" in
   "api integration.list") echo '%s' ;;
-  "api provider.list"|"api model.list") echo '{"data": []}' ;;
-  "api config.get"|"api --standalone config.get") echo '[]' ;;
+  "api model.list") echo '{"data": []}' ;;
   "auth list"*) echo '[]' ;;
   "auth login"*) ;;
   *) exit 1 ;;
@@ -84,12 +83,13 @@ class OpenCodeProviderSaysHowItSignsIn(unittest.TestCase):
     def to(self, row):
         """The highlight moved, a line at a time, onto the line that reads `row`."""
         for _ in range(20):
+            lit = lambda line: line.startswith("› ") or line.endswith(" ›")    # a harness's too
             screen = self.term.wait(lambda screen: row_at(screen, row) is not None and sum(
-                line.startswith("› ") for line in lines(screen)) == 1)
+                map(lit, lines(screen))) == 1)
             if row_at(screen, row, "›") is not None:
                 return
             shown = lines(screen)
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+            now = next(n for n, line in enumerate(shown) if lit(line))
             self.term.keys("Down" if row_at(screen, row) > now else "Up")
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")
@@ -100,10 +100,11 @@ class OpenCodeProviderSaysHowItSignsIn(unittest.TestCase):
         return [call.split()[2:] for call in said if call.startswith("auth login")]
 
     def test_a_provider_says_sign_in_or_api_key_and_a_sign_in_starts_its_first(self):
-        shown = self.term.wait(lambda screen: len(offered(screen)) == 2)
-        self.assertEqual(offered(shown), [["Acme Cloud", "acme", "sign in"],
-                                          ["Zeta Cloud", "zeta", "API key"]])
-        self.assertTrue(any(line.startswith("›   Acme Cloud") for line in lines(shown)), shown)
+        shown = self.term.wait("Zeta Cloud")
+        # after the free models OpenCode runs with no login
+        self.assertEqual(offered(shown)[-2:], [["Acme Cloud", "acme", "sign in"],
+                                               ["Zeta Cloud", "zeta", "API key"]])
+        self.to("  Acme Cloud")                       # this list sets its rows in by two
         self.term.keys("Enter")
         self.term.wait(lambda _: self.logins())
         [login] = self.logins()

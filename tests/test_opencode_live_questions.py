@@ -556,7 +556,8 @@ class OpencodeLiveQuestions(Sandbox):
         check(2, color)
         check(3, shape, color, size)
         check(3, size, shape)
-        check(4, shape, dict(size, at=self.now))
+        check(3, shape, dict(size, at=self.now))    # found again, it is dated anew and still the same
+        check(4, shape, dict(size, id="frm_edge"))
         check(5, color)    # only the last delivery counts
         check(6, color, opened=shape)
         check(6, color)    # the partial card still asked for the same sole form
@@ -573,11 +574,13 @@ class OpencodeLiveQuestions(Sandbox):
         for posts, listed in ((13, (color, shape)), (14, (shape, color))):
             check(posts, *listed, opened=size)
             check(posts, color)
+        notify._card_write(SEAT, dict(notify._card_read(SEAT), delivered_form=[color["id"], color["at"]]))   # an older ak's
+        check(15, color, opened=shape), check(15, color)
 
     def test_form_read_error(self):
-        """A sole form Discord took, seen again after a read of its unchanged list failed, is no
-        news; another id with the same text, the same id asked afresh, or a form read beside
-        another, is.  A form's delivery leaves the SQLite question's on record."""
+        """A sole form Discord took, seen again after its list was unread, is no news, whatever its
+        date; another id with the same text, or a form read beside another, is.  A form's delivery
+        leaves the SQLite question's on record."""
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         gap = self.form_gap
@@ -595,7 +598,7 @@ class OpencodeLiveQuestions(Sandbox):
         self.assertEqual((ask("frm_a", at), gap()), (("needs you", [CARD]), ("working", [CARD])))
         # Readable again, the card Discord did not take goes out once more; one it took, never.
         self.status = "delivered"
-        for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 4)):
+        for fid, when, sent in (("frm_a", at, 2), ("frm_b", at, 3), ("frm_b", at + 1, 3), ("frm_z", at, 4)):
             self.assertEqual((ask(fid, when), gap(), ask(fid, when), gap()),
                              (("needs you", [CARD] * sent), ("working", [CARD] * sent)) * 2)
         put(("frm_b", at + 1), ("frm_c", at))
@@ -616,6 +619,34 @@ class OpencodeLiveQuestions(Sandbox):
                                    ([], "working", 8), (1, "needs you", 8)):
             forms.write_text(json.dumps({SESSION: listed}))
             self.assertEqual((self.look(CLIPPED)["word"], self.card_pass()), (word, [CARD] * sent))
+
+    def test_a_form_unread_between_two_ticks_waits_its_minute_again(self):
+        """A form unread for a moment is the same question: one alert, a minute after it is back.
+        Per step: the second, the form's date in the list ([]: unread), what ak does, the alerts by then."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("Stop", at=9_999)
+        for n, (self.status, *steps) in enumerate((
+                ("delivered", (0, [0], "look card", 0), (30, [], "look", 0), (40, [0], "look", 0), (61, [0], "look card", 0),
+                 (99, [0], "look card", 0), (100, [0], "look card", 1), (110, [], "look card", 1), (200, [0], "look card", 1)),
+                ("delivered", (0, [0], "look card", 0), (118, [59], "look card", 0), (119, [59], "look card", 1)),
+                ("pending", (0, [0], "look card", 0), (60, [0], "look card", 1), (61, [], "look", 1), (122, [0], "retry", 1),
+                 (123, [0], "look", 1), (182, [0], "retry", 1), (183, [0], "retry", 2)),
+                ("pending", (0, [0], "look card", 0), (60, [0], "look card", 1), (178, [119], "retry", 1), (179, [119], "retry", 2),
+                 (360, [900], "retry", 3)),
+                ("delivered", (-9, [], "look card", 0), (0, [0], "look", 0), (-2, [0], "card", 0), (59, [0], "look card", 0),
+                 (60, [0], "look card", 1)),
+                ("delivered", (0, [900], "look card", 0), (50, [900], "chat", 0), (60, [900], "look card", 1)))):
+            self.posts.clear()
+            for at, dated, does, sent in steps:
+                self.now = (start := 20_000 + 1_000 * n) + at
+                forms.write_text(json.dumps({SESSION: [{"id": f"frm_{n}", "text": "Size?", "at": start + s} for s in dated]}))
+                "look" in does and self.assertEqual(self.look(CLIPPED, advance=0)["word"], "needs you" if dated else "idle")
+                with patch.object(watch.time, "time", return_value=self.now), notify.session_lock(SEAT):
+                    "chat" in does and notify._said(SEAT, "needs", "Which port?")       # it moves no form's minute
+                    "card" in does and self.card_pass(advance=0)
+                    "retry" in does and notify.retry_pending()
+                self.assertEqual(len(self.posts), sent, (n, at))
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only

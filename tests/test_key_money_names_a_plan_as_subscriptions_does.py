@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akscreen import ENV
 from test_key_models_names_plans_without_a_price import PROVIDERS
-from test_key_models_own_tables import MODELS, NOTE, WIDE, used_home
+from test_key_models_own_tables import MODELS, WIDE, used_home
 
 
 class ModelsNoteNamesAPlanAsSubscriptionsDoes(unittest.TestCase):
@@ -33,10 +33,8 @@ class ModelsNoteNamesAPlanAsSubscriptionsDoes(unittest.TestCase):
         done = home.ak("models", env={**ENV, "COLUMNS": str(WIDE)})
         self.assertEqual(done.code, 0, done.err)
         self.assertNotIn("20x", done.out)
-        lines = done.out.splitlines()
-        self.assertEqual(lines[lines.index(NOTE[0]) - 1:], [
-            "", *NOTE,
-            "no amount: no price in euros for Anthropic · ULTRA, OpenAI · pro (c, Subscriptions)"])
+        self.assertEqual(done.out.splitlines()[-2:], [
+            "", "no amount: no price in euros for Anthropic · ULTRA, OpenAI · pro (c, Subscriptions)"])
 
 
 if __name__ == "__main__":

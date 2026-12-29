@@ -33,10 +33,10 @@ ak (`stop.untested`): the seat writes that into its plan and builds it.
 Before the harness draws its question prompt (PreToolUse, where its adapter installs it) this
 refuses the question of a seat whose plan is done with nothing from the owner since
 (`stop.question_refused`): it would block nothing but the owner, so its last message says it,
-and a turn ending on it in prose stands.  Letting it through, it keeps each question the card
-asks back for the turn's end (`watch.keep`): the owner's
-answer on the card drops it as their time (`watch.answered_kept`), and a card that answered
-nothing has it asked when the turn ends.
+and a turn ending on it in prose stands.  Letting it through, it tells the seat to ask again
+what a typed reply leaves open and keeps each question back for the turn's end (`watch.keep`).
+The owner's answer on the card drops it as their time (`watch.answered_kept`), and a card that
+answered nothing has it asked when the turn ends.
 
 It blocks at most twice in one turn, and once more for a question left in prose; a done plan on
 a project whose suite reports no tests goes back at every stop, which an open line ends.  The
@@ -319,7 +319,7 @@ def unpark(launched, payload):
 def asked_as(launched, typed=False):
     """The seat's name and its unanswered questions, read again where a rename came between the
     two: it moves the seat's files under the lock of its record, waited for here.  `typed`: less
-    those a message of the owner's answered, which only the look after this stop records."""
+    those their conversation shows answered, which only the look after this stop may record."""
     while True:
         seat = resolve(launched)
         with suppress(OSError, config.Error), config._record_lock(config.session_path(seat)):
@@ -327,7 +327,7 @@ def asked_as(launched, typed=False):
         pending = questions.pending(seat)
         if typed and pending:       # their words first: what is asked since is read after them
             with suppress(OSError, config.Error):
-                pending = questions.pending(seat, notify.reply_at(seat, 0) or 0)
+                pending = questions.pending(seat, notify.reply_at(seat, 0) or 0, notify.dialog_answers)
         if resolve(launched) == seat:
             return seat, pending
 
@@ -428,7 +428,7 @@ def written(launched, payload, held, at=None):
 
 def judge(launched, payload, records=None):
     """What the hook prints for the seat launched as `launched` on `payload`, its harness's
-    JSON as handed over: the block decision, the refusal of a question, or "" for nothing.
+    JSON as handed over: the block decision, a question's refusal or reminder, or "" for nothing.
     `records` are the runs judged on (`stop.recorded_ending`), read here where none are given.
     A Stop first unparks the login that answered the turn it ends (`unpark`)."""
     payload = loads(payload)
@@ -441,11 +441,13 @@ def judge(launched, payload, records=None):
                 "permissionDecisionReason": refused}}) + "\n"
         call = payload.get("tool_input")
         listed = call.get("questions") if isinstance(call, dict) else None
+        asked = False
         for item in listed if isinstance(listed, list) else ():
             text = item.get("question") if isinstance(item, dict) else None
             if isinstance(text, str) and text.strip():
                 keep(seat, text)
-        return ""
+                asked = True
+        return json.dumps(notify.QUESTION_CONTEXT) + "\n" if asked else ""
     handed = lifecycle.handed_over(payload) is not None
     at = None
     if handed:

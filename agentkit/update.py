@@ -1421,7 +1421,8 @@ def live_tick(log, now, fetched, pushes=None):
     """Check the installed commit against the last pass. A follower checks the published
     commit against its install. Keep a check running across moves, up to LIVE_CAP, then
     count it red even if its script later writes success. Only a second consecutive red
-    warrants a put-back, and faults shared with the baseline count as a pass.
+    warrants a put-back, and faults shared with the baseline count as a pass. A harness
+    upgrade during a red check or its comparison calls for a retry.
     """
     from . import release_batch, watch
     began = time.monotonic()
@@ -1457,31 +1458,36 @@ def live_tick(log, now, fetched, pushes=None):
         else:
             done.append((started, commit, check, _exit(check, started)))   # read once it ended
     mine = [(started, check, code) for started, commit, check, code in done if commit == tip]
-    base, needs_base = [], False
+    needs_base = swapped = False
     candidates = [(s, c, rc) for s, commit, c, rc in done if not had[commit]]
     if candidates and candidates[-1][2] != 0:
         started, check, code = candidates[-1]
-        failed = _live_failed(check)
-        base = [(s, c, rc) for s, commit, c, rc in done if commit == head
-                and _live_ended(c, rc) >= started]
+        # A swap can stop the check itself, even when there is no baseline to compare.
+        since, until = started, _live_ended(check, code)
+        shared = None
         # Without an exit code or failed label no comparison could pass this check.
-        needs_base = (head and not base and code is not None and bool(failed)
-                      and not _git("cat-file", "-e", f"{head}:tests/live.sh")[0])
-        if base and code is not None and failed and base[-1][2] not in (None, 0):
-            s, other, rc = base[-1]
-            # Upgrades between the two checks make them incomparable, even after a revert.
-            try:
-                same = not any(began <= max(_live_ended(check, code), _live_ended(other, rc))
-                               and (ended or began + STEP_CAP) > min(started, s)
-                               for _, began, ended in json.loads((config.STATE / SWAPS).read_text()))
-            except FileNotFoundError:
-                same = True
-            except (OSError, ValueError, TypeError):
-                same = False
-            if same and failed <= _live_failed(other):
-                _put(check / "baseline", other.name + "\n")
-                _note_live(check, started)
-                passes.append((started, check))
+        if code is not None and (failed := _live_failed(check)):
+            # The tick that stops one can start the next.
+            base = [(s, c, rc) for s, commit, c, rc in done if commit == head
+                    and int(_live_ended(c, rc)) > started]
+            if base:
+                s, other, rc = base[-1]
+                since, until = min(since, s), max(until, _live_ended(other, rc))
+                if rc and failed <= _live_failed(other):
+                    shared = other
+            elif head:
+                needs_base = not _git("cat-file", "-e", f"{head}:tests/live.sh")[0]
+        try:
+            swapped = any(began <= until and (ended or began + STEP_CAP) > since
+                          for _, began, ended in json.loads((config.STATE / SWAPS).read_text()))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError):
+            shared = None      # unread, it excuses no red
+        if shared and not swapped:
+            _put(check / "baseline", shared.name + "\n")
+            _note_live(check, started)
+            passes.append((started, check))
     live_standing(passes, now, log)
     for check in over:
         shutil.rmtree(check, ignore_errors=True)
@@ -1507,7 +1513,7 @@ def live_tick(log, now, fetched, pushes=None):
                          timeout=FETCH_CAP, env={"GIT_TERMINAL_PROMPT": "0"})[0]):
         log(f"origin's live is at {passed[:12]}")
     if episode:
-        confirmed = reds > 1 and not needs_base
+        confirmed = reds > 1 and not needs_base and not swapped
         undo = pushes and confirmed and head
         live_hand_back(*episode, log, hand=confirmed and not undo,
                        rollback=undo if fetched and not running else None)

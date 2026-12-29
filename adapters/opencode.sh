@@ -171,10 +171,26 @@ cmd=${1:-}; shift 2>/dev/null || true
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
-# each is asked alone, within 20 seconds where `timeout` is here.  For a named account it runs
-# `--standalone` so the shared service never opens the account's database.
+# each is asked alone, each call within 20 seconds where `timeout` is here.  OpenCode 2.6.6
+# starts with empty lists, then adds providers and sign-in methods in stages.  Give it five
+# tries and wait for two matching nonempty integration lists.  For a named account it runs
+# `--standalone` so the shared service never opens the account's database; that private server
+# is always one just started, its list always empty, and asked once.
 bound=""; command -v timeout >/dev/null && bound="timeout -k 1 20"
-ask() { $bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null; }
+ask() {
+  local list= previous
+  for _ in 1 2 3 4 5; do
+    previous=$list
+    list=$($bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null) || return 1
+    if [ -z "$ACCOUNT" ]; then
+      [ "$list" = "[]" ] && continue
+      [ "$1" = integration.list ] && [ "$list" != "$previous" ] && continue
+    fi
+    printf '%s\n' "$list"
+    return
+  done
+  [ "$list" = "[]" ] && echo '[]'
+}
 # The sign-in an integration.list entry offers (2.2.7): the id of its first method that takes an
 # account's own login -- `oauth`, or `external`, one held elsewhere (an AWS profile) -- else null,
 # where its methods are a key's alone (`key`, `env`).  `login` names it to `opencode auth login`,
@@ -210,8 +226,8 @@ have_key() {
 # `"id": "<provider>"` each (2.0.24).  Matched as text for the usual login, since a saved login
 # is a yes even where jq is missing; for a named account, both `auth list` and `auth export`
 # must agree because OpenCode 2.4.3 lists a `credential` connection even for an empty or
-# inactive stored key while still exporting active keys for custom providers that were removed,
-# returning 2 when either command or jq cannot answer.
+# inactive stored key while still exporting active keys for custom providers that were removed.
+# Returns 2 where a command, or the jq a named account needs, cannot answer: that is no `no`.
 # Requested provider ids (or "yes" for any when none given) with a stored `credential`
 # connection in `auth list` and an active usable row in `auth export` for `$OPENCODE_DB`
 # (never `env`, blank keys, inactive rows, or removed providers); 2 on read error (direct pipes keep NULs).
@@ -240,7 +256,7 @@ store_key() {
     [ "$got" != x ]; return
   fi
   listed=$(program opencode \
-    && opencode auth list --standalone --format json 2>/dev/null) || listed=""
+    && opencode auth list --standalone --format json 2>/dev/null) || return 2
   [ -n "${1:-}" ] && want="\"id\":\"$1\"" || want='"id":'
   case "${listed//[[:space:]]/}" in *"$want"*) return 0 ;; esac
   return 1
@@ -258,40 +274,16 @@ stored_key() {
   [ -n "$key" ] || return 1; printf '%s' "$key"
 }
 
-# The providers OpenCode runs with no login at all -- its own free models, `opencode`'s
-# (2.0.24) -- as one JSON array: those its provider list calls `enabled` that no config
-# document it merged names, since an entry alone would enable one, key or not.  `config.get`
-# lists every such document, opencode.jsonc and $OPENCODE_CONFIG among them, already parsed.
-# The list is the background service's, whose documents are the ones it started with, while
-# a turn's private server (`--standalone`) reads this environment's: a provider either names
-# is excluded.  The service fills that list from the plugins it activates in the background,
-# `opencode`'s among them, and answers it before they are active, so a fresh service lists
-# none at first (2.0.24); of its lists integration.list alone waits for them, so it is asked
-# first and its answer dropped.  All four answers come within one 10-second bound, which leaves
-# `auth` inside its caller's cap, and a missing or stopped one is no provider.  Settings, keys
-# among them, never leave jq.
-own_providers() {
-  command -v jq >/dev/null && command -v timeout >/dev/null && program opencode || return 1
-  timeout -k 1 10 sh -c 'opencode api integration.list >/dev/null && opencode api provider.list &&
-      opencode api config.get && opencode api --standalone config.get' 2>/dev/null | jq -cs '
-      select(length == 3 and all(.[1:][]; type == "array"))
-      | [.[1:][][].info? | (.provider, .providers) | objects | keys[]] as $named
-      | [.[0].data[]? | select(.activation == "enabled") | .id | select(IN($named[]) | not)]' 2>/dev/null
-}
-
-own_login() {
-  [ -n "${1:-}" ] || return 1
-  local own
-  own=$(own_providers) || return 2
-  # An unanswered catalog cannot tell whether a provider needs a login.
-  [ -n "$own" ] || return 2
-  jq -e --arg p "$1" 'index([$p])' <<<"$own" >/dev/null 2>&1
-}
+# The one provider OpenCode runs with no login: its own, for its free models, named in a config
+# or not (2.6.6).  Known here, not asked: its provider list comes from a background service on
+# one port of the whole machine, and one that another HOME left there answers nobody else, so
+# `auth` had no answer and a turn started with no login (28 Dec 2026).
+OWN=opencode
+own_login() { [ "${1:-}" = "$OWN" ]; }
 
 # A login for provider $1, or none needed: for a named account, a credential stored in its
-# database alone; otherwise a key in the config, a saved one, or OpenCode's own -- the service
-# last, so a saved login answers even while the service does not.
-logged_in() { [ -n "$ACCOUNT" ] && { store_key "${1:-}"; return; }; have_key "${1:-}" || store_key "${1:-}" || own_login "${1:-}"; }
+# database alone; otherwise a key in the config, OpenCode's own provider, or a saved login.
+logged_in() { [ -n "$ACCOUNT" ] && { store_key "${1:-}"; return; }; have_key "${1:-}" || own_login "${1:-}" || store_key "${1:-}"; }
 
 # The effort is OpenCode's model variant, `provider/model#variant` its `-m` spelling.  OpenCode
 # fails a turn handed a variant the model does not define (`Variant unavailable`) and merges
@@ -905,11 +897,13 @@ login)
   [ -t 0 ] || { [ -n "$ACCOUNT" ] \
     && echo "opencode: account $ACCOUNT is not logged in${p:+ to $p}; a terminal is required" >&2 \
     || echo "opencode: not logged in${p:+ to $p}; run \`opencode auth login${p:+ $p}\` in a terminal" >&2; exit 1; }
-  # A list that does not answer cannot say the provider takes only a key: no login rather
-  # than the key prompt for a provider offered as a sign-in.
+  # A list that does not answer, or stays empty, cannot say the provider takes only a key: no
+  # login rather than the key prompt for a provider offered as a sign-in.  A named account's is
+  # always empty (see ask), and its login is OpenCode's key prompt.
   method=""
   [ -z "$p" ] || method=$(ask integration.list "{id, method: $SIGN_IN}" \
-    | jq -er --arg p "$p" '[.[] | select(.id == $p) | .method][0] // ""') || {
+    | jq -er --arg p "$p" --arg account "$ACCOUNT" 'select(. != [] or $account != "")
+        | [.[] | select(.id == $p) | .method][0] // ""') || {
     echo "opencode: OpenCode did not list how $p signs in; no login started" >&2; exit 1; }
   opencode auth login ${ACCOUNT:+--standalone} ${method:+--method "$method"} ${p:+"$p"} ;;
 logout)
@@ -950,10 +944,9 @@ auth)
     fi
     have_key "$p"; rc=$?
     if [ $rc -eq 0 ]; then said="${said:+$said; }a key for ${p:-a provider} is configured in $CFG"
-    elif store_key "$p"; then said="${said:+$said; }a login for ${p:-a provider} is saved in the auth store"
     elif own_login "$p"; then said="${said:+$said; }OpenCode runs $p with no login"
-    elif [ $? -eq 2 ]; then
-      echo "opencode: provider discovery unavailable${p:+ for $p}" >&2; exit 2
+    elif store_key "$p"; then said="${said:+$said; }a login for ${p:-a provider} is saved in the auth store"
+    elif [ $? -eq 2 ]; then echo "opencode: OpenCode did not say whether it saved a login${p:+ for $p}" >&2; exit 2
     elif [ $rc -eq 2 ]; then echo "opencode: $CFG cannot be read without jq" >&2; exit 2
     else echo "opencode: no login for ${p:-any provider}; run \`opencode auth login${p:+ $p}\`" >&2; exit 1
     fi
@@ -1098,9 +1091,8 @@ providers)
     keyed=$(jq -c '[(.provider, .providers) | objects | to_entries[]
         | select([.value | .. | objects | .apiKey? | strings | select(length > 0)] != []) | .key]' \
         "$CFG" 2>/dev/null)
-    own=$(own_providers)
     costs=$(ask model.list '{id: .providerID, cost}') || costs='[]'
-    jq -rn --argjson all "$all" --argjson in "[${keyed:-[]}, ${saved:-[]}, ${own:-[]}]" --argjson costs "$costs" '
+    jq -rn --argjson all "$all" --argjson in "[${keyed:-[]}, ${saved:-[]}, [\"$OWN\"]]" --argjson costs "$costs" '
       ($in[0] + $in[1]) as $login
       | (reduce ($in | add // [])[] as $p ([]; if index([$p]) then . else . + [$p] end)) as $in
       | ([$all[] | {(.id): .name}] | add // {}) as $names

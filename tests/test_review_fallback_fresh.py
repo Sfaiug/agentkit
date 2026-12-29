@@ -58,7 +58,7 @@ class FreshFallback(unittest.TestCase):
             return lp
         directory.mkdir()
         workspace.mkdir()
-        state = {"run_id": "fixture", "state": "running", "verdict": None,
+        state = {"run_id": "fixture", "state": "running", "verdict": None, "notify_sink": "dry-run",
                  "executor": "alpha", "reviewer": "beta", "reviewers": list(MARKED),
                  "repo": None, "scratch": True, "worktree": str(workspace), "base": None,
                  "rounds": 2, "round_summaries": [], "findings": ""}

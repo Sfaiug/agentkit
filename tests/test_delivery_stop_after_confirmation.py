@@ -1,4 +1,4 @@
-"""A landing check whose red piece's named tests fail again alone starts no piece still waiting:
+"""A landing check whose red piece's named tests fail twice alone starts no piece still waiting:
 those already running end as they would, the target's tip answers for the red, and a later
 member, on fresh inputs, runs every piece.
 
@@ -68,8 +68,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(lander.wait(timeout=300), 0, self.home.log("spawn-1.err").read_text())
         fix = self.line.verdict(1)["fix"]
         self.assertEqual((fix["piece"], fix["tests"]), ("1/4", ["1"]), fix)
-        # the member's go of test 1 alone, then the target tip's, which passes it
-        self.assertEqual(self.line.runs()[2:], [("alone", ""), ("alone", "")])
+        # the member's two goes of test 1 alone, then the target tip's, which passes it
+        self.assertEqual(self.line.runs()[2:], [("alone", "")] * 3)
         self.assertTrue((self.line.members[0] / "target-probe.log").exists())
         self.assertEqual(sorted(self.started()), ["1/4", "2/4"])
         text = Path(fix["log"]).read_text()

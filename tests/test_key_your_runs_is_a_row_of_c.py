@@ -41,7 +41,8 @@ class YourRunsIsARowOfC(unittest.TestCase):
         # `r` on `c` does nothing: the following `Down` still moves the highlight on `c`
         first = next(line for line in shown if line.startswith("› "))
         term.keys("r", "Down")
-        after_r = lines(term.wait(lambda s: any(l.startswith("› ") and l != first for l in lines(s))))
+        after_r = lines(term.wait(lambda s: any((l.startswith("› ") or l.endswith(" ›"))
+                                                and l != first for l in lines(s))))
         self.assertTrue(after_r[0].startswith("agentkit · config "), after_r[0])
         self.assertNotIn("r your runs", last_line(after_r))
         # Enter on `Your runs` opens `config · your runs`; Esc returns to it

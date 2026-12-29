@@ -53,7 +53,7 @@ class NewSeatsMarks(Sandbox):
 
     def test_a_flip_is_the_defaults_and_no_seat_changes(self):
         self.screen("space")                    # the first model's orchestrator mark: fable's
-        self.screen("right", "right", "down", "down", "down", "space")    # spark builds
+        self.screen("right", "right", *["down"] * 5, "space")    # past two names: spark builds
         defaults = config.load()["defaults"]
         self.assertEqual((defaults["orchestrator"], defaults["workers"]),
                          ("fable", ["opus", "astra", "spark"]))

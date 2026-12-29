@@ -28,7 +28,7 @@ class WorkerCharge(Sandbox):
                     patch.object(host, "alive", return_value=True),
                     patch.object(host, "process_identity",
                                  lambda _pid: {"boot": self.boot, "ticks": 7, "started_at": 1.0}),
-                    patch.object(host, "resident_bytes", return_value=5 * MIB)):
+                    patch.object(history, "_unit_mb", return_value=5)):    # the run's own peak
             self.enterContext(ctx)
         os.environ.pop("AK_CGROUP_ROOT", None)
         (self.root / "proc" / str(PID)).mkdir(parents=True)
@@ -73,7 +73,7 @@ class WorkerCharge(Sandbox):
                               "WHERE run_id=?", (RUN,)).fetchone()
 
     def sample(self):
-        """The new columns after one sample, whose RSS and return never depend on them."""
+        """The new columns after one sample, whose peak and return never depend on them."""
         self.assertEqual(history.sample_rss(RUN, PID), 5)
         self.assertEqual(history.get(RUN)["peak_rss_mb"], 5)
         return self.row()

@@ -12,8 +12,7 @@ disputes, issues taken back, rounds and first review.  A change none of whose ru
 a task of them all that did not merge once each has ended and one recorded work, counted where
 the last ended.  An own change is the same of kind `seat PR`.  A run of another kind (a
 follow-up, a repair) is neither, an own change is no task, and a task written again under a new
-title is a new task: what links it to the one before it is their first run's plan line under the
-same session (`runs.plan_line`, `plan.link`, `runs.session`), which `seats` counts as one outcome.
+title is a new task.
 """
 
 from collections import Counter, defaultdict
@@ -173,15 +172,9 @@ def _bucket(fields):
     return {**dict.fromkeys(fields, 0), "hours": dict.fromkeys(HOURS, 0), "usage": _unused()}
 
 
-def _tasks(fields):
-    """A row of tasks before they add theirs: `_bucket`'s, and what the own changes of the seats
-    that wrote them took (`usage_own`)."""
-    return {**_bucket(fields), "usage_own": _unused()}
-
-
 def _team(roles):
     """A team's row, before its tasks add theirs: `roles`, {role: who did it}."""
-    return {**roles, "first_run": 0, **_tasks(OWN_COUNTS), "usage_live": _unused(),
+    return {**roles, "first_run": 0, **_bucket(OWN_COUNTS), "usage_live": _unused(),
             **{view: {} for view, *_ in VIEWS}}
 
 
@@ -192,14 +185,13 @@ def summed(teams):
         for view, key, fields in VIEWS:
             buckets = grouped[view]
             for row in team[view]:
-                acc = buckets.setdefault(row[key], _tasks(fields))
+                acc = buckets.setdefault(row[key], _bucket(fields))
                 for field in fields:
                     acc[field] += row[field]
                 for part in HOURS:
                     acc["hours"][part] = total([acc["hours"][part], row["hours"][part]])
-                for usage in ("usage", "usage_own"):
-                    for role, to in acc[usage].items():
-                        to.add(row[usage][role])
+                for role, to in acc["usage"].items():
+                    to.add(row["usage"][role])
     return {view: [{key: bucket, **count} for bucket, count in sorted(grouped[view].items())]
             for view, key, _ in VIEWS}
 
@@ -213,36 +205,30 @@ def sum_usage(by_run):
     return out
 
 
-def own_work(seconds=(), gaps=(), tried=0, lived=0):
-    """{"turns", "turn_seconds", "checks", "gaps", "outcomes", "outcomes_live"} of the own turns
-    taking `seconds`, the done checks finding `gaps` and the outcomes `tried`, `lived` of them
-    live: the turns, the median of their seconds (None with none), the checks, their whole gaps
-    summed, and the outcomes and those live."""
+def own_work(seconds=(), gaps=()):
+    """{"turns", "turn_seconds", "checks", "gaps"}: the own turns taking `seconds` and their median
+    (None with none), the done checks finding `gaps` and their whole gaps summed."""
     return {"turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
-            "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap)),
-            "outcomes": tried, "outcomes_live": lived}
+            "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap))}
 
 
-def sum_seats(by_seat, work, outcomes=None):
-    """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps",
-    "outcomes", "outcomes_live"}], Usage) from `by_seat`,
+def sum_seats(by_seat, work):
+    """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps"}],
+    Usage) from `by_seat`,
     `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): ([each own turn's seconds],
-    [each done check's gaps])}, and `outcomes`, {(orchestrator, effort): (outcomes,
-    outcomes_live)}: one entry per key of any of them, those of usage most points first (all
+    [each done check's gaps])}: one entry per key of either, those of usage most points first (all
     plans summed), then name and effort, null last, with its `own_work`; and the usage's exact
     sum."""
-    outcomes = outcomes or {}
     total, empty = Usage(), Usage()
     rows = []
     for name, effort in sorted(
-            by_seat.keys() | work.keys() | outcomes.keys(),
+            by_seat.keys() | work.keys(),
             key=lambda key: (key not in by_seat,
                              -by_seat.get(key, empty).points.total(),
                              key[0] is None, key[0] or "", key[1] is None, key[1] or "")):
         used = by_seat.get((name, effort), empty)
         rows.append({"name": name, "effort": effort, **used.as_json(),
-                     **own_work(*work.get((name, effort), ((), ())),
-                                *outcomes.get((name, effort), (0, 0)))})
+                     **own_work(*work.get((name, effort), ((), ())))})
         total.add(used)
     return rows, total
 
@@ -305,12 +291,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     with a text `outcome` (`disputed`) and of those the ones `conceded` or `dropped` (`taken_back`).
     It sums hours (`HOURS`) and `usage` by role (`week_meters.run_usage`) exactly over those same
     runs, including runs still in progress, and adds each task's share of its orchestrator's
-    usage (`_orchestrated`).  Each team, crew and row of their `VIEWS` holds beside its `usage`
-    what the own changes of the writers of its tasks took (`usage_own`): each writer's, by name
-    and effort as recorded, own changes' shares of its seat's usage (`orchestrator`) and their
-    runs' usage, divided evenly over the tasks it wrote in the window.  A writer of no task there
-    leaves its own changes in no `usage_own`, only in `own_sizes`, and a task with no writer (a
-    manual launch) carries none.
+    usage (`_orchestrated`).
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
@@ -326,10 +307,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     first run's `own_orchestrator` and `own_orchestrator_effort` name (`_share`), each own
     change one share, sized or not; `usage` over every run (`executor`, `reviewer`) and seat
     (`orchestrator`), including final checks under `reviewer`; and `seats`, per orchestrator
-    and effort (`sum_seats`), with the own turns, done checks and outcomes of each, those of no
-    effort under `_seat`'s: an outcome is the counted tasks whose first run names one plan line
-    under one session, owned by its earliest task's orchestrator and effort, live where any of
-    its tasks went live.  `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
+    and effort (`sum_seats`), with the own turns and done checks of each, those of no effort under
+    `_seat`'s.  `seats` is `week_meters.seat_usage`'s `(usage, turns, checks)`.
     `with_own` adds each own team, the seats' work by release and every launch (`_launches`)."""
     until = time.time() if until is None else until
     since = until - WINDOW
@@ -341,14 +320,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_reviews, disputes = history._reviews_read()
-    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
-    # and the `outcomes` its tasks touched, {(session, line): (earliest task's orchestrator,
-    # lived by any task)}
-    teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
+    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed)
+    teams, crews, own_teams, own_sizes = {}, {}, {}, {}
     wrote = defaultdict(list)
-    # what each writer's own changes took, and for each task it wrote that task's rows to carry
-    # it; keyed by the writer, not its seat, as a seat of no effort pools many writers (`_seat`)
-    took, carried = defaultdict(_unused), defaultdict(list)
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
         # comes whole, so a task or own change whose first run ended outside the window, or
@@ -358,8 +332,6 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         own, spent = _judged(runs, "seat PR", since, until)
         if own:
             writer, share = _share(wrote, own[0], "own_orchestrator")
-            if writer:
-                _add_runs(took[writer], spent, usage, share)
             if with_own:
                 first = own[0]
                 name, effort = writer or (first.get("orchestrator"), first.get("orchestrator_effort"))
@@ -412,23 +384,19 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             did = own_roles[role]
             if did["name"] is not None and not (did["harness"] or did["model"]):
                 own_roles[role] = None
-        own_key = repr(own_roles)
         # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
-                own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
+                own_teams.setdefault(repr(own_roles), _team(own_roles))]
         first_merged, live = _merged(task)
         broke = live and any(map(history.broke_at_landing, task))
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = review.get("blocking")
         went, extra = _rounds(spent, by_run)
-        writer, share = _share(wrote, first, "orchestrator")
+        _, share = _share(wrote, first, "orchestrator")
         if with_own:
             launches += _launches(task, own_roles, share, reviewed, turns_of)
-        owed = []
-        if writer:
-            carried[writer].append(owed)
         for team in both:
             team["first_run"] += first_merged
             team["first_pass"] += review.get("round") == 1 and review.get("verdict") == "PASS"
@@ -446,40 +414,20 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 _add_runs(team["usage_live"], spent, usage, share)
             counts = [team]
             if upto is not None:
-                counts.append(team["sizes"].setdefault(upto, _tasks(VIEWS[0][2])))
+                counts.append(team["sizes"].setdefault(upto, _bucket(VIEWS[0][2])))
                 counts[-1]["lines_live"] += size * live
             for (view, _, fields), bucket in zip(VIEWS[1:], (issues, went, extra)):
                 if _whole(bucket):
-                    counts.append(team[view].setdefault(bucket, _tasks(fields)))
+                    counts.append(team[view].setdefault(bucket, _bucket(fields)))
                     counts[-1]["first_run"] += first_merged
             for count in counts:
                 count["tasks"] += 1
                 count["live"] += live
                 _add_work(count, spent, usage, share)
-                owed.append(count["usage_own"])
-        # grouped by the recorded `runs.session`, never live rename pointers
-        # (`config.resolve_session`): `orch.forget_seat` drops those pointers and a reused name
-        # re-points them, so reading live state would change historical 30-day counts
-        if (session := recorded(first.get("session"))) and (line := recorded(first.get("plan_line"))):
-            started = first.get("started_at")
-            at = (started if isinstance(started, (int, float)) and not isinstance(started, bool)
-                  else first["finished_at"], first["finished_at"], first["run_id"])
-            seat = _seat(**named["orchestrator"])
-            if (outcome := by_line.get((session, line))) is None:
-                by_line[session, line] = [at, seat, live, roles["orchestrator"], {own_key}]
-            else:
-                if at < outcome[0]:
-                    outcome[0], outcome[1], outcome[3] = at, seat, roles["orchestrator"]
-                outcome[2] = outcome[2] or live
-                outcome[4].add(own_key)
     by_seat, turns, checks = seats or ({}, (), ())
     checked = {key[:2]: used for key, used in by_seat.items() if len(key) > 2}
     by_seat = {key: used for key, used in by_seat.items() if len(key) == 2}
     _orchestrated(by_seat, wrote, checked)
-    for writer, tasks in carried.items():
-        for row in (row for owed in tasks for row in owed):
-            for role, used in took[writer].items():
-                row[role].add(used, Fraction(1, len(tasks)))
     for team in (*teams.values(), *crews.values(), *own_teams.values()):
         for view, key, _ in VIEWS:
             team[view] = [{key: bucket, **count} for bucket, count in sorted(team[view].items())]
@@ -490,14 +438,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             work.setdefault(seat, ([], []))[at].append(value)
             if with_own:
                 by_release.setdefault((*seat, harness, model), ([], []))[at].append(value)
-    outcomes = {}   # {seat: [outcomes, outcomes_live]}
-    for key, (_, seat, lived, owner, seen) in by_line.items():
-        tried = outcomes.setdefault(seat, [0, 0])
-        tried[0] += 1
-        tried[1] += lived
-        for own_key in seen:
-            own_teams[own_key]["outcomes"][key] = (owner, lived)
-    seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
+    seat_rows, orch_usage = sum_seats(by_seat, work)
     window = sum_usage(usage)
     for used in checked.values():
         window["reviewer"].add(used)

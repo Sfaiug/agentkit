@@ -10,6 +10,7 @@ import unittest
 from errno import ENOSPC
 from unittest.mock import patch
 
+from fixtures.hookdrive import AGAIN, ALLOWED
 from fixtures.sandbox import Sandbox
 from agentkit import config, notify, orch, questions, watch
 from agentkit.harness import codex
@@ -20,9 +21,6 @@ ASKS = [{'title': 'Which colour should acme use?', 'options': ['Blue', 'Green']}
 TEXTS = [codex.question_line(q) for q in ASKS]
 CALL = {'hook_event_name': 'PreToolUse', 'tool_name': 'request_user_input_async',
         'tool_use_id': 'call-acme', 'tool_input': {'questions': ASKS}}
-AGAIN = ('Any message the owner types counts as the answer to every open question: '
-         'ask again at once any it leaves open.')
-ALLOWED = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': AGAIN}}
 
 
 class CodexQuestionCards(Sandbox):

@@ -664,25 +664,26 @@ class Phone(Sandbox):
         screen = phone.until("agentkit · new session", "orchestrates", "builds", "reviews",
                              prompt="esc back")
         self.fits(screen, width, height)
-        phone.keys("Down", "Down", "Space")  # astra orchestrates, two rows below fable, the first
+        # a phone gives each role a line of its own, which Up and Down take one by one
+        lines, builds = (3, ("Down",)) if narrow else (1, ("Right", "Right"))
+        phone.keys(*("Down",) * 2 * lines, "Space")  # astra orchestrates, two below fable, the first
         screen = self.picked(phone, "6 Astra", "●■■")
-        phone.keys("Right", "Right")         # past its orch effort to the executor column, then
-                                             # every worker added
+        phone.keys(*builds)                  # to the executor's mark, then every worker added
         # each by its full name, as much of it as a phone's screen holds
         for title, steps, want in (("Fable", ("Up", "Up"), "○■□"),
                                    ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■□"),
                                    ("4 Hyd", ("Down",), "○■□"), ("MiMo", ("Down",), "○■□")):
-            phone.keys(*steps, "Space")
+            phone.keys(*steps * lines, "Space")
             screen = self.picked(phone, title, want)   # executing, not reviewing
         self.fits(screen, width, height)
         phone.keys("Escape")                 # the picks back on the row, where Enter starts
         phone.until("tab models", prompt="esc back")
         phone.keys("Enter")
         # the unnamed seat opens in this terminal by a character's name, and its bar keeps the key
-        screen = phone.until(STAND_IN, "Ctrl-b m  menu")
+        screen = phone.until(STAND_IN, "↓  menu")
         self.fits(screen, width, height)
         bar = screen[-1]
-        self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
+        self.assertTrue(bar.endswith("↓  menu"), bar)
         first, = (name for name in orch.CHARACTERS if self.has_seat(name))
         # renamed the way an owner does, outside the menu; then back to the menu, on its row's
         # options: `models` opens its models and Esc comes back; n starts a second seat and opens
@@ -701,7 +702,7 @@ class Phone(Sandbox):
         phone.press("n")
         phone.until("tab models", prompt="esc back")
         phone.keys("acme", "Enter")          # the row's crew, as the last creation's: astra
-        phone.until("acme", "Ctrl-b m  menu", absent=["esc leave"])
+        phone.until("acme", "↓  menu", absent=["esc leave"])
         self.assertTrue(self.has_seat("acme"))
         phone.menu("1   phone-au", "2   acme")     # in the order they were made
         phone.press("1")
@@ -773,10 +774,10 @@ class Phone(Sandbox):
         # two keeps the one key whole
         phone.press("12")
         if narrow:
-            screen = phone.until(STAND_IN, "Ctrl-b m  menu",
+            screen = phone.until(STAND_IN, "↓  menu",
                                  f"! needs you    {LONG_NAME[:7]}… ! 11 need you")
         else:
-            screen = phone.until(STAND_IN, "Ctrl-b m  menu", f"! needs you    {LONG_NAME}")
+            screen = phone.until(STAND_IN, "↓  menu", f"! needs you    {LONG_NAME}")
         top, bar = screen[-2:]
         self.fits(screen, width, height)
         if narrow:
@@ -784,7 +785,7 @@ class Phone(Sandbox):
         else:
             # the word the row shows opens the bar, then the name
             self.assertIn(f"! needs you    {LONG_NAME}", top)
-        self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
+        self.assertTrue(bar.endswith("↓  menu"), bar)
         phone.keys("C-b", "d")
         screen = phone.until("esc leave", prompt="esc leave")
 

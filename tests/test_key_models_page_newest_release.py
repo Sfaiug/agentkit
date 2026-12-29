@@ -49,7 +49,8 @@ def open_models(home, first_row):
                        and len(marks(screen)) == 1)
     shown = lines(screen)
     passed = shown[marks(screen)[0] + 1:shown.index("  Models") + 1]
-    term.keys(*["Down" for line in passed if line[:2] == "  " and line[2:3] != " "])
+    term.keys(*["Down" for line in passed if line[:2] == "  " and line[2:3] != " "
+                or line[:1].strip()])           # a harness's name too
     term.wait(lambda screen: key_line(screen) == OPEN_KEYS
               and "› Models" in lines(screen) and len(marks(screen)) == 1)
     term.keys("Enter")

@@ -16,7 +16,6 @@ import fcntl
 import os
 import signal
 import struct
-import subprocess
 import sys
 import termios
 import threading
@@ -92,15 +91,7 @@ class Looks:
 
     def read(self, timeout=5):
         """What the seat's own pane shows, as `watch.pane_text` captures it."""
-        try:
-            proc = subprocess.run(
-                orch.tmux_argv("", "-S", self.socket, "capture-pane", "-p", "-e", "-J",
-                               "-t", self.pane),
-                capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
-                env=orch.tmux_env())
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return proc.stdout if proc.returncode == 0 else None
+        return watch.screen_of(self.pane, "-S", self.socket, socket="", timeout=timeout)
 
     def follow(self):
         while True:
@@ -229,7 +220,8 @@ def run(options, command):
 
         relay = Relay(master_fd, stdin_fd, stdout_fd, output)
         if looks is not None and (observe := getattr(orch.harness_plugin(options.harness).module, "skip_observer", None)):
-            relay.skip = observe(looks.seat, lambda: looks.read(timeout=0.2))
+            # the key waits for this read: one in eight took over 0.2 s at load 87, the longest 1.9 s
+            relay.skip = observe(looks.seat, lambda: looks.read(timeout=2))
         while relay.active and alive():
             relay.poll(max(0.0, drawn_mono + SETTLE - time.monotonic()) if moving else WAKE)
             if moving and time.monotonic() - drawn_mono >= SETTLE:

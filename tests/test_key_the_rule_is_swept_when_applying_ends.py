@@ -190,7 +190,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.at(self.now + SWEEP / 2)
         self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
-        term.keys("Down", "Down", "Right", "Enter", "Escape", "a")
+        term.keys("Down", "Down", "Down", "Right", "Enter", "Escape", "a")    # Models, past Codex
         term.wait("⏎ apply to 1")
         self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")

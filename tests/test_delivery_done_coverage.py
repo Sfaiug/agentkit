@@ -37,7 +37,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
                     finding("owner/2.md:1"),
                     finding("conversation.md:1"), finding("conversation.md:2"),
                     finding("notes.md:1"), finding("notes.md:2")]
-            # The scratch edit passes hand-in, but only the third message asked for the total.
+            # Only the third message asked for the total, whatever the turn wrote into the first.
             fake = fakeadapter.install(home, claude={
                 "write": {"owner/1.md": repeated + "\n" + other, "notes.md": repeated},
                 "hand_in": [*kept, finding("owner/1.md:4"), finding("owner/1.md:5", quote=other),
@@ -46,7 +46,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
             done = home.ak("orch", "check", seat.name)
             self.assertEqual(done.code, 1, done.out + done.err)
             codes = [report["code"] for report in fake.runs()[0]["hand_ins"]]
-            self.assertEqual(codes, [0] * (len(kept) + 2) + [2, 2, 0])
+            self.assertEqual(codes, [0] * (len(kept) + 1) + [2, 2, 2, 0])
             expected = "".join(f'- {what}\n  the owner: "{quote}"\n'
                                for _, _, what, _, _, quote in kept)
             self.assertEqual(done.out, f"{seat.name}: {len(kept)} things its owner asked "

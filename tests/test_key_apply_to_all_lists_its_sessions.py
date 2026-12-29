@@ -154,7 +154,7 @@ class ApplyToAllListsItsSessions(Sessions):
 
     def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
         self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
-        shown = self.asked(*BUILDS)
+        shown = self.asked("Down", *BUILDS[2:])
         self.assertIn("  ■ Fable 5.1 xhigh (1)  Only Fable 5.1", shown)
         at = shown.index("    reviews: Opus 5.5 xhigh")
         self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", "  1 session  + Fable 5.1 xhigh"])

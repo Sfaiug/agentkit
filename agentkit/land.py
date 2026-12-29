@@ -1023,7 +1023,8 @@ def check_line(turn, log=lambda _: None):
                         f"the {len(candidates)} members waiting, as fewer change under a shorter pass")
                     candidates = candidates[:take]
                 tip_first = (not red and not tip_green and "yielded" not in held.start
-                             and (owed := behind.owed(turn)) and time.time() - owed[0]["at"] >= BATCH
+                             and (owed := _unproven(turn, behind.owed(turn), repo, tip, log))
+                             and time.time() - owed[0]["at"] >= BATCH
                              and not any(s.get("first") or _class(s) < 2 for _, s in members
                                          if unchecked(s["waiting_on"])))
             else:
@@ -1156,6 +1157,25 @@ def _fetch_target(state, *, merged=False):
     return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
 
 
+def _unproven(turn, owed, repo, tip, log):
+    """The merges `owed` that no commit of the target proves.  One whose tree passed the whole
+    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands."""
+    owed = [merge for merge in owed if not merge.get("proven")]
+    since = next((merge["commit"] for merge in owed if merge["commit"]), None)
+    # not `git log`, which prints signatures among its lines where `log.showSignature` is on
+    words = (since and gitcall.git(repo, "rev-list", "--first-parent", "--format=%T",
+                                   tip, "--not", f"{since}^@", check=False) or "").split()
+    rows, trees = list(zip(words[1::3], words[2::3])), _answering(turn, "trees")
+    for index, (commit, tree) in enumerate(rows):
+        kept = trees.get(tree, {})
+        if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
+            held = {older for older, _ in rows[index:]}
+            behind.prove(turn, proven := [merge["run"] for merge in owed if merge["commit"] in held])
+            log(f"{commit[:12]} passed the whole suite and proves the {len(proven)} merges it holds")
+            return [merge for merge in owed if merge["run"] not in proven]
+    return owed
+
+
 def _prove_tip(turn, held, log):
     """Run the target's whole suite on its tip for the merges the line owes that (`behind`), under
     the newest of their runs still on disk.  A pass, or an earlier one's evidence, settles those
@@ -1165,12 +1185,16 @@ def _prove_tip(turn, held, log):
     owed = behind.owed(turn)
     # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
     runs = [(directory, {**state, "review_pr": None, "waiting_on": {
-                "line": turn.name, "joined": owed[0]["at"]}}) for merge in reversed(owed)
+                "line": turn.name}}) for merge in reversed(owed)
             if (state := record.read_state(directory := config.RUNS / merge["run"]))]
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
+    repo, upstream, tip, tree = _fetch_target(runs[0][1], merged=True)
+    left = _unproven(turn, owed, repo, tip, log)
+    if not left:
+        return
     directory, state = runs[0]
-    repo, upstream, tip, tree = _fetch_target(state, merged=True)
+    state["waiting_on"]["joined"] = left[0]["at"]
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])
@@ -1187,11 +1211,11 @@ def _prove_tip(turn, held, log):
         suite = gitcall.declared_suite(scratch, ref=tip)
         if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
             held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
-                                             (suite,), suite, log, owed[0]["at"])
+                                             (suite,), suite, log, left[0]["at"])
             if held.waited:
                 return
             identity = gitcall.commit_identity(scratch)
-            batch = [merge["run"] for merge in owed], len(owed)
+            batch = [merge["run"] for merge in left], len(left)
             with landing_history.check(directory, state, identity, "behind", batch,
                                        shadow=(tree, tree, (suite,))) as attempt:
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
@@ -1202,8 +1226,8 @@ def _prove_tip(turn, held, log):
                 return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
                                 red["piece"] if again else "", text, again, log)
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
-    behind.settle(turn, owed)
-    log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
+    behind.settle(turn, [merge["run"] for merge in owed])
+    log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 
 def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
@@ -1293,7 +1317,12 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
     the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
     `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s."""
-    from . import gate, run
+    from . import gate, machine_setup, run
+    # Every stack fails alike on a machine that still lacks what the project needs of it.
+    if machine_setup.pending(repo := state["repo"]):
+        log(f"waiting for {Path(repo).name}'s setup on this machine")
+        while machine_setup.pending(repo):
+            time.sleep(gate.GATE_POLL)
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
     # The checker takes a heavy turn without marking any member's record.

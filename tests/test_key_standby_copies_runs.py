@@ -5,11 +5,14 @@ folder; a `.git` file crosses.  What the home removed of a run goes from the cop
 run the home removed or only the copy holds; what the home deleted as passes met a file
 vanishing, rsync's exit 24, goes with the next.  A link here where a run's folder was goes,
 whatever it points at, and that stays as it was.  A file beside the runs, a lock, queue or wait
-of each machine's own, neither crosses nor goes.  Runs whose names together pass what one command
-may be given cross too.  A pass from a home whose runs' folder is a link fails, saying so, before
-it copies anything.  Black-box, through tests/fixtures/twohomes.py.
+of each machine's own, neither crosses nor goes; what a landing line knows does both.  Runs whose
+names together pass what one command may be given cross too.  A run or checkout in which nothing
+changed since the last good pass, under 20 minutes ago on this boot, is left here as it is.  A pass
+from a home whose runs' folder is a link fails, saying so, before it copies anything.  Black-box,
+through tests/fixtures/twohomes.py.
 """
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import SYSTEM, boxable
 from fixtures.twohomes import Machines
+from test_key_standby_watches_its_homes_lease import now
 
 RUNS = ".agentkit/runs/"
 REAL = shutil.which("rsync", path=os.pathsep.join(SYSTEM))    # past any fake of it
@@ -99,6 +103,92 @@ class APassCopiesEveryRun(unittest.TestCase):
         for folder in (*OPEN, ENDED):
             self.assertCopied(folder)
 
+    def test_only_runs_and_checkouts_unchanged_since_the_last_good_pass_stay_out(self):
+        home, here = self.home, self.here
+        name = "acme-[*]\\\n\udcff"
+        seat, other = f".agentkit/wt/{name}/", f"{RUNS}.merge-{name}.green/"
+        folders = [OPEN[0], other, seat]
+        source = home.write(f"{seat}src/main.py", "print('acme')\n")
+        notes = home.write(f"{other}deep/in/notes", "old")
+
+        def left_out(at, code=0):
+            """Which folders keep a file only this copy holds, in a pass at `at`."""
+            here.env["AK_NOW"] = at
+            for folder in folders:
+                here.write(f"{folder}only-here", "")
+            done = here.ak("standby", home.name)
+            self.assertEqual(done.code, code, done.out + done.err)
+            return [folder for folder in folders if (here.path / folder / "only-here").exists()]
+
+        self.assertEqual(left_out(now(0)), [])
+        for path in (*SCRATCH, FILES[2]):
+            home.write(f"{OPEN[0]}{path}", "changed")
+        self.assertEqual(left_out(now(3)), folders)
+        home.write(f"{OPEN[0]}{FILES[0]}", "a later event")
+        source.chmod(0o700)
+        self.assertEqual(left_out(now(6)), [other])
+        self.assertEqual((here.path / seat / "src/main.py").stat().st_mode, source.stat().st_mode)
+        notes = notes.rename(notes.with_name("renamed"))
+        os.utime(source, (1, 1))
+        self.assertEqual(left_out(now(7)), [OPEN[0]])
+        self.assertCopied(other)
+        self.assertEqual((here.path / seat / "src/main.py").stat().st_mtime, 1)
+        notes.unlink()
+        source.write_text("print('changed')\n")
+        failing = here.fake("rsync", '#!/bin/sh\ncase "$*" in *"+ /history.db"*) exit 23;; esac\n'
+                                     f'exec {REAL} "$@"\n')
+        left_out(now(9), code=1)
+        failing.unlink()
+        self.assertEqual(left_out(now(12)), [OPEN[0]])
+        self.assertEqual(run(here, seat), run(home, seat))
+        self.assertCopied(other)
+        self.assertEqual(left_out(now(32)), [])
+        self.assertEqual(left_out(now(33, "acme-vm-boot-2")), [])
+
+    def test_marks_cut_short_damaged_or_of_another_home_leave_nothing_out(self):
+        here = self.here
+        stamp = here.path / STAMP
+        home = self.home.name.encode()
+        marks = stamp.with_name("marks")
+        self.standby()
+        for file, damage in ((marks, lambda data: data[:-1]),
+                             (marks, lambda data: data.replace(b"fix-cli", b"fix-app")),
+                             (stamp, lambda data: data.replace(home, b"acme-mac"))):
+            held = file.read_bytes()
+            file.write_bytes(damage(held))
+            self.assertNotEqual(file.read_bytes(), held)
+            only = here.write(f"{ENDED}only-here", "")
+            self.standby()
+            self.assertFalse(only.exists())
+
+    def test_the_ask_leaves_rsync_to_report_a_failed_pass(self):
+        home, here = self.home, self.here
+        seat = ".agentkit/wt/acme-seat/"
+        home.write(f"{seat}main.py", "x")
+        # Too long to stat by its full path on the home, so left out of the checkout.
+        deep = home.path / seat / (("d" * 199 + "/") * 19)
+        deep.mkdir(parents=True)
+        with contextlib.chdir(deep):
+            Path("f" * 255).touch()
+        self.standby()
+        self.assertTrue((here.path / seat / "main.py").is_file())
+        # A login greeting before the answer breaks rsync and starts the count towards a page.
+        ssh = here.bin / "ssh"
+        ssh.write_text(ssh.read_text().replace("#!/bin/sh\n", "#!/bin/sh\necho Welcome\n", 1))
+        done = here.ak("standby", home.name)
+        self.assertEqual(done.code, 1)
+        self.assertIn(f"the pass from {home.name} failed: rsync exited 2\n", done.err)
+        self.assertTrue((here.path / STAMP).with_name("failing").is_file())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_an_unreadable_file_in_a_run_still_fails_rsync(self):
+        self.standby()
+        locked = self.home.write(f"{ENDED}locked", "new")
+        locked.chmod(0)
+        done = self.here.ak("standby", self.home.name)
+        self.assertEqual(done.code, 1)
+        self.assertIn(f"the pass from {self.home.name} failed: rsync exited 23", done.err)
+
     def test_a_run_ended_on_the_home_crosses_with_its_record_and_each_change_after(self):
         home, here = self.home, self.here
         folder = OPEN[0]
@@ -141,14 +231,20 @@ class APassCopiesEveryRun(unittest.TestCase):
             here.write(f"{folder}run.json", {"run_id": folder, "state": state})
             for path in FILES[:-1] + SCRATCH:
                 here.write(f"{folder}{path}", "this machine's")
+        seat = ".agentkit/work/acme-seat/"
+        home.write(f"{seat}notes", "home")
         self.standby()
         for folder in only:
             self.assertFalse(os.path.lexists(here.path / folder))
         self.assertCopied(OPEN[1])
         self.assertCopied(ENDED)
+        for folder in (OPEN[0], seat):
+            shutil.rmtree(here.path / folder)
         shutil.rmtree(home.path / OPEN[1])
         shutil.rmtree(home.path / ENDED)
         self.standby()
+        for folder in (OPEN[0], seat):
+            self.assertCopied(folder)
         for folder in (OPEN[1], ENDED):
             self.assertFalse(os.path.lexists(here.path / folder))
 
@@ -166,7 +262,6 @@ class APassCopiesEveryRun(unittest.TestCase):
                 with self.subTest(folder=folder, to=to):
                     shutil.rmtree(here.path / folder)
                     (here.path / folder.rstrip("/")).symlink_to(f"{here.env['HOME']}/{to}")
-                    home.write(f"{folder}notes.md", f"the home's, changed for {to}")
                     self.standby()
                     self.assertEqual(run(here, OWN), own)
                     self.assertCopied(folder)
@@ -191,6 +286,22 @@ class APassCopiesEveryRun(unittest.TestCase):
         self.assertEqual(own(), before)
         for folder in (*OPEN, ENDED):
             self.assertCopied(folder)
+
+    def test_what_a_landing_line_knows_is_the_homes(self):
+        home, here = self.home, self.here
+        line, settled, own = (f"{RUNS}.merge-{name}" for name in ("1a", "2b", "3c"))
+        for name in ("behind", "green", "flakes"):
+            home.write(f"{line}.{name}", f"the home's {name}")
+            here.write(f"{settled}.{name}", "settled on the home since")
+        for name in ("lock", "behind.lock", "log", "passes"):
+            here.write(f"{own}.{name}", "this machine's own")
+        self.standby()
+        self.assertEqual({path: data for path, data in here.tree().items()
+                          if path.startswith(f"{RUNS}.merge-")},
+                         {**{f"{line}.{name}": f"the home's {name}".encode()
+                             for name in ("behind", "green", "flakes")},
+                          **{f"{own}.{name}": b"this machine's own"
+                             for name in ("lock", "behind.lock", "log", "passes")}})
 
     def test_runs_whose_names_together_pass_what_one_command_may_be_given_cross(self):
         home, here = self.home, self.here

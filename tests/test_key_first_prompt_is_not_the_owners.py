@@ -65,7 +65,7 @@ class FirstPromptIsNotTheOwners(unittest.TestCase):
                                    "hand_in": [gap(line), gap(OWNER), ["done"]]})
             done = home.ak("orch", "check", "acme")
             self.assertEqual([call["code"] for call in fakes["codex"].runs()[-1]["hand_ins"]],
-                             [0, 0, 0])
+                             [2, 0, 0])
             self.assertEqual(done.code, 1, done.out + done.err)
             self.assertIn(OWNER, done.out)
             self.assertNotIn(line, done.out + done.err)

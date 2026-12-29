@@ -129,7 +129,7 @@ class SameRules(unittest.TestCase):
                 self.assertNotIn("users: none", prompt)
                 self.assertNotIn("before you hand over", prompt)
         executor = prompts[0][1]
-        self.assertNotIn("runs these once at landing", executor)
+        self.assertNotIn("The loop runs these", executor)
         self.assertNotIn("echo acme-suite", executor)
         # the base commit's file, never the checkout's: the work cannot rewrite its rules
         wt = Path(self.state["worktree"])

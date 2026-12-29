@@ -19,7 +19,8 @@ HAND_IN_CONCEDE = 'ak hand-in concede PATH:LINE "WHY"'
 COMMANDS = {
     "models": ("usage: ak models [--json]",
                "Show each role's models by the tasks they did with the team now.\n"
-               "--json prints ak's own run counts, tasks, role tables, week meters and plan prices.",
+               "--json prints ak's own run counts, tasks, role tables, week meters and plan prices.\n"
+               "In its `runs` and `own`, `live` counts what merged, not what was seen working.",
                "ak models"),
     "usage": ("usage: ak usage [--json]", "Show provider usage and worker pick order.",
               "ak usage --json"),
@@ -249,7 +250,8 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                 "copy a folder in ~/code or ak's wt or work the home's account cannot list or enter, with\n"
                 "all in it, or a regular file there it cannot read.  This machine keeps the rest of each\n"
                 "harness's folders, its own record of its server, of an install.sh owed and of its pages,\n"
-                "ak's tmp folder, ak's repository and its versions; each pass first sends again a page of\n"
+                "ak's tmp folder, repository and versions.  It saves ak's branches and checkout records\n"
+                "for takeover.  ak standby says when branches did not cross.  Each pass retries a page of\n"
                 "its own the webhook did not take.  Refused on any other machine, if ak here runs from\n"
                 "under ~/code, or if a link here is at one of those kept or at ak's runs, at a folder\n"
                 "between it and ak's folder, or at a folder between HOME and a harness's login or\n"

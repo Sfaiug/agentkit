@@ -23,10 +23,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.hookdrive import Hooks, read_rules
+from fixtures.hookdrive import AGAIN, Hooks, read_rules
 
 QUESTION = "Which schema should the parser read?"
-HEAD = "Questions you asked the owner that this prompt may answer:\n\n"
+HEAD = AGAIN + "\n\nQuestions you asked the owner that this prompt may answer:\n\n"
 ASKED = re.compile(r"Asked (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC:\n")
 
 
@@ -76,9 +76,8 @@ class AnswerContext(unittest.TestCase):
         self.assertEqual(notice["kind"], "needs")
         self.assertEqual(self.prompt("acme", "/compact").out, "")
         context = self.context(self.prompt("acme", "the new one"))
-        self.assertRegex(context, r"\AQuestions you asked the owner that this prompt may answer:"
-                                  r"\n\nAsked \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC:\n"
-                                  r"Which schema should the parser read\?\Z")
+        self.assertEqual(ASKED.sub("Asked <when> UTC:\n", context),
+                         HEAD + "Asked <when> UTC:\n" + QUESTION)
         stamp, = self.stamps(context)
         self.assertTrue(before <= stamp <= after, (before, stamp, after))
 
@@ -103,7 +102,7 @@ class AnswerContext(unittest.TestCase):
         self.ask("beta", "And which schema?\n  v1 or v2?")
         # asked again in other spelling, a question is told once, in its first words
         _, after = self.ask("beta", "Which  BRANCH?")
-        context = self.context(self.prompt("beta", "main, and v2"))
+        context = self.context(self.prompt("beta", "main"))
         self.assertEqual(ASKED.sub("Asked <when> UTC:\n", context),
                          HEAD + "Asked <when> UTC:\nWhich branch?\n\n"
                                 "Asked <when> UTC:\nAnd which schema?\n  v1 or v2?")

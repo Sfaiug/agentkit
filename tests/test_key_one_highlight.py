@@ -164,11 +164,11 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual(keyed[fable], list(range(keyed[fable][0], keyed[fable][-1] + 1)))
         self.assertEqual(len(keyed[fable]), len(" ● "))        # its column, not the mark alone
         # one not set in its column is lit over as many cells
-        self.term.keys("Down")
+        self.term.keys("Down", "Down")      # past Codex
         on_astra = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
         self.assertEqual(lit_rows(on_astra), {astra: keyed[fable]})
         # back on Fable, the pointer on Astra's mark draws it as the keys did, Fable's as at rest
-        self.term.keys("Up")
+        self.term.keys("Up", "Up")
         self.calm(lambda shown: starts(shown, "› Fable 5.1", fable))
         self.term.type(point(orch, astra))
         shown = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
@@ -250,7 +250,7 @@ class OneHighlight(unittest.TestCase):
     def chatgpt(self):
         """Subscriptions from `c`, the keys on ChatGPT's line's first act, `ACT`."""
         self.config()
-        self.term.keys("Down", "Down", "Down")      # past 6 Astra and `Models`
+        self.term.keys("Down", "Down", "Down", "Down")   # past Codex, 6 Astra and `Models`
         self.calm(lambda shown: starts(shown, "› Subscriptions"))
         self.term.keys("Enter")
         self.calm(lambda shown: starts(shown, "› Claude"))

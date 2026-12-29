@@ -44,7 +44,9 @@
 #                     hooks        -> the seat-state hooks in $GROK_HOME/hooks/agentkit.json: a
 #                        per-launch plugin is not possible (`grok --plugin-dir` is rejected by
 #                        the TUI; the flag belongs to `grok agent`), so the hooks live where the
-#                        TUI always trusts them, in agentkit's own file beside the user's
+#                        TUI always trusts them, in agentkit's own file beside the user's;
+#                        and grok's own lasting switch against updating itself (its guide's
+#                        14-headless-mode.md, "Update Check Suppression") in the user's config.toml
 #                     models       -> one `id<TAB>label<TAB>efforts` line per model it runs:
 #                                  `grok models`, with the efforts of the [catalog] table of
 #                                  adapters/grokbuild.toml; 1 where that fails
@@ -454,18 +456,42 @@ hooks)
   # same state script.  So does PostToolUse, the question's answer, and PreToolUse feeds the
   # question to the gate, which refuses a finished seat's (`stop.question_refused`): both
   # matched to ask_user_question alone, so no other tool call starts a hook.  The file is
-  # agentkit's own, so installing it touches no file of the user's; an older agentkit file is
-  # backed up once before it is replaced.
+  # agentkit's own; an older agentkit file is backed up once before it is replaced.
   # Grok also loads these commands from ~/.claude/settings.json through its claude-compat
   # layer, and only deduplicates identical (event, command) pairs across the two sources --
   # so both must keep naming this same checkout path, or the hooks fire twice.
   REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
   GROK_HOME="$GROK_HOME" REPO="$REPO" python3 - <<'PY'
-import json, os, sys, time
+import json, os, pathlib, re, shutil, sys, tempfile, time, tomllib
 home = os.environ["GROK_HOME"]
 repo = os.environ["REPO"]
 d = os.path.join(home, "hooks")
 os.makedirs(d, exist_ok=True)
+path = os.path.join(home, "config.toml")
+real = os.path.realpath(path)       # a link stays one
+if not os.environ.get("AGENTKIT_ACCOUNT"):      # an account's is a link to the usual one's
+    try:
+        text = pathlib.Path(real).read_bytes().decode() if os.path.exists(real) else ""
+        said = tomllib.loads(text)
+        cli = said.get("cli", {})
+        if cli.get("auto_update") is not False:
+            if "auto_update" in cli:
+                new = re.sub(r"(?ms)(^\s*\[cli\].*?^\s*auto_update\s*=\s*)true\b", r"\1false", text, count=1)
+            elif "cli" in said:
+                new = re.sub(r"(?m)^(\s*\[cli\].*)", "\\1\nauto_update = false", text, count=1)
+            else:
+                new = (text and text + "\n") + "[cli]\nauto_update = false\n"
+            if tomllib.loads(new) != {**said, "cli": {**cli, "auto_update": False}}:
+                raise ValueError("a spelling these edits do not know")
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real))
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(new.encode())
+            if os.path.exists(real):
+                shutil.copymode(real, tmp)
+            os.replace(tmp, real)
+    except (AttributeError, OSError, ValueError):
+        print(f"grok: {path} was left as it is; a grok without ak's switches may update itself",
+              file=sys.stderr)
 seat = f"bash {repo}/hooks/seat-state.sh"
 stop = f"bash {repo}/hooks/orchestrator-stop.sh"
 wanted = {"hooks": {

@@ -386,7 +386,7 @@ class SeatMove(Sandbox):
             self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.respawned, [["acme-tui", "fable", OWN]])
         self.assertEqual(watch.seat_read(SEAT)["midturn"],
-                         {"boot": watch.boot_id(), "at": NOW, "back": NOW, "name": SEAT,
+                         {"boot": watch.boot_id(), "at": NOW, "back": NOW,
                           "line": watch.MIDTURN_LINE, "launched": True})
 
     def test_a_seat_its_usage_cut_off_mid_turn_is_told_to_go_on(self):
