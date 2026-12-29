@@ -52,7 +52,7 @@ def pending(repo):
     another processor each failed within seconds: 50 changes went on six at a time (29 Dec 2026)."""
     try:
         due = (repo := orch.checkout_of(repo)) and _due(repo)
-    except (config.Error, OSError):     # a git that never answered holds nothing
+    except (config.Error, OSError, TypeError):  # a git that never answered, or no path, holds nothing
         due = None
     last = _last(repo) if due else {}
     if due and last.get("version") != due[0]:
