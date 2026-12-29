@@ -19,6 +19,7 @@ MAX_VOCABULARY, MAX_NAME_PATTERNS = 250_000, 4_096
 _LOOKUP_BATCH, _LOOKUP_BYTES, _SIZE_BATCH = 500, 64 * 1024, 1_000
 _READ_BATCH_OIDS, _READ_BATCH_BYTES = 512, 4 * 1024 * 1024
 _NAME = re.compile(rb"\b" + alike_tests.WORD.pattern)
+_CALL = re.compile(rb"(" + _NAME.pattern + rb")(?:\.|::)(" + alike_tests.WORD.pattern + rb")[ \t]*\(")
 _DOT = re.compile(r"^(?:\./)+")
 _QUOTED = re.compile(
     rb"""(['"`])(?=[A-Za-z0-9._/*+@~=, -]{0,255}\.)(?=[A-Za-z0-9._/*+@~=, -]{0,255}\*)"""
@@ -314,9 +315,8 @@ def _stems(changed):
     return {stem: paths[0] for stem, paths in stems.items() if len(paths) == 1 and alike_tests.WORD.fullmatch(stem)}
 
 
-def removed_references(checkout, before, after, edited, readers):
-    """Unchanged readers naming an edited stem and one of its lost identifiers on one line.
-    Return paths in proposal order, or None for unavailable or excessive inputs."""
+def _reference_blobs(checkout, before, after, edited, readers):
+    """Unambiguous edits and unchanged readers, all regular text in both trees."""
     if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
         return None
     for paths, limit in ((edited, MAX_CHANGED), (readers, MAX_OUTPUT)):
@@ -335,7 +335,8 @@ def removed_references(checkout, before, after, edited, readers):
                 return None
             old = _lookup(git, digest.hexdigest(), before, paths)
             new = _lookup(git, digest.hexdigest(), after, paths)
-            pairs = {stem: (old[p], new[p]) for stem, p in _stems(edited).items() if p in old and p in new}
+            stems = _stems(edited)
+            pairs = {stem: (old[p], new[p]) for stem, p in stems.items() if p in old and p in new}
             same = {p: old[p] for p in readers if p in old and old[p] == new.get(p)}
             oids = [oid for pair in pairs.values() for oid in pair]
             blobs = _change_blobs(git, oids + list(same.values()), MAX_CHANGE_BYTES)
@@ -345,18 +346,25 @@ def removed_references(checkout, before, after, edited, readers):
         return None
     if blobs is None:
         return None
+    edits = {stem: (stems[stem], blobs[left], blobs[right]) for stem, (left, right) in pairs.items()
+             if left != right and b"\0" not in blobs[left] and b"\0" not in blobs[right]}
+    return edits, {p: blobs[oid] for p, oid in same.items() if b"\0" not in blobs[oid]}
+
+
+def removed_references(checkout, before, after, edited, readers):
+    """Unchanged readers naming an edited stem and one of its lost identifiers on one line.
+    Return paths in proposal order, or None for unavailable or excessive inputs."""
+    if (files := _reference_blobs(checkout, before, after, edited, readers)) is None:
+        return None
+    edits, same = files
     lost = {}
-    for stem, (left, right) in pairs.items():
-        if b"\0" in blobs[left] or b"\0" in blobs[right]:
-            continue
-        names = set(_NAME.findall(blobs[left])) - set(_NAME.findall(blobs[right])) - {stem}
+    for stem, (_, left, right) in edits.items():
+        names = set(_NAME.findall(left)) - set(_NAME.findall(right)) - {stem}
         if names:
             lost[stem] = names
     found, remaining = [], MAX_COMBINATIONS
-    for path, oid in same.items():
-        if b"\0" in blobs[oid]:
-            continue
-        for line in blobs[oid].split(b"\n"):
+    for path, blob in same.items():
+        for line in blob.split(b"\n"):
             words = set(_NAME.findall(line))
             stems = lost.keys() & words
             # isdisjoint walks the smaller set. Charge before checking any stem on this line.
@@ -367,6 +375,37 @@ def removed_references(checkout, before, after, edited, readers):
                 found.append(path)
                 break
     return found
+
+
+def call_references(checkout, before, after, edited, timed, readers):
+    """The sole reader of an edited test covering every distinct module call its peers make."""
+    if timed.isdisjoint(edited) or timed.issuperset(edited):
+        return []
+    if (files := _reference_blobs(checkout, before, after, edited, readers)) is None:
+        return None
+    edits, same = files
+    tests = {stem for stem, (path, _, _) in edits.items() if path in timed}
+    qualifiers = edits.keys() - tests
+    if not tests or not qualifiers:
+        return []
+    calls, remaining = {}, MAX_COMBINATIONS
+    for path, blob in same.items():
+        if not any(word[0] in tests for word in _NAME.finditer(blob)):
+            continue
+        pairs = set()
+        for match in _CALL.finditer(blob):
+            if match[1] in qualifiers:
+                pairs.add(match.groups())
+                if len(pairs) > remaining:
+                    return None
+        if pairs:
+            calls[path] = pairs
+            remaining -= len(pairs)
+    if len(calls) < 2:
+        return []
+    union = set().union(*calls.values())
+    covering = [path for path, pairs in calls.items() if pairs == union]
+    return covering if len(covering) == 1 else []
 
 
 def _elsewhere(mentions, changed, matched):

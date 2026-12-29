@@ -374,11 +374,11 @@ class DeliveryReceipts(Sandbox):
         self.approve()
         self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
                      reference_matches=["worker.t", "bad.t"], removed_reference_matches=["worker.t"],
-                     reintroduced_matches=["worker.t"],
+                     reintroduced_matches=["worker.t"], call_matches=["bad.t"],
                      path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
         extra = dict.fromkeys(verification_selection.PANELS, 0)
         extra.update(coedit_matches=1, path_matches=1, reference_matches=2, removed_reference_matches=1,
-                     reintroduced_matches=1)
+                     reintroduced_matches=1, call_matches=1)
         expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
                         choices=2, distinct=2)
         self.assertEqual(verification_selection.compare(1), expected)

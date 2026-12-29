@@ -446,6 +446,12 @@ def chosen(lp):
         edited = [name for name in edited_in_place if origins.get(name) == name
                   and record.finite_number(times.get(name)) and landing_history._label(name)]
 
+        @cache
+        def trees():
+            # The target supplied the candidates. Compare their contents in the round's own commits.
+            before = verification_history.root(lp.wt, lp.base_sha)
+            return before, before and verification_history.root(lp.wt, context[-1])
+
         # A retry needs fresh evidence even when the first proposal is already on disk.
         @cache
         def patterns():
@@ -459,9 +465,7 @@ def chosen(lp):
                 readers = [name for name in references if name not in excluded and landing_history._label(name)]
                 if not readers:
                     return
-                # The target supplied the candidates. Only the round's own commits can show a loss.
-                before = verification_history.root(lp.wt, lp.base_sha)
-                after = before and verification_history.root(lp.wt, context[-1])
+                before, after = trees()
                 if after:
                     return verification_patterns.removed_references(lp.wt, before, after, edited, readers)
 
@@ -500,9 +504,32 @@ def chosen(lp):
             proposals.append((name, "removed_reference", times[name]))
             excluded.add(name)
 
+        def calls(references):
+            def path_of(name):
+                return os.path.normpath(land._file(name))
+
+            readers = {}
+            for name in references or ():
+                path = path_of(name)
+                if landing_history._label(path):
+                    readers.setdefault(path, name)
+            if len(readers) < 2:
+                return
+            before, after = trees()
+            # HEAD may already have reverted a reviewed edit.
+            if not after or not (paths := verification_coedit.edits(lp.wt, before, after)):
+                return
+            priced = set(map(path_of, times))
+            # Already chosen readers still contribute calls and can tie the winner.
+            found = verification_patterns.call_references(lp.wt, before, after, paths, priced, list(readers))
+            if found and found[0] not in map(path_of, excluded):
+                return [readers[found[0]]]
+
         def observe():
+            found = patterns()
             return {
-                **patterns(),
+                **found,
+                "call_matches": _observed(calls, found["reference_matches"]),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
