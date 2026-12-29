@@ -201,7 +201,8 @@ class CodexQueueSkip(Sandbox):
                 keep(near[0], asked), notify.settled()
                 new = keep(asked, *near)[0]
                 self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
-                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+                gone, left = skip(placed(3, len(near) + 3))
+                self.assertEqual((gone[1:], left), ([new], near))       # after the old one's own
         shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
         alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
         for texts, pane, gone in (

@@ -215,9 +215,12 @@ def observer(seat, capture, receipt=None):
         unasked = (state := watch.seat_read(name)).get("unasked")
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
-        if not kept:
+        # those taken back are drawn still, ahead of those asked since: a skip of one puts it away
+        old = watch.taken_back(name, blocking=False).get("cards", [])
+        if not kept and not old:
             return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        kept_ids = {q["id"] for q in [*kept, *(state.get("taken_back") or {}).get("cards", ())]}
+        launch = record["codex_launch"]
         def save(qid):
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:
@@ -231,13 +234,16 @@ def observer(seat, capture, receipt=None):
             return None
         (at, of), first, asks = _card(pane) or ((0, 0), None, None)
         if asks and of:
+            back = max(old, key=lambda q: asks(q["text"]), default=None)
+            if back and of - at >= len(drawn) and asks(back["text"]):
+                return functools.partial(save, back["id"])
             fits = [asks(q["text"]) for q in kept]
             # the most rows, as the title of one can begin with the whole of another
             same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
             found = [q for q in same if q in drawn]
             # two of one call that read alike are `_numbered_pair`'s
             if len(found) == 1 and [_call_key(q["id"]) for q in same].count(_call_key(found[0]["id"])) == 1:
-                # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
+                # One the seat keeps no more, as it took it back, may be drawn still.  So where
                 # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too.
                 sure = of < len(drawn) or found == drawn[::-1][of - at:][:1]
                 return functools.partial(save, found[0]["id"]) if sure else None
@@ -250,6 +256,15 @@ def observer(seat, capture, receipt=None):
         if len(matches) > 1 and clipped and detail:
             matches = _match_option(matched, title, detail)
         fallback = len(matches) > 1 and not clipped
+        back = [q for q in old if _matches_title(q["text"], title)]
+        if back and not fallback:       # no place here tells it from one asked since that reads the same
+            near = [q for q in matched if q in drawn]
+            sure = _match_option([*near, *back], title, detail) if clipped and detail else set()
+            sure = sure or (set() if near else {back[0]["id"]})
+            if sure & {q["id"] for q in back}:
+                return functools.partial(save, *sure)
+            if sure != matches:
+                return None
         qid = _numbered_pair(unasked, all_kept, kept, title, detail, state, record) if fallback else (matches.pop() if len(matches) == 1 else None)
         if not qid:
             return None
@@ -262,9 +277,5 @@ def observer(seat, capture, receipt=None):
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
-        # one taken back that reads the same may be drawn still, and no place here tells them apart
-        back = [q for q in watch.taken_back(name).get("cards", ()) if _matches_title(q["text"], title)]
-        if back and not fallback and not (clipped and detail and _match_option([*matched, *back], title, detail) == {qid}):
-            return None
         return functools.partial(save, qid)
     return observe

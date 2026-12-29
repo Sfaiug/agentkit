@@ -2918,13 +2918,14 @@ def turn_key(name):
     return turn if native is None else native
 
 
-def taken_back(name):
-    """What `take_back` noted, less each card the owner replied to since, while it holds: in the turn it
+def taken_back(name, *, blocking=True):
+    """What `take_back` noted, less each card the owner replied to or skipped since, while it holds: in the turn it
     was noted in, until a message they type, which puts every card away (`notify.AGAIN`); else {}."""
     note = seat_read(name).get("taken_back") or {}
     if turn_key(name) not in note.get("turns", ()):
         return {}
     since = [m.get("replies") for m in _owner_said(name) if m["at"] > note["since"]]
+    since.append(_skipped_ids(name, {"questions": note["cards"]}, blocking=blocking))
     cards = [] if None in since else [q for q in note["cards"] if not any(q["id"] in ids for ids in since)]
     return {**note, "cards": cards} if cards else {}
 
@@ -2942,6 +2943,12 @@ def take_back(name, kept, told):
             "cards": [*note.get("cards", ()), *({"id": q["id"], "text": q["text"], "told": q["id"] in told} for q in cards)]})
 
 
+def _skipped_ids(name, unasked, **how):
+    """Ids of those questions its owner skipped, as that seat's launch says."""
+    record = config.session_record(name)
+    return {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked, **how)}
+
+
 def _owner_said(name):
     """`notify.owner_messages`, each with its date, or none where they cannot be read."""
     with suppress(config.Error):
@@ -2952,8 +2959,7 @@ def _owner_said(name):
 def cards_left(name, found=None):
     """How many of the cards its harness draws that seat still asks, where it took some back in its current
     turn (`take_back`), as those are drawn until the turn ends; else, or where `found` is no card, all."""
-    # a window of four rows cuts an opened card off as it does a dialog that stops the turn
-    card = not found or (rule := found.get("rule")) == notify.QUEUED_RULE or (rule, found.get("hooked")) == ("asking.choice", "working")
+    card = not found or (rule := found.get("rule")) == notify.QUEUED_RULE or (rule, found.get("hooked")) == (notify.CHOICE_RULE, "working")
     return len(_turn_questions(name)) if card and taken_back(name) else math.inf
 
 
@@ -2968,8 +2974,7 @@ def _turn_questions(name, data=None):
             and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
                  and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
     if kept:
-        record = config.session_record(name)
-        skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
+        skipped = _skipped_ids(name, unasked)
         kept = [q for q in kept if q["id"] not in skipped]
     if not kept:
         return []

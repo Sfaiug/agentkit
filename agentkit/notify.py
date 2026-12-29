@@ -1249,6 +1249,7 @@ def _retire(card):
 
 
 QUEUED_RULE = "asking.queued"
+CHOICE_RULE = "asking.choice"       # a window of four rows cuts an opened card off as it does a dialog
 QUEUED_TITLE = "• Queued follow-up inputs"
 
 
@@ -1669,11 +1670,9 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     # A question taken back and asked again in the same words was told of already (`watch.keep_questions`).
     if told := watch.seat_read(session).get("told"):
         delivered = [*delivered, *told]
-        if answer.get("question_source") == "screen":
-            # no count may be drawn, and in four rows only the first choice of a card
-            asked = watch._turn_questions(session)
-            if answer.get("question_rule") == QUEUED_RULE or any(text.removeprefix("› ") in q["text"] for q in asked):
-                candidates = [q["id"] for q in asked]
+        # what is drawn may name none of them: no count, or in four rows a choice alone, of a card taken back too
+        if answer.get("question_source") == "screen" and answer.get("question_rule") in (QUEUED_RULE, CHOICE_RULE):
+            candidates = [q["id"] for q in watch._turn_questions(session)]
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
             or asking and any(answer.get(current) and _covered(answer[current], card.get(field))

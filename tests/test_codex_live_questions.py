@@ -212,7 +212,8 @@ class CodexLiveQuestions(Sandbox):
         self.assertTrue(skip("Which way?", "1 of 2", HINT))
         notify.settled(), ask("Which size?"), looked("queued", "needs you", 1)      # the same words, told of already
         notify.settled(), looked("queued", "working", 1), ask("Which size?"), looked("queued", "needs you", 1)
-        self.assertFalse(skip("Which size?", "1 of 2", HINT))       # the old one, though it reads the same
+        self.assertTrue(skip("Which size?", "1 of 2", HINT))        # the old one, though it reads the same
+        self.assertEqual(len(watch._turn_questions(SEAT)), 1)
         self.assertTrue(skip("Which size?", "2 of 2"))
         looked("counting", "working", 1), ask("Which size?"), looked("queued", "needs you", 2)      # skipped since: asked anew
         notify.settled(), looked("queued", "working", 2), ask("Which color?"), looked("queued", "needs you", 3)     # other words
@@ -237,6 +238,15 @@ class CodexLiveQuestions(Sandbox):
             prompt(turn), ask(old, turn, True), notify.settled(), ask("Which size?", turn, True)
             self.assertEqual((skip("", "", pane=four), self.looked("", four)[0]), (told, "working" if told else "needs you"), turn)
             notify.settled()
+
+        # their skip of the old one, in four rows or by its place, leaves a later skip sure
+        for turn, old in (("six", {"pane": four}), ("seven", {"title": "Which size?", "place": "1 of 1", "hint": HINT})):
+            prompt(turn), ask("Which size?", turn, True), notify.settled()
+            self.assertTrue(skip(**{"title": "", "place": "", **old}))
+            self.assertEqual(watch.taken_back(SEAT), {})
+            ask("Which size?", turn, True)
+            self.assertTrue(skip("", "", pane=four))
+            self.assertEqual(self.looked("worked-on")[0], "working", turn), notify.settled()
 
     def test_one_asked_again_in_the_same_words_alerts_once(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
@@ -278,6 +288,18 @@ class CodexLiveQuestions(Sandbox):
             watch.turn_ended(SEAT)
         self.fact = {**self.fact, "event": "Stop", "at": self.now}
         looked(COMPOSER, 1), prompt("four"), looked(PANES["worked-on"], 1)
+        notify.settled(), looked(PANES["worked-on"], 1, "working")
+
+        # four rows draw one taken back first, and a choice without its Markdown
+        self.now += 5
+        self.posts.clear(), prompt("way"), ask("Which way?", "Which size?")
+        way = [four[0], four[1].replace("size", "way"), four[2], four[3]]
+        looked(way, 1), notify.settled(), looked(way, 1, "working"), ask("Which size?"), looked(way, 1)
+        notify.settled(), looked(PANES["worked-on"], 1, "working")
+        self.now += 5
+        self.posts.clear(), prompt("marked"), ask("Which size? Options: 1. `Tiny`")
+        tiny = [row.replace("Small", "Tiny") for row in four]
+        looked(tiny, 1), notify.settled(), looked(tiny, 1, "working"), ask("Which size? Options: 1. `Tiny`"), looked(tiny, 1)
         notify.settled(), looked(PANES["worked-on"], 1, "working")
 
         # what the owner types since, or replies to the old card, ends what its alert told
