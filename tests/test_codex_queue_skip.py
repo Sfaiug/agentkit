@@ -1,5 +1,6 @@
 """Codex launch receipts record explicit Ctrl+] skips of a single visible blue queued question."""
-import fcntl, json, os, sys, unittest
+import fcntl, io, json, os, re, sys, unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ from agentkit import config, notify, questions, turn_end, watch
 from agentkit.harness import codex, codex_skip
 
 SEAT = "fix-api"
+CARDS = Path(__file__).parent / "fixtures/codex-queue-cards.json"
 Q_SHAPE, Q_COLOR, Q_OTHER = codex.question_id("call-1", 0), codex.question_id("call-1", 1), codex.question_id("call-2", 0)
 FULL = ["• Queued follow-up inputs ", "  \x1b[2m1 of 2\x1b[0m   ", "  \x1b[38;5;75mWhich shape?\x1b[39m   ", "    ",
         "  \x1b[1;7m› 1. Circle    \x1b[0m  ", "    2. Square   ", "    3. Other   ", "   ",
@@ -159,6 +161,59 @@ class CodexQueueSkip(Sandbox):
             self.seat(unasked=pair, clipped_questions=ids)
             for row in rows:
                 self.assertIsNone(self.observe(clip(row)), (i, row))
+
+    def test_a_card_is_known_by_its_words(self):
+        """Captured from Codex 0.180.0, each beside questions that nearly read the same.  One drawn in fewer
+        words or other numbers than it was asked in is `unknown`."""
+        self.enterContext(patch.dict(os.environ, {config.SESSION_ENV: SEAT}))
+        line = lambda title, *options: codex.question_line({"title": title, "options": list(options)})
+        calls = iter(range(999))
+
+        def keep(*texts):
+            ids = [codex.question_id(f"call-{next(calls)}", 0) for _ in texts]
+            watch.keep_questions(SEAT, list(zip(texts, ids)))
+            return ids
+
+        def skip(pane):
+            """Which were skipped once Ctrl+] was pressed on that card, and what is still asked."""
+            watch.seat_write(SEAT, queued_questions=[q["id"] for q in watch.questions_kept(watch.seat_read(SEAT)["unasked"])])
+            self.observe(pane)
+            return codex.read(config.session_record(SEAT)).get("skipped_questions"), questions.pending(SEAT)
+
+        for turn, card in enumerate(json.loads(CARDS.read_text(encoding="utf-8")), 1):
+            asked, *near = (line(*question) for question in [card["asked"], *card["near"]])
+            pane = [f"• {card['near'][0][0]}", "", *card["pane"].splitlines()]    # said in the chat too
+            placed = lambda at, of: [re.sub(r"\d+ of \d+", f"{at} of {of}", row) for row in pane]
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "blocks": 0})
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            watch.seat_write(SEAT, unasked=None)
+            with self.subTest(asked, turn=turn), redirect_stdout(io.StringIO()):
+                first, last = keep(*near, asked)[-1], placed(len(near) + 1, len(near) + 1)
+                if card.get("unknown"):     # nor is it taken for another
+                    self.assertEqual(skip(last), (None, [*near, asked]))
+                    continue
+                self.assertEqual(skip(last), ([first], near))
+                self.assertEqual(([first, *keep(asked)], near), skip(last))      # asked again, it is a card of its own
+                if last == pane:
+                    continue
+                # those taken back stay drawn, ahead of the same one asked since
+                watch.seat_write(SEAT, unasked=None)
+                keep(near[0], asked), notify.settled()
+                new = keep(asked, *near)[0]
+                self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
+                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+        shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
+        alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
+        for texts, pane, gone in (
+                ([shape], FULL, 0),     # one taken back, drawn ahead of the same one asked since, has a title of one row too
+                ([shape], [row.replace("1 of 2", "2 of 2") for row in FULL], 1),
+                ([shape, color], alone, 1)):     # the other gone unrecorded
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            watch.seat_write(SEAT, unasked=None)
+            ids = keep(*texts)
+            self.assertEqual(skip(pane), (ids[:gone] or None, texts[gone:]))
+        watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
+        self.assertEqual(skip(alone)[1], [])
 
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])
