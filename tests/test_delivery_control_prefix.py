@@ -5,6 +5,7 @@ from itertools import product
 from pathlib import Path
 import shlex
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ sys.path.insert(0, str(TESTS))
 
 import test_regression_fails_before as regression
 from agentkit import gate, gitcall, hand_in, prompts, record, roundloop, run
+from fixtures.akbin import rerun_on_tmpfs
 
 
 def expected_full_control(cmds, base, on_base, on_head):
@@ -274,4 +276,8 @@ class ControlPrefix(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # The fixture creates its checkouts under REPO. Keep their Git and log writes
+    # on tmpfs so a busy disk doesn't stall the real replays.
+    rerun_on_tmpfs(regression.REPO)
+    with patch.object(regression, "REPO", Path(tempfile.gettempdir())):
+        unittest.main(verbosity=2)
