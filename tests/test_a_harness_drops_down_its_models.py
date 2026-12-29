@@ -177,6 +177,30 @@ class EmptiedHarness(unittest.TestCase):
         rows = [dict(id=free, label="Flash", efforts=["max"])]
         self.assertEqual([row[0][1] for row in listed("opencode", (rows, None))[0]], [free])
 
+    def test_its_name_stays_as_a_model_comes_in_by_add_a_subscription(self):
+        def to(row):
+            while row not in highlighted(screen.frame()):
+                screen.through(DOWN)
+        opus = next(line for line in TWO.splitlines(True) if line.startswith("opus"))
+        text = TWO.replace(opus, "").replace("[providers]", "[models.opus]\n" + opus[8:-2].replace(
+            ", ", "\n") + "\n[providers]")
+        child = CHILD.replace("# a login", "config.harness_present = lambda _: True\n# a login")
+        screen = Screen(self, child=child, text=text, session=None)
+        screen.press(UP + ENTER, lambda lines: "■ DeepSeek V4.1 Flash Free" in shown(lines))
+        screen.press(SPACE, lambda lines: "□ DeepSeek V4.1 Flash Free" in shown(lines))
+        self.assertEqual(names(screen.through(ESC)), ["OpenCode", "Claude Code"])
+        for row, opens in (("Subscriptions", "subscriptions"), ("+ add", "add a subscription")):
+            to(row)
+            screen.press(ENTER, lambda lines: opens in lines[0])
+        to("another provider")
+        for lit in "DeepSeek", "max":
+            screen.press(ENTER, lambda lines: lit in highlighted(lines))
+        screen.press(ENTER, lambda lines: lines[0].startswith("agentkit · config · subscriptions"))
+        lines = screen.press(ESC, lambda lines: lines[0].startswith("agentkit · config  "))
+        self.assertEqual(names(lines), ["OpenCode", "Claude Code"])
+        self.assertEqual(list(screen.saved()["models"]), ["flash", "opus"])
+        screen.leave()
+
     def test_one_that_lists_nothing_says_so_once_it_has_answered_and_takes_no_press(self):
         text = ONE + 'openai = {mode = "subscription"}\n'      # on Codex, which lists none
         child = SLOW.replace("# a login", "config.catalog_held = lambda *_, **_kw: []\n# a login")
@@ -189,9 +213,14 @@ class EmptiedHarness(unittest.TestCase):
 
     def test_a_listing_that_fails_says_why_and_a_harness_gone_elsewhere_closes_its_list(self):
         child = CHILD.replace("# a login", "def fail(*_, **_kw): raise config.Error('no network')\n"
-                              "config.catalog = fail\n# a login")
+                              "config.catalog = fail\nkey = menu.matrix_key\n"
+                              # `c` is at rest where no work it waits on is over as it waits
+                              "menu.matrix_key = lambda title, *a, going=None, **k: key(title + ("
+                              "' over' if going and not going() else ' at rest'), *a, going=going, "
+                              "**k)\n# a login")
         screen = Screen(self, child=child, text=TWO.replace('"opus"', '"flash"'), session=None)
-        lines = screen.press(UP + ENTER, lambda lines: "  config: no network" in lines)
+        lines = screen.press(UP + ENTER, lambda lines: "  config: no network" in lines
+                             and "at rest" in lines[0])
         self.assertIn("■ Opus 5.5", shown(lines))
         screen.path.write_text(screen.path.read_text().replace("opus = {", "#").replace(
             "anthropic = {", "#").replace("acme = {", "#"))
@@ -202,6 +231,8 @@ class EmptiedHarness(unittest.TestCase):
         cfg = tomllib.loads(TWO.replace("[providers]", "[providers]\nopenai = {}"))
         order = lambda *stood: list(config.model_harnesses(cfg, *stood))
         self.assertEqual(order(), ["claude", "codex", "opencode"])      # as the shipped default's
+        drawn = [terminal.plain(line) for line in menu.config_body(cfg)[0]]     # with no keyboard
+        self.assertEqual(names(drawn), ["Claude Code", "Codex", "OpenCode"])
         self.assertEqual(order(["codex", "claude"]), ["codex", "claude", "opencode"])
         cfg["models"] = dict(reversed(cfg["models"].items()))
         self.assertEqual(order(), ["opencode", "claude", "codex"])      # whatever the logins' order

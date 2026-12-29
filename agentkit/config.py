@@ -1057,7 +1057,7 @@ def add_model(cfg, entry, label, row=None):
         name = next(iter(running(now, entry["harness"], entry["model"])), None)
         if name is None:
             name = short_name(now, label, entry)
-            now["models"][name] = entry
+            bring_in(now, {name: entry})
             if row:
                 take_in(now, entry, row)
             model(now, name)
@@ -1135,6 +1135,19 @@ def model_harnesses(cfg, stood=()):
             order.insert(max((order.index(name) + 1 for name in stood[:at] if name in order),
                              default=0), harness)
     return {harness: runs[harness] for harness in order}
+
+
+def bring_in(cfg, entries, stood=()):
+    """`entries`, {name: entry} of one harness, in `cfg` after its harness's others, or with none
+    where its name stands in `stood`, else as model_harnesses has it, so no name changes places."""
+    stood = [*(stood or model_harnesses(cfg))]
+    harness, here = next(iter(entries.values()))["harness"], offered(cfg)
+    behind = stood[stood.index(harness) + 1:] if harness in stood else ()
+    held = [*cfg["models"].items()]      # one whose login is gone holds no place
+    runs = [entry["harness"] if name in here else None for name, entry in held]
+    at = (len(runs) - runs[::-1].index(harness) if harness in runs else
+          next((at for at, on in enumerate(runs) if on in behind), len(runs)))
+    cfg["models"] = dict([*held[:at], *entries.items(), *held[at:]])
 
 
 def provider_hosts():
