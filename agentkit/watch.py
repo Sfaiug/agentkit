@@ -5388,19 +5388,24 @@ def _holds_text(pane, text):
     return needle in re.sub(r"\s+", "", "\n".join(region[at:]))
 
 
-def _pane_sent(session, harness, pane, text):
+def _pane_sent(session, harness, pane, text, framed=None):
     """The typed line left the composer, or a dialog took over the screen."""
     state = (_decided_state(session["name"], harness, pane)
              if harness is not None else None)
     if state == "asking":
         # A dialog owns the screen: the line landed, and no Enter goes into it blind.
         return True
+    # A wrap can put a key hint at the start of a row of the line itself. The
+    # ordinary read stops there even when the frame still holds the whole line.
+    whole = re.sub(r"\s+", "", text)
+    if framed and whole in (framed(pane) or ""):
+        return False
     # read whole where the composer can be read: a long line wraps past the bottom rows, and
     # a line the harness took may be echoed above its empty composer; a box opened on its
     # scrolled top rule shows only the line's last rows
     rows = _composer_rows(harness, pane) if harness is not None else None
     if rows is not None:
-        chrome, whole, raws = screen(harness), re.sub(r"\s+", "", text), _content_rows(pane)
+        chrome, raws = screen(harness), _content_rows(pane)
         at, _ = ruled_composer(chrome, raws[-PANE_LINES:])
         shown = at is not None and _scrolled_top(chrome, raws[-PANE_LINES:][at])
         return (whole not in re.sub(r"\s+", "", "".join(rows))
@@ -5424,20 +5429,20 @@ def _shown(text):
     return " ".join(text[:60].splitlines())
 
 
-def _wait_framed(session, held, harness, pane, text):
+def _wait_framed(session, held, harness, pane, text, read):
     """Wait once more while the last prefix holds or grows. Return the check a newer
     capture must pass too. A wrapped prefix can already match the line's ending."""
-    read = harness_load(harness)._hook("framed_draft")
-    if not read:
-        return None
-
-    def draft(pane):
-        if not pane or side_chat(harness, pane) or _decided_state(held, harness, pane) != "draft":
+    def draft(pane, *, initial=False):
+        if not pane or side_chat(harness, pane):
             return None
-        return read(pane)
+        # Once the draft grows past the screen rule's window it may see only
+        # the prompt's footer. The frame must still show every row of text.
+        state = _decided_state(held, harness, pane)
+        if state == "draft" or not initial and state == "at_prompt":
+            return read(pane)
 
     whole = re.sub(r"\s+", "", text)
-    prefix = draft(pane)
+    prefix = draft(pane, initial=True)
     if not prefix or prefix == whole or not whole.startswith(prefix):
         return None
     for _ in range(int(SENT_WAIT / SENT_POLL)):
@@ -5458,12 +5463,12 @@ def _no_enter(held, text, log):
     return False
 
 
-def _wait_sent(session, harness, lines):
+def _wait_sent(session, harness, lines, framed=None):
     """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
     time: one still there may not have been taken, whatever became of those beside it."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
         pane = pane_text(session)
-        if all(_pane_sent(session, harness, pane, line) for line in lines):
+        if all(_pane_sent(session, harness, pane, line, framed) for line in lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5666,8 +5671,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     `prepare`, when given, prepares before the final `veto` and literal send and yields its
     `typed` callback.
     `pending` sends only its locked Enter.
-    The owner can type in the seat: each Enter goes only while `composer_lines`, under the
-    guard right after the gap, reads the composer as the line -- whitespace never compared, and
+    The owner can type in the seat: each Enter goes only while the locked read
+    (`composer_lines` or the whole frame) shows the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
     first waits up to SENT_WAIT for that, once more for a visibly unfinished line
     (`_wait_framed`). Read as anything else, the line gets no Enter and
@@ -5693,10 +5698,13 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
 
     lines = None        # what the composer held at the check an Enter goes on
     last = ""
+    framed = confirm = None
 
     def alone(held):
         nonlocal lines, last
         last = pane_text(seat)
+        if confirm:
+            return held == who and confirm(last)
         lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=last)
         return bool(lines)
 
@@ -5722,26 +5730,25 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                     return sent
         if not pending:
             time.sleep(KEY_GAP)
-        confirm = None
         if not _wait_ready(alone, who):
-            if not pending:
-                confirm = _wait_framed(seat, who, harness, last, text)
+            framed = None if pending else harness_load(harness)._hook("framed_draft")
+            confirm = framed and _wait_framed(seat, who, harness, last, text, framed)
             if not confirm:
                 return _no_enter(who, text, log)
             lines = [text]
         if not _send_enter(seat, log, confirm=confirm):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, lines, framed):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
                 or not alone(held if held is not None else name)):
             return False
-        if not _send_enter(seat, log):
+        if not _send_enter(seat, log, confirm=confirm):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, lines, framed):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False

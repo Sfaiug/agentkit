@@ -28,6 +28,7 @@ WORKING = "thinking\nesc to interrupt\nworking on it"
 HARNESSES = ("claude", "codex", "muse")
 STATUS = "\n  acme blue xhigh · /tmp/acme"
 QUEUE = "\n  tab to queue message"
+WARNING = "\n  ⚠ 1 warning · f2 to view"
 
 
 def fixture(harness, kind):
@@ -115,14 +116,17 @@ class V5p(unittest.TestCase):
         self.assertEqual(len(self.sends("-l")), 1)
         self.assertEqual(len(self.sends("Enter")), 1)
 
-    def test_a_late_wrapped_prefix_can_already_be_the_ending(self):
+    def configure_seat(self):
         config.ensure_dirs()
         config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
+
+    def test_a_late_wrapped_prefix_can_already_be_the_ending(self):
+        self.configure_seat()
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
         line = "Check the build. Check the build."
         empty, part = framed(""), framed("Check")
         repeated = framed("Check the\n  build.") + STATUS + QUEUE
-        full = framed("Check the\n  build. Check the\n  build.") + STATUS + "\n  ⚠ 1 warning · f2 to view"
+        full = framed("Check the\n  build. Check the\n  build.") + STATUS + WARNING
         # Two captures at each key on a configured seat. After Enter the line
         # stays for one poll before the composer clears.
         panes = [empty, empty] + [part] * (polls - 1) + [part, repeated, full, full, full, empty]
@@ -134,6 +138,35 @@ class V5p(unittest.TestCase):
         self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
         self.assertEqual([event[0] for event in self.events if event[0] != "capture"],
                          ["send"] + ["sleep"] * (polls + 3) + ["send", "sleep"])
+
+    def test_a_tall_draft_can_change_footers_through_enter(self):
+        self.configure_seat()
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        rows = [f"Review build {n}." for n in range(8)]
+        line = " ".join(rows)
+        empty, part = framed(""), framed(rows[0]) + STATUS + QUEUE
+        full = framed("\n  ".join(rows)) + STATUS
+        for first, last in ((QUEUE, WARNING), (WARNING, WARNING), ("", "")):
+            with self.subTest(first=first, last=last):
+                self.events.clear()
+                panes = [empty, empty] + [part] * (polls - 1) + [full + first, full + last, empty]
+                with self.fake_tmux(panes, typed=part):
+                    self.assertTrue(watch.type_checked(self.session, line, self.logs.append, "codex"))
+                self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
+
+    def test_a_wrap_at_a_key_hint_still_holds_the_line_after_enter(self):
+        self.configure_seat()
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        empty, part = framed(""), framed("Explain")
+        for tail in (QUEUE, STATUS, WARNING, "\n  ---", "\n  › Ask Codex to do anything"):
+            with self.subTest(tail=tail):
+                self.events.clear()
+                line = "Explain this text " + tail.strip()
+                full = framed("Explain this text" + tail) + STATUS
+                panes = [empty, empty] + [part] * (polls - 1) + [full]
+                with self.fake_tmux(panes, typed=part):
+                    self.assertFalse(watch.type_checked(self.session, line, self.logs.append, "codex"))
+                self.assertEqual([args[-1] for args in self.sends()], [line, "Enter", "Enter"])
 
     def test_queue_hint_can_stay_from_the_last_poll_through_enter(self):
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
@@ -167,8 +200,7 @@ at_composer = true
         self.assertEqual(len(self.sends("Enter")), 1)
 
     def test_a_late_draft_lost_even_on_the_side_chat_check_gets_no_enter(self):
-        config.ensure_dirs()
-        config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
+        self.configure_seat()
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
         line = "Review the build."
         empty, part, full = map(framed, ("", "Review", line))
