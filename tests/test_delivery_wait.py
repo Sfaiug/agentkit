@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -76,6 +77,45 @@ class DeliveryWait(unittest.TestCase):
             delivery._wait_out(lp, 60)
             self.assertEqual(delivery.checks(lp, "https://github.com/acme/widget/pull/1"), (True, ""))
         self.assertEqual(seen, [(2, "waiting"), (2, "waiting"), (2, "moving")])
+
+    def test_remote_timeout_retry_waits_during_sleep_and_moves_on_retry(self):
+        from agentkit import menu
+        lp = self.lp
+        lp.state.update(step="merge")
+        lp.write()
+        calls = (
+            lambda: delivery.git_push(lp, "-u", "origin", "ak/fix"),
+            lambda: gitcall.fetch(lp.wt, "origin", "main"),
+            lambda: gitcall.git_out(lp.wt, "ls-remote", "origin", "HEAD"),
+            lambda: gitcall.gh(lp.run_dir, "pr", "view", "7"),
+        )
+
+        def squares():
+            return menu.own_tasks([(lp.run_dir, record.read_state(lp.run_dir))])
+
+        seen = []
+
+        def pause(seconds):
+            seen.append(squares())
+            clock.return_value += seconds
+
+        with patch.object(gitcall._RUN_CONTEXT, "state", lp.state, create=True), \
+                patch.object(gitcall.time, "time", return_value=400) as clock, \
+                patch.object(gitcall.time, "sleep", pause):
+            for call in calls:
+                attempts = 0
+
+                def attempt(cmd, **_kw):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        raise subprocess.TimeoutExpired(cmd, 120)
+                    seen.append(squares())
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                with patch.object(gitcall, "run_capped", side_effect=attempt):
+                    self.assertEqual(call(), (0, ""))
+        self.assertEqual(seen, [[(2, "waiting")], [(2, "moving")]] * len(calls))
 
     def test_land_wait_is_not_stalled_and_clears_before_delivery(self):
         lp = self.lp

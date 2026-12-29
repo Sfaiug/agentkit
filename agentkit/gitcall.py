@@ -217,6 +217,9 @@ def tool_run(cmd, cwd=None, timeout=None, env=None, once=False, *, decode=None, 
                 tries = " on both attempts" if attempt else ""
                 return None, "", shown(f"`{' '.join(cmd[:3])}` was killed after {timeout:g}s"
                                        f"{tries}: the remote did not answer")
+            if run_id := (getattr(_RUN_CONTEXT, "state", None) or {}).get("run_id"):
+                from . import turns     # turns imports this module
+                turns.mark_wait(config.RUNS / run_id, 1, "remote retry")
             time.sleep(1)
             if before_retry is not None:
                 before_retry()
