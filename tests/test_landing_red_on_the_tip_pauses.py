@@ -20,7 +20,7 @@ from unittest.mock import ANY, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
-from agentkit import config, gate, land, record, run, turns, verification_result
+from agentkit import config, gate, gitcall, land, record, run, turns, verification_result
 
 FLAKY = "test ! -f ../flake"     # red on every checkout while the host holds the flag
 # Piece 2/2 runs each test_*.sh, or those AK_ONLY lists that it holds, naming each it runs and
@@ -446,6 +446,196 @@ class RedOnTheTip(unittest.TestCase):
         land.check_line(self.turn)
         self.assertEqual(len(self.prepared), 1)
         self.assertEqual(self.checks, [])
+
+    def moved_target(self, move, *, suite=NAMING):
+        """A parked fix and an unchecked member on an old target failing test_tax.sh; `move`
+        updates origin/main as `_probe_tip` starts."""
+        self.declare(suite)
+        first, parked = self.member(), self.member("parked", joined=2)
+        with record.record(parked) as state:
+            state["waiting_on"].update(
+                after={first.name: "0" * 40},
+                fix={"command": suite, "tests": ["test_other.sh"], "line": "old"})
+        before = (first / "run.json").read_bytes()
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        self.clock()
+        old = self.base = run.git(self.repo, "rev-parse", "HEAD")
+        old_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        probe, moved, said = land._probe_tip, [], []
+
+        def on_probe(*args, **kw):
+            if not moved:
+                moved.append(True)
+                move()
+            return probe(*args, **kw)
+
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip") as walk,
+              patch.object(land, "_probe_tip", side_effect=on_probe)):
+            land.check_line(self.turn, said.append)
+        return first, parked, before, old, old_tree, said, walk
+
+    def test_a_newer_target_passing_the_named_tests_skips_the_obsolete_repair(self):
+        first, parked, before, old, old_tree, said, walk = self.moved_target(
+            lambda: self.advance(**{"test_tax.sh": "exit 0\n"}))
+        new = run.git(self.repo, "rev-parse", "HEAD")
+        new_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.assertNotEqual(old, new)
+        self.assertEqual((self.prepared, walk.call_count, walk.call_args.args[3],
+                          land.red_tests(self.turn, old_tree), land.passed(self.turn, new_tree)),
+                         ([], 1, old, ["test_tax.sh"], None))
+        self.wake.assert_not_called()
+        self.assertTrue(any(q.get("only") == ["test_tax.sh"] and q["checked"][-1] == new
+                            and q.get("night") for _, _, q in self.checks))
+        self.assertNotIn("run", land._red(self.turn, old_tree)[1])
+        self.assertNotIn("excused", self.wait(parked)["fix"])
+        logged = "\n".join(said)
+        for token in (old[:12], new[:12], "test_tax.sh"):
+            self.assertIn(token, logged)
+        self.assert_parked({first: before})
+        self.assert_cleaned()
+        land.check_line(self.turn)
+        self.assertTrue(self.wait(first).get("land") and not self.prepared)
+        self.wake.assert_called_once_with(first.name, ANY)
+
+    def test_a_newer_target_still_failing_the_named_tests_starts_the_repair(self):
+        first, parked, before, old, old_tree, _, walk = self.moved_target(
+            lambda: self.advance(**{"other.txt": "moved\n", "test_tax.sh": "exit 1\n"}))
+        new = run.git(self.repo, "rev-parse", "HEAD")
+        self.assertTrue(any(q.get("only") == ["test_tax.sh"] and q["checked"][-1] == new
+                            for _, _, q in self.checks))
+        self.assertEqual((len(self.prepared), walk.call_count, walk.call_args.args[3],
+                          land._red(self.turn, old_tree)[1]["run"], self.wait(parked)["fix"]["excused"]),
+                         (1, 1, old, self.prepared[0][0].name, ["test_tax.sh"]))
+        self.assertIn(old, (first / "target-probe.log").read_text())
+        self.assert_parked({first: before})
+        self.assert_cleaned()
+
+    def test_non_ordinary_and_held_paths_do_not_recheck_a_newer_target(self):
+        self.declare(NAMING)
+        first = self.member()
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        run.fetch(self.repo, "origin")
+        tip, tree = run.git(self.repo, "rev-parse", "origin/main"), run.git(self.repo, "rev-parse", "origin/main^{tree}")
+        base_state = record.read_state(first)
+
+        def fake_check(mark, code):
+            def run_fake(*_a, marks=None, exits=None, **_kw):
+                marks is not None and marks.append(mark)
+                exits is not None and exits.append(code)
+                return False, "fail", {"tests": ["test_tax.sh"]}
+            return run_fake
+
+        with (patch.object(land, "_passed_on_newer_target", side_effect=AssertionError("rechecked")),
+              patch.object(land, "_put_back"), patch.object(land, "_repair", return_value="repair-1"),
+              patch.object(land, "_excuse"), patch.object(land, "_blame_tip")):
+            for label, state, over, cut, mark, code in (
+                    ("review_pr", {**base_state, "review_pr": "https://github.com/acme/app/pull/7"}, (), False, 1, [1, 1]),
+                    ("repair", {**base_state, "repair": {"command": "test_other.sh", "target": "main", "flaky": 1.0}},
+                     (), False, 1, [1, 1]),
+                    ("over", base_state, ("test_other.sh",), False, 1, [1, 1]),
+                    ("interrupted", base_state, (), True, 1, [1, 1]),
+                    ("interrupted_tip_probe", base_state, (), False, None, [None])):
+                with self.subTest(label), patch.object(land, "_check", side_effect=fake_check(mark, code)):
+                    land.note(self.turn, [], first.name, red={tree: None})
+                    self.assertFalse(land._probe_tip(
+                        self.turn, first, state, self.repo, tip, "origin/main", tree, NAMING,
+                        "2/2", lambda _: None, set(), ["test_tax.sh"], over=over, cut=cut))
+            for label, red_entry, recheck in (
+                    ("existing_hold", {"probe": {"sha": tip, "command": NAMING, "piece": "2/2",
+                                                 "check": NAMING, "text": "fail"},
+                                       "probes": 1, "tests": ["test_other.sh"]}, True),
+                    ("post_merge_default", None, False)):
+                with self.subTest(label):
+                    land.note(self.turn, [], first.name, red={tree: red_entry})
+                    self.assertFalse(land._red_tip(
+                        self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
+                        "2/2", "fail", ["test_tax.sh"], lambda _: None, recheck=recheck))
+
+    def test_inconclusive_newer_target_checks_return_none_and_propagate_stops(self):
+        self.declare(NAMING)
+        parent, first = run.git(self.repo, "rev-parse", "HEAD"), self.member()
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        run.fetch(self.repo, "origin")
+        old = self.base = run.git(self.repo, "rev-parse", "origin/main")
+        tree, state = run.git(self.repo, "rev-parse", "origin/main^{tree}"), record.read_state(first)
+
+        def reset_old():
+            for args in (("checkout", "main"), ("reset", "--hard", old), ("push", "--force", "origin", "main"),
+                         ("update-ref", "refs/remotes/origin/main", old)):
+                run.git(self.repo, *args)
+
+        def recheck(suite=NAMING, tip=old, tip_tree=tree):
+            return land._passed_on_newer_target(
+                first, state, tip, "origin/main", tip_tree, suite, ["test_tax.sh"], lambda _: None)
+
+        for label, move, suite in (
+                ("same_tree", lambda: (run.git(self.repo, "commit", "--allow-empty", "-m", "empty"),
+                                       run.git(self.repo, "push", "origin", "main")), NAMING),
+                ("diverged", lambda: (run.git(self.repo, "reset", "--hard", parent),
+                                      (self.repo / "test_tax.sh").write_text("exit 0\n"),
+                                      self.commit("diverged"), run.git(self.repo, "push", "--force", "origin", "main")), NAMING),
+                ("changed_suite", lambda: self.advance(
+                    **{"AGENTS.md": f"---\ntests: {NAMING} # changed\n---\n", "test_tax.sh": "exit 0\n"}), NAMING),
+                ("old_suite_mismatch", lambda: self.advance(
+                    **{"AGENTS.md": f"---\ntests: {NAMING} # changed\n---\n", "test_tax.sh": "exit 0\n"}),
+                 f"{NAMING} # changed"),
+                ("removed_suite", lambda: self.advance(**{"AGENTS.md": "# acme\n", "test_tax.sh": "exit 0\n"}), NAMING)):
+            with self.subTest(label):
+                reset_old(); self.checks.clear(); move()
+                self.assertEqual((recheck(suite), self.checks), (None, []))
+
+        once = self.root / "retry-once"
+        for label, script in (
+                ("skipped", ': > "$AK_RAN"\nexit 0\n'), ("extra_ran", 'echo test_setup.sh >> "$AK_RAN"\nexit 0\n'),
+                ("failed_on_zero", 'echo test_tax.sh >> "$AK_FAILED"\nexit 0\n'),
+                ("absent_on_zero", 'echo test_tax.sh >> "$AK_NOT_THERE"\nexit 0\n'),
+                ("flaky_on_first", 'echo test_tax.sh >> "$AK_FLAKY"\nexit 0\n'),
+                ("retry", f'test -f "{once}" && exit 0; touch "{once}"; exit 1\n'),
+                ("moved_checkout", 'printf more >> base.txt\nexit 0\n')):
+            with self.subTest(label):
+                reset_old(); self.checks.clear()
+                self.advance(**{"test_tax.sh": script})
+                self.assertEqual((recheck(), len(self.checks)), (None, 1))
+                self.assert_cleaned()
+
+        reset_old()
+        self.advance(**{"test_tax.sh": "exit 0\n"})
+        passing = run.git(self.repo, "rev-parse", "HEAD")
+        self.advance(**{"test_tax.sh": "exit 1\n", "other.txt": "regressed\n"})
+        run.git(self.repo, "tag", "origin/main", passing)
+        try:
+            self.assertIsNone(recheck())
+        finally:
+            run.git(self.repo, "tag", "-d", "origin/main")
+        real_check = land._check
+        self.checks.clear()
+        with patch.object(land, "_check", side_effect=lambda d, st, wt, *a, **kw: (
+                run.git(wt, "checkout", "--detach", passing), real_check(d, st, wt, *a, **kw))[1]):
+            self.assertIsNone(recheck())
+        self.assertEqual(self.checks, [])
+        for label, suite, flag in (
+                ("busy_failed", NAMING.replace("|| { echo", "|| { code=$?; echo").replace("; code=1;", ";"), "tried"),
+                ("busy_partial", NAMING.replace("|| { echo", "|| { test $? = 75 && exit 75; echo"), "cache")):
+            with self.subTest(label), patch.object(gate, "GATE_POLL", 0):
+                self.declare(suite)
+                run.fetch(self.repo, "origin")
+                b_old = self.base = run.git(self.repo, "rev-parse", "origin/main")
+                b_tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
+                self.advance(**{"test_tax.sh": f'test -f {flag} && exit 0; touch {flag}; exit 75\n'})
+                self.assertIsNone(recheck(suite, b_old, b_tree))
+        reset_old()
+        self.advance(**{"test_tax.sh": "exit 0\n"})
+        (config.ENV / "acme.env").write_text("ACME_CHECK=on\n", encoding="utf-16")
+        self.assertIsNotNone(recheck())
+        for mod, attr, exc in ((run, "fetch", config.Error("offline")), (gate, "run_done_when", None)):
+            with patch.object(mod, attr, **({"side_effect": exc} if exc else {"return_value": (True, "")})):
+                self.assertIsNone(recheck())
+        for mod, attr, exc in ((run, "fetch", gitcall.Stopped("stopped")),
+                               (gate, "run_done_when", record.StopRequested("stop"))):
+            with patch.object(mod, attr, side_effect=exc), self.assertRaises(type(exc)):
+                recheck()
+        self.assert_cleaned()
 
 
 if __name__ == "__main__":

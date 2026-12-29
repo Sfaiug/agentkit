@@ -5011,7 +5011,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
-                  stop_after=None):
+                  stop_after=None, seen=None, missing=None, failed=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5124,6 +5124,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                             # begun, and the output it had produced by then
     reason, running = [], []
     held = [] if absent is None else absent     # a go's not there, where it passed all else
+    out_seen, out_missing = seen, missing
     cpu = {}    # by command, the CPU seconds its rows count: every go of it in the list
 
     def stopped(why, pid):
@@ -5163,7 +5164,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             whole = alone = flaked = None
             recorded = set()    # flaky tests already written for this command, so a later write
                                 # never duplicates one reported again on the whole go
-            lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
+            lacked, seen, missing, failures = (
+                ([], [], [], []) if chosen else (None, out_seen, out_missing, None))
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None or fill_only or night else None
@@ -5247,6 +5249,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
                 if heavy and code == SUITE_BUSY and not killed:
+                    if failed is not None and (seen or named or missing or held or flakes):
+                        failed.extend(named)
+                        unreported = False
+                        break
                     if log is not None and not busy:
                         log(f"done-when: busy: {cmd} exited {SUITE_BUSY}; it runs again "
                             "each poll, its heavy suite turn given back meanwhile")
