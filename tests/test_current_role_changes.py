@@ -291,6 +291,26 @@ class CurrentRoleChanges(Sandbox):
                                    {"orchestrator": "fable", "workers": ["opus", "astra"]},
                                    {"orchestrator": "astra", "workers": ["opus", "astra"]}, ("orchestrator",)))
 
+    def test_an_orchestrator_put_back_is_owed_only_where_no_owner_picked_since(self):
+        def owed(now, *enters):     # each Enter: new seats' orchestrator, and the session's before and after
+            marks = {}
+            for new, before, after in enters:
+                self.cfg["defaults"] = {**self.original, "orchestrator": new}
+                marks = self.pure(current_roles.remembered, self.cfg, "orchestrator",
+                                  self.seat("acme-api", before), self.seat("acme-api", after), marks)
+            self.cfg["defaults"] = self.original        # Opus again, as the visit began
+            return self.pure(current_roles.owed, self.cfg, "orchestrator", self.seat("acme-api", now), marks)
+        given = "astra", "opus", "astra"
+        for now, enters, want in (
+                ("astra", [given], True),
+                ("astra", [given, ("opus", "astra", "astra")], True),       # an Enter could not move it
+                ("neon", [given], False),
+                ("neon", [given, ("neon", "neon", "neon")], False),         # an Enter found it there already
+                ("astra", [given, ("opus", "astra", "opus")], False),
+                ("neon", [("astra", "opus", "neon")], False)):              # from Apply's own draft
+            with self.subTest(now=now, enters=enters):
+                self.assertEqual(owed(now, *enters), want)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

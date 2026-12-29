@@ -125,7 +125,8 @@ class ApplySaysWhatItWillChange(Sessions):
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
         akconfig.write(self.home, MODELS, **marks)
-        self.up({"acme-a": {"model": "fable", "record": {**CALM, **marks}}}, own=False)
+        self.up({"acme-a": {"model": "fable", "record": {**CALM, **marks}},       # and one Apply cannot read
+                 "acme-b": {"model": "fable", "record": {**CALM, "continue_with": ["opus"]}}}, own=False)
         for clicks, builds in (((("■", 0, 0), ("□", 2, 1)), "■"),     # Opus from builds to reviews
                                ((), "■"),       # still, as an Enter may leave a session out
                                ((("□", 1, 2), ("■", 1, 1)), "■"),     # put back, but not in the session

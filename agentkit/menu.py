@@ -8145,14 +8145,15 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
     def lacking(role, seats):   # those of `seats` Enter would change in `role`
         return current_roles.batch(cfg, seats, seats, original, draft, {role})[0].keys()
 
-    def seated():
-        return {selection.seat_token(record): (name, record) for name, record in read_live()[0].items()}
+    def seated(records):        # by what a rename keeps, those that read
+        return {selection.seat_token(records[name]): (name, records[name])
+                for name, read in config.session_selections(cfg, records).items() if read is not None}
 
-    live = seated() if gave else {}
+    live = seated(read_live()[0]) if gave else {}
     first = current_roles.differing(cfg, began["defaults"], cfg["defaults"], began) | {
         role for role, had in gave.items() if lacking(role, dict(
-            live[seat] for seat, (left, marks) in had.items()
-            if seat in live and current_roles.owed(cfg, role, left, live[seat][1], marks)))}
+            live[seat] for seat, marks in had.items()
+            if seat in live and current_roles.owed(cfg, role, live[seat][1], marks)))}
     included, guess = first or set(roles), set() if first else set(roles)
     destinations = {}
     previous, question, work, restarted = None, None, {}, frozenset()
@@ -8327,7 +8328,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
             return ("choose",) if here in sheet.targets else here
         if act == "enter" and not lists and here[0] != "usage":     # a meter opens
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
-                before = {selection.seat_token(record): record for _, record in previous[1]}   # as `ask` read them
+                before = seated(dict(previous[1]))      # as `ask` read them
                 first, room = matrix_page(body, places, here, top, status, keys, over)
                 page, spots = page_shown(body, places, here, first, room, len(over))
                 outcome = (*apply_once([*over, *page, *status], spots),
@@ -8335,12 +8336,12 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
                 if outcome[0]:
                     original = current_roles.either(cfg, original, draft, included)
                     guess.clear()
-                live = seated()
+                live = seated(read_live()[0])
                 for role in included:
                     had = gave.setdefault(role, {})
                     for seat in before.keys() & live.keys():
-                        now, marks = live[seat][1], had[seat][1] if seat in had else {}
-                        had[seat] = now, current_roles.remembered(cfg, role, before[seat], now, marks)
+                        had[seat] = current_roles.remembered(
+                            cfg, role, before[seat][1], live[seat][1], had.get(seat, {}))
             return here
         if act == "back" or here not in sheet.targets:
             return None

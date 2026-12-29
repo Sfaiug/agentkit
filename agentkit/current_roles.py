@@ -180,18 +180,16 @@ def remembered(cfg, role, before, after, marks=()):
     what new seats' settings say too: what Apply's own draft alone gave is that session's to keep."""
     had, has, new = (_held(cfg, one, role) for one in (before, after, cfg["defaults"]))
     moved = had ^ has
-    if role == "orchestrator" and any(isinstance(one, tuple) for one in (moved & has) - new):
-        return {}
     return {**{one: on for one, on in dict(marks).items() if one not in moved},
             **{one: one in has for one in moved if (one in has) == (one in new)}}
 
 
-def owed(cfg, role, left, now, marks):
+def owed(cfg, role, now, marks):
     """Whether a session has one of `marks` (`remembered`) still as an Enter left it and new seats' settings
-    otherwise.  Its orchestrator is one pick: another than the Enter `left` is its owner's own."""
-    if role == "orchestrator" and _shown(cfg, left, role)[0] != _shown(cfg, now, role)[0]:
-        return False
+    otherwise.  Its orchestrator is one pick: one neither theirs nor left on by an Enter is its owner's own."""
     has, new = _held(cfg, now, role), _held(cfg, cfg["defaults"], role)
+    if role == "orchestrator" and not any(one in new or marks.get(one) for one in _shown(cfg, now, role)[0]):
+        return False
     return any(on == (one in has) != (one in new) for one, on in marks.items())
 
 
