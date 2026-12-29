@@ -544,6 +544,8 @@ def answered(session, at, typed=None, replies=None, asked=()):
                     previous["earlier_answer_at"] = at      # its alert stands for none that is left
                 record_answer()
                 return True
+            if at <= previous["time"]:      # its turn's end asked it since: answered now, after that
+                at = max(time.time(), math.nextafter(previous["time"], math.inf))
         if replies is not None and typed is not None and not previous:
             return partial      # a reply read again from the conversation: its question is gone
         # the needs you he answered has its card retired now, before a retry can take this lock
@@ -653,7 +655,8 @@ def reply_at(name, since, seat=None):
 
 def answer_written(name, at=None, wait=0):
     """The owner's newest message in that seat's conversation answers each question said before
-    it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
+    it now, by the path their prompt takes (`answered`), whoever asked it, and each dialog they
+    answered there what it settles, as the turn's end took it (`questions.pending`).  Their prompt
     hook cannot say so: a harness hands it the turns it begins itself -- a scheduled check-in,
     another session's message, a notice that one was refused -- as it hands the owner's, and
     only its conversation marks them nobody's words (`owner_said`, which also leaves ak's own
@@ -687,7 +690,12 @@ def answer_written(name, at=None, wait=0):
     while since is not None:
         notice = last(name) or {}
         first = min((said(notice, q) for q in questions(notice)), default=since)
-        typed = reply_at(name, first, seat)
+        with harness.one_read():
+            typed, dialogs = reply_at(name, first, seat), dialog_answers(name, seat)
+        for when, replies, asked in dialogs:
+            if when > first:
+                native_answered = bool(answered(name, at or time.time(), typed=when, replies=replies,
+                                                asked=asked)) or native_answered
         now = time.monotonic()
         if typed is not None and (typed > since or now >= deadline):
             return answered(name, at or time.time(), typed=typed) or native_answered
@@ -708,9 +716,9 @@ def answer_typed(log=print):
 
 def waited(name, notice, at):
     """Each question that notice asks the owner is answered at `at`: one wait apiece, from when
-    it was last asked (`_said` dates them)."""
+    it was last asked (`_said` dates them), none where its turn's end asked it only after that."""
     for asked in (notice.get("asked_at") or {}).values():
-        history.owner_time("answered", at, at - asked, session=name)
+        history.owner_time("answered", at, max(at - asked, 0), session=name)
 
 
 def opened(session, capture):
@@ -2289,15 +2297,16 @@ def owner_messages(name, seat=None):
         return []
 
 
-def dialog_answers(name):
+def dialog_answers(name, seat=None):
     """(when, replies, asked) of each dialog the owner answered in that seat, each question there as
     [its words, *choices] (`answered`), as its conversation tells and not every hook does.  A reply
     to a queued card, dated as its message is, answers that card alone, and a harness that lists
     its open dialogs (`forms`) says itself which are left."""
-    seat, dialogs = conversation_of(name), {}
+    seat, dialogs = seat or conversation_of(name), {}
     with suppress(OSError, ValueError), harness.one_read():
         if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
-            queued = {m["at"] for m in owner_messages(name, seat) if "replies" in m}
+            queued = {m["at"] for m in (owner_messages(name, seat) if seat[0].names_answered else ())
+                      if "replies" in m}
             for one in seat[0].answers(*seat[1:], True):
                 if one["at"] not in queued:
                     replies, asked = dialogs.setdefault(one["at"], ([], []))
