@@ -11,12 +11,14 @@
 # container docker made and never started, are theirs.
 set -euo pipefail
 
-# On 29 Dec 2026 the bare install took 228s. Round up to four minutes and
-# allow six times that for slow mirrors. Under disk pressure Docker took 1115s
-# to create a container and 271s to finish another. Give it a separate allowance.
+# On 29 Dec 2026 Docker took 27m07s to start under disk pressure. Its overlay
+# unmount can wait on the filesystem at either end, so allow a full wait for each.
+DOCKER_SYNC=$((28 * 60))
+# The first 144 packages took ten minutes with over 700 still to go. An hour
+# for the install leaves room for both waits and both kills in the two-hour gate.
+INNER=$((60 * 60))
 GRACE=30
-INNER=$((6 * 4 * 60))
-OUTER=$((2 * INNER + GRACE))
+OUTER=$((DOCKER_SYNC + INNER + GRACE + DOCKER_SYNC))
 
 inner='
 set -eu
