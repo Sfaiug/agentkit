@@ -86,7 +86,7 @@ class ProbeResume(unittest.TestCase):
                 self.resume()
                 self.assert_back(b"draft")
 
-    def test_an_incomplete_listing_is_retried_on_the_probe_commit(self):
+    def test_a_listing_git_could_not_finish_is_not_read_as_nothing_left_to_clean(self):
         ask = gitcall.tool_run
         for code, error in ((0, "warning: could not open directory 'output/'"), (None, "timed out")):
             with self.subTest(error=error):
