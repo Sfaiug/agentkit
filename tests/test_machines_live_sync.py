@@ -28,7 +28,6 @@ class MachinesLiveSync(Sandbox):
         super().setUp()
         self.cfg["machines"] = {"acme": {"work": ["tests"]}}
         config.save(self.cfg)
-        self.stack.enter_context(patch.object(menu, "waited", lambda work, *_a, **_kw: work()))
         self.stack.enter_context(patch.object(menu, "_held", (self.cfg, menu.NOT_READ)))
         self.held = menu.holding(self.cfg)      # as `c` holds it
 
