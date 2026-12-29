@@ -465,22 +465,24 @@ class CapacityCpuWake(Sandbox):
         swap = runs / "memory.swap.current"
 
         def readings(clock):
-            return {**UNIT, "slice_memory_used_mb": 2800, "runs_memory_swap_mb": host._swap_mb(runs),
-                    "memory_groups": [("/acme.slice", 200, 3000)]}
+            room = before if clock.mono == START else 200
+            return {**UNIT, "slice_memory_used_mb": 3000 - room, "runs_memory_swap_mb": host._swap_mb(runs),
+                    "memory_groups": [("/acme.slice", room, 3000)]}
 
-        for tag, at in (("missing", 30), ("zero", 6)):
-            with self.subTest(case=tag):
-                swap.write_text(str(751 << 20))    # 1 MiB past the slice's allowance
+        def step(clock, seconds):
+            FAST(clock, seconds)
+            if tag == "missing" and clock.mono == START + 6:
+                swap.unlink()
+            else:
+                swap.write_text("0")
 
-                def step(clock, seconds):
-                    FAST(clock, seconds)
-                    if tag == "missing" and clock.mono == START + 6:
-                        swap.unlink()
-                    else:
-                        swap.write_text("0")
-
-                _, polls = self.memory_wait(f"group-swap-{tag}", readings, (), on_sleep=step)
-                self.assertEqual((self.probes, polls), ([6], [0, at]))
+        # A run can be 1 MiB short on RAM alone or after charging swap above the allowance.
+        for before, initial in ((199, 0), (200, 751)):
+            for tag, at in (("missing", 30), ("zero", 6)):
+                with self.subTest(case=tag, initial=initial):
+                    swap.write_text(str(initial << 20))
+                    _, polls = self.memory_wait(f"group-swap-{tag}-{initial}", readings, (), on_sleep=step)
+                    self.assertEqual((self.probes, polls), ([6], [0, at]))
 
     def test_group_memory_is_only_a_hint(self):
         high, cap = ("/acme.slice", 199, 3000), ("/acme.slice", 1199, 4000)
