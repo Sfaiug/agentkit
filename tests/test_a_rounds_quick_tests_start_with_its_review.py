@@ -32,7 +32,7 @@ class QuickTests(Approving):
     def idle(self, named=None):
         runs = self.root / "runs.slice"
         home = runs / "acme.scope"
-        home.mkdir(parents=True)
+        home.mkdir(parents=True, exist_ok=True)
         (home / "memory.max").write_text("1000")
         (home / "memory.swap.max").write_text("max")
         quick = roundloop._QuickTests(self.lp, named, self.head)
@@ -61,6 +61,132 @@ class QuickTests(Approving):
             quick.close()
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
+
+    def test_speculative_group_needs_spare_cpu_before_approval(self):
+        quick, _home = self.idle(("suite", ["slow"]))
+        mgr = f"user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service"
+        cg_root = self.root / "cg"
+        scope = cg_root / mgr / "runs.slice" / "acme.scope"
+        scope.mkdir(parents=True)
+        (scope / "cpu.weight").write_text("1\n")
+        member = self.root / "cgroup"
+        member.write_text(f"0::/{scope.relative_to(cg_root)}\n")
+        base_env = {"AK_CGROUP_FILE": str(member), "AK_CGROUP_ROOT": str(cg_root)}
+        def env(readings):
+            return {**base_env, "AK_HOST_READINGS": json.dumps(readings)}
+
+        with patch.object(gate, "_reserve", return_value=0), \
+                patch.object(helper, "places", return_value=0):
+            # Repro: managed low-weight controller has no priority reading, yet host is saturated.
+            saturated = {"cpus": 18, "procs_running": 188, "free_mb": 8192}
+            with patch.dict(os.environ, env(saturated)):
+                self.assertIsNone(host.cpu_room())
+                self.assertTrue(PIECE_FITS(.7, 110, None, waited=False))
+                self.assertFalse(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                self.assertTrue(PIECE_FITS(.7, 110, None, waited=True, group=quick.group))
+
+            # Measured CPUs, requested cost, explicit cpu_wanted, memory protection, invalid data.
+            for readings, cost, want in (
+                ({"cpus": 18, "procs_running": 18, "free_mb": 8192}, .7, False),
+                ({"cpus": 18, "procs_running": 17, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "procs_running": 17, "free_mb": 8192}, 1.5, False),
+                ({"cpus": 4, "procs_running": 4, "free_mb": 8192}, .7, False),
+                ({"cpus": 4, "procs_running": 3, "free_mb": 8192}, .7, True),
+                ({"cpus": 4, "procs_running": 3, "free_mb": 8192}, 1.5, False),
+                ({"nproc": 8, "procs_running": 7, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "cpu_wanted": 18, "free_mb": 8192}, .7, False),
+                ({"cpus": 18, "cpu_wanted": 17, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "cpu_wanted": None, "procs_running": 188, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "procs_running": 0, "free_mb": 50}, .7, False),
+                ({"free_mb": 8192}, .7, True),
+                ({"cpus": 18, "free_mb": 8192}, .7, True),
+                ({"procs_running": 188, "free_mb": 8192}, .7, True),
+                ({"cpus": 0, "procs_running": 188, "free_mb": 8192}, .7, True),
+                ({"cpus": -4, "procs_running": 188, "free_mb": 8192}, .7, True),
+                ({"cpus": "bad", "procs_running": 188, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "procs_running": None, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "procs_running": -1, "free_mb": 8192}, .7, True),
+                ({"cpus": 18, "procs_running": "bad", "free_mb": 8192}, .7, True),
+            ):
+                with self.subTest(readings=readings, cost=cost), patch.dict(os.environ, env(readings)), \
+                        patch.object(host, "_procs_running", side_effect=AssertionError("real /proc")):
+                    self.assertIs(PIECE_FITS(cost, 110, None, waited=False, group=quick.group), want)
+
+            # Live /proc/stat: top-weight controller can reclaim a yielding sibling; idle group cannot.
+            proc = self.root / "proc"
+            proc.mkdir()
+            peer = scope.parent / "peer.scope"
+            peer.mkdir()
+            (peer / "cpu.weight").write_text("1\n")
+            (peer / "cgroup.threads").write_text("4242\n")
+            task = proc / "4242" / "task" / "4242"
+            task.mkdir(parents=True)
+            (task / "stat").write_text("4242 (acme) R 1 " + "0 " * 26 + "0\n")
+            (scope / "cpu.weight").write_text(f"{host.CPU_WEIGHT_MAX}\n")
+            (proc / "stat").write_text("procs_running 4\n")
+            with patch.dict(os.environ, base_env), \
+                    patch.object(host, "PROC", proc), \
+                    patch.object(host, "cpu_count", return_value=4), \
+                    patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
+                    patch.object(host.time, "sleep"):
+                os.environ.pop("AK_HOST_READINGS", None)
+                self.assertEqual(host.cpu_room(), 1)
+                self.assertTrue(PIECE_FITS(.7, 110, None, waited=False))
+                self.assertFalse(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                (proc / "stat").write_text("procs_running 3\n")
+                self.assertTrue(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                (scope / "cpu.weight").write_text("1\n")
+                (proc / "stat").write_text("procs_running 4\n")
+                self.assertIsNone(host.cpu_room())
+                self.assertFalse(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                for stat_text in ("cpu 0 0 0 0\n", "procs_running -1\n", "procs_running bad\n"):
+                    (proc / "stat").write_text(stat_text)
+                    self.assertTrue(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+
+            # Scheduler flow 1: saturated host defers speculative piece until CPU relief.
+            (scope / "cpu.weight").write_text("1\n")
+            decisions, seen = [], []
+            def relief_fits(*args, **kw):
+                fit = PIECE_FITS(*args, **kw)
+                decisions.append((kw.get("waited"), fit))
+                if len(decisions) == 1:
+                    self.assertEqual(seen, [])
+                    os.environ["AK_HOST_READINGS"] = json.dumps(
+                        {"cpus": 18, "procs_running": 17, "free_mb": 8192})
+                return fit
+            def run_group(*_args, only, **_kw):
+                seen.extend(only)
+                return True, ""
+            with patch.dict(os.environ, env(saturated)), \
+                    patch.object(gate, "GATE_POLL", 0), \
+                    patch.object(roundloop, "CHOSEN_STOP_POLL", 0.01), \
+                    patch.object(gate, "_piece_fits", side_effect=relief_fits), \
+                    patch.object(gate, "run_done_when", side_effect=run_group):
+                ok, text = quick.run()
+            self.assertTrue(ok, text)
+            self.assertFalse(quick.promoted.done())
+            self.assertEqual((decisions[0], decisions[-1], seen), ((False, False), (False, True), ["slow"]))
+
+            # Scheduler flow 2: approval proceeds even while the host stays saturated.
+            quick2, _ = self.idle(("suite", ["slow", "red"]))
+            decisions2, seen2 = [], []
+            def approve_fits(*args, **kw):
+                fit = PIECE_FITS(*args, **kw)
+                decisions2.append((kw.get("waited"), fit))
+                if len(decisions2) == 1:
+                    self.assertEqual(seen2, [])
+                    quick2.promote()
+                return fit
+            def run_group2(*_args, only, **_kw):
+                seen2.extend(only)
+                return True, ""
+            with patch.dict(os.environ, env(saturated)), \
+                    patch.object(gate, "_piece_fits", side_effect=approve_fits), \
+                    patch.object(gate, "run_done_when", side_effect=run_group2):
+                ok, text = quick2.run()
+            self.assertTrue(ok, text)
+            self.assertEqual(decisions2, [(False, False), (True, True)])
+            self.assertCountEqual(seen2, ["slow", "red"])
 
     def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
         quick, _home = self.idle(("suite", ["slow", "red"]))

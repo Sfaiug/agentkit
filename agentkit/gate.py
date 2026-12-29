@@ -2098,9 +2098,12 @@ def _memory_candidates(memory, cost, others=(), starting_mb=0):
 def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
     share of the CPU beside a waiting run, and a free core, unless it has `waited` for one. A piece
-    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too."""
+    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too, and
+    before approval (`landing_since` None, not `waited`) a host-wide spare core: its idle group
+    cannot reclaim its controller's yielding peers."""
     if landing_since is None:
-        room, shared = (None if waited else host.cpu_room()), None
+        room, shared = (None if waited else
+                        host.runnable_cpu_room() if group is not None else host.cpu_room()), None
     else:
         room, usage = host.cpu_room_with_usage(orch.slice_cgroup, orch.run_slice_cgroup,
                                                room=not waited)
