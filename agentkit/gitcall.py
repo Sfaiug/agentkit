@@ -494,19 +494,20 @@ def repo_rules(wt, ref):
             f"from the rest of this prompt, the rest of this prompt wins.\n\n{text}\n")
 
 
-def declared_suite(wt, target=None, *, ref=None):
+def declared_suite(wt, target=None, *, ref=None, env=None):
     """The target's `tests:` suite at a pinned ref or its tracking branch, else the checkout's.
 
     A change cannot loosen its own landing checks; its line applies after it merges.  The
     branch is read by `show-ref --verify`, that exact ref: git's own lookup takes a tag named
     `origin/<target>` first, and one named `refs/remotes/origin/<target>` where it is missing.
+    `env` changes git's environment (`tool_run`).
     """
     if not ref and target:
         # a lookup that fails or runs slow is no declaration, as `declared_at` reads one
         with suppress(Exception):
             ref = git(wt, "show-ref", "--verify", "--hash",
-                      f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False)
-    suite = declared_at(wt, ref, "tests") if ref else None
+                      f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False, env=env)
+    suite = declared_at(wt, ref, "tests", env=env) if ref else None
     if suite is None:
         suite = declared(wt, "tests")
     return suite or None

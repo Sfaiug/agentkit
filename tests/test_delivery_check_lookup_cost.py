@@ -132,6 +132,7 @@ class CheckLookup(Sandbox):
         def lookup():
             self.assertFalse(history.has_landing_check("acme"))
             self.assertEqual(history.landing_checks("acme"), [])
+            self.assertEqual(history.landing_checks("acme", "a" * 12), [])
 
         def measure(more):
             runs = [(f"run-{n}",) for n in more]
