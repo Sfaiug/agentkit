@@ -696,6 +696,95 @@ class Lander(LanderFixture, unittest.TestCase):
         gc.clear_tree(scratch, lambda _: None)
         self.assert_cleaned()
 
+    def test_timing_borrows_the_requested_checkout_under_a_siblings_git_environment(self):
+        other = self.root / "sibling"
+        run.git(self.root, "clone", str(self.repo), str(other))
+        run.git(self.repo, "config", "ak.repository", "aaaaaaaaaaaa")
+        run.git(self.repo, "config", "ak.suiteRepository", "bbbbbbbbbbbb")
+        suite_times._path("bbbbbbbbbbbb").write_text('{"base.txt":7}')
+        (self.repo / "base.txt").write_text("tip")
+        (self.repo / "fixtures").mkdir()
+        (self.repo / "fixtures/input").write_text("original")
+        self.commit("tip")
+        for repo in (self.repo, other):
+            (repo / "base.txt").write_text("staged")
+            run.git(repo, "add", "base.txt")
+            (repo / "base.txt").write_text("unstaged")
+            (repo / "draft").write_text("draft")
+
+        def state():
+            paths = (".git/HEAD", ".git/config", ".git/index", "base.txt", "draft")
+            return [(run.git(repo, "show-ref"), [(repo / path).read_bytes() for path in paths])
+                    for repo in (self.repo, other)]
+
+        command = """
+            set -e
+            test -s .git/objects/info/alternates
+            test "$(git config --local ak.repository)" = aaaaaaaaaaaa
+            test "$(git config --local ak.suiteRepository)" = bbbbbbbbbbbb
+            test "$(cat "$AK_TIMES")" = '{"base.txt":7}'
+            test "$(git show HEAD:base.txt)" = "$(cat base.txt)"
+            test -z "$(git status --porcelain)"
+            test ! -d deps/.git
+            echo deps/ >>.git/info/exclude
+            git init -q deps
+            echo "PASS  $(cat base.txt) (2s)"
+            action=$(cat "$AK_ONLY")
+            case $action in
+                move) git reset --hard HEAD^ ;;
+                edit) echo changed >base.txt ;;
+                unreadable) echo changed >fixtures/input && chmod 000 fixtures ;;
+                add) touch draft ;;
+                --*) git update-index "$action" base.txt && echo changed >base.txt ;;
+            esac
+        """
+        before = state()
+        env = dict(GIT_TRACE="1", GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                   GIT_INDEX_FILE=str(other / ".git/index"))
+        with patch.dict(os.environ, env):
+            edits = ["move", "edit", "unreadable", "add", "--skip-worktree", "--assume-unchanged"]
+            versions = [(self.base, ["base"]), *(("HEAD", [edit]) for edit in edits), ("HEAD", ["tip"])]
+            self.assertEqual(suite_times.timed(self.repo, versions, command),
+                             [{"base": 2}] + [{}] * len(edits) + [{"tip": 2}])
+            self.assertEqual({key: os.environ[key] for key in env}, env)
+        self.assertEqual(state(), before)
+
+    def test_timing_checks_the_submodule_revision_even_when_status_ignores_it(self):
+        self.advance()
+        run.git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                str(self.remote), "lib")
+        run.git(self.repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
+        self.commit("add library")
+        command = """
+            set -e
+            git -c protocol.file.allow=always submodule update --init -q
+            if grep -qx previous "$AK_ONLY"; then git -C lib checkout -q HEAD^; fi
+            echo 'PASS  integration (45s)'
+        """
+        versions = [("HEAD", ["current"]), ("HEAD", ["previous"])]
+        self.assertEqual(suite_times.timed(self.repo, versions, command), [{"integration": 45}, {}])
+
+    def test_an_old_name_outside_utf8_leaves_only_its_own_comparison_untimed(self):
+        raw = self.repo / os.fsdecode(b"test_\xff.py")
+        literal = self.repo / os.fsdecode("test_\ufffd.py".encode())
+        raw.write_text("raw")
+        literal.write_text("other")
+        self.commit("tests")
+        base = run.git(self.repo, "rev-parse", "HEAD")
+        raw.rename(self.repo / "test_new.py")
+        literal.rename(self.repo / "test_slow.py")
+        (self.repo / "cost").write_text("120")
+        self.commit("move and slow down")
+        command = """
+            while IFS= read -r name; do
+                test -f "$name" && echo "PASS  $name ($(cat cost 2>/dev/null || echo 1)s)"
+            done <"$AK_ONLY"
+        """
+        times = {"test_new.py": 120, "test_slow.py": 120}
+        result = suite_times.refusal(self.repo, base, command, {command: (times, 4)})
+        self.assertIn("FAIL  test_slow.py: 120s, up from 1s", result)
+        self.assertNotIn("FAIL  test_new.py:", result)
+
     def test_timing_refusal_uses_checked_target_or_exact_tracking_ref(self):
         older = self.base
         run.git(self.repo, "tag", "origin/main", older)

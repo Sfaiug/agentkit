@@ -1119,31 +1119,31 @@ def repository_ids(repo, *, strict=False, env=None):
     return key, key
 
 
-def clone_borrowing(source, target, *how):
+def clone_borrowing(source, target, *how, env=None):
     """A clone of the checkout `source` borrowing its objects, for one check. It says which repository
     it is, as nothing else about it does: under names of their own, 169 clones each sent one machine
     the whole history until its memory was full (2 Nov 2026), and measured their suites afresh."""
-    objects = common_dir(source) / "objects"
-    args = (*how, str(source), str(target))
+    objects = common_dir(source, env=env) / "objects"
+    key, suite = repository_ids(source, env=env)
+    args = (*how, "--config", f"ak.repository={key}", "--config", f"ak.suiteRepository={suite}",
+            str(source), str(target))
+    # A pin names the source for reads. Clone needs to choose its own Git directory.
+    clone_env = None if env is None else {**env, "GIT_DIR": None}
     # --shared can write either path unquoted and adds a level of nesting.
     if "\n" in str(source) or "\n" in str(objects) or (objects / "info/alternates").is_file():
         with tempfile.TemporaryDirectory() as template:
             alternate = Path(template) / "objects/info/alternates"
             alternate.parent.mkdir(parents=True)
             # List Git's resolved alternates first to keep them at their original depth.
-            counts = git_bytes(source, "count-objects", "-v").encode("utf-8", "surrogateescape")
+            counts = git_bytes(source, "count-objects", "-v", env=env).encode("utf-8", "surrogateescape")
             borrowed = b"".join(line.removeprefix(b"alternate: ")
                                 for line in counts.splitlines(keepends=True)
                                 if line.startswith(b"alternate: "))
             quoted = b"".join(b"\\%03o" % byte for byte in os.fsencode(objects))
             alternate.write_bytes(borrowed + b'"' + quoted + b'"\n')
-            git(source, "clone", "--quiet", "--no-local", "--template", template, *args)
+            git(source, "clone", "--quiet", "--no-local", "--template", template, *args, env=clone_env)
     else:
-        git(source, "clone", "--quiet", "--shared", *args)
-    key, suite = repository_ids(source)
-    git(target, "config", "ak.repository", key)
-    if suite != key:
-        git(target, "config", "ak.suiteRepository", suite)
+        git(source, "clone", "--quiet", "--shared", *args, env=clone_env)
 
 
 def leftover_junk(wt, path):

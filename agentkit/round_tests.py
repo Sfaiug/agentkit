@@ -92,7 +92,7 @@ def _whole_file(name):
             and not re.search(r"[\s:\\]", name))
 
 
-def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, allow=None):
+def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, allow=None, changed=None):
     """A shared label ties the repair to the batch. Any other alert is only a reason to rerun."""
     from . import prompts
 
@@ -114,7 +114,8 @@ def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, all
     if labels.isdisjoint(anchors):
         return []
     # A generated file can reappear where HEAD removed a test.
-    changed = prompts.changed_paths(lp, "HEAD")
+    if changed is None:
+        changed = prompts.changed_paths(lp, "HEAD")
     if len(changed) > verification_patterns.MAX_CHANGED:
         return []
     skip = excluded | _files(excused) | set(changed)
@@ -368,8 +369,9 @@ def chosen(lp):
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
         return None
-    line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"))
-    repository_id, raw_times = suite_times.snapshot(lp.wt) if line else (None, "")
+    env = gitcall.base_env(lp.wt)
+    line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"), env=env)
+    repository_id, raw_times = suite_times.snapshot(lp.wt, env=env) if line else (None, "")
     times = suite_times.read(raw_times)
     if not times:
         return None
@@ -384,9 +386,12 @@ def chosen(lp):
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
     commit = lp.state.get("target_sha") or gitcall.git(
-        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
-    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
-    red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
+        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own, env=env)
+    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}", env=env)
+    red = ()
+    if tree:
+        url = gitcall.git(lp.wt, "remote", "get-url", "origin", check=False, env=env) or str(lp.state["repo"])
+        red = land.red_tests(deliver.merge_lock_path(url, lp.upstream), tree)
     red_files = _files(red)
     held = red_files.union(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
@@ -411,14 +416,16 @@ def chosen(lp):
     moved = set(renamed.values())
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
-    edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
+    edited_renamed = {new for new in renamed_tests
+                      if renamed[new] not in held and suite_times.runner_path(new)}
     remaining = Decimal(LONGEST)
     tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
-    files = alike_tests.changed_files(lp.wt, lp.base_sha)
-    likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests)
+    changed = alike_tests.changed_files(lp.wt, lp.base_sha, env=env)
+    files = changed or set()
+    likeness = alike_tests.scores(lp.wt, lp.base_sha, times, files, renamed_tests, env=env)
     taken = {}
 
     def take(names, reason="ranked"):
@@ -438,13 +445,14 @@ def chosen(lp):
     extra = []
     with localcontext(prec=650):
         take(ranked)
-        if (lp.state.get("waiting_on") and gate.names_shard(line)
+        if (changed is not None and lp.state.get("waiting_on") and gate.names_shard(line)
                 and len(times) <= verification_patterns.MAX_TESTS):
             try:
                 root = Path(lp.wt).resolve(strict=True)
                 covered_paths = {os.path.relpath((root / name).resolve(strict=True), root)
                                  for name in _files(taken)}
-                extra = _repair_alerts(lp, line, decided_at, times, held | covered_paths, remaining)
+                extra = _repair_alerts(lp, line, decided_at, times, held | covered_paths, remaining,
+                                       changed=files)
             except (gitcall.Stopped, record.StopRequested):
                 raise
             except Exception:

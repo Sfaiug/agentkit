@@ -81,12 +81,12 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         self.assertEqual(whole[CART], whole[names[1]])
         run, sizes = alike_tests._run, []
 
-        def read(wt, cmd, *args, data=None):
+        def read(wt, cmd, *args, data=None, **kw):
             if cmd == "cat-file":
                 sizes.append(data.count(b"\0"))
                 if len(sizes) == 4:
                     return None
-            return run(wt, cmd, *args, data=data)
+            return run(wt, cmd, *args, data=data, **kw)
 
         with patch.object(alike_tests, "_BATCH", 2), patch.object(alike_tests, "_run", read):
             self.assertEqual(alike_tests.scores(*args), whole)
@@ -100,10 +100,10 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         expected = alike_tests.scores(*args)
         read, requests = alike_tests._run, []
 
-        def capture(wt, cmd, *args, data=None):
+        def capture(wt, cmd, *args, data=None, **kw):
             if cmd == "cat-file":
                 requests.append(data.split(b"\0")[:-1])
-            return read(wt, cmd, *args, data=data)
+            return read(wt, cmd, *args, data=data, **kw)
 
         with patch.object(alike_tests, "_BATCH", 3), patch.object(alike_tests, "_run", capture):
             self.assertEqual(alike_tests.scores(*args), expected)
@@ -132,12 +132,12 @@ class ASuiteAtItsCeiling(unittest.TestCase):
         read, requests = alike_tests._run, []
         refuse = False
 
-        def run_git(wt, cmd, *args, data=None):
+        def run_git(wt, cmd, *args, data=None, **kw):
             if cmd == "cat-file":
                 requests.append(data.split(b"\0")[:-1])
             elif refuse:
                 return None
-            return read(wt, cmd, *args, data=data)
+            return read(wt, cmd, *args, data=data, **kw)
 
         def words():
             return alike_tests._file_words(self.repo, self.base, paths)
