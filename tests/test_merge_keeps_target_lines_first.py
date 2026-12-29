@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_step as fixture
 from agentkit import config, deliver, gitcall, land, roundloop, run
 
+REAL_TARGET_FAILS = roundloop.target_fails
+
 
 def commit(cwd, message, **files):
     for name, text in files.items():
@@ -170,6 +172,19 @@ class ExactTargetLanding(unittest.TestCase):
 
         self.assertTrue(roundloop.final_check(self.lp, missing))
         self.assertIsNone(self.lp.state["target_sha"])
+
+        # A failing final_check on a missing branch reaches its fixer, never probing a tag.
+        self.lp.once = ["test -f required.txt"]
+        with patch.object(roundloop, "target_fails", side_effect=REAL_TARGET_FAILS), \
+                patch.object(fixture.gate, "run_done_when",
+                             return_value=(False, "$ test -f required.txt\n[exit 1]\n")), \
+                patch.object(roundloop.handback, "start_followups", return_value="repair") as repair, \
+                patch.object(roundloop, "fix_final_check", return_value=False) as fix:
+            self.assertFalse(roundloop.final_check(self.lp, missing))
+        repair.assert_not_called()
+        fix.assert_called_once()
+        self.assertIsNone(self.lp.state.get("waiting_on"))
+        self.lp.once = []
 
         self.assertFalse(roundloop.integrate(self.lp, missing))
         self.assertTrue(self.lp.state["merge_failed"])

@@ -1583,7 +1583,9 @@ def target_fails(lp, upstream, dw_log):
         return ""
     run_record.stop_check(lp.run_dir)
     try:
-        tip = lp.state.get("target_sha") or gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
+        tip = lp.state.get("target_sha") or (
+            gitcall.upstream_tip(lp.wt, upstream) if upstream.startswith("origin/")
+            else gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}"))
         head = gitcall.git(lp.wt, "rev-parse", "--verify", "HEAD^{commit}")
     except gitcall.Stopped:
         raise
