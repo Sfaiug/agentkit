@@ -689,7 +689,7 @@ def _if_free(directory, operation, *args):
     with ExitStack() as held:
         try:
             held.enter_context(run_record.recovery_lock(directory, wait=False))
-        except (BlockingIOError, FileNotFoundError):  # busy, or a run already swept from a job
+        except OSError:  # Even a read-only runs directory can show the last receipt.
             return None
         return operation(directory, *args)
 

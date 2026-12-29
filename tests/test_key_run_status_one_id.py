@@ -119,6 +119,12 @@ class OneRun(unittest.TestCase):
         self.assertNotIn(LOOKED, after)
         self.assertEqual(after.get("error_retry_at"), before)
 
+    def test_a_waiting_run_is_readable_with_a_read_only_recovery_lock(self):
+        run_id = self.ended("wait-api", state="waiting", verdict="PASS", waiting_on={"ref": "main"})
+        (self.runs / run_id / "recovery.lock").touch(mode=0o444)
+        shown, = json.loads(self.status(run_id, "--json"))
+        self.assertEqual((shown["run_id"], shown["state"]), (run_id, "waiting"))
+
     def test_a_failed_run_is_still_shown_when_the_look_cannot_be_saved(self):
         run_id = self.ended("full-disk", state="fail", verdict="FAIL", tree_stopped=[None, None])
         for args in ((), ("--json",)):
