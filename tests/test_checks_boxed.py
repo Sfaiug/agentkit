@@ -390,10 +390,16 @@ class ChecksBoxed(unittest.TestCase):
 
     def test_declared_writes_inside_home_still_persist(self):
         home = self.root / "home"
-        workspace, out, state = (home / name for name in ("workspace", "out", "state"))
+        workspace, out, state = (home / name for name in ("workspace", ".agentkit/runs/check-acme", "state"))
         workspace.mkdir(parents=True)
-        out.mkdir()
+        out.mkdir(parents=True)
+        folder = home / ".agentkit/env"
+        folder.mkdir()
+        (folder / "old").symlink_to("..")
+        (folder.parent / "key").write_text("fixture-secret")
         source = ("from pathlib import Path\n"
+                  "old = Path.home() / '.agentkit/env/old'\n"
+                  "assert old.is_dir() and not (old / 'key').exists()\n"
                   f"for place in map(Path, {[str(workspace), str(out), str(state)]!r}):\n"
                   " (place / 'kept').write_text('declared')\n"
                   f"Path({str(home / 'cache')!r}).write_text('temporary')")

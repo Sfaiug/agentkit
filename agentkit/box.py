@@ -589,8 +589,13 @@ def _blank(files, out_dir):
         blank.touch(0o600)
         for i, path in enumerate(files):
             if path.is_dir():
-                copy = shutil.copytree(path, f"{scratch}/{i}", symlinks=True, copy_function=lambda *_: None)
+                # A link back to .agentkit puts scratch inside the tree being copied.
+                # Skip it and restore the supervisor's output mount over the copy.
+                copy = shutil.copytree(path, f"{scratch}/{i}", symlinks=True, copy_function=lambda *_: None,
+                                       ignore=shutil.ignore_patterns(Path(scratch).name))
                 words += ["--bind", copy, str(path)]
+                if out_dir is not None and path in out_dir.parents:
+                    words += ["--bind", str(out_dir), str(out_dir)]
             else:
                 words += ["--ro-bind", str(blank), str(path)]
         yield words
@@ -808,7 +813,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             return False
 
     with _scratch(report.parent) as scratch, \
-            syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
+            syncs.ignored() as (filtered, fds), _blank(files, report.parent) as blank:
         read, write = os.pipe()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
