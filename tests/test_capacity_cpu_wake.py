@@ -64,11 +64,14 @@ class CapacityCpuWake(Sandbox):
         self.meminfo = self.root / "meminfo"
 
         def unlocked(name, read=host.memory_mb):
-            with (config.RUNS / ".slots.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.check_unlocked()
             return read(name, self.meminfo)
 
         self.memory = self.enterContext(patch.object(host, "memory_mb", side_effect=unlocked))
+
+    def check_unlocked(self):
+        with (config.RUNS / ".slots.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def queued(self, name, clock, **extra):
         directory = config.RUNS / name
@@ -93,11 +96,24 @@ class CapacityCpuWake(Sandbox):
         polls, pickups, idles = [], [], []
         self.memory.reset_mock()
         self.looks = []     # when the cheap load was read; it reads calm unless a test says otherwise
+        self.probes, placement = [], None
+
+        def sample(*_, memory_only=False, **modes):
+            nonlocal placement
+            if memory_only:
+                self.check_unlocked()
+                self.assertTrue(modes.get("shared_memory"))
+                self.assertEqual(modes.get("units"), placement)
+                self.probes.append(clock.mono - START)
+            else:
+                placement = modes.get("units")
+                polls.append(clock.mono - START)
+            return readings(clock) if callable(readings) else readings
+
         cb = (lambda b: pickups.append((clock.mono - START, b))) if between is ... else between
         with patch.object(gate, "time", clock), patch.object(history, "time", clock), \
                 patch.object(host, "time", clock), \
-                patch.object(host, "host_readings", side_effect=lambda *_, **__: (
-                    polls.append(clock.mono - START), readings(clock) if callable(readings) else readings)[1]), \
+                patch.object(host, "host_readings", side_effect=sample), \
                 patch.object(os, "getloadavg", side_effect=lambda: (
                     self.looks.append(clock.mono - START), (load(clock), 0.0, 0.0))[1]), \
                 patch.object(host, "idle_reading", side_effect=lambda: (
@@ -413,18 +429,110 @@ class CapacityCpuWake(Sandbox):
         (holder / worker.LAUNCHED).touch()
         os.utime(holder / worker.LAUNCHED, (START + end - gate.STARTING,) * 2)
 
-    def memory_wait(self, name, readings, ends=(6, 14), *, on_sleep=FAST, holds={}, until=30.0, **kw):
+    def memory_wait(self, name, readings, ends=(6, 14), *, on_sleep=FAST, holds={}, until=30.0, scope=None, **kw):
         """A wait while runs hold growth until each of `ends`, on `readings` before `until` and with
         room for everything from then: (its sleeps, its polls)."""
         clock, holders = FakeClock(on_sleep), self.growing(name, ends, **holds)
         try:
-            _, polls, self.pickups, idles = self.run_wait(self.queued(name, clock), clock, lambda c: (
+            _, polls, self.pickups, idles = self.run_wait(self.queued(name, clock, scope=scope), clock, lambda c: (
                 ROOMY if c.mono >= START + until else readings(c) if callable(readings) else readings), **kw)
         finally:
             self.finish(*holders)
         self.assertEqual((idles, self.looks), ([], []))     # it samples no CPU and no load
         self.assertEqual(history.get(name)["slot_wait_seconds"], polls[-1])
         return clock.sleeps, polls
+
+    def test_recovered_group_memory_rechecks_a_waiting_launch(self):
+        for tag, ends, levels, scope in (("one", (), (199, 200), None),
+                                        ("overlap", (60, 90), (559, 599, 600), "acme")):
+            name = f"group-{tag}"
+            with self.subTest(case=name), patch.object(history, "recent_peak_rss_mb", return_value=200) as peak:
+                def readings(clock):
+                    room = levels[min(len(clock.sleeps), len(levels) - 1)]
+                    return {**AMPLE, "memory_groups": [("/acme.slice", room, 3000)]}
+
+                _, polls = self.memory_wait(name, readings, ends, scope=scope)
+                at = 6 * (len(levels) - 1)
+                self.assertEqual(polls, [0, at])
+                self.assertEqual(self.probes, list(range(6, at + 1, 6)))
+                self.assertEqual(peak.call_count, 2)
+                self.assertEqual(self.wait_kinds(name), [(START, START + at, "unit memory")])
+                self.memory.assert_not_called()
+
+    def test_group_wake_distinguishes_zero_swap_from_an_unread_counter(self):
+        runs = gate.orch.run_slice_cgroup()
+        runs.mkdir()
+        swap = runs / "memory.swap.current"
+
+        def readings(clock):
+            room = before if clock.mono == START else 200
+            return {**UNIT, "slice_memory_used_mb": 3000 - room, "runs_memory_swap_mb": host._swap_mb(runs),
+                    "memory_groups": [("/acme.slice", room, 3000)]}
+
+        def step(clock, seconds):
+            FAST(clock, seconds)
+            if tag == "missing" and clock.mono == START + 6:
+                swap.unlink()
+            else:
+                swap.write_text("0")
+
+        # A run can be 1 MiB short on RAM alone or after charging swap above the allowance.
+        for before, initial in ((199, 0), (200, 751)):
+            for tag, at in (("missing", 30), ("zero", 6)):
+                with self.subTest(case=tag, initial=initial):
+                    swap.write_text(str(initial << 20))
+                    _, polls = self.memory_wait(f"group-swap-{tag}-{initial}", readings, (), on_sleep=step)
+                    self.assertEqual((self.probes, polls), ([6], [0, at]))
+
+    def test_group_memory_is_only_a_hint(self):
+        high, cap = ("/acme.slice", 199, 3000), ("/acme.slice", 1199, 4000)
+        short = {**AMPLE, "memory_groups": [high, cap]}
+        ready = {**AMPLE, "memory_groups": [("/acme.slice", 200, 3000), cap]}
+        for tag, change in (("lost", {"memory_groups": [cap]}),
+                            ("moved", {"memory_groups": [("/other.slice", 200, 3000), cap]}),
+                            ("unknown", {"memory_groups": [("/acme.slice", None, 3000), cap]}),
+                            ("impossible", {"memory_groups": [("/acme.slice", 3001, 3000), cap]}),
+                            ("pressure", {"slice_memory_pressure": None}), ("ram", {"free_mb": float("nan")})):
+            with self.subTest(case=tag):
+                def sample(clock):
+                    if clock.mono == START:
+                        return short
+                    return {**ready, **change} if clock.mono == START + 6 else ready
+
+                _, polls = self.memory_wait(f"group-{tag}", sample, ())
+                self.assertEqual((self.probes, polls), ([6], [0, 30]))
+
+        for tag, after in (("busy", short), ("stalls", {**ready, "slice_memory_pressure": 15}),
+                           ("swap", {**ready, "slice_memory_used_mb": 2800, "slice_memory_high_mb": 3000,
+                                     "runs_memory_swap_mb": 751})):
+            with self.subTest(case=tag):
+                _, polls = self.memory_wait(f"group-{tag}", lambda c: short if c.mono == START else after, ())
+                self.assertEqual((self.probes, polls), ([6, 12, 18, 24], [0, 30]))
+
+        def reserve(clock):
+            return short if clock.mono == START else {
+                **AMPLE, "memory_groups": [("/acme.slice", 600, 3000), cap], "free_mb": 1599}
+
+        _, polls = self.memory_wait("group-reserve", reserve, (60, 90))
+        self.assertEqual((self.probes, polls), ([6, 12, 18, 24], [0, 30]))
+
+        with patch.dict(os.environ, {"AK_HOST_READINGS": "{}"}):
+            self.assertEqual(self.memory_wait("group-injected", short, ()), ([30], [0, 30]))
+            self.assertEqual(self.probes, [])
+
+        def promoted(clock, seconds):
+            FAST(clock, seconds)
+            gate._save_queue(0, ["group-demoted"])
+
+        with patch.object(gate.handback, "redress_seat",
+                          side_effect=lambda _: gate._save_queue(0, ["other", "group-demoted"])):
+            self.assertEqual(self.memory_wait("group-demoted", short, (), on_sleep=promoted), ([30], [0, 30]))
+            self.assertEqual(self.probes, [])
+
+        _, polls = self.memory_wait("group-cpu", lambda c: short if c.mono == START else {**ready, **STARVED}, ())
+        self.assertEqual((self.probes, polls), ([6], [0, 6, 30]))
+        self.assertEqual(self.wait_kinds("group-cpu"), [
+            (START, START + 6, "unit memory"), (START + 6, START + 30, "cpu")])
 
     def test_recovered_free_memory_rechecks_a_waiting_launch(self):
         for cpus, scale in ((2, 1), (32, 16)):

@@ -637,6 +637,12 @@ def _strain(readings, minimum):
     return None, None
 
 
+def _group_level(row):
+    if (isinstance(row, (tuple, list)) and len(row) > 2
+            and host._usable_mb(row[2]) and host._number(row[1]) is not None):
+        return host._unit_memory({"unit_limits": [[row[2] - row[1], *row[2:]]]})
+
+
 def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0)):
     # An unreadable gate fails open, as the memory check before it did: a host
     # that cannot answer (no /proc on macOS, no cgroup file in a container)
@@ -663,9 +669,7 @@ def _wait_reason(readings, minimum, maximum, peak=None, frozen=0, starting=(0, 0
     # Each other group a new run shares bounds its RAM by itself (`memory_groups`).
     groups = g if isinstance(g := readings.get("memory_groups"), (tuple, list)) else ()
     levels = [(used, unit)] if unit else []
-    levels += [(level[0], level) for row in groups if isinstance(row, (tuple, list)) and len(row) > 2
-               and host._usable_mb(row[2]) and host._number(row[1]) is not None
-               and (level := host._unit_memory({"unit_limits": [[row[2] - row[1], *row[2:]]]}))]
+    levels += [(level[0], level) for row in groups if (level := _group_level(row))]
     for used, level in levels:
         room = level[1] - used
         if peak is not None and room - starting[0] < peak:
@@ -691,6 +695,11 @@ def _overlap_reason(readings, minimum, peak, starting):
     return None, None
 
 
+def _memory_fits(readings, minimum, peak, starting):
+    return not (_wait_reason(readings, minimum, 0, peak, starting=starting)[0]
+                or _overlap_reason(readings, minimum, peak, starting)[0])
+
+
 def _relief(readings, minimum, peak, growing):
     """The earliest launch to age past `STARTING` within a poll that, with those before it, takes
     enough of `growing` (`_starting`) along for these readings to pass every memory gate, or None.
@@ -698,9 +707,7 @@ def _relief(readings, minimum, peak, growing):
     now = time.time()
     for launch in sorted({at for _, at in growing if STARTING - (now - at) < SLOT_POLL}):
         left = [mb for mb, at in growing if at > launch]
-        starting = sum(left), len(left)
-        if not (_wait_reason(readings, minimum, 0, peak, starting=starting)[0]
-                or _overlap_reason(readings, minimum, peak, starting)[0]):
+        if _memory_fits(readings, minimum, peak, (sum(left), len(left))):
             return launch
     return None
 
@@ -744,6 +751,10 @@ def _task_room_reason(readings, holders, is_starting=None):
     return f"waiting for thread slots · {headroom} left{more}, a run needs {typical - own}", "count"
 
 
+def _run_units(run):
+    return turns._scope_units(s) if turns.scope_is_real(s := run.get("scope")) else ()
+
+
 def _host_admits(state, readings, is_first, holders):
     """The host gates (`_gates_admit`): False, the wait written on `state`, while one holds.
 
@@ -756,10 +767,8 @@ def _host_admits(state, readings, is_first, holders):
         free, needs = map(host._g, short)
         return _held(state, f"waiting for disk · {free} G free, needs {needs} G", "disk")
     if readings is None:    # a run in its own scope starts work beside it; an unplaced one, here
-        def units(run):
-            return turns._scope_units(s) if turns.scope_is_real(s := run.get("scope")) else ()
-        readings = _run_readings(shared_memory=True, units=units(state), task_peers=[
-            (i, other.get("pid"), u) for i, other in enumerate(holders) if (u := units(other))])
+        readings = _run_readings(shared_memory=True, units=_run_units(state), task_peers=[
+            (i, other.get("pid"), u) for i, other in enumerate(holders) if (u := _run_units(other))])
     # Judged when this poll saved the queue, under the same lock (`claim_slot`): a pause since
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
@@ -825,8 +834,12 @@ def _gates_admit(state, readings, is_first, holders):
     if reason:
         if kind in MEMORY_KINDS:
             _REFUSAL.bound = _relief(readings, minimum, peak, growing)
-            if kind == "memory" and _REFUSAL.bound is None and host._injected() is None:
-                _REFUSAL.probe = functools.partial(_memory_state, minimum, peak, starting)
+            if _REFUSAL.bound is None and host._injected() is None:
+                if kind == "memory":
+                    _REFUSAL.probe = functools.partial(_memory_state, minimum, peak, starting)
+                elif limits := _measured_limits(readings):
+                    _REFUSAL.probe = functools.partial(
+                        _group_state, _run_units(state), limits, minimum, peak, starting)
         admitted = _held(state, reason, kind)
     elif (task_reason := _task_room_reason(readings, holders))[0]:
         task_blocked, admitted = True, _held(state, *task_reason)
@@ -1005,6 +1018,38 @@ def _memory_state(minimum, peak, starting):
     return "wake"
 
 
+def _measured_limits(readings):
+    """A probe must still see every measured limit, even when two in one group are equal."""
+    groups = readings.get("memory_groups")
+    if not isinstance(groups, (tuple, list)) or not groups or not host._usable_mb(_free_mb(readings)):
+        return None
+    limits = Counter()
+    for row in groups:
+        if not (level := _group_level(row)) or not isinstance(row[0], str) or not row[0]:
+            return None
+        limits[row[0], level[1]] += 1
+    for key in ("slice_memory_pressure", "runs_memory_swap_mb", "slice_memory_used_mb", "slice_memory_high_mb"):
+        if readings.get(key) is not None:
+            if not host._usable_mb(readings[key]):
+                return None
+            limits[key] = 1
+    if unit := host._slice_or_unit_memory(readings):
+        limits["unit", unit[1], unit[3]] = 1
+    return limits
+
+
+def _group_state(units, limits, minimum, peak, starting):
+    with host.pinned_cgroup():
+        readings = _run_readings(shared_memory=True, memory_only=True, units=units)
+        # _swap_mb also reports zero on a read error. Confirm any zero in the same slice.
+        if (readings.get("runs_memory_swap_mb") == 0
+                and host._read_number(orch.run_slice_cgroup() / "memory.swap.current") != 0):
+            return None
+    if not (now := _measured_limits(readings)) or not limits <= now:
+        return None
+    return "wake" if _memory_fits(readings, minimum, peak, starting) else "busy"
+
+
 def _can_probe():
     return run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1
 
@@ -1142,7 +1187,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                                                    SLOT_POLL, SLOT_POLL, ahead)
             else:
                 # Another launch may have moved ahead while we announced the wait.
-                if refusal == "memory" and callable(wake_bound) and behind_first(run_dir.name):
+                if refusal in MEMORY_KINDS and callable(wake_bound) and behind_first(run_dir.name):
                     wake_bound = None
                 retry_deadline = _sleep_poll(refusal, wake_bound)
             if wait_kind == "paused" and not behind:
