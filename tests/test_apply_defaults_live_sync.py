@@ -146,6 +146,18 @@ class ApplyLive(Sandbox):
             self.assertEqual(self.apply((None, "enter"))[2], {"alpha", "beta", "gamma"})
         self.assertEqual(self.switch.call_count, 3)
 
+    def test_no_process_slot_leaves_apply_ready_to_retry(self):
+        before = config.session_records()
+
+        def retry():
+            self.assertIn("no process slot", self.prompts[-1])
+            self.assertEqual(config.session_records(), before)
+
+        with patch.object(orch, "_guarded_group", side_effect=[
+                BlockingIOError("no process slot"), orch._guarded_group()]):
+            _, _, taken = self.apply((None, "enter"), (retry, "enter"), roles=["executor"])
+        self.assertEqual(taken, {"alpha", "beta", "gamma"})
+
     def test_stale_enter_never_switches_in_place_to_a_new_orchestrator(self):
         self.closed.update(("beta", "gamma"))
         orch.switch_lines.return_value = [{"line": "/model"}]

@@ -4941,6 +4941,8 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepp
                 return orch.switch_orchestrator(cfg, name, model, providers=providers,
                                                 asked=card and bridge, effort=effort,
                                                 stepped=stepped)
+        except orch.TmuxGuardFailed as exc:
+            return str(exc)
         finally:
             done.append(True)
             ready.set()
@@ -8381,9 +8383,12 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
                 first, room = matrix_page(body, places, here, top, status, keys, over)
                 page, spots = page_shown(body, places, here, first, room, len(over))
-                outcome = (*apply_once([*over, *page, *status], spots),
-                           asked[2][2], asked[2][3], restarted)
-                if outcome[0]:
+                try:
+                    updated, refused = apply_once([*over, *page, *status], spots)
+                except orch.TmuxGuardFailed as exc:
+                    updated, refused = 0, {str(exc): list(work)}
+                outcome = updated, refused, asked[2][2], asked[2][3], restarted
+                if updated:
                     original = current_roles.either(cfg, original, draft, included)
                     guess.clear()
             return here

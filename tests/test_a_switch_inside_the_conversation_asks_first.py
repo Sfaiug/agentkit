@@ -72,6 +72,15 @@ class SwitchInsideConversationAsksFirst(Seats):
         self.mark(self.decline)
         self.assertEqual(self.asked, ["Restart"])
 
+    def test_no_process_slot_refuses_the_pane_check_and_the_move(self):
+        before = config.session_path(SEAT).read_bytes()
+        with patch("subprocess.Popen", side_effect=BlockingIOError("no process slot")):
+            for ask in (self.decline, None):
+                note = menu.session_mark(self.cfg, SEAT, self.selected, "fable", 0, {}, ask)
+                self.assertIn("no process slot", note)
+        self.assertEqual((self.asked, self.typed), ([], []))
+        self.assertEqual(config.session_path(SEAT).read_bytes(), before)
+
     def test_switch_checks_the_release_again_when_confirmed(self):
         path = config.session_path(SEAT)
         before = path.read_bytes()

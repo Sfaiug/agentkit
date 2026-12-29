@@ -1165,16 +1165,21 @@ def _guarded_group():
         leader.stdin.write(b"ok\n")
 
 
+class TmuxGuardFailed(config.Error):
+    """The job never started, so the whole change can be tried again."""
+
+
 @contextmanager
 def protect_tmux_from_hangup():
     """tmux handles SIGHUP itself and can exit successfully with half a reply. Keep this
     job's clients outside the foreground group only as long as the menu can time them out."""
-    with _guarded_group() as leader:
-        token = _TMUX_GROUP.set(leader.pid)
+    with ExitStack() as stack:
         try:
-            yield
-        finally:
-            _TMUX_GROUP.reset(token)
+            leader = stack.enter_context(_guarded_group())
+        except OSError as exc:
+            raise TmuxGuardFailed(f"Could not start the change: {exc.strerror or exc}") from exc
+        stack.callback(_TMUX_GROUP.reset, _TMUX_GROUP.set(leader.pid))
+        yield
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
