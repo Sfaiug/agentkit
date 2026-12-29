@@ -231,12 +231,12 @@ class PendingHead(HealthAfterMerge):
         clock.time = lambda: self.now
         with patch.object(watch, "time", clock):
             self.assertEqual(watch.follow_live(directory), 0)
-        self.assertEqual(slept, [watch.LIVE_INTERVAL])
+        self.assertEqual(slept, [3])
         self.assertEqual([call.args[1:] for call in self.api.call_args_list], [FULL_FIELDS] * 2)
         self.assertEqual((self.probes.call_count, self.probes.call_args.args[1]), (1, real_merge))
         st, row = record.read_state(directory), history.get(directory.name)
         self.assertEqual((st["merge_sha"], st["live_at"], row["merge_sha"], row["live_at"]),
-                         (real_merge, NOW + watch.LIVE_INTERVAL) * 2)
+                         (real_merge, NOW + 3) * 2)
 
     def test_legacy_receipt_without_delivery_sha_retains_old_lookup(self):
         directory, sha = self.pending(health="exit 0", deployed=None, delivery=False)

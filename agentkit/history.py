@@ -1464,7 +1464,7 @@ def _grown(turns, this):
     own usage where its counts total the session, else False; its counts)}.
 
     A total goes less the latest one before it that it holds, and less each turn killed since that
-    it holds.  Claude's leaves out a turn killed after its result but before Claude saved it, and,
+    it holds.  A harness's can leave out a turn killed after its result but before it was saved, and,
     since late December 2026, one killed without a result: taking off one it leaves out cuts into
     the turn's own usage, unless the turn's subagents used as much.
     """

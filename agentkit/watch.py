@@ -10837,7 +10837,7 @@ def say(dry_run, log, text, url, session, merged=False):
 
 AFTER_MERGE_WINDOW = 3 * 3600  # seconds a merge's live health is followed
 HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of the tick
-LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap
+LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
@@ -11102,7 +11102,12 @@ def follow_live(run_dir, records=None):
                         handback.announce(st, run_dir, print, records=records)
                     if not handback.live_owed(st, records) or handback.rides(st, records):
                         return 0
-            time.sleep(LIVE_INTERVAL)
+            # Until it is live, the next look comes a tenth of the wait so far later, or as long as
+            # this one took where that is more: 15 s was a sixth of the time from approval to
+            # live (29 Dec 2026).
+            ended = time.time()
+            time.sleep(LIVE_INTERVAL if st.get("live_at") else
+                       min(LIVE_INTERVAL, max(3, ended - now, (ended - began) / 10)))
 
 
 def merge_record(repo, sha, pr_url=None):
