@@ -110,8 +110,9 @@ def _ask():
     one at once and asks of any other.  The owner, 25 Dec 2026: "if the session is already done,
     then it closes instantly and if it's not then then it asks the user"."""
     asks = f"#{{&&:#{{{ASKS[0]}}},#{{m:*|stop]*,#{{{OPTIONS}}}}}}}"
+    word = "#{?#{m:*|close]*,#{" + OPTIONS + "}},close,stop}"
     return (f"if-shell -F '{asks}' {{ switch-client -T {ASKING} }} "
-            f"{{ {orch.menu_key('stop')} }}")
+            f"{{ {orch.menu_key(word)} }}")
 
 
 def bindings():
@@ -128,8 +129,8 @@ def bindings():
     Asked, Enter, `y` or a click on `stop it` go to the menu told it was answered, `close`, and it
     stops the seat as its own `stop` does; any other key or click, typed into nothing, takes the
     question away.  The click's own release keeps it, and so does the pointer's way to an answer:
-    a harness may ask for its moves, which tmux gives no name to bind, so `Any` keeps whatever has
-    a place on the screen and the clicks that end it are named."""
+    tmux gives moves no name to bind, so `Any` keeps events with a `mouse_pane`, even on a border
+    where `mouse_x` is empty. The clicks that end the question are named."""
     does = "switch-client -t ="
     for words, command in {seat_options.SCREENS: orch.menu_key(), "stop": _ask(),
                            **seat_switch.steps(),
@@ -142,9 +143,8 @@ def bindings():
             "x": f"if-shell -F '{seat}' {{ {_ask()} }} "
                  '{ confirm-before -p "kill-pane #P? (y/n)" kill-pane }',
             **{f"-T {ASKING} {key}": does for key, does in {
-                "Any": f"if-shell -F '#{{!=:#{{mouse_x}},}}' {{ switch-client -T {ASKING} }} "
-                       f"{{ {ends} }}",
-                **{f"MouseDown1{on}": ends for on in ("Pane", "StatusDefault", "StatusRight")},
+                "Any": f"if-shell -F '#{{mouse_pane}}' {{ switch-client -T {ASKING} }} {{ {ends} }}",
+                **{f"MouseDown1{on}": ends for on in ("Border", "Pane", "StatusDefault", "StatusRight")},
                 "MouseDown1Status": f"if-shell -F '#{{==:{_ON},close}}' {{ {stop} }} {{ {ends} }}",
                 "Enter": stop, "y": stop}.items()}}
     return "".join(f"bind-key {key} {{ {does} }}\n" for key, does in keys.items())

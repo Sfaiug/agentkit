@@ -67,8 +67,13 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
     def test_it_asks_where_it_was_pressed_and_any_other_key_or_click_keeps_it_going(self):
         term = self.attach("acme")
         buttons = self.two(term, BUTTONS)
+        lower = self.home.tmux("split-window", "-vdP", "-t", "=acme:", "-F", "#{pane_top}", "sleep 600")
+        border = int(lower.out)    # the pane's zero-based top is the border's one-based row
+        tty = self.home.tmux("display-message", "-p", "-t", "=acme:", "#{pane_tty}").out.strip()
+        Path(tty).write_text("\x1b[?1003h\x1b[?1006h")    # the harness asks for every move
         for ask, keep in ((lambda: self.click(term, "stop"), lambda: term.keys("q")),
                           (lambda: term.keys("C-b", "x"), lambda: self.click(term, None, 3)),
+                          (lambda: term.keys("C-b", "x"), lambda: self.click(term, None, border)),
                           (lambda: self.click(term, "stop"), lambda: self.click(term, None)),
                           (lambda: self.click(term, "stop"),
                            lambda: self.click(term, "1 other seat", 23)),
@@ -77,7 +82,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
                            lambda: self.click(term, "keep going"))):
             ask()
             self.assertEqual(self.two(term, ASKS), ASKS)
-            for row in (23, 3, 24):     # the bar's first line, the pane, the question itself
+            for row in (3, border, 23, 24):
                 term.type(f"\x1b[<35;34;{row}M")
             time.sleep(0.5)     # a release, the pointer passing or nothing keeps it
             self.assertEqual(term.screen().splitlines()[-1], ASKS)
@@ -95,19 +100,32 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
         term.keys("y")
         self.gone(term, "acme")
 
-    def test_stop_it_stops_one_that_is_not_done_and_a_done_one_closes_unasked(self):
+    def show(self, name, screen):
+        self.seats[name].show(f"claude-{screen}-pane.txt")
+        self.assertEqual(self.home.ak("orch", "why", name).code, 0)
+
+    def test_the_bar_decides_even_when_the_menu_last_saw_the_opposite_state(self):
         term = Terminal(self.home, size=(120, 24))
         term.wait("esc leave", bound=60)
-        for name, row in (("beta", "2"), ("docs", "2")):
-            term.keys(row)
-            self.two(term, BUTTONS if name == "beta" else "close  ↑  ↓  menu")
-            if name == "beta":
-                self.click(term, "stop")
-                self.two(term, " Stop beta?   stop it   keep going")    # no line open
-                self.click(term, "t   keep going")    # the last letter of `stop it`
-            else:
-                term.keys("C-b", "x")
-            self.gone(term, name)
+        term.keys("1")
+        self.two(term, BUTTONS)
+        self.click(term, "stop")
+        self.two(term, ASKS)
+        self.click(term, "t   keep going")    # the last letter of `stop it`
+        self.gone(term, "acme")
+        term.keys("1")
+        self.two(term, BUTTONS)
+        self.show("beta", "prompt")
+        self.two(term, "close  ↑  ↓  menu")
+        term.keys("C-b", "x")
+        self.gone(term, "beta")
+        term.keys("1")
+        self.two(term, "close  ↑  ↓  menu")
+        self.show("docs", "working")
+        self.two(term, BUTTONS)
+        self.assertEqual(self.home.tmux("set-option", "-u", "-t", "=docs:", "@ak_ask").code, 0)
+        self.click(term, "stop")    # older bar, so the menu asks
+        term.wait("Stop docs and everything it runs?")
 
     def test_only_the_client_that_asked_sees_it_while_it_is_held_and_enter_stops_it(self):
         asking, other = self.attach("beta"), self.attach("beta")
@@ -116,8 +134,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
         self.two(asking, " Stop beta?   stop it   keep going")
         time.sleep(0.5)
         self.assertEqual(other.screen().splitlines()[-1], buttons)
-        self.seats["beta"].show("claude-prompt-pane.txt")     # done, its client's keys still held
-        self.assertEqual(self.home.ak("orch", "why", "beta").code, 0)
+        self.show("beta", "prompt")     # done, its client's keys still held
         self.two(other, "close  ↑  ↓  menu")
         self.two(asking, " Stop beta?   stop it   keep going")
         asking.keys("Enter")

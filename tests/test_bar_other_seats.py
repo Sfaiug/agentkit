@@ -378,7 +378,7 @@ class OnTmux(Sandbox):
         added, gone = sorted({*self.mouse_keys()} - {*default}), {*default} - {*self.mouse_keys()}
         self.assertEqual([line.split()[2:4] for line in (*added, *gone)],
                          [*(["ak-stop", f"MouseDown1{on}"] for on in (
-                             "Pane", "Status", "StatusDefault", "StatusRight")),
+                             "Border", "Pane", "Status", "StatusDefault", "StatusRight")),
                           *(["root", f"MouseDown1{on}"] for on in (
                               "Status", "StatusRight", "Status"))])
         self.pty, terminal_end = os.openpty()

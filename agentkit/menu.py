@@ -9433,9 +9433,9 @@ def loop(cfg, client=False, dry_run=False, said=()):
                 continue
             pointing = key == "stop"      # another opens something: the menu back opens no line
             if key == "stop" and drawn is not None:
-                # the lit row's seat: a done one, or one its bar has asked of (`close`), closes
-                # at once, any other is asked under its row
-                if inside != "close" and shown["offers"]["word"] != "done":
+                # the lit row's seat: a done one closes at once, any other is asked under its row;
+                # which, its bar said where the word was clicked there
+                if (inside or shown["offers"]["word"]) not in ("close", "done"):
                     # its runs are counted off the draw, so the card is up at once whatever
                     # the disk; one counted within a frame is simply had, a later one drawn in,
                     # the header's rule gliding till then as every wait's does
