@@ -606,15 +606,16 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
             if fresh is None:
                 return None
             fresh_env = {**repo_env, **gitcall._worktree_env(fresh)}
+            excused = _absent_sparse(fresh, fresh_env)
             marks, exits, flaky, absent, seen, missing, failed = [], [], [], [], [], [], []
             ok, _, fresh_red = _check(
                 directory, state, fresh, [suite], directory / f"target-probe-{newer[:12]}.log",
                 log, suite=suite, shard="1/1", only=list(again), kind="tip",
                 marks=marks, exits=exits, flaky=flaky, absent=absent,
                 seen=seen, missing=missing, failed=failed, night=True, identity=expected,
-                git_env=fresh_env)
+                git_env=fresh_env, excused=excused)
             still_pinned = (gitcall.commit_identity(fresh, env=fresh_env) == expected
-                            and _clean_checkout(fresh, fresh_env))
+                            and _clean_checkout(fresh, fresh_env, excused))
         if (ok is True and still_pinned
                 and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
                 and len(exits) == 1 and len(exits[0]) == 1
@@ -1450,8 +1451,17 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     return {"command": suite, "piece": "", **excused} if suite else {}
 
 
-def _clean_checkout(wt, env=None):
-    """Whether `wt`'s tracked files and index both match HEAD, assume-unchanged entries included."""
+def _absent_sparse(wt, env):
+    """Skip-worktree paths intentionally absent from `wt`'s initial sparse checkout."""
+    entries = gitcall._listing(wt, "-c", "advice.sparseIndexExpanded=false",
+                               "ls-files", "-v", "-z", check=True, env=env)
+    return frozenset(path for entry in filter(None, entries.split("\0"))
+                     if entry.startswith("S ") and not os.path.lexists(Path(wt, path := entry[2:])))
+
+
+def _clean_checkout(wt, env=None, excused=()):
+    """Whether `wt`'s tracked files and index both match HEAD, including assume-unchanged edits
+    and newly missing skip-worktree paths; only `excused` paths may stay absent."""
     from . import run
     if (run.git_out(wt, "-c", "core.ignoreStat=false", "diff", "--no-ext-diff", "--quiet",
                     "HEAD", "--", env=env)[0]
@@ -1459,7 +1469,8 @@ def _clean_checkout(wt, env=None):
                            "--quiet", "HEAD", "--", env=env)[0]):
         return False
     try:
-        return not gitcall.hidden_edits(wt, env or {}, lambda _: True, skip_absent_sparse=True)
+        return not gitcall.hidden_edits(
+            wt, env or {}, lambda path: path not in excused or os.path.lexists(Path(wt, path)))
     except gitcall.Stopped:
         raise
     except config.Error:
@@ -1470,7 +1481,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
            marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
-           git_env=None):
+           git_env=None, excused=()):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1494,7 +1505,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     pinned = identity is not None
     identity = identity if pinned else (attempt.identity if attempt else gitcall.commit_identity(scratch, **id_env))
     clean = ((not pinned or gitcall.commit_identity(scratch, **id_env) == identity)
-             and (_clean_checkout(scratch, git_env) if git_env is not None
+             and (_clean_checkout(scratch, git_env, excused) if git_env is not None
                   else run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0))
     if pinned and not clean:
         text = (f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n"
@@ -1566,7 +1577,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             ok = False
             text += "\n\n" + failure
     moved = (not clean or gitcall.commit_identity(scratch, **id_env) != identity
-             or (not _clean_checkout(scratch, git_env) if git_env is not None
+             or (not _clean_checkout(scratch, git_env, excused) if git_env is not None
                  else run.git_out(scratch, "diff", "--quiet", "HEAD")[0]))
     if moved:
         ok = False

@@ -781,6 +781,8 @@ class RedOnTheTip(unittest.TestCase):
              "echo sample >> base.txt; git add base.txt; git show HEAD:base.txt > base.txt\n", False),
             ("assume_unchanged", "false",
              'git update-index --assume-unchanged test_tax.sh; echo "# hidden" >> test_tax.sh\n', False),
+            ("skip_worktree_delete", "false",
+             "git update-index --skip-worktree test_tax.sh; rm test_tax.sh\n", False),
         )
         for label, ignore_stat, script, passes in cases:
             with self.subTest(label):
