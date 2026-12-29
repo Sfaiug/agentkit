@@ -103,6 +103,80 @@ class PrioritySample(unittest.TestCase):
         (idle / "cpu.idle").write_text("1\n")
         self.assertEqual(self.facts(), (4, 1))
 
+    def test_promoted_chosen_cpu_counts_as_checks(self):
+        chosen = self.slice / ("chosen-4151-" + "ab12" * 6)
+        seat = self.slice / "seats.slice"
+        for group in (chosen, seat):
+            self.weigh(group, 1000)
+            (group / "cpu.idle").write_text("0\n")
+        self.rates.update({self.cg: 13, self.slice: 11, chosen: 4, seat: 1})
+        with patch.object(gate.time, "time", return_value=1000), \
+                patch.object(gate, "_first_waiting_queued_at", return_value=900):
+            for wait, free in ((8, 0.1), (1, 4.2)):
+                self.rates[self.stalls] = wait
+                readings = self.sample()
+                self.assertEqual(self.older(readings), (4, 2, 2, wait))
+                self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (8, 1))
+                self.assertAlmostEqual(gate._shared_cpu_free(readings, gate._effective_cpu(readings), 900), free)
+
+        idle = self.slice / ("chosen-4152-" + "a" * 24)
+        self.weigh(idle, 1)
+        (idle / "cpu.idle").write_text("1\n")
+        self.rates.update({self.cg: 15, self.slice: 13, idle: 2})
+        self.assertEqual(self.facts(), (8, 1))
+
+        def promote():
+            (idle / "cpu.idle").write_text("0\n")
+            self.weigh(idle, 1000)
+
+        self.assertEqual(self.facts(during=promote), (None, None))
+        self.assertEqual(self.facts(), (10, 1))
+        self.rates.update({self.runs: 2.4, chosen: 0.6, idle: 0.2, self.slice: 4.2})
+        self.assertEqual(self.facts(pressure_window=0.25), (1.2, 1))
+
+    def test_only_direct_stable_promoted_groups_spend_the_checks_share(self):
+        chosen = self.slice / ("chosen-4151-" + "a" * 24)
+        self.weigh(chosen, 1000)
+        self.rates[chosen] = 1
+        self.assertEqual(self.facts(), (4, 2))   # no explicit idle state
+        (chosen / "cpu.idle").write_text("0")
+        for name in ("chosen-4151-" + "A" * 24, chosen.name[:-1], chosen.name + ".scope",
+                     "chosen-0-" + "a" * 24, "chosen-acme-" + "a" * 24):
+            other = self.slice / name
+            self.weigh(other, 1000)
+            (other / "cpu.idle").write_text("0")
+        self.assertEqual(self.facts(), (5, 1))
+        for file in ("cpu.idle", "cpu.weight", "cpu.stat"):
+            path = chosen / file
+            saved = path.rename(self.root / file)
+            path.symlink_to(saved)
+            self.assertEqual(self.facts(), (None, None) if file == "cpu.stat" else (4, 2))
+            path.unlink()
+            saved.rename(path)
+
+        old = self.root / chosen.name
+        def restore():
+            chosen.unlink()
+            old.rename(chosen)
+
+        with self.after_last_read(restore):
+            self.assertEqual(self.facts(during=lambda: chosen.symlink_to(chosen.rename(old))),
+                             (None, None))
+        self.assertEqual(self.facts(during=lambda: shutil.copytree(chosen.rename(old), chosen)),
+                         (None, None))
+        self.assertEqual(self.facts(during=lambda: shutil.rmtree(chosen)), (None, None))
+        chosen.symlink_to(old)
+        self.assertEqual(self.facts(), (4, 2))
+
+    def test_missing_chosen_counter_does_not_hide_a_run_promotion(self):
+        chosen = self.slice / ("chosen-4151-" + "b" * 24)
+        self.weigh(chosen, 1000)
+        (chosen / "cpu.idle").write_text("0")
+        with self.after_last_read(lambda: self.weigh(self.run, MAX)):
+            readings = self.sample()
+        self.assertEqual(self.older(readings), (6, 2, 2, 1))
+        self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
 
