@@ -18,9 +18,9 @@ import subprocess
 import sys
 import time
 
-from . import (command_help, config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
-               notify, orch, owner, proc_snapshot, readings, record, retention, run, stop,
-               transitions, turns, watch, worktrees)
+from . import (command_help, config, deliver, file_blocks, gitcall, handback, host, job as jobs,
+               land, look, macbridge, notify, orch, owner, proc_snapshot, readings, record,
+               retention, run, stop, transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
 
@@ -1772,6 +1772,10 @@ def cmd_gc(argv):
                       f"{REMOTE_BRANCH_IF}")
         if not plan:
             print("gc: no eligible artifacts")
+        elif "--automatic" in argv:
+            size, incomplete = file_blocks.estimate(plan)
+            print(f"gc: {'incomplete ' if incomplete else ''}estimate of {size} bytes of file data. "
+                  "The disk may gain less. Compressions excluded.")
         return 0
     # The sweep goes first, so every merged checkout and day-old sandbox `ak run gc` removes
     # is counted on the one line below; the collector's own pass then finds its logs to gzip.

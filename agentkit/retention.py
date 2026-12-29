@@ -45,15 +45,19 @@ def safe(path, names=1):
         return False
 
 
-@contextmanager
-def reading(path, directory=False):
+def read_flags(directory=False):
     # O_NOATIME makes planning read-only even when callers compare access timestamps.
     # If unavailable/denied we decline collection rather than restore timestamps afterwards.
-    if not hasattr(os, "O_NOATIME") or not safe(path):
+    if not hasattr(os, "O_NOATIME"):
+        raise OSError("cannot read without changing metadata")
+    return os.O_RDONLY | os.O_NOFOLLOW | os.O_NOATIME | (os.O_DIRECTORY if directory else 0)
+
+
+@contextmanager
+def reading(path, directory=False):
+    flags = read_flags(directory)
+    if not safe(path):
         raise OSError(f"cannot read without changing metadata: {path}")
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NOATIME
-    if directory:
-        flags |= os.O_DIRECTORY
     fd = os.open(path, flags)
     try:
         yield fd
