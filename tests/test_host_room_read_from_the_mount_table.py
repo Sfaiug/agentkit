@@ -69,7 +69,7 @@ class MountTable(unittest.TestCase):
     def test_no_share_leaves_the_disk_its_own_room(self):
         self.assertEqual(self.disk_use(b"/dev/vda1 / ext4 rw 0 0\n", {}), (400, 1000))
 
-    def test_unusable_disk_or_backing_readings_cannot_hide_a_full_disk(self):
+    def test_unusable_backing_readings_cannot_hide_a_full_disk(self):
         bad = [-512, False, True, float("nan"), float("inf"), "0", None]
         with patch.dict(os.environ, {
             "AGENTKIT_GC_DISK_PERCENT": "85",
@@ -87,12 +87,14 @@ class MountTable(unittest.TestCase):
             self.assertEqual(host.disk_use("/home/acme"), (400, 1000))
             self.assertIsNone(host.backing_free_mb())
             self.assertIsNone(gc.disk_pressure())
-        for disk in ({"disk_used_mb": -1, "disk_free_mb": 600},
-                     {"disk_used_mb": 400, "disk_free_mb": -512}):
-            with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85",
-                                         "AK_HOST_READINGS": json.dumps(disk)}):
-                self.assertIsNone(host.disk_use("/home/acme"))
-                self.assertIsNone(gc.disk_pressure())
+        with patch.dict(os.environ, {
+            "AGENTKIT_GC_DISK_PERCENT": "85",
+            "AK_HOST_READINGS": json.dumps({
+                "disk_used_mb": 8192, "disk_free_mb": -1, "virtiofs_free_mb": [0, -17]}),
+        }), patch.object(gc.readings, "disk_hour", return_value=0):
+            self.assertEqual(host.backing_free_mb(), 0)
+            self.assertEqual(host.disk_use("/home/acme"), (8192, 8191))
+            self.assertIsNotNone(gc.disk_short())
         shares = b"a /a virtiofs rw 0 0\nb /b virtiofs rw 0 0\n"
         self.assertEqual(self.disk_use(shares, {"/a": 0, "/b": -512}), (400, 400))
         self.assertEqual(self.disk_use(b"b /b virtiofs rw 0 0\n", {"/b": -512}), (400, 1000))

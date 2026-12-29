@@ -1775,9 +1775,9 @@ def disk_use(path):
             return None
         used, free = disk.used / _MIB, disk.free / _MIB
     else:
-        used, free = (readings.get(f"disk_{name}_mb") for name in ("used", "free"))
-    if not (_usable_mb(used) and _usable_mb(free)):
-        return None
+        used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("used", "free"))
+        if None in (used, free):
+            return None
     return used, used + min((free, *_backing_readings(readings)))
 
 
