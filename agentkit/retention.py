@@ -880,7 +880,7 @@ def prune_harness(path):
             output.write(text)
             output.flush()
             os.fsync(output.fileno())
-        with config._record_lock(path):
+        with config.harness_lock(path):
             if fingerprint(path) != identity:
                 part.unlink()
                 return False

@@ -855,74 +855,12 @@ fi
 
 # (b) Codex: approval_policy, sandbox_mode and no startup update prompt (versions are pinned), top level, other content untouched
 if [ "$ROLE" = server ] && [ -n "$PY3" ]; then
-  mkdir -p -- "$HOME/.codex"
-  if ! "$PY3" - "$HOME/.codex/config.toml" <<'PY'
-import os, pathlib, sys
+  if ! "$PY3" - "$REPO" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from agentkit.harness.codex import install_defaults
 
-path = pathlib.Path(sys.argv[1])
-want = {"approval_policy": '"never"', "sandbox_mode": '"danger-full-access"', "check_for_update_on_startup": "false"}
-
-
-def trailing_comment(value):
-    """The `# ...` a TOML value line ends with, with the spacing before it, or ''.
-
-    Rewriting a key must not throw away what the user wrote next to it, and a `#` inside the
-    value is part of the value, not the start of a comment -- so quoting is tracked.
-    """
-    quote = None
-    for i, ch in enumerate(value):
-        if quote:
-            quote = None if ch == quote else quote
-        elif ch in "\"'":
-            quote = ch
-        elif ch == "#":
-            head = value[:i]
-            return (head[len(head.rstrip()):] or "  ") + value[i:].rstrip("\n")
-    return ""
-
-
-try:
-    lines = path.read_text().splitlines(keepends=True)
-except FileNotFoundError:
-    lines = []
-except OSError as exc:
-    sys.exit(f"cannot read {path}: {exc}")
-
-# Only the region above the first [table] header is top level, and that is the only region a
-# bare key may live in; `anchor` is where a missing key goes -- after the key we replaced,
-# else after model_reasoning_effort, else at the very top.
-out, seen, anchor, changed, toplevel = [], set(), None, False, True
-for line in lines:
-    stripped = line.lstrip()
-    if toplevel and stripped.startswith("["):
-        toplevel = False
-    key = stripped.split("=", 1)[0].strip().strip("\"'") if "=" in stripped else ""
-    if toplevel and key in want:
-        replacement = f"{key} = {want[key]}{trailing_comment(stripped.split('=', 1)[1])}\n"
-        changed = changed or line != replacement
-        out.append(replacement)
-        seen.add(key)
-        anchor = len(out)
-        continue
-    if toplevel and key == "model_reasoning_effort":
-        anchor = len(out) + 1
-    out.append(line)
-missing = [f"{k} = {v}\n" for k, v in want.items() if k not in seen]
-if missing:
-    at = anchor if anchor is not None else 0
-    # only a file's last line can lack its newline, and appending straight after one would
-    # glue the new key onto it -- `model_reasoning_effort = "xhigh"approval_policy = "never"`
-    if at > 0 and not out[at - 1].endswith("\n"):
-        out[at - 1] += "\n"
-    out[at:at] = missing
-    changed = True
-if not changed:
-    print(f"yolo: {path} already approval_policy=never, sandbox_mode=danger-full-access")
-    raise SystemExit(0)
-tmp = path.with_name(f"{path.name}.ak-tmp")
-tmp.write_text("".join(out))
-os.replace(tmp, path)
-print(f"yolo: {path} approval_policy=never, sandbox_mode=danger-full-access")
+print(install_defaults())
 PY
   then
     echo "note: ~/.codex/config.toml left unchanged; set approval_policy yourself" >&2

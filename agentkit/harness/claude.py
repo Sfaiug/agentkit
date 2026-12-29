@@ -1029,7 +1029,7 @@ def register_mcp(servers):
     from .. import config
     path = config_entries()["file"]      # user scope lives at the top level
     try:
-        with config._record_lock(path):
+        with config.harness_lock(path):
             return _register_mcp(path, servers)
     except OSError as exc:
         raise config.Error(f"cannot write {path}: {exc}") from None
@@ -1117,7 +1117,7 @@ def account_config(check=False):
         _settings(account)
         return
     from agentkit import config
-    with config._record_lock(config_entries()["file"]):
+    with config.harness_lock(config_entries()["file"]):
         _prepare_account(account)
 
 

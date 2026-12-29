@@ -2400,6 +2400,64 @@ def config_entries():
             "mcp": "mcp_servers"}
 
 
+def _config_lock(path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return config.harness_lock(path)
+
+
+def _trailing_comment(value):
+    """The `# ...` a TOML value line ends with, with the spacing before it, or ''.
+
+    Rewriting a key must not throw away what the user wrote next to it, and a `#` inside the
+    value is part of the value, not the start of a comment -- so quoting is tracked.
+    """
+    quote = None
+    for i, ch in enumerate(value):
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
+            head = value[:i]
+            return (head[len(head.rstrip()):] or "  ") + value[i:].rstrip("\n")
+    return ""
+
+
+def install_defaults():
+    """Merge install.sh's top-level defaults without losing a seat's trust entries."""
+    path = config_entries()["file"]
+    want = {"approval_policy": '"never"', "sandbox_mode": '"danger-full-access"',
+            "check_for_update_on_startup": "false"}
+    with _config_lock(path):
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = ""
+        lines = raw.splitlines(keepends=True)
+        seen, at = set(), 0
+        # Only lines above the first table can hold a top-level key. Insert missing
+        # defaults after the last one or model_reasoning_effort, else at the top.
+        for i, line in enumerate(lines):
+            if line.lstrip().startswith("["):
+                break
+            key, sep, value = line.partition("=")
+            key = key.strip().strip("\"'") if sep else ""
+            if key in want:
+                lines[i] = f"{key} = {want[key]}{_trailing_comment(value)}\n"
+                seen.add(key)
+            if key in want or key == "model_reasoning_effort":
+                at = i + 1
+        missing = [f"{k} = {v}\n" for k, v in want.items() if k not in seen]
+        if missing and at and not lines[at - 1].endswith("\n"):
+            lines[at - 1] += "\n"   # the old last line can lack its newline
+        lines[at:at] = missing
+        text = "".join(lines)
+        if text != raw:
+            _replace(path, text)
+    already = "already " if text == raw else ""
+    return f"yolo: {path} {already}approval_policy=never, sandbox_mode=danger-full-access"
+
+
 def register_mcp(servers):
     """Keep `servers` in one marked block of ~/.codex/config.toml, and nothing else.
 
@@ -2413,8 +2471,7 @@ def register_mcp(servers):
     """
     path = config_entries()["file"]
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with config._record_lock(path):
+        with _config_lock(path):
             return _register_mcp(path, servers)
     except OSError as exc:
         raise config.Error(f"cannot write {path}: {exc}") from None
@@ -2509,9 +2566,7 @@ def trust_here():
     path, here = config_entries()["file"], str(Path.cwd().resolve())
     entry = f"\n[projects.{json.dumps(here, ensure_ascii=False)}]\ntrust_level = \"trusted\"\n"
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # GC and MCP registration replace the file. Take their lock before opening it.
-        with config._record_lock(path), path.open("a+", encoding="utf-8") as fh:
+        with _config_lock(path), path.open("a+", encoding="utf-8") as fh:
             fh.seek(0)
             text = fh.read()
             projects = tomllib.loads(text).get("projects", {})

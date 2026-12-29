@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -108,35 +109,53 @@ class SeatTrustsItsFolder(unittest.TestCase):
         self.assertEqual(len(locks), 1 + len(writers))
         self.assertTrue(all(os.path.samestat(locks[0], lock) for lock in locks))
 
-    def test_codex_reads_the_file_replaced_while_it_waited(self):
+    def test_opened_twice_at_once_neither_launch_undoes_the_other_s(self):
+        def other(launch):
+            with chdir(self.root):
+                launch()
+
         path = self.root / ".codex/config.toml"
         path.parent.mkdir()
-
-        def other():
-            with chdir(self.root):
-                codex.trust_here()
-
         servers = {"browser": {"url": "http://localhost:8931/mcp"}}
         with patch.object(config, "HOME", self.root / ".agentkit"):
             path.write_text(f'[projects."{config.WT}/gone"]\ntrust_level = "trusted"\n')
-            self.launch_after(self.codex_launch, other, lambda: retention.prune_harness(path),
-                              lambda: codex.register_mcp(servers))
+            self.launch_after(self.codex_launch, lambda: other(codex.trust_here),
+                              lambda: retention.prune_harness(path),
+                              lambda: codex.register_mcp(servers), codex.install_defaults)
         data = tomllib.loads(path.read_text())
+        self.assertEqual(data["approval_policy"], "never")
         self.assertEqual(data["mcp_servers"], servers)
-        self.assertEqual(data["projects"], {folder: {"trust_level": "trusted"}
-                                            for folder in (self.here, str(self.root.resolve()))})
+        folders = (self.here, str(self.root.resolve()))
+        self.assertEqual(data["projects"], {folder: {"trust_level": "trusted"} for folder in folders})
 
-    def test_claude_keeps_both_folders_on_a_home_it_cannot_list(self):
-        def other():
-            with chdir(self.root):
-                claude.account_config()
-
-        self.root.chmod(0o300)
+        self.root.chmod(0o300)   # Claude can replace its file but cannot list HOME
         self.addCleanup(self.root.chmod, 0o700)
-        self.launch_after(claude.account_config, other)
+        self.launch_after(claude.account_config, lambda: other(claude.account_config))
         projects = json.loads((self.root / ".claude.json").read_text())["projects"]
-        self.assertEqual(projects, {folder: {"hasTrustDialogAccepted": True}
-                                    for folder in (self.here, str(self.root.resolve()))})
+        self.assertEqual(projects, {folder: {"hasTrustDialogAccepted": True} for folder in folders})
+
+    def test_launches_need_only_their_own_config_and_ak_state_writable(self):
+        state = self.root / ".agentkit/state"
+        state.mkdir(parents=True)
+        codex_file = self.root / ".codex/config.toml"
+        named = self.root / ".claude-harbor/.claude.json"
+        for path, text in ((codex_file, ""), (named, "{}")):
+            path.parent.mkdir()
+            path.write_text(text)
+        for directory in (self.root, codex_file.parent):
+            directory.chmod(0o555)
+            self.addCleanup(directory.chmod, 0o700)
+        for folder, mask in ((self.work, 0o200), (self.root, 0o022)):
+            for script, account in ((REPO / "tools/codex-seat.py", ""), (claude.__file__, "harbor")):
+                subprocess.run([sys.executable, script, "--", "true"], cwd=folder, check=True,
+                               env=dict(os.environ, AGENTKIT_ACCOUNT=account), umask=mask)
+            for lock in state.glob("*.lock"):
+                self.assertTrue(os.access(lock, os.W_OK))
+                if folder == self.work:
+                    lock.chmod(0o400)   # the next opener can arrive before the first chmod
+        folders = {self.here, str(self.root.resolve())}
+        self.assertEqual(tomllib.loads(codex_file.read_text())["projects"].keys(), folders)
+        self.assertEqual(json.loads(named.read_text())["projects"].keys(), folders)
 
     def test_claude_never_writes_without_the_lock(self):
         path = self.root / ".claude.json"
