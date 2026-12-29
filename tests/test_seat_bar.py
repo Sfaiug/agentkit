@@ -233,6 +233,27 @@ class SeatBar(Sandbox):
         self.assertEqual(menu.last_column("done", 0, 0), "")
         self.assertEqual(menu.last_column("idle", 3, 7), "")
 
+    def test_non_dict_health_on_a_merged_run_still_renders_the_seat(self):
+        seat = self.seat("acme")
+        merged = self.going("merged", "acme", state="pass", merged=True, finished_at=NOW - 30)
+        path = merged / "run.json"
+        base = json.loads(path.read_text())
+        for bad in ("true", True, 1, ["cmd"], None):
+            with self.subTest(health=bad):
+                path.write_text(json.dumps({**base, "health": bad}))
+                info = menu.v5o_seat_info(self.cfg, 1, seat, menu.run_records(), {}, {}, NOW)
+                self.assertEqual(info["tasks"], [])
+                self.assertFalse(watch.awaiting_live(record.read_state(merged), now=NOW))
+                self.assertNotEqual(self.drawn(seat)[0], "working")
+        self.going("queued-task", "acme", state="queued", slot_waiting=True)
+        for bad in ("true", True, 1, ["cmd"], None):
+            with self.subTest(queued=True, health=bad):
+                path.write_text(json.dumps({**base, "health": bad}))
+                info = menu.v5o_seat_info(self.cfg, 1, seat, menu.run_records(), {}, {}, NOW)
+                self.assertIn((0, "waiting"), info["tasks"])
+                self.assertEqual(self.drawn(seat)[0], "working")
+                record.save_state(merged, {**record.read_state(merged), "health": bad})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

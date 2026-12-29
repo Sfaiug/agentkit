@@ -92,6 +92,12 @@ def merge_sha(state):
     return sha.strip() if sha else None
 
 
+def health(state):
+    """The recorded health mapping, or `{}` when missing or not a mapping."""
+    value = state.get("health") if isinstance(state, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
 def _writable(value):
     try:
         str(value)
@@ -922,8 +928,8 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         for name in {wait["line"] for wait in waits if isinstance(wait.get("line"), str)}:
             land.start_line(config.RUNS / name)
     if (state.get("merged") and not state.get("live_at")
-            and (state.get("health") or {}).get("command")
-            and not (previous.get("merged") and (previous.get("health") or {}).get("command"))):
+            and health(state).get("command")
+            and not (previous.get("merged") and health(previous).get("command"))):
         from . import watch
         pending = {**state, "finished_at": now} if state.get("finished_at") is None else state
         if watch.awaiting_live(pending, now):
