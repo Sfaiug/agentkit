@@ -26,6 +26,19 @@ class MachineStorageIsKept(unittest.TestCase):
             old_said = machines._said("\n".join(line for line in lines if not line.startswith("disk_mb ")))
             self.assertTrue(old_said is not None and "disk_mb" not in old_said)
 
+    def test_a_guest_has_no_more_room_than_its_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (df := Path(tmp, "df")).write_text(
+                '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                'case $* in *virtiofs) echo "share 900000 1 $((HOST * 1024)) 1% /mnt/share" ;;\n'
+                '*) echo "/dev/vda1 $((400 * 1024)) $((250 * 1024)) $((100 * 1024)) 72% /" ;; esac\n')
+            df.chmod(0o755)
+            for host, size, free in ((30, 280, 30), (500, 400, 100)):
+                said = machines._said(subprocess.run(
+                    ["bash", str(REPO / "tools/machine.sh")], capture_output=True, text=True, check=True,
+                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "HOST": str(host)}).stdout)
+                self.assertEqual((said["disk_mb"], said["disk_free_mb"]), (size, free))
+
     def test_hour_storage_and_free_mb(self):
         with tempfile.TemporaryDirectory(prefix="ak-storage-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):
             folder = Path(tmp) / "state/readings"
