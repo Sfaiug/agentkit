@@ -1,9 +1,10 @@
 """One claim decides queue order, growth and frozen load from the same live owners."""
 
 import os
+import socket
 from pathlib import Path
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, gate, gitcall, history, host, land, look, machine_setup, record, worker
@@ -134,8 +135,7 @@ class ClaimOnce(Sandbox):
         for line in ("add .", "update-index --chmod=+x ready", "-c user.name=a -c user.email=a commit -qm a",
                      "update-ref refs/remotes/origin/HEAD @"):
             gitcall.git(repo, *line.split())
-        (config.STATE / "setup").mkdir()
-        self.me["repo"] = str(repo)
+        self.me["repo"], said = str(repo), []
         other = self.put("other", 11, state="queued", queued_at=2, launched_session="docs")
         with patch.object(machine_setup, "tick") as start, gate.admission():
             self.assertFalse(gate.claim_slot(self.me, room))
@@ -145,11 +145,20 @@ class ClaimOnce(Sandbox):
             self.assertTrue(gate.claim_slot(other, room))
             with patch.object(machine_setup, "HOLD", 0):    # one that hangs
                 self.assertFalse(machine_setup.pending(repo))
-            with patch("time.sleep", lambda _: machine_setup.run(repo)), self.assertRaises(KeyError), \
+            # its own `time`: a git waited for sleeps too
+            with patch.object(land, "time", Mock(sleep=lambda _: machine_setup.run(repo))), \
+                    self.assertRaises(KeyError), \
                     patch.object(gitcall, "commit_identity", side_effect=KeyError):
-                land._check(None, self.me, None, (), None, None)
+                land._check(None, self.me, None, (), None, said.append)
+            self.assertEqual(said, ["waiting for acme's setup on this machine"])
             self.assertTrue(gate.claim_slot(self.me, room))
-        start.assert_called_once_with([repo])
+            start.assert_called_once_with([repo])
+            with patch.object(socket, "gethostname", return_value="acme-mac"), \
+                    patch.object(Path, "exists", lambda path: path.name != "machine-id"):   # on a Mac
+                start.side_effect = config.Error("git never answered")
+                self.assertFalse(machine_setup.pending(repo))
+                self.assertTrue(machine_setup.pending(repo))    # asked: the next tick starts it
+                self.assertEqual(machine_setup._last(repo)["version"][0], "acme-mac")
 
     def test_reentrant_claim_sees_a_departure_without_changing_the_outer_owners(self):
         self.put("old", 1)
