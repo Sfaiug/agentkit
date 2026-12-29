@@ -102,7 +102,8 @@ RECORD = """\
   where several runs built it. `git show MERGE_SHA` is what one run changed. Never run a project's
   whole suite: ak does, before a merge, or after one whose message says `Suite-Follows-Tree`. Where
   ak saw it fail in that checkout, that is said beside it, and is a gap where the seat's work
-  broke it. Nothing said is no pass: ak may not have run it there yet.
+  broke it. More may fail than the tests named, and nothing said is no pass: ak may not have run
+  all of it there yet.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}

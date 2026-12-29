@@ -3,6 +3,7 @@
 Offline: real Git, shell suites and history.db in an acme sandbox, with fake wakes and launches.
 """
 
+from contextlib import ExitStack
 import shlex
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import test_a_merge_without_the_whole_suite_is_proven_behind_it as behind_test
 import test_lander as fixture
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import gate, history, land, round_tests, run, suite_times
+from agentkit import config, gate, history, land, record, round_tests, run, suite_times
 
 SUITE = NAMING.replace('[ -f "$t" ] || continue',
                        '[ -f "$t" ] || { echo "$t" >> "${AK_NOT_THERE:-/dev/null}"; continue; }')
@@ -152,6 +153,25 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
             self.assertEqual((land.red_tests(self.turn, tree), land.failed_tests(self.turn, tree)),
                              ([], ["test_ship.sh", "test_tax.sh"] if first_step else ["test_ship.sh"]))
             land.note(self.turn, [], "fix-a", red={tree: None})
+
+    def test_a_split_suite_keeps_the_names_every_piece_failed(self):
+        self.seed_suite(times=None)
+        self.merge("fix-a", **{"ship.py": "ship_box = 0\n"})
+        self.merge("fix-b", **{"sums.py": "add_sums = 0\n"})
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            land.check_line(self.turn)
+        self.assertEqual(land.failed_tests(self.turn, tree), ["test_ship.sh", "test_sums.sh"])
+
+        land.note(self.turn, [], "fix-a", red={tree: None})     # then probed whole for a waiting member
+        directory = config.RUNS / "fix-a"
+        state = {**record.read_state(directory), "waiting_on": {"line": self.turn.name, "joined": 1.0}}
+        repo, upstream, tip, _ = land._fetch_target(state, merged=True)
+        with ExitStack() as opened, patch.object(gate, "derived_heavy_limit", return_value=2):
+            scratch, _ = land._scratch(repo, tip, opened)
+            land._probe_tip(self.turn, directory, state, scratch, tip, upstream, tree, SUITE, "",
+                            lambda _: None, set())
+        self.assertEqual(land.failed_tests(self.turn, tree), ["test_ship.sh", "test_sums.sh"])
 
     def test_unreported_project_and_waiting_member_keep_one_step(self):
         self.seed_suite()

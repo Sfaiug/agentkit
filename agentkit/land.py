@@ -85,8 +85,8 @@ def red_tests(turn, tree):
 
 
 def failed_tests(turn, tree):
-    """Every test the target's checks at `tree` named failed, failed again alone (`red_tests`) or
-    not, or None where the line holds no red there."""
+    """The tests kept with the red the line holds its target at `tree` on: those of `red_tests` and
+    any other its checks named failed.  None where it holds no red there."""
     red = _red(turn, tree)[1]
     return None if red is None else sorted({*red.get("tests", ()), *red.get("failed", ())})
 
@@ -519,10 +519,11 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
     that named no piece."""
     path = directory / "target-probe.log"
-    again, absent = None, []
+    again, absent, failed = None, [], []
     if tests:
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
-                                shard=piece or None, only=tests, kind="tip", absent=absent)
+                                shard=piece or None, only=tests, kind="tip", absent=absent,
+                                failed=failed)
         again = red.get("tests")
         if ok:
             log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
@@ -536,7 +537,7 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         # or that one cut off is no outage's
         piece = "" if over or cut else piece
         ok, probe, red = _check(directory, state, scratch, [suite], path, log,
-                                shard=piece or None, kind="tip", over=over)
+                                shard=piece or None, kind="tip", over=over, failed=failed)
         if "over" in red:
             green.add(piece)
             return True
@@ -555,14 +556,14 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         green.add(piece)
         return True
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log, red.get("failed", ()))
+                    again, log, failed)
 
 
 def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
              failed=()):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`).
-    Those it only named `failed` (`red_part`) are kept for whoever reads the tip (`failed_tests`)."""
+    All its checks named `failed` are kept for whoever reads the tip (`failed_tests`)."""
     held = _red(turn, tree)[1] or {}
     failed = sorted({*(failed_tests(turn, tree) or ()), *failed})
     # A repeat is kept as the whole ladder climbed: a later pass, after a PR's fixer took the
@@ -1268,19 +1269,20 @@ def _prove_tip(turn, held, log):
             identity = gitcall.commit_identity(scratch)
             batch = [merge["run"] for merge in owed], len(owed)
             with landing_history.check(directory, state, identity, "behind", batch) as attempt:
+                failed = []
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
-                                       log, suite=suite, kind="tip", over=known, attempt=attempt)
+                                       log, suite=suite, kind="tip", over=known, attempt=attempt,
+                                       failed=failed)
                 attempt.outcome = "pass" if ok else "short" if red.get("short") else "fail"
             if not ok:
                 again = red.get("tests")
                 if again or not first_red:
                     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                    red["piece"] if again else "", text, again, log,
-                                    red.get("failed", ()))
+                                    red["piece"] if again else "", text, again, log, failed)
                 # The first step's red is handled; what the whole suite failed beside it is kept.
                 note(turn, [], directory.name, red={tree: {
                     **_red(turn, tree)[1],
-                    "failed": sorted({*failed_tests(turn, tree), *red.get("failed", ())})}})
+                    "failed": sorted({*failed_tests(turn, tree), *failed})}})
                 return False
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, owed)
@@ -1360,7 +1362,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None, clean_timings=None, checked_target=None):
+           attempt=None, clean_timings=None, checked_target=None, failed=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests where those cost less together than the commands took); with
@@ -1371,8 +1373,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     the commit checked: `landing`, its reds kept by the verdict that blames them on a change
     (`check_line`), or `tip` for a probe of the target's. `exits` keeps each
     piece's attempt exits and `flaky` the tests that failed, then passed; a moved checkout
-    clears the exits and `absent`.  `over`, the target's own red tests, is `red_part`'s and
-    `run_suite`'s `known`."""
+    clears the exits and `absent`.  `failed` gets every test the commands named failed, whichever
+    piece's, where `red_part` answers for the one piece to blame.  `over`, the target's own red
+    tests, is `red_part`'s and `run_suite`'s `known`."""
     from . import gate, run
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
@@ -1443,6 +1446,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
                  for cmd in cmds},
                 {cmd: only if shard else None for cmd, mark in zip(cmds, marks)
                  if mark == 0 and (only or not shard)})
+    if failed is not None:
+        failed += [test for shares in confirmed.values() for tests in shares.values() for test in tests]
     red = red_part(cmds, marks, pieces, confirmed, suite, ok, parts, over)
     # Parts run alone one after another, at what the record holds for their tests, where the
     # check runs its pieces at once: a change that broke every piece left 22 parts, close to two
