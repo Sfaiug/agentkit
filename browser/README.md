@@ -18,7 +18,9 @@ when using those clients, or configure the clients' endpoint separately.
 Existing units and browser sessions are preserved during bootstrap, including partial
 installs and units with drop-ins. A matching owner's rerun installs missing browser
 packages, including ImageMagick for the desktop tool, and checks that the units are
-running. Stopped units are reported without restarting the browser. A different owner
+running. An owner's units that are not enabled, as on a machine that was a client
+(`--client` disables and stops them), are enabled and started, whatever their values.
+Enabled units that stopped are reported without restarting the browser. A different owner
 or host produces a warning and skips only the browser step. Value differences identify
 the systemd key and its expected value. Review those values
 before maintaining the installed units. If an installed stack has only the VNC rfbauth

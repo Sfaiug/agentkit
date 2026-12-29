@@ -386,13 +386,14 @@ def main():
         if not installed:
             raise
         warn(f'{exc}; existing units and browser sessions left untouched')
-        return
+        matching = False
     if installed:
-        # Only a matching owner stack gets package repair. Foreign units, host/value
-        # mismatches and partial stacks must not trigger an install or restart.
+        # Only a matching stack gets package repair, and none an install or restart. But as the
+        # client step stops every stack this account owns, each one that is off comes on again.
         if matching:
             ensure_packages()
-            switch('enabled', 'enable', UNITS)  # stopped as a client, or its install was cut off
+        switch('enabled', 'enable', installed)
+        if matching:
             check_running()
         return
     install(rendered, ports)
