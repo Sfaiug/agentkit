@@ -2232,16 +2232,17 @@ def tmux_folder(path):
     return tmux_literal(tmux_format_literal(str(path)))
 
 
-def menu_key():
-    """What Ctrl-b m does.  The owner, 21 Dec 2026: "When I am in a session and I do ctrl b m I go
-    back to the main menu, the menu window in a session I dont want anymore".
+def menu_key(word="#{mouse_status_range}"):
+    """What Ctrl-b m does, which tells the menu `word`: the bar's word clicked, else none.  The
+    owner, 21 Dec 2026: "When I am in a session and I do ctrl b m I go back to the main menu, the
+    menu window in a session I dont want anymore".
 
     The client that pressed it ends.  The main screen that attached it (`attach`) is behind it in
     the same terminal and draws itself again, the seat the client was in lit (`left_seat`); a
     client with none behind it becomes one, through `sh`, as the server's own shell may be any."""
     ak = shlex.join([sys.executable, str(versions.live() / "bin" / "ak")])
     become = shlex.quote(f'test -n "${MENU_ENV}" || exec env {MENU_ENV}=1 {ak}')
-    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}:#{{mouse_status_range}}' ; "
+    return (f"set-option -sF '{LEFT}#{{client_tty}}' '#{{session_name}}:{word}' ; "
             f"detach-client -E " + tmux_word(f"exec /bin/sh -c {become}"))
 
 
@@ -2309,7 +2310,7 @@ def server_conf():
     so is what then brings it back (`hook_options`).  A session opens SEAT_SIZE, and returns to it
     once its last client leaves.
     """
-    from . import seat_switch   # here, not at the top: seat_switch imports this module
+    from . import seat_switch, statusbar     # here, not at the top: both import this module
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
@@ -2322,7 +2323,7 @@ def server_conf():
                       for option, value in {**hook_options(), **look_options()}.items()) +
             "set -g allow-passthrough on\n"
             f"bind-key {MENU_KEY} {{ {menu_key()} }}\n"
-            + seat_switch.bindings())
+            + seat_switch.bindings() + statusbar.bindings())
 
 
 def hook_options():

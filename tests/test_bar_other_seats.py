@@ -144,18 +144,18 @@ class OtherSeats(Sandbox):
         for name in ("fix-api", "web", "zeta"):
             self.assertEqual(self.options[name][statusbar.NEED], "", name)
 
-    def test_e_every_bar_write_binds_the_clicks_on_what_it_says_and_nothing_else(self):
+    def test_e_every_bar_write_binds_the_click_on_who_needs_you_and_nothing_else(self):
         statusbar.dress("fix-api")
         # on ak's own server, so one that was up before the names came gets it too
         writes = [(args, socket) for args, socket in self.calls if args[0] != "list-sessions"]
         self.assertTrue(writes)
-        clicks = [word for bind in statusbar._clicks() for word in (";", *bind)]
+        click = (";", *statusbar.CLICK)
         for args, socket in writes:
-            self.assertEqual((args[-len(clicks):], socket), ((*clicks,), "agentkit-test"))
+            self.assertEqual((args[-len(click):], args.count("bind-key"), socket),
+                             (click, 1, "agentkit-test"))
         self.assertEqual(statusbar.CLICK[:3], ("bind-key", "-n", "MouseDown1StatusRight"))
         self.assertEqual(statusbar.CLICK[5], f"#{{E:{statusbar.HIT}}}")   # only over the count
-        self.assertEqual([line for line in orch.tmux_conf().read_text().splitlines()
-                          if re.search(r"Mouse|Wheel|Drag", line)], [])
+        self.assertIn("\nbind-key -n MouseDown1Status {", orch.server_conf())    # its own words
         # no range of ak's in a line's layout: each stands in the text it is of
         self.assertNotIn("range=", "".join(statusbar.FORMATS))
 
@@ -324,8 +324,8 @@ class OnTmux(Sandbox):
         return done.returncode, (done.stdout + done.stderr).rstrip("\n")
 
     def mouse_keys(self):
-        """Every mouse binding the server has, in every key table."""
-        return sorted(line for line in self.tmux("list-keys")[1].splitlines()
+        """Every mouse binding the server has, in every key table, its columns not lined up."""
+        return sorted(" ".join(line.split()) for line in self.tmux("list-keys")[1].splitlines()
                       if re.search(r"Mouse|Wheel|Drag", line))
 
     def drain(self):
@@ -372,11 +372,15 @@ class OnTmux(Sandbox):
         with patch.object(orch, "tmux_out", side_effect=self.tmux):
             statusbar.redress({"name": "fix-api", "legacy": False},
                               {"word": "working", "reason": ""})
-        # the one key bound beside tmux's own, a click where only the count is drawn, and the one
-        # of its own bound again: a click on the seat's own words
+        # the one key bound beside tmux's own, a click where only the count is drawn, the one of
+        # its own bound again, a click on the seat's own words, and those of a client its `stop`
+        # asks on (`statusbar.bindings`)
         added, gone = sorted({*self.mouse_keys()} - {*default}), {*default} - {*self.mouse_keys()}
-        self.assertEqual([line.split()[3] for line in (*added, *gone)],
-                         ["MouseDown1Status", "MouseDown1StatusRight", "MouseDown1Status"])
+        self.assertEqual([line.split()[2:4] for line in (*added, *gone)],
+                         [*(["ak-stop", f"MouseDown1{on}"] for on in (
+                             "Border", "Pane", "Status", "StatusDefault", "StatusRight")),
+                          *(["root", f"MouseDown1{on}"] for on in (
+                              "Status", "StatusRight", "Status"))])
         self.pty, terminal_end = os.openpty()
         self.addCleanup(os.close, self.pty)
         fcntl.ioctl(terminal_end, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 100, 0, 0))
