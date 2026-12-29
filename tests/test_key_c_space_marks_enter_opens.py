@@ -101,7 +101,7 @@ class ConfigKeys(unittest.TestCase):
         until(lambda: akconfig.read(self.home)["models"]["fable"].get("exec_effort") == "max")
 
     def test_space_on_models_does_nothing_and_enter_opens_it(self):
-        self.term.keys("j", "j")
+        self.term.keys("j", "j", "j")      # past Codex
         self.term.wait(shows("› Models", OPEN_KEYS))
         self.term.keys("Space", "j")      # still on `c`: the highlight moves on from Models
         self.term.wait("› Subscriptions")

@@ -38,7 +38,7 @@ class NoModelScreen(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        term.keys("Down")
+        term.keys("Down", "Down")       # past Codex
         term.wait(lambda screen: "› 6 Astra" in screen)
         term.keys("Left", "Space")
         screen = term.wait(lambda screen: "config · 6 Astra" in screen

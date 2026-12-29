@@ -313,8 +313,8 @@ def on_mark(lines, name):
     return lit(lines, name) in ("●", "■", "□", "○")
 
 
-def highlighted(lines):
-    return next(line for line in lines if line.startswith("›"))
+def highlighted(lines):         # a harness's name, flush left, has its mark after it
+    return next(line for line in lines if line.startswith("›") or line.endswith(" ›"))
 
 
 def versioned(lines):
@@ -594,7 +594,7 @@ class Matrix(unittest.TestCase):
         # past every model, `Models` and `Subscriptions`
         models = lines[headings(lines) + 1:next(n for n, line in enumerate(lines)
                                                 if line.strip() == "Models")]
-        down = sum(1 for line in models if line.startswith(("  ", "›"))) + 2
+        down = sum(1 for line in models if line.strip()) + 1    # its harnesses' names too
         lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Notifications"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         mark = len(screen.text())
@@ -619,12 +619,12 @@ class Matrix(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in lines[at:at + 3]], ["orchestrates", "builds", "reviews"])
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
-        screen.press(DOWN * 11 + SPACE,      # a line each: Astra is under the first page
+        screen.press(DOWN * 12 + SPACE,      # past Codex, a line each: Astra is under the first page
                      lambda lines: "› 6 Astra" in "\n".join(lines)
                      and "□" in lines[row(lines, "astra")[0] + 2])
         self.assertEqual(screen.saved()["defaults"]["reviewers"], ["opus"])
         before = screen.path.read_bytes()
-        lines = screen.press(UP * 7 + SPACE, lambda lines:
+        lines = screen.press(UP * 8 + SPACE, lambda lines:
                              "6 Astra cannot build: not logged in" in "\n".join(lines))
         self.assertEqual(screen.path.read_bytes(), before)
         self.assertLessEqual(len(lines), 23)
@@ -668,8 +668,8 @@ with closing(""", 1)
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
                 (12, 40, "fix-api", noted, 3, "› Opus"),
                 (15, 40, None, noted, 3, "› Opus"),
-                (12, 46, None, CHILD, 28, "› Limits"),          # a value taller than the page
-                (15, 44, None, CHILD, 28, "› Limits")):
+                (12, 46, None, CHILD, 33, "› Limits"),          # a value taller than the page
+                (15, 44, None, CHILD, 33, "› Limits")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)
