@@ -428,7 +428,9 @@ def _restore_cleaned(wt, run_dir, artifacts, env):
     # Never forced: what the line wrote where a file was stays. It fails for a file that is there
     # too, so what is still missing decides, not its exit code.
     gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
-    lost = [path for path in gitcall._diff_paths(wt, "--diff-filter=D", env=env, check=True)
+    missing = gitcall._diff_paths(wt, "--diff-filter=D", env=env, check=True)
+    artifacts = gitcall.artifact_paths(artifacts, missing)
+    lost = [path for path in missing
             if path not in artifacts and not gitcall.leftover_junk(wt, path)]
     if lost:
         raise config.Error(f"git could not bring back {gitcall.shown(', '.join(lost[:3]))}, "
@@ -585,6 +587,7 @@ def _save_work(state, wt, current, held):
         target = gitcall.git(wt, "commit-tree", tree, "-p", parent, "-m", title, env=index)
         paths, junk, _ = gitcall._sort_dirty(wt, artifacts, staged, check=True, rev=target)
     cached = gitcall._diff_paths(wt, "--cached", target, env=staged, check=True)
+    artifacts = gitcall.artifact_paths(artifacts, cached)
     if paths or any(path not in junk and path not in artifacts
                     and not gitcall.leftover_junk(wt, path) for path in cached):
         raise config.Error("uncommitted work remains")

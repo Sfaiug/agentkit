@@ -4783,11 +4783,7 @@ def _update_artifacts(cwd, artifacts, before):
     if before is None:
         return
     after = set(gitcall.dirty_paths(cwd, check=True))
-    # A nested repository over a draft the before read named is the executor's, however
-    # new its listing or old its label; a path an earlier gate generated is no draft.
-    drafts = before - artifacts
-    artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
-    artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+    gitcall.update_artifacts(artifacts, before, after)
 
 
 @contextmanager
