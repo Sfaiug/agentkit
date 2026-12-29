@@ -560,6 +560,25 @@ class SuiteHelper(unittest.TestCase):
                 self.assertNotIn("helper ran", self.check({})[0])
                 self.assertFalse((self.fake / "calls").exists())
 
+    def test_git_trace_diagnostics_do_not_pollute_start_or_git_out(self):
+        oid = gitcall.git(self.repo, "rev-parse", "HEAD")
+        trace = {"GIT_TRACE": "1", "GIT_TRACE2": "1", "GIT_TRACE_PERFORMANCE": "1"}
+        with patch.dict(os.environ, trace):
+            self.assertEqual(gitcall.git_out(self.repo, "rev-parse", "HEAD"), (0, oid))
+            self.assertEqual(gitcall.git_out(self.repo, "symbolic-ref", "-q", "--short", "HEAD"),
+                             (0, "main"))
+            code, err = gitcall.git_out(self.repo, "rev-parse", "--verify", "missing^{commit}")
+            self.assertNotEqual(code, 0)
+            self.assertIn("missing^{commit}", err)
+            for warm in (False, True):
+                with self.subTest(warm=warm):
+                    away, why = helper.start(1, 512, self.repo, lambda _: None, "true", one=True,
+                                             commit=oid if warm else None, warm=warm)
+                    self.assertIsNotNone(away, why)
+                    self.assertEqual((away.branch, away.default, why),
+                                     ("" if warm else "main", "main", ""))
+                    helper.finish(away)
+
 
 class HelperMac(unittest.TestCase):
     def setUp(self):

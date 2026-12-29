@@ -269,6 +269,8 @@ def trimmed(args, out):
 
 def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     """(exit code, output) -- for the steps whose failure is a result to report, not an exception.
+    The output is git's stdout, with its stderr after it only when it failed: a diagnostic beside
+    an answer is no part of it.
 
     A stop is never a result: a timeout, or a prompt it was refused, raises Stopped, so no
     caller can route it into conflict handling or read it as an ordinary non-zero exit.
@@ -277,7 +279,7 @@ def git_out(repo, *args, timeout=None, env=None, before_retry=None):
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env, **extra)
     if stopped(code, err):
         raise Stopped(shown(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}"))
-    return code, trimmed(args, out + err)
+    return code, trimmed(args, out if code == 0 else out + err)
 
 
 def fetch(repo, *args, check=False, env=None):
