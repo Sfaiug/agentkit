@@ -263,8 +263,7 @@ class ElsewhereToo(Groups):
         self.finish = self.enterContext(patch.object(helper, "finish"))
         self.piece = self.enterContext(patch.object(helper, "piece", return_value=["true"]))
         self.enterContext(patch.object(helper, "reports", side_effect=lambda a, _: self.reports(a.tests)))
-        self.enterContext(patch.object(helper, "failed", side_effect=lambda a, _, name:
-                          {"ran": a.tests, "flaky": None}.get(name, [])))
+        self.enterContext(patch.object(helper, "failed", side_effect=AssertionError("unexpected separate read")))
 
     def test_only_the_exact_clean_helper_report_leaves_times_on_its_check(self):
         self.machine()
@@ -352,7 +351,9 @@ class ElsewhereToo(Groups):
             return limited(argv, limit, **kw)
 
         with patch.object(helper.machines, "helpers", return_value=["acme"]), \
-                patch.object(helper, "_remote", side_effect=remote), patch.object(worker, "limited", launch):
+                patch.object(helper, "_remote", side_effect=remote), patch.object(worker, "limited", launch), \
+                patch.object(gate, "places", return_value=1), patch.object(gate, "_piece_fits", return_value=True), \
+                patch.object(gate, "run_done_when", side_effect=AssertionError("unexpected local retry")):
             self.assertTrue(quick.run()[0])
         self.assertEqual(sent, [([tip.encode(), self.head.encode()], b"a\n")])
         self.assertTrue(history.check_passed(self.run_id, "chosen", tip))
@@ -533,18 +534,28 @@ class ElsewhereToo(Groups):
     def test_only_a_clean_complete_report_counts(self):
         self.machine()
         tests = ["a", "b"]
-        clean = self.reports(tests)
-        for code, reports in ((1, clean), (helper.SHORT, clean), (helper.FULL, clean),
-                              (0, self.reports(["a"])), (0, self.reports(tests, failed=b"b")),
-                              (0, self.reports(tests, flaky=b"b")), (0, self.reports(tests, absent=b"b")),
-                              (0, None)):    # even the separate reads lose flaky
-            with self.subTest(code=code, reports=reports), patch.object(helper, "reports", return_value=reports), \
+
+        def retry(code, reports, lost=()):
+            def report(away, _, name):
+                if name in lost:
+                    return None
+                return away.tests if name == "ran" else []
+            with self.subTest(code=code, reports=reports, lost=lost), \
+                    patch.object(helper, "reports", return_value=reports), patch.object(helper, "failed", report), \
                     patch.object(worker, "limited", return_value=(code, "", False)), \
                     patch.object(gate, "run_done_when", return_value=(False, "local")) as here:
                 self.assertEqual(self.run_chosen(tests, cpus=1), (False, "local"))
                 self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
                 here.assert_called_once()
                 self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
+
+        for code in (1, helper.SHORT, helper.FULL):
+            retry(code, self.reports(tests))
+        retry(0, self.reports(["a"]))
+        for name in ("failed", "flaky", "absent"):
+            retry(0, self.reports(tests, **{name: b"b"}))
+        for lost in (("ran", "failed", "not-there", "flaky"), ("ran",), ("flaky",)):
+            retry(0, None, lost)
 
     def test_a_group_refused_there_during_the_review_asks_at_each_look_until_it_has_run_there(self):
         self.machine()
