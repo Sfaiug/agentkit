@@ -1,9 +1,9 @@
 """The project's own tests a round runs beside its review (`roundloop.chosen_tests`):
 those its change edits, then those most likely to catch what it breaks in the time allowed,
 then on a landing repair, alerts from the failed batch. The remaining time goes to the
-other timed tests, quickest first. A sharded review can add one reader of a lost identifier
-or, failing that, one covering its peers' module calls. Its positive time must fit both
-LONGEST and the shortest positive time of the edits compared.
+other timed tests, quickest first. A sharded review can add one reader of a lost identifier,
+one covering its peers' module calls or one quoting a new module, in that order. Its positive
+time must fit both LONGEST and the shortest positive time of the edits compared.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -460,8 +460,8 @@ def chosen(lp):
         @cache
         def trees():
             # The target supplied the candidates. Compare their contents in the round's own commits.
-            before = verification_history.root(lp.wt, lp.base_sha)
-            return before, before and verification_history.root(lp.wt, context[-1])
+            before = _observed(verification_history.root, lp.wt, lp.base_sha)
+            return before, before and _observed(verification_history.root, lp.wt, context[-1])
 
         # A retry needs fresh evidence even when the first proposal is already on disk.
         @cache
@@ -488,6 +488,10 @@ def chosen(lp):
             return os.path.normpath(land._file(name))
 
         @cache
+        def priced():
+            return set(map(path_of, times))
+
+        @cache
         def call_readers():
             readers = {}
             for name in patterns()["reference_matches"] or ():
@@ -508,19 +512,26 @@ def chosen(lp):
             if len(call_readers()) < 2 or not (reviewed := reviewed_edits()) or not reviewed.content:
                 return
             readers = call_readers()
-            priced = set(map(path_of, times))
             # Already chosen readers still contribute calls and can tie the winner.
             peers = [path for path in readers if path not in reviewed.unavailable]
             found = _observed(verification_patterns.call_references,
-                              lp.wt, *trees(), reviewed.content, priced, peers)
+                              lp.wt, *trees(), reviewed.content, priced(), peers)
             if found and len(found) == 1 and found[0] not in map(path_of, excluded):
                 return [readers[found[0]]]
 
-        def modules(coedits):
-            if not coedits:
-                return
+        @cache
+        def coedits():
+            return _observed(verification_coedit.matches, lp.wt, lp.base_sha, times, files, excluded)
+
+        @cache
+        def module_prices():
+            # A # can also be part of the actual filename.
+            return priced().union(map(os.path.normpath, timed))
+
+        @cache
+        def modules():
             readers = {}
-            for name in coedits:
+            for name in coedits() or ():
                 if isinstance(name, str) and len(name) <= 4096:
                     path = verification_patterns._DOT.sub("", name)
                     if landing_history._label(path):
@@ -530,11 +541,8 @@ def chosen(lp):
             peers = [path for path in readers if path not in reviewed.in_place and path not in reviewed.unavailable]
             if not peers:
                 return
-            priced = set(map(path_of, times))
-            exact = {os.path.normpath(name.split("::")[0]) for name in times}
-            timed_edits = {p for p in reviewed.edited if p in priced or p in exact}
-            found = verification_patterns.module_references(
-                lp.wt, *trees(), reviewed.edited, timed_edits, peers)
+            found = _observed(verification_patterns.module_references, lp.wt, *trees(),
+                              reviewed.edited, module_prices().intersection(reviewed.edited), peers)
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
@@ -543,39 +551,53 @@ def chosen(lp):
                 return min((times[name] for name in names if times[name] > 0), default=0)
 
             cap = min(LONGEST, shortest(edited))
-
-            def affordable(name):
-                return name not in excluded and 0 < times[name] <= cap and _whole_file(name)
-
-            if not cap or not any(map(affordable, times)):
+            if not cap:
                 return
-            found = patterns()
+            eligible = {name for name, cost in times.items()
+                        if name not in excluded and 0 < cost <= cap and _whole_file(name)}
+            if not eligible:
+                return
             root = Path(lp.wt).resolve(strict=True)
-            available = {root / name: name for name in found["reference_matches"] or ()
-                         if affordable(name) and _regular(lp.wt, name)}
-            if not available:
-                return
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
             # Each # might start a smoke block or belong to a path linking to the reader.
             for other in _files((*tests, *red, *excused)):
                 while other:
-                    available.pop((root / other).resolve(), None)
+                    eligible.discard(os.path.relpath((root / other).resolve(), root))
                     other = other.rpartition("#")[0]
-            eligible = set(available.values())
+
+            @cache
+            def regular(name):
+                return _regular(lp.wt, name)
+
+            def candidates(names):
+                return {name for name in names or () if name in eligible and regular(name)}
+
+            if not any(map(regular, eligible)):
+                return
+            found = patterns()
             matches = found["removed_reference_matches"]
-            if matches and len(matches) == 1 and matches[0] in eligible:
+            if matches and len(matches) == 1 and matches[0] in candidates(found["reference_matches"]):
                 return matches[0], "removed_reference"
 
             # A later checkout can revert the review's shortest edit. Both limits must hold.
-            eligible.intersection_update(call_readers().values())
-            if not eligible or len(call_readers()) < 2 or not (reviewed := reviewed_edits()):
+            if not (reviewed := reviewed_edits()):
                 return
             limit = shortest(timed_edits(reviewed.in_place))
             eligible.difference_update(reviewed.in_place, reviewed.unavailable)
             eligible = {name for name in eligible if times[name] <= limit}
-            if eligible and (matches := calls()) and matches[0] in eligible:
+            readers = candidates(call_readers().values())
+            if readers and (matches := calls()) and matches[0] in readers:
                 return matches[0], "call_reference"
+
+            # Only walk history for a possible winner. All its peers still count towards a tie.
+            eligible.difference_update(files, map(path_of, excluded))
+            if (not any(times[name] <= min(delivery_latency.TARGETS) and regular(name) for name in eligible)
+                    or module_prices().issuperset(reviewed.edited)):
+                return
+            readers = candidates(coedits())
+            if readers and (matches := modules()) and matches[0] in readers:
+                return matches[0], "module_reference"
 
         if gate.names_shard(line) and (choice := _observed(additional)):
             name, reason = choice
@@ -584,15 +606,13 @@ def chosen(lp):
             excluded.add(name)
 
         def observe():
-            coedits = _observed(verification_coedit.matches,
-                                lp.wt, lp.base_sha, times, files, excluded)
             return {
                 **patterns(),
                 "call_matches": _observed(calls),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
-                "coedit_matches": coedits,
-                "module_matches": _observed(modules, coedits)}
+                "coedit_matches": coedits(),
+                "module_matches": _observed(modules)}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
