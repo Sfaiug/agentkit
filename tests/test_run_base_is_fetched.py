@@ -117,6 +117,16 @@ class RunBaseIsFetched(unittest.TestCase):
         self.assertEqual(state["base_sha"], self.fresh)
         self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.fresh)
 
+    def test_default_and_current_branch_keep_a_trailing_nonbreaking_space(self):
+        branch = "main\u00a0"
+        self.git(self.origin, "branch", branch, self.seed)
+        self.git(self.origin, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        self.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}")
+        self.git(self.repo, "switch", "-qc", branch)
+        state = self.start(direct=True)
+        self.assertEqual((state["target"], state["base_sha"], state["branch"]),
+                         (f"origin/{branch}", self.seed, branch))
+
     def test_offline_the_default_is_the_cached_branch_even_with_both_tags(self):
         ref = "refs/remotes/origin/team/dev"
         self.git(self.repo, "update-ref", ref, self.stale)
