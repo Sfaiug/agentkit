@@ -16,6 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
+from fixtures.sandbox import private_sweep
 from agentkit import config, deliver, gate, gc, gitcall, handback, history, host, job as jobs, land, notify, orch, retention, run, status, worker
 from agentkit import record
 
@@ -118,10 +119,7 @@ sys.exit(1)
             return real_iterdir(path)
         self.stack.enter_context(patch.object(Path, "iterdir", iterdir))
         config.ensure_dirs()
-        system_tmp = self.root / "system-tmp"
-        system_tmp.mkdir(exist_ok=True)
-        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
-        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
+        private_sweep(self)
         self.cfg = config.load()
         for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
             self.script(adapters / f"{harness}.sh", ADAPTER)
