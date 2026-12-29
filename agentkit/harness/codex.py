@@ -2141,6 +2141,14 @@ def framed_draft(pane):
     in place of the closing rule leaves no such draft."""
     from .. import watch
     chrome = watch.screen("codex")
+    composer, footer = chrome["composer"], chrome["footer"]
+    if not composer:
+        return None
+
+    def marked(row, name):
+        match = composer.fullmatch(row)
+        return match and match.groupdict().get(name) == row
+
     raws = watch._content_rows(pane)
     rows = [watch.strip_sgr(row).rstrip() for row in raws]
     at = next(iter(watch.prompt_rows(rows)), None)
@@ -2150,12 +2158,10 @@ def framed_draft(pane):
     # frame even a row that looks like another prompt is part of the owner's draft.
     end = len(rows) - 1
     bottom = rows[end].lstrip()
-    hint = chrome["composer"].fullmatch(bottom)
-    queued = hint and hint["queue"] == bottom
-    if queued or chrome["footer"].fullmatch(bottom):
+    queued = marked(bottom, "queue")
+    if queued or footer and footer.fullmatch(bottom):
         end -= 1
-    status = chrome["composer"].fullmatch(rows[end].lstrip())
-    if status and status["status"]:
+    if marked(rows[end].lstrip(), "status"):
         end -= 1
     elif queued:
         return None
@@ -2163,7 +2169,7 @@ def framed_draft(pane):
             or any(not row[0].isspace() for row in rows[at + 1:end])
             or any(watch.dim_rows(raws, chrome["faint"])[at:end])):
         return None
-    first = watch._draft_text(rows[at], chrome["composer"])
+    first = watch._draft_text(rows[at], composer)
     return re.sub(r"\s+", "", first + "".join(rows[at + 1:end])) if first else None
 
 

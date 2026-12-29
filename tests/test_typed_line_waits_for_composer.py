@@ -145,6 +145,27 @@ class V5p(unittest.TestCase):
             self.assertTrue(watch.type_checked(self.session, line, self.logs.append, "codex"))
         self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
 
+    def test_a_manifest_without_named_hints_or_footer_recognizes_only_the_bare_frame(self):
+        os.environ[config.ADAPTER_DIR_ENV] = str(self.root)
+        (self.root / "codex.toml").write_text("""[screen]
+composer = 'acme .+|tab to queue message'
+[[rule]]
+id = "prompt.draft"
+state = "draft"
+at_composer = true
+""")
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        empty, part, full = map(framed, ("", "Review", line))
+        for bottom in (STATUS, STATUS + QUEUE, ""):
+            with self.subTest(bottom=bottom):
+                panes = [empty] + [part] * (polls - 1) + [part + bottom, full, empty]
+                with self.fake_tmux(panes, typed=part):
+                    self.assertEqual(watch.type_checked(self.session, line, self.logs.append, "codex"),
+                                     not bottom)
+                self.assertEqual(self.panes, [full, empty] if bottom else [empty])
+        self.assertEqual(len(self.sends("Enter")), 1)
+
     def test_a_late_draft_lost_even_on_the_side_chat_check_gets_no_enter(self):
         config.ensure_dirs()
         config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
