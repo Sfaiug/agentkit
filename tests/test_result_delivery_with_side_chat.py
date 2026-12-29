@@ -404,6 +404,22 @@ class SideChat(MainResult):
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
 
+    def test_a_safety_retry_waits_for_the_line_a_relaunch_marked(self):
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        self.reopened("main", self.root)
+        cfg = self.cfg | {"continue_safety_pause": True}
+        watch.seat_write("acme", midturn={"boot": watch.boot_id(), "at": 9990, "line": watch.ASKED_LINE})
+        with patch.object(config, "load", return_value=cfg):
+            for self.goal, heard in (None, False), ("blocked", False), (None, True):
+                if heard:
+                    config.stop_path("acme").write_text(json.dumps({"turn": 10000}))    # its prompt hook's stamp
+                self.assertTrue(watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET))
+                self.assertEqual(self.queued, ["main"] * heard)
+                self.assertNotIn("thread/goal/set", [unframe(sent).get("method") for sent in self.sent
+                                                     if not sent.startswith(b"GET ")])
+                self.assertEqual(watch.seat_read("acme").get("safety_pause") is not None, heard)
+
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []
 
