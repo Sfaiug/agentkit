@@ -67,8 +67,14 @@ def _score(launch, estimate):
                 shortfall_mb=max(0, observed - estimate))
 
 
+def _boot(row):
+    # A grant refreshes the process identity. Its incoming receipt can predate a reboot.
+    if row["admitted"] in (0, 1):
+        return record.text(row, "slot_boot" if row["admitted"] else "incoming_boot")
+
+
 def _episode(row):
-    run, boot = record.text(row, "run_id"), record.text(row, "incoming_boot")
+    run, boot = record.text(row, "run_id"), row["boot"]
     since = row["queue_since"]
     if run and boot and record.finite_number(since) and 0 < since <= row["at"]:
         return run, boot, since
@@ -79,7 +85,7 @@ def _startup(row, grants, first_by_slot):
         grant = row
     elif row["admitted"] == 0:
         grant = grants.get(_episode(row))
-        if not grant or grant["slot_boot"] != row["incoming_boot"]:
+        if not grant:
             return None
     else:
         return None
@@ -90,7 +96,7 @@ def _startup(row, grants, first_by_slot):
             return dict(score, delayed=not row["admitted"], grant_at=grant["at"])
 
 
-def _starter(item, by_key, lower, upper):
+def _starter(item, by_key, row, lower, upper):
     if not isinstance(item, dict) or "projection" not in item:
         return None
     run, role = record.text(item, "run_id"), record.text(item, "role")
@@ -108,28 +114,37 @@ def _starter(item, by_key, lower, upper):
         return dict(run_id=run, role=role, kind="fallback", remaining_mb=remaining)
     if not isinstance(projection, dict) or not run or run != projection.get("run_id"):
         return None
-    boot = record.text(projection, "boot")
+    boot = row["boot"]
+    if not boot or boot != projection.get("boot"):
+        return None
     stamp, observed = projection.get("launched_ns"), projection.get("observed_ns")
     if type(stamp) is not int or type(observed) is not int or not lower < stamp <= upper:
         return None
     launch = by_key.get((run, boot, stamp, observed))
-    if not launch or role != launch["role"]:
+    if not launch or role != launch["role"] or row["at"] >= launch["finished_at"]:
         return None
     price = "startup_mb" if launch["first"] else "growth_mb"
     if projection.keys() & {"startup_mb", "growth_mb"} == {price}:
         return _score(launch, projection[price])
 
 
-def _starters(raw, by_key, at, window):
+def _fields(pairs):
+    # A repeated key invalidates this object without losing the other starters in the poll.
+    fields = dict(pairs)
+    return fields if len(fields) == len(pairs) else {}
+
+
+def _starters(row, by_key, window):
+    raw, at = row["starters"], row["at"]
     if not isinstance(raw, str):
         return None
     try:
-        items = json.loads(raw)
+        items = json.loads(raw, object_pairs_hook=_fields)
     except (ValueError, RecursionError):
         return None
     if isinstance(items, list):
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
-        return [_starter(item, by_key, lower, upper) for item in items]
+        return [_starter(item, by_key, row, lower, upper) for item in items]
 
 
 def _compare(rows, first_by_slot, by_key, window):
@@ -139,9 +154,10 @@ def _compare(rows, first_by_slot, by_key, window):
     for at, group in groupby(reversed(rows), itemgetter("at")):
         polls = list(group)
         for row in polls:
+            row["boot"] = _boot(row)
             row["startup"] = _startup(row, grants, first_by_slot)
-            row["starters"] = _starters(row["starters"], by_key, at, window)
-            times, lows = samples[row["incoming_boot"]]
+            row["starters"] = _starters(row, by_key, window)
+            times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
                 times.popleft()
             while lows and lows[0][0] > at + window:
@@ -152,7 +168,7 @@ def _compare(rows, first_by_slot, by_key, window):
         for row in polls:
             if row["admitted"] == 1 and (key := _episode(row)):
                 grants[key] = None if key in grants else row
-            boot = record.text(row, "incoming_boot")
+            boot = row["boot"]
             free, reserve = row["free_mb"], row["min_free_mb"]
             if boot and all(record.finite_number(mb) and mb >= 0 for mb in (free, reserve)):
                 times, lows = samples[boot]

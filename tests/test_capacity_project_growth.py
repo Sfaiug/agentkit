@@ -302,9 +302,9 @@ class CapacityProjectGrowth(Sandbox):
         at = NOW - 300
         self.assertEqual(memory_comparison.evaluate(at), [])
 
-        def poll(offset, *, run="caller", boot="acme", queue=at, slot=None, startup=200,
+        def poll(offset, *, run="caller", boot="acme", queue=at, slot=None, slot_boot=None, startup=200,
                  starters="[]", free=500, reserve=100):
-            memory_comparison._keep((run, queue, at + offset, boot, slot, boot if slot else None,
+            memory_comparison._keep((run, queue, at + offset, boot, slot, (slot_boot or boot) if slot else None,
                                      slot is not None, True, free, reserve, 400, 300, 1, startup, 50, 1,
                                      startup, starters))
 
@@ -326,12 +326,14 @@ class CapacityProjectGrowth(Sandbox):
         poll(-1)
         poll(0, starters=json.dumps([first, retry, fallback, *bad]))
         self.assertIsNone(memory_comparison.evaluate(at)[0]["starters"][0])
-        poll(0, run="same-time", free=0)
-        poll(1, boot="other", slot=at + 1, free=0)
+        conflict = json.dumps(retry).replace('"observed_ns":', f'"observed_ns": {observed - 1}, "observed_ns":')
+        poll(0, run="same-time", free=0, starters=f'[{conflict}, {json.dumps(first)}]')
+        poll(1, slot=at + 1, slot_boot="other", free=0, starters=json.dumps([retry]))
+        poll(2, boot="other", free=130)
         poll(2, starters=json.dumps([retry]), free=-1)
         poll(3, starters="[" * 20000, free=None)
         poll(4, starters="{", reserve="bad")
-        poll(5, slot=at + 5.25, startup=310)
+        poll(5, slot=at + 5.25, startup=310, starters=json.dumps([retry]))
         poll(gate.STARTING, run="dip", free=150, reserve=175)
         poll(gate.STARTING + 1, queue=at + 100, slot=at + 200, free=1)
         self._sql("UPDATE memory_comparisons SET starters=CAST(X'FF' AS TEXT) WHERE run_id='dip'")
@@ -339,7 +341,7 @@ class CapacityProjectGrowth(Sandbox):
         self._sql(launch_memory.SCHEMA)
         for run in ("peer", "caller"):
             self._sql("INSERT INTO runs (run_id, started_at, final_state, finished_at) VALUES (?, ?, 'pass', ?)",
-                      (run, at - 500, NOW))
+                      (run, at - 500, at + 4 if run == "peer" else NOW))
 
         def launch(ns, obs, peak, first=False, run="peer", slot=at - 300):
             self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
@@ -350,10 +352,11 @@ class CapacityProjectGrowth(Sandbox):
         launch((at - gate.STARTING) * 10**9, observed, 900)
         launch(at * 10**9 + 1, observed, 900)
         launch((at + 6) * 10**9, 0, 300, True, "caller", at + 5.25)
-        held, same, other, again, deep, broken, grant, dip, last = memory_comparison.evaluate(at)
+        held, same, restart, other, again, deep, broken, grant, dip, last = memory_comparison.evaluate(at)
         self.assertEqual((held["admitted"], held["trial_admitted"], held["peak_mb"], held["trial_peak_mb"]),
                          (0, 1, 400, 200))
         self.assertEqual((held["sample_count"], held["min_headroom_mb"]), (2, -25))
+        self.assertEqual((restart["sample_count"], restart["min_headroom_mb"]), (1, 30))
         self.assertEqual((other["sample_count"], other["min_headroom_mb"]), (0, None))
         self.assertEqual((dip["sample_count"], dip["min_headroom_mb"]), (1, -99))
         self.assertIsNone(dip["starters"])
@@ -362,6 +365,9 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual((grant["startup"]["delayed"], grant["startup"]["shortfall_mb"]), (False, 0))
         self.assertEqual((same["startup"], last["startup"], deep["starters"], broken["starters"]), (None,) * 4)
         start, growth, live, *unknown = held["starters"]
+        self.assertEqual(same["starters"], [None, start])
+        self.assertEqual(restart["starters"], [None])
+        self.assertEqual(grant["starters"], [None])   # the peer finished after the repeated poll
         self.assertEqual((start["kind"], start["observed_mb"], start["observed_ns"]), ("startup", 220, observed - 1))
         self.assertEqual(growth, dict(key, role="reviewer", kind="growth", estimate_mb=50,
                                       observed_mb=160, shortfall_mb=110))

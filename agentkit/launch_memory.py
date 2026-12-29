@@ -135,7 +135,8 @@ def completed(db, since):
                 and _measured(baseline, peak) and record.finite_number(growth) and growth >= 0):
             continue
         reading = dict(run_id=run, boot=boot, launched_ns=launched, observed_ns=observed,
-                       role=role, first=first, slot_started_at=slot, peak_mb=peak, growth_mb=growth)
+                       role=role, first=first, slot_started_at=slot, finished_at=finished,
+                       peak_mb=peak, growth_mb=growth)
         by_key[run, boot, launched, observed] = reading
         if first:
             key = run, boot, slot
