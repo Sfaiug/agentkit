@@ -35,9 +35,9 @@ def _path(project):
     return config.STATE / f"test-times-{project}.json"
 
 
-def snapshot(cwd, *, limit=None):
+def snapshot(cwd, *, limit=None, env=None):
     """The repository ID and its test times, shared by every piece of a split."""
-    _, project = gitcall.repository_ids(cwd)
+    _, project = gitcall.repository_ids(cwd, env=env)
     return project, _kept(project, limit)
 
 
@@ -346,7 +346,7 @@ def timed(cwd, versions, command):
     return found
 
 
-def keep(cwd, log, requested=()):
+def keep(cwd, log, requested=(), *, env=None):
     """Add the times the check whose whole output is the file `log` printed to the record of
     `cwd`, the checkout it ran on, the latest of a test's winning; a test whose file that
     checkout no longer has leaves it."""
@@ -366,7 +366,7 @@ def keep(cwd, log, requested=()):
     from . import watch
     try:
         with watch.state_lock():
-            project, previous = snapshot(cwd)
+            project, previous = snapshot(cwd, env=env)
             path = _path(project)
             times = {name: seconds for name, seconds in (read(previous) | found).items()
                      if (Path(cwd) / name.partition("::")[0]).is_file()}

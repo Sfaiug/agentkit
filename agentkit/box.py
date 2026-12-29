@@ -443,7 +443,7 @@ def spilled(cwd):
     """The note that the kernel killed a check of this repository for memory, which its temporary
     files may have filled: for a day its checks keep them on disk."""
     from . import config, gitcall
-    return config.STATE / f"checks-on-disk-{gitcall.repository_id(cwd)}"
+    return config.STATE / f"checks-on-disk-{gitcall.repository_id(cwd, env=dict.fromkeys(gitcall.LOCAL_ENV))}"
 
 
 def _own(scratch, clean, cwd, writable, hidden, check=False):

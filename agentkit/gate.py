@@ -3012,13 +3012,13 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None, c
 
 
 @contextmanager
-def _record(cwd):
+def _record(cwd, env=None):
     """Read the repository ID and test times once for all pieces. A suite inside another's
     turn (`gate_turn`) uses the same snapshot already sent to its helper."""
     if getattr(_GATE_HELD, "times", None) is not None:
         yield _GATE_HELD.times
         return
-    _GATE_HELD.times = suite_times.snapshot(cwd)
+    _GATE_HELD.times = suite_times.snapshot(cwd, **({"env": env} if env is not None else {}))
     try:
         yield _GATE_HELD.times
     finally:
@@ -3029,7 +3029,7 @@ SUITE_CONTROLS = ("AK_HEAVY_TURN", "AK_SHARD", "AK_ONLY", "AK_FAILED", "AK_RAN",
                   "AK_NOT_THERE", "AK_TIMES")
 
 
-def suite_env():
+def suite_env(git_env=None):
     """A done-when command's environment, `AK_HEAVY_TURN=1` only while this thread holds a turn.
 
     A suite that queues behind a host-wide lock of its own would hold the turn for as long as
@@ -3040,6 +3040,10 @@ def suite_env():
     env = gitcall.run_child_env()
     for key in SUITE_CONTROLS:
         env.pop(key, None)
+    if git_env:
+        # Let commands inside the checkout discover its own .git rather than an inherited repo.
+        for key in git_env:
+            env.pop(key, None)
     if getattr(_GATE_HELD, "hold", None) is not None:
         env["AK_HEAVY_TURN"] = "1"
     return env
@@ -3804,15 +3808,16 @@ def _landing_clean_eligible(checked, blamed, chosen, shard, only, known):
 
 
 def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known=(),
-              blamed=False, **kwargs):
+              blamed=False, git_env=None, **kwargs):
     """Run a suite and keep its named reds and flakes beside its check rows, its flakes alone
     where a verdict keeps its reds (`blamed`, `run_done_when`'s)."""
     reds = {}    # also where no caller asks: they decide which goes a suite's pieces get
     flakes = [] if flaky is not None or checked is not None else None
     try:
-        with _record(kwargs["cwd"]) as (project, times):
+        with _record(kwargs["cwd"], env=git_env) as (project, times):
             return _run_suite(command, limit, project=project, times=times, confirmed=reds,
-                              flaky=flakes, checked=checked, known=known, blamed=blamed, **kwargs)
+                              flaky=flakes, checked=checked, known=known, blamed=blamed,
+                              git_env=git_env, **kwargs)
     finally:
         if confirmed is not None:
             confirmed.update(reds)
@@ -3827,7 +3832,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              clean_start=None, **kwargs):
+              clean_start=None, git_env=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3911,7 +3916,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         prepare, remote_commit = {"first": prompts.at_commit(commit)}, {"commit": commit}
     else:
         prepare, remote_commit = {}, {}
-    env = suite_env()
+    env = suite_env(git_env)
     if shard is not None:
         label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
@@ -4052,7 +4057,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             deadline += queued
             if on_wait is not None:
                 on_wait(queued)
-            env = suite_env()
+            env = suite_env(git_env)
             return joined
 
         first = getattr(_GATE_HELD, "first", None)
@@ -4080,7 +4085,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         # (`_GateHold.uneven`), its turns are its pieces at once.
         at_once = len(hold.slots) if hold else count
         # the piece threads do not inherit this thread's held turn
-        env = suite_env()
+        env = suite_env(git_env)
         cancel, writing = threading.Event(), threading.Lock()
         last_shard = None
         measure = _SuiteMeasure(run_dir)
@@ -4613,7 +4618,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             command, path=Path(os.devnull), until=until)
                         if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
                             hold.uneven, pieces_left.hold, env, here = (
-                                True, hold, suite_env(), True)
+                                True, hold, suite_env(git_env), True)
                             pieces_left.spare()    # its last may have started there meanwhile
                             futures.append(pool.submit(place))
                     for future in futures:
@@ -4668,7 +4673,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold = getattr(_GATE_HELD, "hold", None)
                 if hold is not None:
                     hold.alone()
-                env = suite_env()
+                env = suite_env(git_env)
 
             # What a machine failed or stopped runs again here, a stopped piece alone, below; what
             # it lost or had no room for, on the first machine with room, this one included. The
@@ -5158,15 +5163,16 @@ def _has_git_checkout(cwd):
     return False
 
 
-def _before_artifacts(cwd, artifacts):
+def _before_artifacts(cwd, artifacts, git_env=None):
     # Only a complete checkout diff may mark paths as gate artifacts; None or a plain directory skips both reads.
-    return set(gitcall.dirty_paths(cwd, check=True)) if artifacts is not None and _has_git_checkout(cwd) else None
+    return (set(gitcall.dirty_paths(cwd, env=git_env, check=True))
+            if artifacts is not None and _has_git_checkout(cwd) else None)
 
 
-def _update_artifacts(cwd, artifacts, before):
+def _update_artifacts(cwd, artifacts, before, git_env=None):
     if before is None:
         return
-    after = set(gitcall.dirty_paths(cwd, check=True))
+    after = set(gitcall.dirty_paths(cwd, env=git_env, check=True))
     gitcall.update_artifacts(artifacts, before, after)
 
 
@@ -5185,7 +5191,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
-                  stop_after=None, seen=None, missing=None, failed=None):
+                  stop_after=None, seen=None, missing=None, failed=None, git_env=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5289,7 +5295,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         clean_timings.clear()
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
-    before = _before_artifacts(cwd, artifacts)
+    before = _before_artifacts(cwd, artifacts, git_env=git_env)
     chunks, ok, held_none = [], True, False
     # all commands and their retries share one log
     requested = None if chosen else exported(cmds)
@@ -5408,7 +5414,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
-                        helper_free=helper_free, clean_start=clean_start)
+                        helper_free=helper_free, clean_start=clean_start,
+                        **({"git_env": git_env} if git_env is not None else {}))
                     helper_free = None
                     ended["exit"] = None if killed else code
                     end = progress.tell()
@@ -5586,12 +5593,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             log(stopped_line)
     text = "\n\n".join(chunks)
     if requested is not None:
-        suite_times.keep(cwd, log_path, requested)
+        suite_times.keep(cwd, log_path, requested, **({"env": git_env} if git_env is not None else {}))
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
     worker.kill_marked(gitcall.run_child_env().get(worker.RUN_MARKER), log=log)
-    _update_artifacts(cwd, artifacts, before)
+    _update_artifacts(cwd, artifacts, before, git_env=git_env)
     if clean_timings is not None and clean and ok and not held_none:
         clean_timings.update(clean)
     return (None if held_none and ok else ok), text

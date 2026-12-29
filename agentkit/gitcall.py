@@ -598,10 +598,15 @@ def repo_line(meta, task_path):
                            "does not have") from None
 
 
+# Caller config and replacement-object controls name no repository, so pinned reads keep them.
+_CALLER_CONTROLS = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+                    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE")
+
+
 def base_env(repo):
-    """Pin the checkout but keep the caller's URL rewrites for both fetch and set-head."""
+    """Pin the checkout while keeping caller URL rewrites and replacement-object controls."""
     return {name: value for name, value in project_env(repo).items()
-            if name not in ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")}
+            if name not in _CALLER_CONTROLS}
 
 
 def default_base(repo, log):
@@ -1048,13 +1053,15 @@ def main_checkout(repo):
     return _repository_paths(repo)[0]
 
 
-def _repository_paths(repo, env=None):
+def _repository_paths(repo, env=None, *, strict=None):
     """The path used by `main_checkout` and the Git directory if stored separately."""
     from . import update, versions
+    if strict is None:
+        strict = env is not None
     try:
         common = common_dir(repo, env=env).resolve()
     except config.Error:
-        if env is not None:
+        if strict:
             raise
         return Path(repo), None
     if common == versions.repository().resolve():
@@ -1062,9 +1069,9 @@ def _repository_paths(repo, env=None):
     return common.parent, common if common.name != ".git" else None
 
 
-def repository_id(repo):
+def repository_id(repo, *, env=None):
     """A short name shared by a repository's worktrees and its check clones (`clone_borrowing`)."""
-    return repository_ids(repo)[0]
+    return repository_ids(repo, env=env)[0]
 
 
 def _checkout_env(repo):
@@ -1090,11 +1097,11 @@ def _checkout_env(repo):
     return env
 
 
-def repository_ids(repo, *, strict=False):
+def repository_ids(repo, *, strict=False, env=None):
     """The existing helper key and the key for suite timings. Separate Git directories can
     share a parent, but changing the helper key would lose its saved VM memory floor.
     A strict read requires the requested checkout to answer for itself or raises config.Error."""
-    env = _checkout_env(repo) if strict else None
+    env = _checkout_env(repo) if strict else env
 
     def configured(name):
         code, told, err = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name], env=env)
@@ -1105,7 +1112,7 @@ def repository_ids(repo, *, strict=False):
 
     if key := configured("ak.repository"):
         return key, configured("ak.suiteRepository") or key
-    checkout, separate = _repository_paths(repo, env)
+    checkout, separate = _repository_paths(repo, env, strict=strict)
     key = hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
     if separate:
         return key, hashlib.sha256(b"gitdir\0" + os.fsencode(separate)).hexdigest()[:12]
@@ -1287,9 +1294,7 @@ def commit_leftovers(wt, log, artifacts, state):
     caller's config and choice of replacement objects name no repository, so they stay.
     """
     alone = project_env(wt)     # asked once: every read below drops the same variables
-    env = {name: value for name, value in alone.items() if name not in (
-        "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS",
-        "GIT_REPLACE_REF_BASE")}
+    env = {name: value for name, value in alone.items() if name not in _CALLER_CONTROLS}
     env["GIT_WORK_TREE"] = str(Path(wt).absolute())
     try:
         own = own_git_dir(wt, env)
@@ -1424,6 +1429,7 @@ def hidden_edits(wt, env, wanted):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+            "-c", "core.ignoreStat=false",
             "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=b"".join(info))
         return set(_diff_paths(wt, env=tmp_env, check=True)) & flagged
 
@@ -1791,12 +1797,12 @@ def no_auto_gc(repo):
                 git(repo, "config", "--worktree", "--replace-all", key, value, env=env)
 
 
-def add_worktree(repo, path, *args, mark=None):
+def add_worktree(repo, path, *args, mark=None, env=None):
     """(exit code, output) of `git worktree add` making `path`, locked as `MAKING` until git
     has made it and, given `mark`, that file, naming this process as its maker
     (`record.process_owner`), is in the checkout's own git directory."""
     no_auto_gc(repo)
-    env = _worktree_env(repo)
+    env = _worktree_env(repo) if env is None else env
     code, out = git_out(repo, "worktree", "add", "--lock", "--reason", MAKING, str(path), *args,
                         env=env)
     if code == 0:
@@ -1854,13 +1860,13 @@ def make_worktree(repo, run_id, slug, base):
     return wt, branch
 
 
-def commit_identity(wt):
+def commit_identity(wt, *, env=None):
     # Read HEAD itself and open only its root by matching the reserved top-level .git.
     # --simplify-merges moves parent comparisons into the walk that --no-walk skips.
     # Otherwise even --sparse compares a merge with its first parent for the pathspec.
     raw = git(wt, "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--simplify-merges",
               "--objects", "--no-object-names", "HEAD", "--", ":(top,literal).git",
-              env={**EXACT_PATHS, "GIT_NO_LAZY_FETCH": "1"}, decode=bytes)
+              env={**(env or {}), **EXACT_PATHS, "GIT_NO_LAZY_FETCH": "1"}, decode=bytes)
     if isinstance(raw, bytes) and (pair := re.fullmatch(rb"([0-9a-f]+)\n([0-9a-f]+)\n", raw)):
         head, tree = pair.groups()
         if len(head) == len(tree) in (40, 64) and head.strip(b"0") and tree.strip(b"0"):
