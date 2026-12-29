@@ -5,6 +5,8 @@ from collections import Counter
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)
 
 def load_json(raw):
@@ -400,6 +402,7 @@ def _kc_lock(svc, namespace=None):
 def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
     """Checks every path before creating or opening any, then runs swap locked with signals blocked;
     when it fails, each change swap recorded in undo is put back on its own, in the order recorded."""
+    from agentkit import config
     try:
         def read_b():
             data = load_json(read_reg_mode(src_b)[0])
@@ -446,6 +449,8 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
             check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat) + file_ids(sources + [src_b]))
+            # Seat preparation locks the config by its original name, even through a symlink.
+            locks.enter_context(config.harness_lock(Path(dst_b)))
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")

@@ -119,6 +119,7 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.assertEqual((p.returncode, calls[0]["dir"], self.tok()), (0, None, "plain"))
 
     def test_commit_pair_rollback_and_target_checks(self):
+        self.enterContext(mock.patch.dict(os.environ, HOME=str(self.home)))
         stage_login = runpy.run_path(str(STAGE))
         sa, sb = self.root / "sa.json", self.root / "sb.json"
         da, db = self.root / "live/a.json", self.root / "live/b.json"
