@@ -3445,8 +3445,7 @@ def fetch_project(repo):
     fails. Return the environment used to read the same refs after the pass."""
     from . import run
     env = gitcall.project_env(repo)
-    run.fetch(repo, "--quiet", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*",
-              check=True, env=env)
+    run.fetch(repo, "--quiet", *run.FETCH_ORIGIN_BRANCHES, check=True, env=env)
     run.git(repo, "remote", "set-head", "origin", "--auto", env=env)
     return env
 

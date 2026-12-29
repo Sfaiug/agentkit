@@ -217,10 +217,14 @@ def run_repo(receipt, task_path, meta, task_file=None, *, inherit_cwd=True):
     return repo
 
 
+# Ignore the checkout's own remote.origin.fetch rules so an explicit refresh updates only
+# origin's tracking refs and never writes to or fails on local branches.
+FETCH_ORIGIN_BRANCHES = ("--prune", "--refmap=", "origin", "+refs/heads/*:refs/remotes/origin/*")
+
+
 def fetch_branches(repo):
     """Every branch origin has, as it has it now: (code, out) as `fetch` answers."""
-    return fetch(repo, "origin", "--prune", "+refs/heads/*:refs/remotes/origin/*",
-                 env=gitcall.base_env(repo))
+    return fetch(repo, *FETCH_ORIGIN_BRANCHES, env=gitcall.base_env(repo))
 
 
 def require_checkout(state):
