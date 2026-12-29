@@ -746,8 +746,8 @@ def ak_prompt(session, said, notice):
                for sent in typed_since(session, 0))
 
 
-# Only the seat can tell which questions a message leaves open (`answered`). Tell it as it
-# asks and with the reply: Claude Code drops the card's context when the owner presses Esc.
+# Only the seat can tell which questions a message leaves open (`answered`). Repeat the
+# reminder with the reply because dismissing a card can discard its context.
 AGAIN = ("Any message the owner types counts as the answer to every open question: "
          "ask again at once any it leaves open.")
 QUESTION_CONTEXT = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": AGAIN}}
