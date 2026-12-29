@@ -1746,6 +1746,7 @@ def decision_line(state, run_dir, outcome=None, save=True, report=False, way=...
 
 def _at_budget(state):
     return (state.get("state") == "fail"
+            and (not state.get("review_pr") or state.get("own_pr"))
             and len(state.get("round_summaries") or []) >= (state.get("rounds") or 0) > 0)
 
 

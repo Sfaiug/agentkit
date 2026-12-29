@@ -102,6 +102,9 @@ class OwnPrRounds(OwnPr):
         self.assertEqual(len(self.prompts), 1)
         self.assertEqual(self.fixes, [])
         self.assertEqual(self.events, ["event=REQUEST_CHANGES"])
+        self.assertIn("\nNext: read the result\n", (self.run_dir / "result.md").read_text())
+        run.announce(state, self.run_dir, lambda _: None, self.cfg)
+        self.assertIn("Next: read the result.", self.notices[-1])
 
     def test_a_crash_in_the_fixer_turn_resumes_it_without_repeating_the_review(self):
         fix = self.fix
