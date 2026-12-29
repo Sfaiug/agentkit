@@ -703,6 +703,8 @@ class Lander(LanderFixture, unittest.TestCase):
         run.git(self.repo, "config", "ak.suiteRepository", "bbbbbbbbbbbb")
         suite_times._path("bbbbbbbbbbbb").write_text('{"base.txt":7}')
         (self.repo / "base.txt").write_text("tip")
+        (self.repo / "fixtures").mkdir()
+        (self.repo / "fixtures/input").write_text("original")
         self.commit("tip")
         for repo in (self.repo, other):
             (repo / "base.txt").write_text("staged")
@@ -731,6 +733,7 @@ class Lander(LanderFixture, unittest.TestCase):
             case $action in
                 move) git reset --hard HEAD^ ;;
                 edit) echo changed >base.txt ;;
+                unreadable) echo changed >fixtures/input && chmod 000 fixtures ;;
                 add) touch draft ;;
                 --*) git update-index "$action" base.txt && echo changed >base.txt ;;
             esac
@@ -739,12 +742,27 @@ class Lander(LanderFixture, unittest.TestCase):
         env = dict(GIT_TRACE="1", GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
                    GIT_INDEX_FILE=str(other / ".git/index"))
         with patch.dict(os.environ, env):
-            edits = ["move", "edit", "add", "--skip-worktree", "--assume-unchanged"]
+            edits = ["move", "edit", "unreadable", "add", "--skip-worktree", "--assume-unchanged"]
             versions = [(self.base, ["base"]), *(("HEAD", [edit]) for edit in edits), ("HEAD", ["tip"])]
             self.assertEqual(suite_times.timed(self.repo, versions, command),
                              [{"base": 2}] + [{}] * len(edits) + [{"tip": 2}])
             self.assertEqual({key: os.environ[key] for key in env}, env)
         self.assertEqual(state(), before)
+
+    def test_timing_checks_the_submodule_revision_even_when_status_ignores_it(self):
+        self.advance()
+        run.git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                str(self.remote), "lib")
+        run.git(self.repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all")
+        self.commit("add library")
+        command = """
+            set -e
+            git -c protocol.file.allow=always submodule update --init -q
+            if grep -qx previous "$AK_ONLY"; then git -C lib checkout -q HEAD^; fi
+            echo 'PASS  integration (45s)'
+        """
+        versions = [("HEAD", ["current"]), ("HEAD", ["previous"])]
+        self.assertEqual(suite_times.timed(self.repo, versions, command), [{"integration": 45}, {}])
 
     def test_an_old_name_outside_utf8_leaves_only_its_own_comparison_untimed(self):
         raw = self.repo / os.fsdecode(b"test_\xff.py")

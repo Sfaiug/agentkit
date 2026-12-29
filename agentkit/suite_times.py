@@ -324,7 +324,8 @@ def runner_path(name):
 def _unchanged(checkout, sha, env):
     try:
         return (gitcall.git(checkout, "rev-parse", "--verify", "HEAD", env=env) == sha
-                and not gitcall.git(checkout, "status", "--porcelain", "--untracked-files=normal", env=env)
+                and not gitcall._listing(checkout, "status", "--porcelain", "-z", "--untracked-files=normal",
+                                         "--ignore-submodules=none", check=True, env=env)
                 and not gitcall.hidden_edits(checkout, env, lambda path: True))
     except gitcall.Stopped:
         raise
