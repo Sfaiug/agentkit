@@ -10,7 +10,6 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import json
-import math
 import os
 import posixpath
 import re
@@ -66,7 +65,7 @@ class Machine(namedtuple("Machine", "name checks said")):
         words = [self.kind, f"{said['system']} {said['processor']}",
                  f"{said['cores']} cores, load {said['load']:.1f}",
                  f"{_gb(said['memory_mb'])}, {_gb(said['free_mb'])} free",
-                 f"{_gb(min(said['disk_free_mb'], said.get('host_free_mb', math.inf)))} disk free",
+                 *disk_space(said),
                  *(["on power" if said["power"] else "on battery"] if said["battery"] else []),
                  f"last answered {_when(said['at'])}"]
         return f"{shown}: {' · '.join(words)}"
@@ -538,6 +537,14 @@ def _said(answer):
                 | {name: kind(said[name]) for name, kind in MAY.items() if name in said})
     except (KeyError, ValueError):
         return None
+
+
+def disk_space(said):
+    """The room the machine can use, leaving the disk's own reading for readings.disk_hour."""
+    if "disk_free_mb" not in said:
+        return []
+    free = said["disk_free_mb"]
+    return [f"{_gb(min(free, said.get('host_free_mb', free)))} disk free"]
 
 
 def _gb(mb):

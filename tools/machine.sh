@@ -51,8 +51,8 @@ if [ "${0##*/}" != mac.sh ]; then
     linux_power || :
     # A guest's disk grows only while its host has room, as each folder the host shares tells
     # (`host.disk_use`).
-    df -Pk -t virtiofs 2>/dev/null | awk '
-      NR > 1 && $4 ~ /^[0-9]+$/ && (!n++ || $4 + 0 < room) {room = $4 + 0}
+    df -k --output=avail -t virtiofs 2>/dev/null | awk '
+      NR > 1 && $1 ~ /^[0-9]+$/ && (!n++ || $1 < room) {room = $1}
       END {if (n) print "host_free_mb", int(room / 1024)}'
   fi
   # its host name, by which a listed machine that is the one ak runs on is known

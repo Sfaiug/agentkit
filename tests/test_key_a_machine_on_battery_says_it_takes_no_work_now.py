@@ -20,7 +20,7 @@ from fixtures.akterm import Terminal
 
 MINUTE = 60
 LISTED = ("acme-laptop", "acme-plugged", "acme-shut")
-USED = "sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used"
+USED = "sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used · 100 GB disk free"
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 

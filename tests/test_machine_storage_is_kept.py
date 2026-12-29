@@ -29,11 +29,14 @@ class MachineStorageIsKept(unittest.TestCase):
     def test_a_guest_has_no_more_room_than_its_host(self):
         with tempfile.TemporaryDirectory() as tmp:
             (df := Path(tmp, "df")).write_text(
-                '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
-                'case $* in *virtiofs) for room in $ROOMS; do echo "share 1 1 $((room << 20)) 1% /mnt/$room"; done ;;\n'
+                '#!/bin/sh\ncase $* in *--output=avail*)\n'
+                '  echo Avail; for room in $ROOMS; do echo $((room << 20)); done; exit ;; esac\n'
+                'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                'case $* in *virtiofs*) for room in $ROOMS; do\n'
+                '  echo "Acme Data $((room << 20)) 0 $((room << 20)) 0% /mnt/$room"; done ;;\n'
                 '*) echo "/dev/vda1 $((400 << 20)) $((250 << 20)) $((100 << 20)) 72% /" ;; esac\n')
             df.chmod(0o755)
-            for rooms, shown in (("", 100), ("500 30", 30), ("500", 100)):
+            for rooms, shown in (("", 100), ("500 30", 30), ("500", 100), ("0", 0)):
                 said = machines._said(subprocess.run(
                     ["bash", str(REPO / "tools/machine.sh")], capture_output=True, text=True, check=True,
                     env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "ROOMS": rooms}).stdout)

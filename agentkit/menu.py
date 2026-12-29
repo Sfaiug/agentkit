@@ -7493,7 +7493,7 @@ def machine_value(machine, stand_in=None):
     elif said:
         busy = min(100, max(0, round(100 * said["load"] / max(1, said["cores"]))))
         used = machines._gb(total - free).removesuffix(" GB")
-        words += [f"{busy}% busy · {used} of {machines._gb(total)} used"]
+        words += [f"{busy}% busy · {used} of {machines._gb(total)} used", *machines.disk_space(said)]
         if not here and machines.on_battery(said):
             return " · ".join([*words, *also, "on battery · no work until on power"])
         if not here and machines.lid_closed(said):

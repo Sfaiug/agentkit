@@ -27,12 +27,12 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 GLYPH_SGR = re.compile(r"((?:\x1b\[[0-9;]*m)+) ?([●○])")
 
 
-def reading(system, cores, memory, free, load):
+def reading(system, cores, memory, free, load, **disk):
     """A machine's record: two checks a minute apart, both answered."""
     return {"checks": [[AT - 60, True], [AT, True]], "said": {
         "at": AT, "system": system, "processor": "arm64", "cores": cores,
         "memory_mb": memory * 1024, "free_mb": free * 1024, "load": load,
-        "disk_free_mb": 102400, "battery": system == "macOS", "power": 1}}
+        "disk_free_mb": 102400, **disk, "battery": system == "macOS", "power": 1}}
 
 
 def mark_styles(line):
@@ -53,8 +53,8 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
                   '[machines.acme-mac]\nwork = ["tests"]\n'
                   '[machines.acme-idle]\nwork = []\n')
         home.write(".agentkit/state/machines.json", {
-            "this one": reading("Linux", 18, 47, 35, 5.58),
-            "acme-linux": reading("Linux", 8, 16, 12, 2.0),
+            "this one": reading("Linux", 18, 47, 35, 5.58, disk_free_mb=65 * 1024, host_free_mb=37 * 1024),
+            "acme-linux": reading("Linux", 8, 16, 12, 2.0, host_free_mb=30 * 1024),
             "acme-mac": reading("macOS", 4, 8, 6, 1.0)})
         home.env["AK_NOW"] = TOLD
         began = home.ak("standby", "--began")
@@ -91,9 +91,9 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         before = self.config.read_bytes()
         screen = self.open_page()
         want = {
-            "this one": "● runs  ● tests  home · 18 cores · 47 GB · 31% busy · 12 of 47 GB used",
-            "acme-linux": "● runs  ○ tests  new · 8 cores · 16 GB · 25% busy · 4 of 16 GB used",
-            "acme-mac": "○ runs  ● tests  sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used",
+            "this one": "● runs  ● tests  home · 18 cores · 47 GB · 31% busy · 12 of 47 GB used · 37 GB disk free",
+            "acme-linux": "● runs  ○ tests  new · 8 cores · 16 GB · 25% busy · 4 of 16 GB used · 30 GB disk free",
+            "acme-mac": "○ runs  ● tests  sometimes on · 4 cores · 8 GB · 25% busy · 2 of 8 GB used · 100 GB disk free",
             "acme-idle": "○ runs  ○ tests  new · never answered",
         }
         rows = {name: self.row_of(screen, name) for name in want}
