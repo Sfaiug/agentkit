@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, handback, orch, watch  # noqa: E402
+from agentkit import config, handback, job as jobs, orch, watch  # noqa: E402
 
 SEAT = "acme-api"
 CLOSED = "session closed by the owner: reopen it from past sessions"
@@ -46,6 +46,28 @@ class ClosedSeatCountsWaitingHandbacks(Sandbox):
         self.assertTrue(watch.unheard([queued]))
         self.assertEqual(self.reason(self.heard + [waiting, queued]),
                          ("idle", f"{CLOSED} · 2 hand-backs waiting"))
+        self.assertEqual(self.reason([waiting]), ("idle", f"{CLOSED} · 1 hand-back waiting"))
+
+    def test_a_job_s_result_waits_too_and_its_open_wait_leaves_it_closed(self):
+        (config.JOBS / "ship").mkdir(parents=True)
+        jobs.save_job(config.JOBS / "ship", {"job_id": "ship", "seat": SEAT, "tasks": [],
+                                             "handback_pending": "job ship: done"})
+        watch.seat_write(SEAT, wait={"kind": "until", "on": "the review", "until": "2099-01-01",
+                                     "at": 9000})
+        self.assertEqual(self.reason(self.heard), ("idle", f"{CLOSED} · 1 hand-back waiting"))
+        # A merged run awaiting its live check also leaves an owner-closed seat idle with its
+        # waiting hand-backs visible, while a pane that died on its own still waits on the check.
+        live = ended("fix-api-live", merged=True, repo=str(config.CODE / "acme"),
+                     finished_at=9950, handed_back=9960, reported=True,
+                     health={"command": "true"})
+        self.assertEqual(self.reason([*self.heard, live]),
+                         ("idle", f"{CLOSED} · 1 hand-back waiting"))
+        watch.seat_write(SEAT, closed_by_owner=None, stopped_at=None, wait=None)
+        dead = watch.session_state(SEAT, now=10000, session={"name": SEAT, "exited": True},
+                                   number=3, records=[*self.heard, live], live={}, harness=None,
+                                   auth_out={}, gh_out={}, token_out=None, previous={})
+        self.assertEqual(dead["word"], "working")
+        self.assertIn("waiting on the live check", dead["reason"])
 
 
 if __name__ == "__main__":

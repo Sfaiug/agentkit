@@ -39,7 +39,7 @@ class ClosedSeatCountsOnlyWaitingHandbacks(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         reason = lambda name: re.search(rf"^{name} .*\n.*\n  reason: +(.*)", done.out, re.M)[1]
         self.assertEqual(reason("acme"), CLOSED)
-        self.assertEqual(reason("beta"), f"{CLOSED} · 1 hand-backs waiting")
+        self.assertEqual(reason("beta"), f"{CLOSED} · 1 hand-back waiting")
 
 
 if __name__ == "__main__":

@@ -145,7 +145,7 @@ class NoReplay(Sandbox):
         found = watch.session_state(SEAT, session={"name": SEAT, "exited": True},
                                     cfg=self.cfg, number=1)
         self.assertIn("session closed by the owner", found["reason"])
-        self.assertIn("hand-backs waiting", found["reason"])
+        self.assertIn("1 hand-back waiting", found["reason"])
 
     def test_reopening_the_seat_delivers_it(self):
         directory = self.fresh("run-back")

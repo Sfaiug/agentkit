@@ -288,15 +288,16 @@ def _hint(text):
 
 def whys(info):
     """Line two, one version for each of `WHYS`, as tmux text: every task's squares
-    (`menu.squares`) -- then, where it needs you, the
-    reason no chat shows, alone where no task is in flight -- then those squares alone; and
+    (`menu.squares`) -- then, where it needs you, the reason no chat shows, or what an idle seat
+    has yet to be told, alone where no task is in flight -- then those squares alone; and
     again with them cut to six, then to one and the count of the rest, so a narrow client still
     sees its tasks (`_left`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
     from . import menu
     reason, tasks = "", info.get("tasks") or []
-    if info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn")):
+    if (info.get("word") == "needs you" and (not info.get("question") or info.get("in_turn"))
+            or info.get("word") == "idle" and info.get("sentence")):
         reason = orch.tmux_text(terminal.plain(info.get("sentence") or ""))
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
             return [reason] * len(WHYS)
@@ -521,7 +522,8 @@ def redress(session, answer, records=None, mine=None):
         lasts = [menu.last_column(word, *progress, cells, narrow=True, tmux=True,
                                   unsent=answer.get("unsent"), back=answer.get("resumes_at"))
                  for cells in BARS]
-        info = {"word": word, "sentence": answer.get("reason"), "question": answer.get("question"),
+        info = {"word": word, "sentence": answer.get("bar") or answer.get("reason"),
+                "question": answer.get("question"),
                 "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
