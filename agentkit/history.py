@@ -9,13 +9,12 @@ import os
 import re
 import socket
 import sqlite3
-import stat
 import threading
 import time
 from pathlib import Path
 from statistics import median
 
-from . import config, gitcall, hand_in, host, record, waiter
+from . import config, gitcall, hand_in, host, launch_memory, record, waiter
 
 _LOCK = threading.Lock()
 SUMMARY_TASKS = 20    # the status line looks back over this many finished runs per repo
@@ -2187,38 +2186,18 @@ def _start_reading(run_id, pid):
     Admission takes a missing launch stamp for a start (`gate._shows_nothing_yet`); a measurement
     needs proof of one, read again after the memory so nothing it names changed meanwhile.
     """
-    def evidence():
-        # here, not at the top: these import history
-        from . import gate, orch, turns, worker
-        run_dir = config.RUNS / run_id
-        state = json.loads(host._read_regular(run_dir / "run.json", None, os.O_NOFOLLOW, "utf-8")
-                           or "{}")
-        # The stamp names no step: one from before `step_at` is the previous step's worker.
-        step, since = state.get("step"), (state.get("slot_started_at"), state.get("step_at"))
-        if (state.get("run_id") != run_id or state.get("pid") != pid
-                or step not in ("executor", "reviewer") or gate.slot_place(state) != "holding"
-                or not all(map(record.finite_number, since))):
-            return None
-        birth, saved = host.process_identity(pid), state["process_identity"]
-        if any(saved[key] != birth[key] for key in ("boot", "ticks")):
-            return None
-        launched = os.lstat(run_dir / worker.LAUNCHED)
-        if (not stat.S_ISREG(launched.st_mode) or launched.st_mtime < max(since)
-                or not 0 <= time.time() - launched.st_mtime < gate.STARTING):
-            return None
-        unit = host.cgroup_path(host.process_cgroup(pid))
-        if (unit.parent != orch.run_slice_cgroup() or unit.name not in turns._scope_units(state["scope"])
-                or not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name)):
-            return None
-        return (step, birth["boot"], unit, os.lstat(unit).st_ino, since,
-                launched.st_ino, launched.st_mtime_ns)
+    def starting():
+        launched = (owner.run_dir / worker.LAUNCHED).lstat()
+        if 0 <= time.time() - launched.st_mtime < gate.STARTING:
+            return owner.stamp(launched)
 
     with contextlib.suppress(Exception):    # a lost measurement must not cost the RSS sample
-        if found := evidence():
-            step, boot, unit, *_ = found
-            mb = host.held_mb(unit, swap=True)
-            if record.finite_number(mb) and mb > 0 and evidence() == found:
-                return {step: mb, "boot": boot}
+        from . import gate, worker
+        owner = launch_memory.identity(run_id, pid)
+        if owner and (launched := starting()):
+            mb = owner.measure()
+            if mb and starting() == launched:
+                return {owner.step: mb, "boot": owner.boot}
     return {}
 
 
