@@ -4,7 +4,7 @@
 matching landing checks. `reference` also sees retries within a piece in the same snapshot.
 `split_cost` measures only a clean reference with supervised readings on one machine.
 `same_tree_cost` prices only the newest check of one tree among its line's recent decisions.
-`tip_reference` reads a `behind` decision's own suite; every other reader takes only a `check`.
+`tip_reference` and `tip_repeats` read a `behind` decision's own suite. The others take a `check`.
 `comparison` pairs `reference` with the decision's matching focused trial in that snapshot.
 These observations neither confirm defects nor authorize release.
 """
@@ -21,7 +21,7 @@ from . import batch_replay, history, landing_history, suite_maintenance, verific
 PIECES = 1024       # a larger set is refused unread, so its caller abstains
 TEXT = 1 << 16      # maximum command or alert length
 # One command, so no newline: a stored list holds one command a line.
-_PIECE = re.compile(r"AK_SHARD=([0-9]+)/([0-9]+) ([^\n\0]+)")
+_PIECE = re.compile(r"AK_SHARD=([0-9]+/[0-9]+) ([^\n\0]+)")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _TRIAL_KEYS = frozenset(("v", "forecast", "started_at", "finished_at", "late", "result"))
 _RESULT_KEYS = frozenset(("kind", "asked", "rules", "commit", "tree", "command_sha256", "outcome",
@@ -72,28 +72,37 @@ def complete(rows, digest, began, ended):
     if not (type(rows) is list and 2 <= len(rows) <= PIECES and type(digest) is str
             and _moment(began) and _moment(ended)):
         return None
-    wholes, shares = set(), set()
     for row in rows:
-        if not (type(row) is tuple and len(row) == 9):
+        if not (type(row) is tuple and len(row) == 9
+                and all(type(code) is int and code == 0 for code in row[3:6])):
             return None
-        repository, split, command, *codes, requested, started, finished = row
+    if _split(rows, digest, began, ended, len(rows)):
+        return rows[0][0], rows[0][1], len(rows)
+    return None
+
+
+def _split(rows, digest, began, ended, size):
+    """Group one complete split by share, keeping each share's attempts in recording order."""
+    wholes, shares = set(), {}
+    for row in rows:
+        repository, split, command, _, _, _, requested, started, finished = row[:9]
         piece = type(command) is str and len(command) <= TEXT and _PIECE.fullmatch(command)
         if not (piece and type(repository) is str and re.fullmatch("[0-9a-f]{12}", repository)
                 and type(split) is str and re.fullmatch("[0-9a-f]{24}", split)
-                and all(type(code) is int and code == 0 for code in codes)
                 and all(map(_moment, (requested, started, finished)))
                 and began <= requested <= started <= finished <= ended):
             return None
-        share, count, suite = piece.groups()
-        wholes.add((repository, split, count, suite))
-        shares.add(share)
-    (repository, split, count, suite), *others = wholes
-    # Comparing with str(k) admits one spelling of each share and parses no number from text.
-    if (others or count != str(len(rows)) or shares != {str(k) for k in range(1, len(rows) + 1)}
-            or not suite.strip()      # a blank suite runs no command
+        share, suite = piece.groups()
+        wholes.add((repository, split, suite))
+        shares.setdefault(share, []).append(row[3:])
+    # Comparing strings admits one spelling of each share and parses no number from text.
+    if len(wholes) != 1 or shares.keys() != {f"{k}/{size}" for k in range(1, size + 1)}:
+        return None
+    _, _, suite = wholes.pop()
+    if (not suite.strip()
             or hashlib.sha256(json.dumps([suite], separators=(",", ":")).encode()).hexdigest() != digest):
         return None
-    return repository, split, len(rows)
+    return shares
 
 
 def _moment(value):
@@ -116,6 +125,12 @@ def tip_reference(decision_id):
     `files`, the line, its times and `members`: the runs owed a check, which proves neither that
     the tip holds them nor that a test covers them."""
     return _read(decision_id, "tip")
+
+
+def tip_repeats(decision_id):
+    """Both failed narrow attempts' wall seconds by share for a tip with at least two such
+    shares. The rows identify attempts, not the tests they ran or why they failed."""
+    return _read(decision_id, "repeats")
 
 
 def split_cost(decision_id):
@@ -242,11 +257,41 @@ def _alert(raw, outcome, *, with_files=False):
     return {**data, "files": files} if with_files else data
 
 
+def _place(value):
+    return type(value) is str and value.strip() and "\0" not in value
+
+
+def _repeats(rows, digest, began, ended, attempts):
+    from . import gate
+
+    shares = _split(rows, digest, began, ended, len(attempts))
+    # The alert has counts but no share identities.
+    if not shares or sorted(map(len, shares.values())) != sorted(attempts):
+        return None
+    places, repeats = set(), {}
+    for share, runs in shares.items():
+        previous, seconds = began, []
+        for index, (code, rerun, narrow, requested, started, finished, place) in enumerate(runs):
+            if (not all(type(n) is int for n in (code, rerun, narrow)) or not gate.ran_to_end(code)
+                    or rerun != int(index > 0) or narrow != rerun or requested < previous
+                    or len(runs) > 1 and code == 0):
+                return None
+            if narrow:
+                if not _place(place) or finished <= started:
+                    return None
+                places.add(place)
+                seconds.append(finished - started)
+            previous = finished
+        if seconds:
+            repeats[share] = tuple(seconds)
+    return repeats if len(places) == 1 else None
+
+
 def _cost(split, head, digest, rows):
     from . import record
 
     place = rows[0][-3]
-    if not (type(place) is str and place.strip() and "\0" not in place):
+    if not _place(place):
         return None
     cpus = []
     seconds = peak = 0
@@ -280,11 +325,18 @@ def _read(decision_id, view, newest=None):
     """`view` of the decision `decision_id`, or of the one `newest`, a (line, tree), picks in the same read."""
     if not newest and (type(decision_id) is not int or decision_id <= 0):
         return None
-    decided, kind = ("behind", "tip") if view == "tip" else ("check", "landing")
+    tip = view in ("tip", "repeats")
+    decided, kind = ("behind", "tip") if tip else ("check", "landing")
     # Once validated, the alert survives even if the split proof exhausts its read budget.
     observation = compared = None
 
-    def result(split=None):
+    def result(rows=None):
+        if view == "repeats":
+            return _repeats(rows, digest, began, ended, attempts) if rows else None
+        split = None
+        if rows:
+            pieces = [row[:-3] for row in rows] if view == "cost" else rows
+            split = complete(pieces, digest, began, ended)
         if view == "split":
             return split
         if observation is None:
@@ -309,7 +361,7 @@ def _read(decision_id, view, newest=None):
             # The lander adds these columns only when it first records each observation.
             extra = ("verification_alert, verification_forecast, verification_trial" if view == "comparison"
                      else "NULL, NULL, NULL" if view == "split" else "verification_alert, NULL, NULL")
-            extra += ", members, batch_size" if view == "tip" else ", NULL, NULL"
+            extra += ", members, batch_size" if tip else ", NULL, NULL"
             decision = db.execute(
                 "SELECT line, run_id, tree_sha, head_sha, started_at, finished_at, "
                 f"after_check, through_check, verification_shadow, outcome, {extra} "
@@ -324,12 +376,14 @@ def _read(decision_id, view, newest=None):
                     and _moment(began) and _moment(ended) and began <= ended
                     and type(after) is int and type(through) is int and 0 <= after < through):
                 return None
+            limit = PIECES
+            measures = ", place, box_cpu_seconds, peak_mb" if view == "cost" else ""
             if view != "split":
-                evidence = _alert(raw, outcome, with_files=view == "tip")
+                evidence = _alert(raw, outcome, with_files=tip)
                 if evidence is None:
                     return None
                 observation = dict(evidence, seal=seal, head_sha=head, outcome=outcome)
-                if view == "tip":
+                if tip:
                     owed = batch_replay._batch(members, size)
                     # A tip adds nothing to its base, and `_batch` alone would drop earlier names.
                     if not (owed and run in owed and len(json.loads(members)) == size
@@ -340,17 +394,22 @@ def _read(decision_id, view, newest=None):
                     compared = _trial(forecast, trial, head, tree, digest, began, ended)
                     if compared is None:
                         return None
-                if outcome == "fail" or observation["flaky"] or max(observation["attempts"]) > 1:
+                attempts = observation["attempts"]
+                if view == "repeats":
+                    if (outcome != "fail" or not observation["labels"] or observation["flaky"]
+                            or attempts.count(3) < 2 or not set(attempts) <= {1, 3}):
+                        return None
+                    limit, measures = sum(attempts), ", place"
+                elif outcome == "fail" or observation["flaky"] or max(attempts) > 1:
                     return result()
             elif outcome != "pass":
                 return None
             # The index's implicit rowid bounds the search even on a run with many later retries.
-            measures = ", place, box_cpu_seconds, peak_mb" if view == "cost" else ""
             checks = db.execute(
                 "SELECT repository_id, split_id, command, exit, rerun, narrow, "
                 f"requested_at, started_at, finished_at{measures} FROM checks INDEXED BY checks_run_id "
-                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind=? AND tree=? LIMIT ?",
-                (run, after, through, kind, head, PIECES + 1))
+                "WHERE run_id=? AND rowid>? AND rowid<=? AND kind=? AND tree=? ORDER BY rowid LIMIT ?",
+                (run, after, through, kind, head, limit + 1))
             rows = []
             for row in checks:
                 # The byte limit allows four bytes per character. Reject oversized text before
@@ -358,8 +417,7 @@ def _read(decision_id, view, newest=None):
                 if any(isinstance(value, (str, bytes)) and len(value) > TEXT for value in row):
                     return result()
                 rows.append(row)
-        pieces = [row[:-3] for row in rows] if measures else rows
-        return result(complete(pieces, digest, began, ended))
+        return result(rows)
     # A lone surrogate in a line cannot be bound.
     except (OSError, sqlite3.Error, OverflowError, MemoryError, UnicodeEncodeError):
         return result()
