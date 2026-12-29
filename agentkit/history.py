@@ -642,8 +642,6 @@ def _suite_repository(repo):
         return None
     try:
         return gitcall.repository_ids(checkout, strict=True)[1]
-    except gitcall.Stopped:
-        raise
     except (config.Error, OSError, ValueError):
         return None
 

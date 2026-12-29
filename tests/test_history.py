@@ -50,7 +50,8 @@ class HistoryTests(unittest.TestCase):
             db.execute(history.SCHEMA)
             db.execute("INSERT INTO runs (run_id, repo) VALUES ('old', 'acme')")
         repo = str(self.home / "acme")
-        history.start_run("r1", repo=repo, executor="opus")    # missing checkout
+        with patch.object(gitcall, "repository_ids", side_effect=gitcall.Stopped("timeout")):
+            transitions.history_start({"run_id": "r1", "repo": repo, "executor": "opus"})
         history.update_run("r1", suite_repository_id="a" * 12)
         with patch.object(gitcall, "repository_ids", side_effect=OSError("cannot fork")):
             transitions.history_start({"run_id": "r1", "repo": repo, "reviewer": "astra"})
@@ -61,11 +62,12 @@ class HistoryTests(unittest.TestCase):
             with patch.object(gitcall, "repository_ids", return_value=("a" * 12, "b" * 12)) as read:
                 history.start_run("r1", repo=repo)
                 read.assert_called_once_with(repo, strict=True)
+            history.start_run("r1", repo=repo)    # a missing checkout cannot erase the key
             self.assertEqual(db.execute(rows).fetchall(),
                              [("acme", None, None, None), ("acme", "opus", "astra", "b" * 12)])
 
-    def test_checkout_stops_propagate(self):
-        for stop in (gitcall.Stopped, record.StopRequested, KeyboardInterrupt):
+    def test_run_cancellation_during_checkout_lookup_propagates(self):
+        for stop in (record.StopRequested, KeyboardInterrupt):
             with patch.object(gitcall, "repository_ids", side_effect=stop), self.assertRaises(stop):
                 history.start_run("r1", repo=self.home / "acme")
 
