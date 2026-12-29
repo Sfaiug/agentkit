@@ -3,10 +3,10 @@
 A copied home carries each project's checkout, never what the machine itself holds for it:
 toolchains and packages built for its processor or installed by hand.  So a project's `setup:`
 names one executable file in it, run with no arguments.  Hidden here: when a setup is due -- once
-on each machine (`/etc/machine-id`) for each version of that line and of that file as the
-default branch has them (`config.RULES_REF`), and on every tick after a try that failed --, how
-it runs -- in the background, one at a time per project, from that commit's own files, in the
-project's checkout -- and what it last did.
+on each machine (by `/etc/machine-id`, or its host name where it has none, as a Mac) for each
+version of that line and of that file as the default branch has them (`config.RULES_REF`), and on
+every tick after a try that failed --, how it runs -- in the background, one at a time per
+project, from that commit's own files, in the project's checkout -- and what it last did.
 """
 
 import collections
@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -52,13 +53,14 @@ def pending(repo):
     another processor each failed within seconds: 50 changes went on six at a time (29 Dec 2026)."""
     try:
         due = (repo := orch.checkout_of(repo)) and _due(repo)
+        last = _last(repo) if due else {}
+        if due and last.get("version") != due[0]:
+            # Before it starts, so never over what it did; one not started is the next tick's.
+            last = {"version": due[0], "asked": time.time()}
+            orch.replace_file(_file(repo, ".json"), json.dumps(last).encode())
+            tick([repo])
     except (config.Error, OSError, TypeError):  # a git that never answered, or no path, holds nothing
-        due = None
-    last = _last(repo) if due else {}
-    if due and last.get("version") != due[0]:
-        tick([repo])
-        last = {"version": due[0], "asked": time.time()}
-        orch.replace_file(_file(repo, ".json"), json.dumps(last).encode())
+        return False
     return time.time() - last.get("asked", float("-inf")) < HOLD
 
 
@@ -77,14 +79,13 @@ def run(repo):
 
 
 def _file(repo, suffix):
-    return config.STATE / "setup" / f"{Path(repo).name}{suffix}"
+    (folder := config.STATE / "setup").mkdir(parents=True, exist_ok=True)
+    return folder / f"{Path(repo).name}{suffix}"
 
 
 def _lock(repo):
     """The project's setup lock, held, or None while its setup runs."""
-    path = _file(repo, ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    held = path.open("a")
+    held = _file(repo, ".lock").open("a")
     try:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -117,8 +118,8 @@ def _due(repo):
     named = gitcall.git(repo, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--",
                         line, check=False, env=env)
     entry, _, path = named.partition("\t")
-    version = [(at := Path("/etc/machine-id")).exists() and at.read_text().strip(), line,   # none on a Mac
-               entry if path == f"{line}\0" else ""]
+    machine = at.read_text().strip() if (at := Path("/etc/machine-id")).exists() else socket.gethostname()
+    version = [machine, line, entry if path == f"{line}\0" else ""]
     return None if _last(repo) == {"version": version} else (version, commit)
 
 

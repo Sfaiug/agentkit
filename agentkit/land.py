@@ -1319,8 +1319,10 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s."""
     from . import gate, machine_setup, run
     # Every stack fails alike on a machine that still lacks what the project needs of it.
-    while machine_setup.pending(state["repo"]):
-        time.sleep(gate.GATE_POLL)
+    if machine_setup.pending(repo := state["repo"]):
+        log(f"waiting for {Path(repo).name}'s setup on this machine")
+        while machine_setup.pending(repo):
+            time.sleep(gate.GATE_POLL)
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
     # The checker takes a heavy turn without marking any member's record.
