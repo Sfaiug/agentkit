@@ -1028,8 +1028,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             if ready is None:
                                 break
                             spares.pop(ready)
-                            if not any(i not in ran_there and i not in asks and i not in refused
-                                       for i in pending):
+                            if not any(i != running[ready] for i in pending):
                                 continue
                             spare_wake = True
                         if not promotion and not here:

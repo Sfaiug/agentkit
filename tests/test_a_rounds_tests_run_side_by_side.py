@@ -575,25 +575,20 @@ class ElsewhereToo(Groups):
                 ticks += 1
                 self.assertLessEqual(ticks, 24, f"wait loop exceeded limit at {clock.now}")
                 requests = frozenset(watching) - {quick.promoted}
-                if not requests:
-                    prev = None
-                    clock.now += gate.GATE_POLL
-                    if on_idle:
-                        on_idle()
-                    return set(), set(watching)
-                mode = ready(clock, requests, prev) if ready else False
-                done, pending = real_wait(watching, timeout=15 if mode is True else 0,
-                                          return_when=roundloop.FIRST_COMPLETED)
+                mode = ready(clock, requests, prev) if (requests and ready) else False
+                done, pending = (real_wait(watching, timeout=15 if mode is True else 0,
+                                           return_when=roundloop.FIRST_COMPLETED)
+                                 if requests else (set(), set(watching)))
                 if done:
                     prev = requests - done
                     if on_done:
                         on_done(clock, done)
                     return done, pending
-                if mode is False and requests == prev:
+                if not requests or (mode is False and requests == prev):
                     clock.now += gate.GATE_POLL
                     if on_idle:
                         on_idle()
-                prev = requests
+                prev = requests or None
                 return set(), set(watching)
             places = local_places if callable(local_places) else lambda *_: local_places
             wait_patch = (lambda w, **k: wait_fn(clock, quick, w, **k)) if wait_fn else waiter
@@ -636,22 +631,50 @@ class ElsewhereToo(Groups):
                 if kind == "three":
                     self.assertTrue(history.check_passed(self.run_id, "chosen", self.head))
 
-        # Spare-room wake preserves local precedence when local room opens meanwhile.
-        with self.subTest(kind="local"):
-            asked, local, local_places, a_started, b_local = [], [], 0, threading.Event(), threading.Event()
-            def start_local(_clock, *args, **kw):
-                nonlocal local_places
-                asked.append(kw["files"]["AK_ONLY"].strip())
-                local_places = 1
-                return offer(3, *args, **kw)
-            now = run_case(["a", "b"], start_local,
-                           lambda *_a: (a_started.set(), self.assertTrue(b_local.wait(15)), ["true"])[2],
-                           ready=lambda _c, reqs, prev: (
-                               self.assertTrue(a_started.wait(15)),
-                               (prev is not None and reqs != prev) or b_local.is_set())[1],
-                           local_places=lambda *_: local_places,
-                           fake=lambda *_a, only, **_k: (local.extend(only), b_local.set(), (True, "here"))[2])
-            self.assertEqual((asked, local, now), (["a"], ["b"], 0.0))
+        # Spare-room wake preserves local precedence for pending, fallback, and unanswered siblings.
+        for mode, want_asked, want_local, want_now in (
+                ("pending", ["a"], ["b"], 0.0),
+                ("fallback", ["a", "b"], ["a"], gate.GATE_POLL),
+                ("unanswered", ["a", "b"], ["b"], gate.GATE_POLL)):
+            with self.subTest(kind=f"local_{mode}"):
+                asked, local, step = [], [], 0
+                first, sent, started, ran_here = (threading.Event() for _ in range(4))
+                def start_local(_clock, *args, **kw):
+                    name = kw["files"]["AK_ONLY"].strip()
+                    asked.append(name)
+                    if mode == "unanswered" and name == "b":
+                        sent.set()
+                        self.assertTrue(ran_here.wait(15))
+                        return None, "machine full"
+                    if mode == "unanswered" and name == "a":
+                        first.set()
+                        self.assertTrue(sent.wait(15))
+                    return offer(1 if mode == "fallback" and name == "a" else 3, *args, **kw)
+                def piece_local(away, *_):
+                    if mode == "fallback" and away.tests == ["a"]:
+                        return ["false"]
+                    started.set()
+                    self.assertTrue(ran_here.wait(15))
+                    return ["true"]
+                def ready_local(clock, requests, prev):
+                    nonlocal step
+                    if mode == "fallback" and step == 0:
+                        step = 1
+                        return True
+                    if mode == "unanswered" and step < 2:
+                        if step == 0:
+                            self.assertTrue(first.wait(15))
+                            clock.now, step = gate.GATE_POLL, 1
+                        else:
+                            self.assertTrue(started.wait(15))
+                            step = 2
+                        return None
+                    self.assertTrue(started.wait(15))
+                    return (prev is not None and requests != prev) or ran_here.is_set()
+                now = run_case(["a", "b"], start_local, piece_local, ready=ready_local,
+                               local_places=lambda *_: int(started.is_set()),
+                               fake=lambda *_a, only, **_k: (local.extend(only), ran_here.set(), (True, "here"))[2])
+                self.assertEqual((asked, local, now), (want_asked, want_local, want_now))
 
         # A cancelled ask that started locally meanwhile drops its late multi-place answer without waking.
         with self.subTest(kind="cancel"):
@@ -714,20 +737,16 @@ class ElsewhereToo(Groups):
                 if step == 0:
                     self.assertTrue(in_start["a"].wait(15))
                     clock.now, step = gate.GATE_POLL, 1
-                elif step == 1 and requests != prev:
-                    self.assertTrue(in_start["b"].wait(15))
-                    release["a"].set()
-                    self.assertTrue(in_piece["a"].wait(15))
-                    step = 2
-                elif step == 2 and requests != prev:
-                    self.assertTrue(in_piece["c"].wait(15))
-                    release["b"].set()
-                    self.assertTrue(in_piece["b"].wait(15))
-                    step = 3
-                elif step == 3 and requests != prev:
-                    self.assertTrue(in_piece["d"].wait(15))
-                    step = 4
-                    return True
+                elif requests != prev:
+                    if step == 1:
+                        self.assertTrue(in_start["b"].wait(15))
+                        release["a"].set()
+                    elif step == 2:
+                        self.assertTrue(in_piece["c"].wait(15))
+                        release["b"].set()
+                    self.assertTrue(in_piece["abd"[step - 1]].wait(15))
+                    step += 1
+                    return step == 4
                 return False
             now = run_case(["a", "b", "c", "d"], start_overlap,
                            lambda a, *_: (in_piece[a.tests[0]].set(), meet.wait(), ["true"])[2],
@@ -741,9 +760,7 @@ class ElsewhereToo(Groups):
             go, in_piece = ({k: threading.Event() for k in "abc"} for _ in range(2))
             allow = {k: threading.Event() for k in "bc"}
             poll1_quotes, poll1_entered, meet = iter([3, 2, 1]), threading.Semaphore(0), threading.Barrier(3, timeout=15)
-            def release_poll0():
-                for ev in (*go.values(), *allow.values()):
-                    ev.set()
+            release_poll0 = lambda: [ev.set() for ev in (*go.values(), *allow.values())]    # noqa: E731
             def start_stale(clock, *args, **kw):
                 nonlocal poll0_count
                 name, at = kw["files"]["AK_ONLY"].strip(), clock.now
@@ -756,11 +773,8 @@ class ElsewhereToo(Groups):
                     if name in allow:
                         go["a" if name == "b" else "b"].set()
                         self.assertTrue(allow[name].wait(15))
-                    away, why = offer(2, *args, **kw)
-                    away.poll0 = True
-                    return away, why
-                away, why = offer(next(poll1_quotes, 1), *args, **kw)
-                away.poll0 = False
+                away, why = offer(2 if at < gate.GATE_POLL else next(poll1_quotes, 1), *args, **kw)
+                away.poll0 = at < gate.GATE_POLL
                 return away, why
             def piece_stale(away, *_):
                 if away.poll0:
@@ -777,22 +791,17 @@ class ElsewhereToo(Groups):
                         self.assertTrue(poll1_entered.acquire(timeout=15))
                         poll1_seen += 1
                     return poll1_seen == 3
-                if full_done in (1, 2):
-                    name = "b" if full_done == 1 else "c"
-                    if not allow[name].is_set():
-                        allow[name].set()
-                        self.assertTrue(in_piece[name].wait(15))
-                        return None
+                if full_done in (1, 2) and not allow[name := "b" if full_done == 1 else "c"].is_set():
+                    allow[name].set()
+                    self.assertTrue(in_piece[name].wait(15))
+                    return None
                 if in_piece["c"].is_set():
                     go["c"].set()
                     return True
                 if (prev is not None and requests != prev and len(requests) > 1) or poll0_count > 3:
                     return True
                 self.assertTrue(in_piece["abc"[full_done]].wait(15))
-                if requests == prev:
-                    release_poll0()
-                    return True
-                return False
+                return (release_poll0(), True)[1] if requests == prev else False
             def count_full(clock, done):
                 nonlocal full_done
                 if clock.now < gate.GATE_POLL:
