@@ -600,7 +600,7 @@ def drop_remote_branch(state, report):
     ref = f"refs/heads/{branch}"
     try:
         code, out = gitcall.git_out(repo, "push", f"--force-with-lease={ref}:{sha}",
-                                    "origin", "--delete", ref)
+                                    "origin", "--delete", ref, env=gitcall.project_env(repo))
     except (gitcall.Stopped, config.Error, OSError, subprocess.SubprocessError) as exc:
         code, out = 1, exc
     if code != 0:
