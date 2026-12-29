@@ -3970,9 +3970,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if only and not killed and ran_to_end(code):
                         if code:
                             failed_alone.update(tests)
-                        passed = [test for test in only if test in ran and (
-                            not code or tests and not _shown_run([test], [test], tests))]
-                        passed_alone.extend(passed)
+                        passed_alone.extend(test for test in only if test in ran and (
+                            not code or tests and not _shown_run([test], [test], tests)))
                         if flaky is not None:
                             flaky.extend(test for test in only if test not in flaky
                                          and _in_tests(test, passed_alone))
@@ -4001,10 +4000,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     code, piece, killed, tests, ran = result = attempt(shard, only, turn=True)
                     if not code or killed or not ran_to_end(code):
                         return result
-                    new = [t for t in steady(tests) if t not in known and failed_alone[t] == 1]
-                    if not new and (tests or go):
+                    new = [test for test in steady(tests) if test not in known]
+                    twice = [test for test in new if failed_alone[test] >= 2]
+                    if twice == new and (tests or go):
                         return result
-                return code, piece, killed, [t for t in steady(tests) if t not in new], ran
+                return code, piece, killed, twice, ran
 
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
@@ -4059,8 +4059,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 @stops_all
                 def repeat(shard, tests, turn):
-                    # A failure beside busy siblings may be load alone. Give back its turn
-                    # and wait for them before deciding whether to stop a landing check.
+                    # A test may fail only under the load of the other pieces.
                     def settles():
                         return (blamed and result and stands(result)
                                 and not measure.short() and not cancel.is_set())
