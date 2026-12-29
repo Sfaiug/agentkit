@@ -428,6 +428,26 @@ class Parked(unittest.TestCase):
                     self.assertTrue(any("run acme parked: transport failed" in line for line in lines))
                     self.assertTrue(any("run widget parked: merge conflict" in line for line in lines))
 
+    def test_status_shows_a_pending_handback_alongside_an_admitted_retry(self):
+        from agentkit import terminal
+        at = self.now + 300
+        directory = self.receipt("acme", error_retry_at=at, handback_pending=True)
+        retry = f"error · retry {time.strftime('%H:%M', time.localtime(at))}"
+        with patch.dict(os.environ, {config.SESSION_ENV: "seat"}), \
+                patch.object(time, "time", return_value=self.now), \
+                patch.object(terminal, "content_width", return_value=100):
+            for admitted in (True, False):
+                if not admitted:
+                    config.session_path("seat").unlink()
+                for args in ([], ["--why"], ["--plain"]):
+                    with self.subTest(admitted=admitted, args=args), redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(status.cmd_status(args), 0)
+                        lines = [terminal.plain(line) for line in out.getvalue().splitlines()]
+                        self.assertIn("needs you", next(line for line in lines if line.startswith("acme ")))
+                        self.assertIn("its ending waits for you: ak run status acme", lines)
+                        self.assertEqual(sum(retry in line for line in lines), int(admitted))
+        self.assertTrue(record.read_state(directory)["handback_pending"])
+
     def test_status_by_id_shows_the_retry_as_reaped_after_the_look(self):
         directory = self.receipt("acme", error_retry_at=self.now + 300, error="transport failed")
         reap = handback.reap

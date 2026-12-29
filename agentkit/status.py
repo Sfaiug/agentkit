@@ -907,8 +907,9 @@ def cmd_status(argv):
         # a `waiting_login` row names its harness out of run.json and reads no meters
         for d, state in found:
             outcome = status_word(state, plain_cfg)
-            if d in activities:
-                word, step = activities[d]
+            if activity := activities.get(d):
+                word = status_state_word(state, index, d in owed, activity=activity)
+                step = activity[1]
             else:
                 word = state.get("state", "?")
                 if word == "queued":
@@ -1016,21 +1017,23 @@ def cmd_status(argv):
             print(header)
             for (directory, state), group in zip(found, groups):
                 print("\n".join(group))
-                parked = parked_line(state, directory.name, activity=activities.get(directory))
+                activity = activities.get(directory)
+                notice = owed.get(directory) or handback_waiting(state)
                 if directory in owed:
-                    print(f"  {owed[directory]}")
+                    print(f"  {notice}")
                 elif state.get("state") == "queued":
                     print(f"  {gate.slot_note(state)}")
                 elif state.get("state") == "running":
-                    _, activity_note = activities[directory]
+                    _, activity_note = activity
                     if activity_note:
                         print(f"  {activity_note}")
                 elif blocked_note(state):
                     word = status_state_word(state, index)
                     print("  " + terminal.styled(blocked_note(state, word), "dim"))
-                elif handback_waiting(state):
-                    print("  " + terminal.styled(handback_waiting(state), "dim"))
-                elif parked:
+                elif notice:
+                    print("  " + terminal.styled(notice, "dim"))
+                parked = parked_line(state, directory.name, activity=activity)
+                if parked and (activity or not notice):
                     print("  " + terminal.styled(parked, "dim"))
                 resumed = resume_age(state, now)
                 if resumed:
