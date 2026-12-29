@@ -540,9 +540,11 @@ def _save_work(state, wt, current, held):
     # A private split index could expire the shared file backing the worker's index.
     params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
               "'advice.sparseIndexExpanded=false'")
-    env = {**gitcall.project_env(wt), "GIT_CONFIG_PARAMETERS": params,
-           "GIT_WORK_TREE": str(wt.absolute())}
     repo_env = {**gitcall.project_env(repo), "GIT_CONFIG_PARAMETERS": params}
+    if inherited := os.environ.get("GIT_CONFIG_PARAMETERS"):
+        params = f"{inherited} {params}"
+    env = {**gitcall.base_env(wt), "GIT_CONFIG_PARAMETERS": params,
+           "GIT_WORK_TREE": str(wt.absolute())}
     common = gitcall.common_dir(wt, env)
 
     def checkout():
