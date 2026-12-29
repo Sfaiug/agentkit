@@ -4934,13 +4934,13 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepp
         answered.wait()
         return reply[0]
 
-    @orch.protect_tmux_from_hangup()
     def run():
         started.append(True)
         try:
-            return orch.switch_orchestrator(cfg, name, model, providers=providers,
-                                            asked=card and bridge, effort=effort,
-                                            stepped=stepped)
+            with orch.protect_tmux_from_hangup():
+                return orch.switch_orchestrator(cfg, name, model, providers=providers,
+                                                asked=card and bridge, effort=effort,
+                                                stepped=stepped)
         finally:
             done.append(True)
             ready.set()
@@ -8500,6 +8500,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
             name = config.resolve_session(name)
             shown = config.model_at(cfg, record, model, "orchestrator")
 
+            @orch.protect_tmux_from_hangup()
             @look.one_look()
             def in_place():
                 # Skip the pane check only when a clean list-sessions proves the seat absent:

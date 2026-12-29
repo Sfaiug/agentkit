@@ -1155,14 +1155,26 @@ def tmux_env(client=False):
 
 
 @contextmanager
+def _guarded_group():
+    """Only the leader signals its group. Even a SIGKILL to the caller closes its pipe."""
+    with subprocess.Popen(
+            ["/bin/sh", "-c", "read -r ok || kill -KILL 0"], process_group=0, env={},
+            stdin=subprocess.PIPE, bufsize=0, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL) as leader, leader.stdin:
+        yield leader
+        leader.stdin.write(b"ok\n")
+
+
+@contextmanager
 def protect_tmux_from_hangup():
-    """tmux handles SIGHUP itself and can exit successfully with half a reply. Only move
-    this job's clients out of the foreground group so cancelling other jobs still ends theirs."""
-    token = _TMUX_GROUP.set(0)
-    try:
-        yield
-    finally:
-        _TMUX_GROUP.reset(token)
+    """tmux handles SIGHUP itself and can exit successfully with half a reply. Keep this
+    job's clients outside the foreground group only as long as the menu can time them out."""
+    with _guarded_group() as leader:
+        token = _TMUX_GROUP.set(leader.pid)
+        try:
+            yield
+        finally:
+            _TMUX_GROUP.reset(token)
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -4822,12 +4834,8 @@ def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
         env = {k: env[k] for k in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
                                    "DYLD_FALLBACK_LIBRARY_PATH") if k in env}
 
-    # Only the leader ever signals its group. Close its pipe before waiting
-    # on either child, even if Git failed to exec or the read was interrupted.
-    with ExitStack() as children, subprocess.Popen(
-            ["/bin/sh", "-c", "read -r ok || kill -KILL 0"], process_group=0, env={},
-            stdin=subprocess.PIPE, bufsize=0, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL) as leader, leader.stdin:
+    # Close the leader's pipe before waiting on either child, even on an interrupted read.
+    with ExitStack() as children, _guarded_group() as leader:
         # Popen.__exit__ can skip reaping on KeyboardInterrupt.
         children.callback(leader.wait)
         proc = children.enter_context(subprocess.Popen(
@@ -4860,7 +4868,6 @@ def _project_git(argv, env, deadline, data=None, streams=subprocess.PIPE):
                 raise OSError(error, os.strerror(error))
         if code:
             raise subprocess.CalledProcessError(code, argv)
-        leader.stdin.write(b"ok\n")
         return output
 
 
