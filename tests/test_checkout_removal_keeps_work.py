@@ -501,8 +501,13 @@ class CheckoutRemoval(unittest.TestCase):
         self.assert_saved(wt, state)
 
     def test_expiry_respects_a_save_failure_after_planning(self):
+        for mode in ("manual", "automatic"):
+            with self.subTest(mode), patch.object(gc, "gc_due", return_value=True):
+                self.check_expiry_after_retry(mode)
+
+    def check_expiry_after_retry(self, mode):
         when = time.time() - 31 * DAY
-        directory, wt, state = self.checkout(started_at=when, finished_at=when, launched_session=None)
+        directory, wt, state = self.checkout(mode, started_at=when, finished_at=when, launched_session=None)
         plan = [item for item in gc.gc_plan() if item["path"] == str(directory)]
         self.assertEqual([item["kind"] for item in plan], ["old-run"])
         (wt / "tracked.txt").write_text("only in index\n")
@@ -528,7 +533,8 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertFalse(wt.exists())
         tip = self.git(self.repo, "rev-parse", state["branch"])
         self.assertEqual(self.git(self.repo, "show", f"{tip}:tracked.txt"), "resolved")
-        self.assertIn(str(directory), gc.gc(lambda _: None))
+        removed = self._auto_gc() if mode == "automatic" else gc.gc(lambda _: None)
+        self.assertIn(str(directory), removed)
         self.assertFalse(directory.exists())
         self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
 
