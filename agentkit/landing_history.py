@@ -792,7 +792,7 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
         except Exception:
             pass
     result = SimpleNamespace(identity=identity, outcome=None, marks=[], maintenance=None, evidence=None,
-                             sample=None)
+                             sample=None, row=None)
     started = _start(line, directory.name, tree, batch, decision, head,
                      shadow=payload, forecast=forecast, names=names, attempt=result)
     row, stack, started_at, seal, lower, forecast = started or (None,) * 6
@@ -833,6 +833,8 @@ def check(directory, state, identity, decision, batch, *, collect=False, shadow=
                 return updated
 
             updated = history._write(finish)
+            if updated == 1 and normal:
+                result.row = row
             if updated == 1 and normal and after is not None:
                 with suppress(Exception):
                     if (all_zero and result.outcome == "pass"

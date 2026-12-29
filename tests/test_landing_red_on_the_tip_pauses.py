@@ -20,7 +20,7 @@ from unittest.mock import ANY, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
-from agentkit import config, gate, land, record, run, turns
+from agentkit import config, gate, land, record, run, turns, verification_result
 
 FLAKY = "test ! -f ../flake"     # red on every checkout while the host holds the flag
 # Piece 2/2 runs each test_*.sh, or those AK_ONLY lists that it holds, naming each it runs and
@@ -235,6 +235,8 @@ class RedOnTheTip(unittest.TestCase):
             return blame_tip(*args, **kw)
 
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(verification_result, "tip_repeats",
+                           side_effect=AssertionError("probe tip must not read")),
               patch.object(land, "_blame_tip", side_effect=after_launch) as walk):
             land.check_line(self.turn, said.append)
             walk.assert_called_once()
