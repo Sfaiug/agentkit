@@ -931,7 +931,8 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            watch.take_back(name, _alerted_ids(name))
+            kept = questions.unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+            watch.take_back(name, kept, _told_ids(name, kept))
             clear(name)
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
@@ -1368,16 +1369,16 @@ def _queue_event_ids(card, statuses):
             and event.get("status") in statuses and event.get("question_rule") == QUEUED_RULE else [])
 
 
-def _alerted_ids(session):
-    """Native ids of the questions the seat's queue alerts told of, where an alert says which."""
+def _told_ids(session, kept):
+    """Native ids of those questions `kept` that the seat's alerts told of: named there, or asked by then."""
     with suppress(OSError, ValueError, config.Error):       # a damaged card keeps no question from being taken back
         card = _card_read(session)
-        ids = [*_queue_event_ids(card, ("delivered", "disabled")), *(card.get("delivered_question_ids") or ())]
         event = _read_event(_card_key(card["episode"])) if card.get("word") == "needs you" else None
-        single = event.get("single_from") if event and event["status"] == "delivered" else card.get("delivered_single_from")
-        # fewer were drawn than kept: it told of the one the owner had not skipped
-        left = set(single["ids"]) - set(single["skipped"] or ()) if single else ()
-        return {*ids, *(left if len(left) == 1 else ())}
+        if event and (event["status"] in ("pending", "blocked") or event.get("error") == RETIRED_ERROR):
+            event = None
+        named = [*(card.get("delivered_question_ids") or ()), *(card.get("delivered_single_from") or {}).get("ids", ()),
+                 *((event or {}).get("question_ids") or ())]
+        return {q["id"] for q in kept if q["id"] in named or event and q.get("at", math.inf) <= event["created_at"]}
     return set()
 
 
@@ -1546,8 +1547,9 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     if after != before:
         return [], [], 0
     visible = _visible_queued(captured, evidence) or 0
-    if visible > (left := watch.cards_left(session)):       # a look keeps none: a skip could be of one taken back
-        visible = 0 if before_capture else left
+    if visible >= watch.cards_left(session):        # each still asked is drawn, beside those taken back
+        before = after = _PendingIds([q["id"] for q in watch._turn_questions(session)], before.record)
+        visible = len(before)
     if not visible or visible > len(before):
         return [], [], 0
     if recheck and visible < len(before):
@@ -1663,11 +1665,17 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     question_ids, candidates = confirmed
     terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else None
     delivered = card.get("delivered_question_ids")
-    # A current question Discord already took (`_carry_card`), found again after a gap, is no news,
-    # nor is one taken back and asked again in the same words (`watch.keep_questions`).
-    if (candidates and set(candidates) <= {
-            qid for qid in [*(delivered if isinstance(delivered, list) else ()), *watch.taken_back(session).get("again", ())]
-            if isinstance(qid, str) and qid}
+    delivered = delivered if isinstance(delivered, list) else []
+    # A question taken back and asked again in the same words was told of already (`watch.keep_questions`).
+    if told := watch.seat_read(session).get("told"):
+        delivered = [*delivered, *told]
+        if answer.get("question_source") == "screen":
+            # no count may be drawn, and in four rows only the first choice of a card
+            asked = watch._turn_questions(session)
+            if answer.get("question_rule") == QUEUED_RULE or any(text.removeprefix("› ") in q["text"] for q in asked):
+                candidates = [q["id"] for q in asked]
+    # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
+    if (candidates and set(candidates) <= {qid for qid in delivered if isinstance(qid, str) and qid}
             or asking and any(answer.get(current) and _covered(answer[current], card.get(field))
                               for current, field in DELIVERED.items())):
         return 0

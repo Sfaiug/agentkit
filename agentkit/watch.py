@@ -2919,25 +2919,34 @@ def turn_key(name):
 
 
 def taken_back(name):
-    """What `take_back` noted, while that seat's turn is the one it was noted in, else {}."""
+    """What `take_back` noted, less each card the owner replied to since, while it holds: in the turn it
+    was noted in, until a message they type, which puts every card away (`notify.AGAIN`); else {}."""
     note = seat_read(name).get("taken_back") or {}
-    return note if turn_key(name) in note.get("turns", ()) else {}
+    if turn_key(name) not in note.get("turns", ()):
+        return {}
+    since = [m.get("replies") for m in _owner_said(name) if m["at"] > note["since"]]
+    cards = [] if None in since else [q for q in note["cards"] if not any(q["id"] in ids for ids in since)]
+    return {**note, "cards": cards} if cards else {}
 
 
-def take_back(name, alerted):
-    """Note the cards that seat takes back, which its harness draws until the turn ends: `turns`, the
-    current one and theirs, as no prompt names a goal's own next turn until a reply in it does;
-    `texts`, each with whether its alert, among the ids `alerted`, went out for no question asked
-    since; and `again`, the ids of those asked since that such an alert told of."""
-    from . import questions
-    cards = [q for q in questions.unskipped(name, questions_kept(seat_read(name).get("unasked"))) if q["id"]]
-    if cards:
-        note = taken_back(name)
-        again = note.get("again", [])
-        seat_write(name, taken_back={
+def take_back(name, kept, told):
+    """Note the cards that seat takes back, of those questions `kept`, which its harness draws until the
+    turn ends: `turns`, the current one and theirs, as no prompt names a goal's own next turn until a reply
+    in it does; `since`, the owner's last message; and `cards`, each `told` where the owner was alerted to
+    it and nothing asked since has taken that over (`keep_questions`)."""
+    if cards := [q for q in kept if q["id"]]:
+        note, told = taken_back(name), {*told, *(seat_read(name).get("told") or ())}
+        seat_write(name, told=None, taken_back={
             "turns": [turn_key(name), *note.get("turns", ()), *(q.get("native_turn", q.get("prompted_at")) for q in cards)],
-            "texts": note.get("texts", {}) | {q["text"]: q["id"] in alerted or q["id"] in again for q in cards},
-            "again": again})
+            "since": max((m["at"] for m in _owner_said(name)), default=_prompt_turn(name)[0]),
+            "cards": [*note.get("cards", ()), *({"id": q["id"], "text": q["text"], "told": q["id"] in told} for q in cards)]})
+
+
+def _owner_said(name):
+    """`notify.owner_messages`, each with its date, or none where they cannot be read."""
+    with suppress(config.Error):
+        return [m for m in notify.owner_messages(name) if _stamp(m.get("at")) is not None]
+    return []
 
 
 def cards_left(name, found=None):
@@ -2964,11 +2973,7 @@ def _turn_questions(name, data=None):
         kept = [q for q in kept if q["id"] not in skipped]
     if not kept:
         return []
-    try:
-        messages = notify.owner_messages(name)
-    except config.Error:
-        messages = ()
-    answers = [(m["at"], m.get("replies")) for m in messages if _stamp(m.get("at")) is not None]
+    answers = [(m["at"], m.get("replies")) for m in _owner_said(name)]
     return [q for q in kept if not any(q.get("at", at) < at and (ids is None or q["id"] in ids)
                                        for at, ids in answers)]
 
@@ -3607,6 +3612,7 @@ def keep_questions(name, questions, ask_origin=None):
     """Keep all (text, id) pairs in one write. A hook that blocks the call must leave
     none of its questions for the turn's end. A successful write ends `ak wait`."""
     try:
+        note = taken_back(name)
         with seat_lock(name):
             data = seat_read(name)
             turn, native = _prompt_turn(name)
@@ -3616,11 +3622,16 @@ def keep_questions(name, questions, ask_origin=None):
                 origins = AskOrigins(name, native)
                 fields.update(origins.observe(data, kept, questions, ask_origin[1]))
             native = ask_origin[0] if ask_origin else native
-            note = data.get("taken_back") or {}
+            # asked again in the words of one taken back, it takes over the alert that told of that one
+            ids = [question_id for _, question_id in questions]
+            told = [qid for qid in data.get("told") or () if qid not in ids]
             for text, question_id in questions if (native or turn) in note.get("turns", ()) else ():
-                if question_id and note["texts"].get(text):     # its alert went out: this one takes it over
-                    note = {**note, "texts": {**note["texts"], text: False}, "again": [*note["again"], question_id]}
+                if question_id and (card := next((q for q in note["cards"] if q["told"] and q["text"] == text), None)):
+                    card["told"] = False
+                    told.append(question_id)
                     fields["taken_back"] = note
+            if told != (data.get("told") or []):
+                fields["told"] = told
             kept.extend({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
                          **({"native_turn": native} if native is not None else {})}

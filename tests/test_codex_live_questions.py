@@ -238,6 +238,57 @@ class CodexLiveQuestions(Sandbox):
             self.assertEqual((skip("", "", pane=four), self.looked("", four)[0]), (told, "working" if told else "needs you"), turn)
             notify.settled()
 
+    def test_one_asked_again_in_the_same_words_alerts_once(self):
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.status, said, calls = "delivered", [], iter(range(99))
+        self.stack.enter_context(patch.object(notify, "owner_messages", side_effect=lambda *_a, **_k: list(said)))
+        four = [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small      ", "\x1b[0m "]
+        three = [row.replace("2 questions", "3 questions") for row in PANES["queued"]]
+        short = ["› Ask Codex to do anything", "  GPT-6.3-Astra medium · ~/code"]
+        def prompt(turn):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", turn]})
+            self.fact = {**self.fact, "event": "UserPromptSubmit", "at": self.now}
+        def ask(*titles):
+            ids = [codex.question_id(f"call{next(calls)}", 0) for _ in titles]
+            with patch.object(watch.time, "time", return_value=self.now):
+                watch.keep_questions(SEAT, [(f"{title} Options: 1. Small · 2. Large", qid) for title, qid in zip(titles, ids)])
+            return ids
+        def skip(qid):
+            with codex._locked_receipt(launch) as receipt:
+                receipt["skipped_questions"] = [qid]
+        def looked(pane, alerts, word="needs you"):
+            self.assertEqual(([self.looked("", pane)[0] for _ in "ab"], len(self.posts)), ([word] * 2, alerts))
+
+        one, two = PANES["counting"], PANES["queued"]
+        for case, (first, then) in enumerate(((one, two), (four, four), (one, four), (SECOND["14 columns"],) * 2)):
+            with self.subTest(case):
+                self.now += 5
+                launch = codex.prepare(SEAT, self.root, None)
+                self.posts.clear(), prompt(f"drawn-{case}"), ask("Which size?"), looked(first, 1)
+                notify.settled(), looked(first, 1, "working"), ask("Which size?"), looked(then, 1)
+                notify.settled(), looked(PANES["worked-on"], 1, "working")
+
+        # an alert for the two left of three told of both; and beside one skipped since, it told of the only one left
+        self.posts.clear(), prompt("three"), skip(ask("Which way?", "Which size?", "Which color?")[0]), looked(two, 1)
+        notify.settled(), looked(two, 1, "working"), skip(ask("Which size?", "Which way?")[1]), looked(two, 1)
+        # still open where the window grows too short to draw it, and past its turn
+        with patch.object(watch, "_launch_frame", return_value=(4, "\n".join(short))):
+            looked(short, 1)
+        with patch.object(watch.time, "time", return_value=self.now):
+            watch.turn_ended(SEAT)
+        self.fact = {**self.fact, "event": "Stop", "at": self.now}
+        looked(COMPOSER, 1), prompt("four"), looked(PANES["worked-on"], 1)
+        notify.settled(), looked(PANES["worked-on"], 1, "working")
+
+        # what the owner types since, or replies to the old card, ends what its alert told
+        for reply in (False, True):
+            self.now += 5
+            self.posts.clear(), prompt(f"said-{reply}"), (old := ask("Which size?")), looked(one, 1), notify.settled()
+            self.now += 5
+            said.append({"at": self.now, "text": "Wait for my sketch", **({"replies": old} if reply else {})})
+            looked(PANES["worked-on"], 1, "working"), ask("Which size?"), looked(one, 2)
+            notify.settled(), looked(PANES["worked-on"], 2, "working")
+
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
 
