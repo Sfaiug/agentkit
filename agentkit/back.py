@@ -102,7 +102,7 @@ def _restored(live, moved, said, titles=(), output="", kept=None):
     # its version is at ~/agentkit now: the adapters every child's environment is made from
     config.REPO = live
     pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
-    pending.touch()
+    update._put(pending, "")
     if kept:
         versions.repair(live, kept)
     print(f"ak back: {said}")

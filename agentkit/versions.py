@@ -478,10 +478,11 @@ def switch(live, commit, *, rollback=False):
     try:
         new.chmod(live.stat().st_mode & 0o7777)    # mkdtemp's is the owner's alone
         keep_times(live, new, commit)
+        first = commit if rollback and not owed else update.first_owed(commit) or commit
         with holding():     # a tick of the version replaced, completing between them, would take it
             # Until now a tick completing on the current install can still make it final.
             # From the exchange on, even a move cut short owes the new install.
-            pending.touch()
+            update._put(pending, first)
             # before the exchange, which leaves the version replaced at `new`: a move cut off
             # right after it is kept too. Further moves keep both the link and its time.
             if not rollback and not os.path.lexists(keep):

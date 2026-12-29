@@ -1229,17 +1229,22 @@ def _published():
     return _git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/live^{commit}")[1]
 
 
-def _live_target(failed, hold, pushes=None):
+def _live_source(pushes):
     # Owner, 25 Dec 2026, on going live right after approval, full suite and live checks
     # following with automatic undo: "I guess you convinced me. You'll do the work now."
     tip = _git("rev-parse", "--verify", "--quiet", "origin/main")[1]
     if (tip and not _git("cat-file", "-e", f"{tip}:tests/live.sh")[0]
             and not (may_push() if pushes is None else pushes)):
-        tip = _published()
+        return _published(), True
+    return tip, False
+
+
+def _live_target(failed, hold, pushes=None):
+    tip, checked = _live_source(pushes)
+    if checked:
         # A follower must still advance if live moves during every check.
-        passed = {commit for started, commit, check in live_checks() if commit not in failed
-                  and not _alive(check, started, time.time()) and _live_passed(check, started)
-                  and _holds(hold, commit)}
+        passed = {commit for commit in _passed_live(time.time())
+                  if commit not in failed and _holds(hold, commit)}
         if tip in passed:
             return tip
         if not tip or not passed:
@@ -1332,41 +1337,51 @@ def _holds(hold, commit):
                             and _git("merge-base", "--is-ancestor", hold["fix"], commit)[0] == 0)
 
 
-def owed_live(now):
-    """(commit, since) for the first commit ~/agentkit owes going live, or None while it owes
-    none: each landing after the version last live where this host moves at it, else one whose
-    tests/live.sh passed or the fast-forward's target.  From that pass, else from its landing;
-    main moving on meanwhile changes neither.  What `stuck.stalls` reads, so a move that fails
-    however it fails is not quiet; one a put-back holds (`_hold`) is not owed.
-    """
-    if agentkit_dir().resolve() != config.REPO:
-        return None
-    passed, hold = {}, _hold()
+def _passed_live(now):
+    passed = {}
     for started, commit, check in live_checks():
         try:
             if not _alive(check, started, now) and _live_passed(check, started):
                 passed[commit] = min(passed.get(commit, now), (check / "exit").stat().st_mtime)
         except OSError:
             continue
-    # A broken ref blocks a move, but the stall monitor still needs to see what is waiting.
-    failed = _failed()
+    return passed
+
+
+def first_owed(target=None, passed=None):
+    """The first landing since the last install, or the first passed ancestor on a follower.
+    A swap records it before moving HEAD and lifting any hold. Retries keep that same commit.
+    """
+    from . import release_batch
+    pending = config.STATE / PENDING
+    if pending.exists():
+        commit = (_read_regular(pending) or "").strip()
+        # A reinstall, including a version put back, owes HEAD itself.
+        return commit if release_batch._id(commit) else _git("rev-parse", "HEAD")[1]
     pushes = (_read_regular(config.STATE / MAY_PUSH) or "").strip() == "true"
-    live = "HEAD"
-    if (config.STATE / PENDING).exists():
-        # none is live before its install.sh has passed, however many moves followed that one
-        last = versions.kept()
-        code, live = versions.git(last, "rev-parse", "HEAD") if last else (1, "")
-        live = "HEAD^" if code else live
-    target = _live_target(failed, hold, pushes)
-    past = [*failed, *([f"{hold['fix']}^@"] if hold and hold["fix"] else [])] if target else []
-    # newest first, and none for a target never fetched; with none HEAD's install, put back or not
-    owed = _git("rev-list", "--ignore-missing", "--first-parent", target or "HEAD", "--not", live,
-                *past)[1].split()
-    owed = [commit for commit in owed if pushes or commit == owed[0] or commit in passed]
-    if not owed:
+    tip, checked = _live_source(pushes)
+    target = target or tip
+    # A broken ref blocks a move, but the stall monitor still needs to see what is waiting.
+    failed, hold = _failed(), _hold()
+    if not target or not _holds(hold, target):
+        return ""
+    # Only landings follow the first parent. A passed release can be merged through any parent.
+    past = [f"{hold['fix']}^@"] if hold else []
+    history = _git("rev-list", "--ignore-missing", "--topo-order" if checked else "--first-parent",
+                   "--reverse", target, "--not", "HEAD", *failed, *past)[1].split()
+    if checked and passed is None:
+        passed = _passed_live(time.time())
+    return next((commit for commit in history
+                 if not checked or (commit in passed and _holds(hold, commit))), "")
+
+
+def owed_live(now):
+    """The first commit still owed and the time it passed, else the time it landed."""
+    if agentkit_dir().resolve() != config.REPO:
         return None
-    return owed[-1], (passed.get(owed[-1])
-                      or float(_git("log", "-1", "--format=%ct", owed[-1])[1] or now))
+    passed = _passed_live(now)
+    if commit := first_owed(passed=passed):
+        return commit, passed.get(commit) or float(_git("log", "-1", "--format=%ct", commit)[1] or now)
 
 
 def may_push():
