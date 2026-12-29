@@ -1442,7 +1442,15 @@ def task_stage(state):
         return 0
 
 
-def _model_retry(state):
+def _worker_birth(state, now):
+    # A recycled pid can match a previous loop's marks. A birth in the future
+    # is no usable bound after a clock correction.
+    identity = state.get("process_identity")
+    born = identity.get("started_at") if isinstance(identity, dict) else None
+    return born if record.finite_number(born) and 0 < born <= now else 0
+
+
+def _retry_mark(state):
     wait, pid = state.get("transient_wait"), state.get("pid")
     if (isinstance(wait, dict) and wait.get("reason") == "retry"
             and type(pid) is int and pid > 0 and wait.get("pid") == pid):
@@ -1450,15 +1458,20 @@ def _model_retry(state):
 
 
 def _retry_wait(wait):
-    reason = wait.get("reason")
+    from . import turns
+    reason, since = wait.get("reason"), wait.get("since")
     # These marks date one poll, not the wait for the answer.
     if reason == "required checks":
         return "waiting for checks", None
     if reason == "GitHub mergeability":
         return "waiting for GitHub", None
-    if reason not in ("remote retry", "GitHub retry"):
-        reason = "model retry" if reason == "retry" else "waiting to retry"
-    return reason, wait.get("since")
+    if reason in ("remote retry", "GitHub retry"):
+        return reason, since
+    # GitHub allowance resets and harness swaps share the generic retry mark
+    # with model backoff. A swap can write it again every SWAP_POLL.
+    if reason == "retry" and record.finite_number(since) and wait["until"] <= since + turns.SWAP_POLL:
+        since = None
+    return "waiting to retry", since
 
 
 def _slot_wait(state):
@@ -1506,13 +1519,17 @@ def _worker_wait(state, now):
         return unknown
 
 
-def _working_step(state):
+def _working_step(state, born):
     step, at = record.text(state, "step"), state.get("step_at")
     slot = transitions.slot_started(state)
+    if slot < born:
+        slot = 0
+    if record.finite_number(at) and 0 < at < born:
+        return "preparing", slot
     if slot and not (record.finite_number(at) and at >= slot):
         # Admission keeps the previous loop's step. Only a retry by this same loop
         # picks it up again, after sleeping and then queuing for a new slot.
-        wait, queued = _model_retry(state), state.get("queued_at")
+        wait, queued = _retry_mark(state), state.get("queued_at")
         if not (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"), queued)))
                 and 0 < at <= wait["since"] < wait["until"] <= queued <= slot):
             return "preparing", slot
@@ -1524,12 +1541,15 @@ def _working_step(state):
     return "preparing", slot
 
 
-def _parked_wait(state):
+def _parked_wait(state, now):
     word, ended = state["state"], state.get("finished_at")
     if word == "queued":
         # retry_slot.released keeps the receipt queued even while outside the queue.
-        if state.get("slot_waiting") is False and (wait := _model_retry(state)):
-            return _retry_wait(wait)
+        if state.get("slot_waiting") is False and (wait := _retry_mark(state)):
+            since = wait.get("since")
+            if record.finite_number(since) and since < _worker_birth(state, now):
+                return "waiting", None
+            return "model retry", since
         return _slot_wait(state)
     if word == "stalled":
         stalls = state.get("stalls")
@@ -1560,20 +1580,29 @@ def task_projection(state, now=None, run_dir=None):
             return Task(2, "waiting", run, "waiting for a fix")
         return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
     if word == "running":
+        born = _worker_birth(state, now)
         wait = _worker_wait(state, now)
-        return Task(task_stage(state), "waiting" if wait else "moving", run,
-                    *(wait or _working_step(state)), now)
+        if wait and record.finite_number(wait[1]) and wait[1] < born:
+            wait = "waiting", None
+        reason, since = wait or _working_step(state, born)
+        return Task(task_stage(state), "waiting" if wait else "moving", run, reason, since, now)
     if transitions.going(state, now=now):
         stage = task_stage(state)
         if transitions.exhausted_wait(state) == "window":
             return Task(stage, "spent", run, "usage exhausted", ended, now)
-        return Task(stage, "waiting", run, *_parked_wait(state), now)
+        return Task(stage, "waiting", run, *_parked_wait(state, now), now)
     if (run_dir is not None and word != "stopped" and record.finite_number(ended)
             and watch.awaiting_live(state, now=now)):
-        with suppress(OSError, ValueError, TypeError, AttributeError, OverflowError):
-            if probe := watch.verifying(run_dir, state):
-                reason = "checking deployment" if probe.kind == "deployed" else "checking health"
-                return Task(2, "moving", run, reason, probe.started_at, now)
+        try:
+            probe = watch.verifying(run_dir, state)
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            probe = None
+        if probe:
+            reason = "checking deployment" if probe.kind == "deployed" else "checking health"
+            since = probe.started_at
+            if not record.finite_number(since) or since < ended:
+                since = None
+            return Task(2, "moving", run, reason, since, now)
         since = ended
         if state.get("deployed"):
             deployed = state.get("deployed_at")
@@ -1594,7 +1623,12 @@ class Task(tuple):
         task.run = run
         task.reason = reason or state
         task.since = since if record.finite_number(since) and 0 < since <= now else None
-        task.age = terminal.format_age(now - since) if task.since is not None else None
+        try:
+            task.age = terminal.format_age(now - since) if task.since is not None else None
+        except record.StopRequested:
+            raise
+        except Exception:
+            task.age = None  # The listing still needs the activity even if the age cannot be drawn.
         return task
 
     def __getnewargs__(self):

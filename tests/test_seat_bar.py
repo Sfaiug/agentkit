@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import activity, config, host, menu, orch, run, statusbar, terminal, transitions, watch
+from agentkit import activity, config, host, menu, orch, run, statusbar, terminal, transitions, turns, watch
 from agentkit.guard import commands  # noqa: E402
 from agentkit import record
 
@@ -106,6 +106,7 @@ class SeatBar(Sandbox):
 
     def test_only_the_same_review_can_continue_across_admission(self):
         owner = record.process_owner()
+        owner["process_identity"]["started_at"] = NOW - 5000
         retry = dict(reason="retry", pid=owner["pid"], since=NOW - 3800, until=NOW - 200)
         state = dict(state="queued", step="reviewer", step_at=NOW - 4000, slot_waiting=False,
                      transient_wait=retry, **owner)
@@ -117,17 +118,27 @@ class SeatBar(Sandbox):
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 80)
             for old in (None, dict(retry, pid=owner["pid"] + 1), dict(retry, since=[])):
                 self.assertTask(dict(state, transient_wait=old), (1, "moving"), "preparing", NOW - 80)
+            state["process_identity"]["started_at"] = NOW - 100
+            self.assertTask(state, (1, "moving"), "preparing", NOW - 80)
+            self.assertTask(dict(state, gate_turn=retry), (1, "waiting"), "waiting")
+            self.assertTask(dict(state, transient_wait=dict(retry, until=NOW + 20)),
+                            (1, "waiting"), "waiting")
             state.update(step_at=NOW - 20)
             self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
 
     def test_the_current_workers_reason_wins_over_history(self):
         owner = record.process_owner()
+        owner["process_identity"]["started_at"] = NOW - 600
         state = dict(state="running", step="executor", own_pr=True, own_pr_wait="a" * 40,
                      stalls=[{"time": NOW - DAY}], step_at=NOW - 300, **owner)
         mark = dict(pid=owner["pid"], since=NOW - 75, until=NOW + 20)
         with patch.object(host, "frozen_cgroup", return_value=None):
             self.assertTask(state, (0, "moving"), "fixing", NOW - 300)
             self.assertTask(dict(state, gate_turn=mark), (0, "waiting"), "waiting for tests", NOW - 75)
+            merge = dict(state="running", step="merge", transient_wait=dict(mark, reason="retry"), **owner)
+            self.assertTask(merge, (2, "waiting"), "waiting to retry", NOW - 75)
+            poll = dict(mark, reason="retry", since=NOW - 1, until=NOW - 1 + turns.SWAP_POLL)
+            self.assertTask(dict(state, transient_wait=poll), (0, "waiting"), "waiting to retry")
             state["transient_wait"] = dict(mark, reason="remote retry")
             self.assertTask(state, (0, "waiting"), "remote retry", NOW - 75)
             state["transient_wait"]["reason"] = "required checks"
@@ -166,6 +177,17 @@ class SeatBar(Sandbox):
             with patch.object(activity, "current", side_effect=[[old, probe], [old]]):
                 self.assertTask(state, (2, "moving"), reason, NOW - 90)
                 self.assertTask(state, (2, "waiting"), "waiting for deployment")
+            with patch.object(activity, "current", return_value=[activity.Work(kind, NOW - DAY, identity)]):
+                self.assertTask(state, (2, "moving"), reason)
+            with patch.object(activity, "current", return_value=[probe]), \
+                    patch.object(terminal, "format_age", side_effect=ValueError):
+                task = menu.task_projection(state, NOW, "acme")
+                self.assertEqual((task, task.since, task.age), ((2, "moving"), NOW - 90, None))
+        with patch.object(terminal, "format_age", side_effect=RuntimeError):
+            self.assertEqual(menu.run_state_word(dict(state="running", step_at=NOW, step="merge")), "working")
+        with patch.object(terminal, "format_age", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            menu.task_projection(dict(state="queued", queued_at=NOW), NOW)
         with patch.object(activity, "current", side_effect=OSError):
             self.assertTask(dict(state, deployed=None), (2, "waiting"), "waiting for health", NOW - 400)
             self.assertTask(dict(state, deployed_passed=True),
