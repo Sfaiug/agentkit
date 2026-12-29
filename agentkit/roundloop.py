@@ -660,14 +660,14 @@ def _deal_chosen(tests, times, room):
     count = max(1, min(most, room)) if most > 1 else 1
     if count == 1:
         return [tests]
-    # Even a test rounded to zero takes work. Count it like the shortest timed test
-    # for placement only, or a fractionally lighter group takes every one of them.
-    shortest = min(s for _, s in durations if s > 0)
+    # suite_times.passed rounds to tenths. A shorter estimate from another runner
+    # could leave every zero in a group just a tenth lighter.
+    zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
     loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
     for test, seconds in sorted(durations, key=lambda item: -item[1]):
         slot = min(range(count), key=lambda i: (loads[i], len(groups[i]), i))
         groups[slot].append(test)
-        loads[slot] += seconds or shortest
+        loads[slot] += seconds or zero_cost
     return groups
 
 

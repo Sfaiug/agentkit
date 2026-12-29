@@ -95,7 +95,9 @@ class RoundsTestsSideBySide(Groups):
 
     def test_zero_times_spread_across_nearly_even_groups(self):
         tests = list("abcdefghijk")
-        for times in ({"a": 1.2, "b": 1.0, "c": 0.1, **dict.fromkeys(tests[3:], 0.0)},
+        zeros = dict.fromkeys(tests[3:], 0.0)
+        for times in ({"a": 1.2, "b": 1.0, "c": 0.1, **zeros},
+                      {"a": 1.2, "b": 1.09, "c": 0.01, **zeros},
                       {"a": 1.2, "b": 1.0, "c::1": 0.1, "d::1": 0.0}):
             self.assertEqual(roundloop._deal_chosen(tests, times, 2),
                              [list("aegik"), list("bcdfhj")])
