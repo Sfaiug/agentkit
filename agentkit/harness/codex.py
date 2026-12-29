@@ -1888,7 +1888,8 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     `beside`, only that, and in a running turn too."""
     outcome = "unsent"
     # Codex's queue stands still from its owner's Escape until they write; this starts at once, and
-    # a turn they begin meanwhile takes the line in (measured on 0.180.0, 27 Dec 2026).
+    # a turn they begin meanwhile takes the line in once its response ends, or drops it on Escape
+    # (measured on 0.180.0, 27-29 Dec 2026): callers that cannot lose a line confirm via `read_result_seen`.
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": _result_content(line)[0]}
 
     def offer(client, target):

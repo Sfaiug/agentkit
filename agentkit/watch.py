@@ -5713,20 +5713,22 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     return False
 
 
-def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False):
+def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False,
+              receipt=None):
     """One line and Enter into a seat, the way the inbox is asked its question.
 
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
     None goes in before a relaunch's own (`relaunch_first`).
-    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet.
+    Queued on the seat's main conversation where its server takes lines (`_offer_main`), None not yet;
+    with `receipt`, True only once a turn there has it.
     """
     refused = lambda held: (not asked and holds_typing(held)
                             or stale(held) or relaunch_first(held, text))
     plugin, thread = _main_route(session["name"], None)
     if thread is not False:
-        return _offer_main(session, {"line": terminal_mod.keyed(text)}, None, refused, None) or None
+        return _offer_main(session, {"line": terminal_mod.keyed(text)}, receipt, refused, None) or None
     return type_checked(session, refused_too(plugin, session["name"], text, None), log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=refused, source=source)
@@ -9405,15 +9407,28 @@ def launch_resume(run_id, log=lambda _: None, verb="resume"):
     return pid
 
 
-def tell_parked(run_id, step, seat, log):
+def tell_parked(run_id, step, seat, log, *, state=None):
     """Tell the launching seat once, or send the one Discord card the rules allow; a run
     launched from no seat is one nothing else can move, so its owner is paged, the card's
     title naming how to resume it.
 
-    True once the notice is delivered -- typed into a live seat, or accepted as a card.
-    A refused card stays pending in `stalled_notified` and is retried on a later tick.
+    True once the notice is delivered -- confirmed on a live seat, or accepted as a card.
+    A direct offer stays pending in `stalled_typed` until a turn takes it or it is lost;
+    a refused card stays pending in `stalled_notified` and is retried on a later tick.
     """
     line = f"run {run_id} stalled three times at {step}; parked: ak run resume {run_id}"
+    typed = state.get("stalled_typed") if state is not None else None
+
+    def keep(mark):
+        if state is None:
+            return
+        if mark is None:
+            state.pop("stalled_typed", None)
+        else:
+            state["stalled_typed"] = mark
+        if hasattr(state, "flush"):
+            state.flush()
+
     if seat:
         if config.paused(seat):
             return False    # the seat's to hear once it plays, and nobody's meanwhile
@@ -9421,25 +9436,42 @@ def tell_parked(run_id, step, seat, log):
             alive = handback.launcher_watched(seat)
         except (config.Error, OSError):
             alive = False
+        found = (orch.find(seat) or {"name": seat}) if alive else None
+        if isinstance(typed, dict) and "message_id" in typed:
+            arrived = offer_arrived(found["name"] if found else seat, typed)
+            if arrived:
+                state.pop("stalled_typed", None)
+                return True
+            if arrived is None and alive:
+                return False
+            if arrived is False:
+                state.pop("stalled_typed", None)
         if alive:
-            found = orch.find(seat) or {"name": seat}
             try:
                 run_dir = config.RUNS / run_id
                 line = handback.seat_notice(
-                    line, run_record.read_state(run_dir) or {}, run_dir,
-                    f"run {run_id} stalled three times; parked.",
+                    line, state if state is not None else (run_record.read_state(run_dir) or {}),
+                    run_dir, f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
-                told = type_into(found, line, log)
-                if (told or marked_line(found["name"])
+                told = type_into(found, line, log, receipt=keep)
+                if told:
+                    if state is not None:
+                        state.pop("stalled_typed", None)
+                    return True
+                if (marked_line(found["name"])
+                        or state is not None and state.get("stalled_typed")
                         or told is None and _main_route(found["name"], None)[1]):
-                    return bool(told)   # not yet: the seat takes it on a later tick
+                    return False    # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
-                pass
+                if state is not None and state.get("stalled_typed"):
+                    return False
         if config.paused(seat):
             return False
     event_id = f"stalled:{run_id}:{step}"[:200]
     if (notify.shaped("needs", line, session=seat, event_id=event_id) if seat
             else notify.page(event_id, f"ak run resume {run_id}", line)) == 0:
+        if state is not None:
+            state.pop("stalled_typed", None)
         return True
     log(f"WARN {run_id}: parking notice was not accepted; it stays pending for a later tick")
     return False
@@ -9831,7 +9863,7 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
                     except config.Error:
                         seat = None
                     if tell_parked(run_dir.name, last.get("step") or "the run",
-                                   seat, log):
+                                   seat, log, state=state):
                         state["stalled_notified"] = True
                 continue
             if state.get("state") != "running":
@@ -9898,7 +9930,7 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
                         seat = transitions.launched_session(state)
                     except config.Error:
                         seat = None
-                    if tell_parked(run_dir.name, step, seat, log):
+                    if tell_parked(run_dir.name, step, seat, log, state=state):
                         state["stalled_notified"] = True
                     log(f"{run_dir.name}: {line}; parked as stalled")
                 elif len(stalls) >= 1 or kind == "none":

@@ -1307,9 +1307,9 @@ class Harness:
         return hook(record) if hook else False
 
     def queue_result(self, name, expected, line, message_id, allow, deadline=None):
-        """Offer one result to the idle main conversation. 'accepted': a turn there takes it.
-        Only 'unsent' rules out delivery. Never retry an 'uncertain' offer. The caller holds
-        the seat's session lock."""
+        """Offer one result to the idle main conversation. 'accepted' confirms the server took it;
+        `result_seen` confirms a turn has it. Only 'unsent' rules out delivery. Never retry an
+        'uncertain' offer. The caller holds the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
     def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False, beside=False):

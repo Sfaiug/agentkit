@@ -109,6 +109,12 @@ class SideChat(MainResult):
         lines = lambda: watch.seat_read("acme").get("owed_lines")
         return lambda: watch.tell_owed("acme", QUIET), lambda: lines()[0].get("typed"), lambda: not lines()
 
+    def parked(self):
+        directory = self.ended("20260101-0900-park", "acme", state="stalled", stalls=[{"step": "review"}])
+        state = lambda: record.read_state(directory)
+        return (lambda: watch.recover_runs(self.cfg, log=QUIET),
+                lambda: state().get("stalled_typed"), lambda: bool(state().get("stalled_notified")))
+
     def told_once(self, send, mark, told, thread="main"):
         before = mark()
         for self.status, done in ("active", False), ("idle", True), ("idle", True):
@@ -142,7 +148,7 @@ class SideChat(MainResult):
 
     def test_told_once_after_its_owners_escape(self):
         self.escaped = True
-        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed):
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked):
             self.told_once(*caller())
 
     def test_a_lost_reply_is_only_looked_for(self):
@@ -160,7 +166,7 @@ class SideChat(MainResult):
         for self.overloaded in True, False:
             self.assertIs(bool(watch.type_into(self.seats[0], "continue the API", QUIET)), not self.overloaded)
         self.assertEqual(self.queued.pop(), "main")
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             (send, mark, told), self.overloaded = caller(), True
             send()
             self.assertEqual((told(), mark(), self.queued), (False, None, []))
@@ -168,7 +174,7 @@ class SideChat(MainResult):
             self.told_once(send, mark, told)
 
     def test_a_line_main_never_got_is_sent_once_more(self):
-        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
+        for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False
             send, _mark, told = caller()
             for watch.time.time.return_value, sent in (10000, 1), (10300, 1), (10301, 2), (10302, 2):
@@ -430,6 +436,15 @@ class SideChat(MainResult):
         self.assertEqual((unframe(self.sent[-1])["method"], self.queued), ("thread/goal/set", []))
         for self.status, told in ("active", False), ("idle", True):     # not yet, and no card
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
+        self.starts = False     # accepted into an owner turn, not yet in history: still pending, no card
+        with patch.object(notify, "shaped", return_value=0) as cards:
+            self.assertFalse(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET))
+            send, mark, told = self.parked()
+            send()
+            self.assertEqual((told(), bool(mark()), cards.call_count), (False, True, 0))
+            self.seats = []     # seat gone before confirmation: falls back to the card
+            send()
+            self.assertEqual((told(), mark(), cards.call_count), (True, None, 1))
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
         self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"
