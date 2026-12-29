@@ -3299,7 +3299,7 @@ def attended(state, resolved=None):
     return not state.get("unattended") and not smoke_run(state, resolved)
 
 
-def run_records(*, cache=True, rest_may_lag=False, strict=False):
+def run_records(*, cache=True, rest_may_lag=False, strict=False, seat=None):
     """Every run's record, each every reader's (`record.runs`), so only read.
 
     A process's first pass hands `parsed` the census saved in SQLite, so it opens only a run.json
@@ -3319,13 +3319,23 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False):
     changed.  Every other caller decides on what it reads, and looks at every run.
 
     With `strict`, a run that a retry may read raises (`record.runs_now`).
+
+    With `seat`, a tick's card for that seat, only the runs that can decide for it are given
+    (`transitions.seat_candidates`) and only their paths resolved, as every seat asks in turn; the
+    census is neither read nor written.
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:
-        _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
-        if rest_may_lag:
-            return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
-        return _RUN_RECORDS.snapshot(record.runs_now(strict=True) if strict else record.runs())
+        if seat is None:
+            _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
+            if rest_may_lag:
+                return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
+        runs = record.runs_now(strict=True) if strict else record.runs()
+        if seat is None:
+            return _RUN_RECORDS.snapshot(runs)
+    resolved = {}
+    return [(directory, state) for directory, state in transitions.seat_candidates(seat, runs)
+            if attended(state, resolved)]
 
 
 def seat_records(name):

@@ -1209,6 +1209,19 @@ def supersession_index(states):
     return index
 
 
+def seat_candidates(name, records):
+    """Those of `records`, in their order, that can decide for that seat: its own runs, and every
+    run of one's title or launched `from:` one's branch.  Which of these replaced one is
+    `superseded_by`'s to say, so a repository, an ending or a time leaves none out here."""
+    mine = runs_by_seat(records).get(name, [])
+    own = {run_dir for run_dir, _ in mine}
+    titles, branches = ({run_record.text(state, key) for _, state in mine} - {None}
+                        for key in ("title", "branch"))
+    return [(run_dir, state) for run_dir, state in records
+            if run_dir in own or run_record.text(state, "title") in titles
+            or run_record.text(state, "from") in branches]
+
+
 def superseded_by(state, records=None, index=None, merged_only=False):
     """The later run that replaced this one, or None. Read-only.
 
