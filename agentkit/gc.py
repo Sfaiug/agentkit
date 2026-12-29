@@ -1081,6 +1081,7 @@ def gc_candidates(now=None, *, automatic=False):
             yield {"action": "remove", "kind": "ended-worktree", "path": str(state["worktree"]),
                    "run": str(directory), "loose": True, "final": True,
                    "state_identity": retention.fingerprint(directory / "run.json"),
+                   **({"retry_save": True} if kept_checkout(state) else {}),
                    **({"remote_branch": pushed[1]} if pushed else {})}
         if (state.get("scratch") or state.get("state") != "pass" or not state.get("merged")
                 or not worktrees.provably_final(state)
@@ -1827,16 +1828,24 @@ def cmd_gc(argv):
             plan = gc_plan(automatic=True)
         else:
             raise config.Error(command_help.COMMANDS["run gc"][0])
+        automatic = "--automatic" in argv
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
+        estimated = []
         for item in plan:
+            if automatic and item.get("retry_save"):
+                gitcall.tell(f"gc: would retry saving {item['kind']} {item['path']} "
+                             "and remove it only if the save succeeds")
+                continue
+            estimated.append(item)
             gitcall.tell(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")
             if item.get("remote_branch") and item.get("remote_tree") not in trees:
                 print(f"gc: would remove remote-branch {item['remote_branch']}: "
                       f"{REMOTE_BRANCH_IF}")
         if not plan:
             print("gc: no eligible artifacts")
-        elif "--automatic" in argv:
-            size, incomplete = file_blocks.estimate(plan)
+        elif automatic:
+            size, incomplete = file_blocks.estimate(estimated)
+            incomplete = incomplete or len(estimated) < len(plan)
             print(f"gc: {'incomplete ' if incomplete else ''}estimate of {size} bytes of file data. "
                   "The disk may gain less. Compressions excluded.")
         return 0
