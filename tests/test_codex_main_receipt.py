@@ -135,25 +135,33 @@ class MainReceipt(LocalPeer, FreshStart):
             self.check(expected, newer, turns(result, 4), at=100.5, deadline=deadline, tick=1,
                        packets=[READ, LIST, older(4, "older")])
 
-    def _look_never(self, expected, *queued, moved=100, page=None, full=None, **extra):
+    def _look_never(self, expected, *queued, moved=100, status="idle", read_status=None, page=None, full=None, **extra):
         qlist = {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main"}}
         entries = [{"id": f"queued-{name}", "clientUserMessageId": name} for name in queued]
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
+        thread = {"id": "main", "updatedAt": moved}
+        if read_status is not False:
+            thread["status"] = {"type": status} if read_status is None else read_status
         self.check(expected, frame({"id": 3, "result": {"data": entries, **extra}}),
-                   frame({"id": 4, "result": {"thread": {"id": "main", "updatedAt": moved}}}),
+                   frame({"id": 4, "result": {"thread": thread}}),
                    turns(before if page is None else page, 5), full or turns(before if page is None else page, 6), at=100.5,
-                   packets=[READ, qlist, READ | {"id": 4}, LIST | {"id": 5}], status="idle")
+                   packets=[READ, qlist, READ | {"id": 4}, LIST | {"id": 5}], status=status)
 
     def test_never_arrived(self):
         """Offered longer than LOST_AFTER ago, in no queue and no turn since, and its launch and
-        conversation as long still: False, after which alone it is offered again."""
+        conversation as long still and settled: False, after which alone it is offered again."""
         codex.time.time.return_value += 1
         os.utime(codex.path_for(config.session_record("acme")), (100, 100))
         before = [{"id": "turn-99", "items": [OTHER], "startedAt": 99}]
-        too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads: the summary's word stands
+        too_large = b"\x81\x7f" + (17 << 20).to_bytes(8, "big")      # a frame no look reads: stays uncertain
         closed, refused = b"\x88\x00", frame({"id": 6, "error": {"message": "failed to load rollout"}})
         for exp, queued, kw in ((False, (), dict(nextCursor=None)), (False, ("other",), dict(page=[])),
-                                (False, (), dict(full=too_large)), (None, (MESSAGE,), dict(full=too_large)),
+                                (False, (), dict(status="systemError")),
+                                (None, (), dict(status="active")),
+                                (None, (), dict(read_status={"type": "active"})),
+                                (None, (), dict(read_status={})),
+                                (None, (), dict(read_status=False)),
+                                (None, (), dict(full=too_large)), (None, (MESSAGE,), dict(full=too_large)),
                                 (None, (), dict(full=closed)), (None, (), dict(full=refused)),
                                 (True, (), dict(page=[TURN | {"startedAt": 101}])),
                                 (None, ("other", MESSAGE), {}), (None, (), dict(nextCursor="more")),

@@ -9424,10 +9424,20 @@ def tell_parked(run_id, step, seat, log, *, state=None):
             return
         if mark is None:
             state.pop("stalled_typed", None)
-        else:
-            state["stalled_typed"] = mark
+            if hasattr(state, "flush"):
+                state.flush()
+            return
+        had, previous = "stalled_typed" in state, state.get("stalled_typed")
+        state["stalled_typed"] = mark
         if hasattr(state, "flush"):
-            state.flush()
+            try:
+                state.flush()
+            except BaseException:
+                if had:
+                    state["stalled_typed"] = previous
+                else:
+                    state.pop("stalled_typed", None)
+                raise
 
     if seat:
         if config.paused(seat):

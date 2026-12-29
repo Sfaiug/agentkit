@@ -1,9 +1,11 @@
 """A line ak sends a Codex seat starts one turn on its main conversation, and no key goes to that seat."""
+import errno
 import fcntl
 import json
 import os
 import socket
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import REPO
@@ -23,6 +25,7 @@ class SideChat(MainResult):
         self.queued, self.turns, self.pane = [], [], (REPO / "tests/fixtures/codex-draft-pane.txt").read_text()
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded = self.escaped = False
+        self.pending_queue = []
         self.goal = "usageLimited"
         self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
@@ -63,7 +66,7 @@ class SideChat(MainResult):
             return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
                                "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
-            return {"data": [], "nextCursor": None}
+            return {"data": list(self.pending_queue), "nextCursor": None}
         if method == "thread/turns/list":
             return {"data": self.turns if self.starts else [], "nextCursor": None}
         if method.startswith("thread/goal/"):
@@ -150,6 +153,59 @@ class SideChat(MainResult):
         self.escaped = True
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked):
             self.told_once(*caller())
+
+    def test_a_paused_queue_holds_lines_until_cleared(self):
+        self.pending_queue = [{"id": "q1", "input": [{"type": "text", "text": "publish release"}]}]
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked):
+            send, mark, told = caller()
+            send()
+            self.assertEqual((self.queued, mark(), told()), ([], None, False))
+            self.pending_queue = []
+            self.told_once(send, mark, told)
+            self.pending_queue = [{"id": "q1", "input": [{"type": "text", "text": "publish release"}]}]
+
+    def test_an_active_turn_keeps_an_unconfirmed_offer_pending(self):
+        """A turn still running past LOST_AFTER can still hold a steered line outside queue and history."""
+        for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed, self.parked):
+            watch.time.time.return_value, self.starts, self.status = 10000, False, "idle"
+            send, mark, told = caller()
+            send()
+            first = mark()
+            self.assertEqual((len(self.queued), bool(first), told()), (1, True, False))
+            watch.time.time.return_value, self.status = 10360, "active"
+            send()
+            self.assertEqual((len(self.queued), mark(), told()), (1, first, False))
+            self.starts, self.status = True, "idle"
+            self.turns.append({"id": str(len(self.turns)), "startedAt": 10000, "items": [{
+                "type": "userMessage", "clientId": first["message_id"],
+                "content": [{"type": "text", "text": first["text"]}]}]})
+            send()
+            self.assertEqual((len(self.queued), told()), (1, True))
+            self.queued.clear()
+
+    def test_parked_notice_recovers_from_flush_failure_and_keeps_oversized_turn_uncertain(self):
+        send, mark, told = self.parked()
+        failed_once, write_text = [], Path.write_text
+        def flaky(path, data, *args, **kw):
+            if path.name == "run.tmp" and "stalled_typed" in data and not failed_once:
+                failed_once.append(True)
+                raise OSError(errno.EIO, "transient I/O error")
+            return write_text(path, data, *args, **kw)
+        with patch.object(Path, "write_text", flaky):
+            send()
+        self.assertEqual((len(failed_once), self.queued, mark(), told()), (1, [], None, False))
+        self.starts = False
+        send()
+        self.assertEqual((len(self.queued), bool(mark()), told()), (1, True, False))
+        answer = self.answer
+        def oversized(method, params=None, **kw):
+            if method == "thread/turns/list" and params.get("itemsView") == "full":
+                self.chunks.append(b"\x81\x7f" + (17 << 20).to_bytes(8, "big"))
+                return None
+            return answer(method, params, **kw)
+        self.answer, watch.time.time.return_value = oversized, 10360
+        send()
+        self.assertEqual((len(self.queued), bool(mark()), told()), (1, True, False))
 
     def test_a_lost_reply_is_only_looked_for(self):
         url, self.lost = "https://github.com/other/api/pull/3", True

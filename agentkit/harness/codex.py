@@ -1296,10 +1296,6 @@ def _remaining(deadline, timeout=None):
     return left if timeout is None else min(left, timeout)
 
 
-class _TooLarge(config.Error):
-    """A server's message longer than ak reads at once."""
-
-
 class MainTarget(NamedTuple):
     socket: str
     rollout: Path
@@ -1516,7 +1512,7 @@ class Client:
             elif size == 127:
                 size = struct.unpack("!Q", read(8))[0]
             if size + len(fragments) > 16 * 1024 * 1024:
-                raise _TooLarge("Codex app server message too large")
+                raise config.Error("Codex app server message too large")
             if second & 128:
                 raise config.Error("Invalid Codex WebSocket frame")
             data = read(size)
@@ -1882,20 +1878,30 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
+def _queue_empty(client, thread):
+    """Whether `thread`'s queue holds nothing: starting a turn with a paused item queued would
+    drain it too once our turn ends (measured on Codex 0.180.0, 29 Dec 2026)."""
+    page = client.call("thread/queue/list", {"threadId": thread, "limit": 1})
+    return page.get("data") == [] and page.get("nextCursor") is None
+
+
 def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None, beside=False):
     """Start a turn with `line` on the idle main thread, or write what `goal`, asked first and again
     before `allow`, gives instead (method and params, False for nothing, or None for `line`).  With
     `beside`, only that, and in a running turn too."""
     outcome = "unsent"
-    # Codex's queue stands still from its owner's Escape until they write; this starts at once, and
-    # a turn they begin meanwhile takes the line in once its response ends, or drops it on Escape
-    # (measured on 0.180.0, 27-29 Dec 2026): callers that cannot lose a line confirm via `read_result_seen`.
+    # Codex's queue stands still from its owner's Escape until they write; this starts at once while
+    # the queue is empty, and a turn they begin meanwhile takes the line in once its response ends,
+    # or drops it on Escape (measured on 0.180.0, 27-29 Dec 2026): callers that cannot lose a line
+    # confirm via `read_result_seen`.
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": _result_content(line)[0]}
 
     def offer(client, target):
         nonlocal outcome
         instead = goal(client, target) if goal else None
         if instead is False or beside and not instead:
+            return
+        if not instead and not _queue_empty(client, expected):
             return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
@@ -2058,16 +2064,19 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         return 0 < stamp < time.time() - LOST_AFTER
 
     def unqueued(client):
-        """Whether the queue holds the line no more, and nothing there has moved for LOST_AFTER."""
+        """Whether the queue holds the line no more, the thread is settled, and nothing there has
+        moved for LOST_AFTER: an active turn can still hold a steered line outside both."""
         launch = since is not None and old(offered_at) and path_for(config.session_record(name) or {})
         with contextlib.suppress(OSError, config.Error):
             if launch and old(launch.stat().st_mtime):
                 queue = client.call("thread/queue/list", {"threadId": expected})
                 thread = client.call("thread/read", {"threadId": expected, "includeTurns": False}).get("thread")
+                status = thread.get("status") if isinstance(thread, dict) else None
                 return (queue.get("nextCursor") is None and isinstance(queue.get("data"), list)
                         and all(isinstance(entry, dict) and entry.get("clientUserMessageId") != message_id
                                 for entry in queue["data"])
                         and isinstance(thread, dict) and thread.get("id") == expected
+                        and isinstance(status, dict) and status.get("type") in ("idle", "systemError")
                         and type(thread.get("updatedAt")) is int and old(thread["updatedAt"]))
         return False
 
@@ -2075,11 +2084,9 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
         absent = False if unqueued(client) else None
         found = pages(client, params, absent)
         # A summary gives a turn's first message alone: one that went into a turn its owner had
-        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  Where that whole
-        # turn is too large to read, what its summary said stands.
-        with contextlib.suppress(_TooLarge):
-            return found or pages(client, params | {"limit": 1, "itemsView": "full"}, absent)
-        return found
+        # just begun stands behind theirs (measured on 0.180.0, 27 Dec 2026).  An unreadable
+        # full turn leaves delivery uncertain rather than trusting the summary.
+        return found or pages(client, params | {"limit": 1, "itemsView": "full"}, found)
 
     def pages(client, params, absent):
         page, cursors, seen = client.call("thread/turns/list", params), set(), set()

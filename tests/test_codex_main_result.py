@@ -14,12 +14,14 @@ MESSAGE = "01a15a00-0000-7000-8000-000000000001"
 ITEM = {"type": "text", "text": LINE}
 TURN = {"id": "turn", "status": "inProgress", "items": []}
 READ = {"id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}}
-START = {"id": 3, "method": "turn/start",
+QLIST = {"id": 3, "method": "thread/queue/list", "params": {"threadId": "main", "limit": 1}}
+EMPTY = frame({"id": 3, "result": {"data": [], "nextCursor": None}})
+START = {"id": 4, "method": "turn/start",
          "params": {"threadId": "main", "clientUserMessageId": MESSAGE, "input": [ITEM]}}
 
 
 def ack(turn):
-    return frame({"id": 3, "result": {"turn": turn}})
+    return frame({"id": 4, "result": {"turn": turn}})
 
 
 class MainResult(LocalPeer, FreshStart):
@@ -29,17 +31,19 @@ class MainResult(LocalPeer, FreshStart):
         self.allow = Mock(return_value=True)
         self.inputs = config.seat_file("input", "acme")
 
-    def check(self, outcome, *replies, deadline=112, sent=None, **changes):
+    def check(self, outcome, *replies, deadline=112, sent=None, queued=EMPTY, **changes):
         sock = self.serve(self.listener)
         thread = {"id": "main", "ephemeral": False, "path": str(self.path),
                   "status": {"type": "idle"}, **changes}
-        self.chunks += [frame({"id": 2, "result": {"thread": thread}}), *replies]
+        is_idle = thread.get("id") == "main" and thread.get("status", {}).get("type") in ("idle", "systemError")
+        self.chunks += [frame({"id": 2, "result": {"thread": thread}}), *([queued] if is_idle else []), *replies]
         self.allow.reset_mock()
         self.assertEqual(self.queue("acme", "main", LINE, MESSAGE, self.allow, deadline=deadline), outcome)
         self.assertEqual(sock.fileno(), -1)
         packets = [unframe(packet) for packet in self.sent[3:]]
         sent = outcome != "unsent" if sent is None else sent
-        self.assertEqual(packets, [READ, START] if sent else [READ])
+        expected = [READ, QLIST, START] if sent else ([READ, QLIST] if is_idle else [READ])
+        self.assertEqual(packets, expected)
         if sent:
             self.allow.assert_called_once_with()
 
@@ -57,6 +61,17 @@ class MainResult(LocalPeer, FreshStart):
             self.check("unsent", **change)
             self.allow.assert_not_called()
             self.assertFalse(self.inputs.exists())
+
+    def test_paused_or_unreadable_queue_is_left(self):
+        for reply in (frame({"id": 3, "result": {"data": [{"id": "q1"}], "nextCursor": None}}),
+                      frame({"id": 3, "result": {"data": [], "nextCursor": "more"}}),
+                      frame({"id": 3, "result": {"data": None, "nextCursor": None}}),
+                      frame({"id": 3, "result": {}}),
+                      frame({"id": 3, "error": {"code": -32600, "message": "unsupported"}})):
+            with self.subTest(reply=reply):
+                self.check("unsent", queued=reply)
+                self.allow.assert_not_called()
+                self.assertFalse(self.inputs.exists())
 
     def test_input_receipt(self):
         prior = b'{"text":"prior"}'
@@ -119,7 +134,7 @@ class MainResult(LocalPeer, FreshStart):
         with self.assertRaisesRegex(LookupError, "permission"):
             self.check("unsent")
         self.assertEqual(self.inputs.read_bytes(), prior)
-        self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
+        self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ, QLIST])
 
     def test_permission_error_survives_receipt_cleanup_failure(self):
         for operation in ("close", "ftruncate"):
@@ -137,7 +152,7 @@ class MainResult(LocalPeer, FreshStart):
                 with self.assertRaises(LookupError) as raised:
                     self.check("unsent")
                 self.assertIs(raised.exception, self.allow.side_effect)
-                self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
+                self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ, QLIST])
 
     def test_new_launch_during_read(self):
         read = codex.Client.thread_activity
@@ -210,7 +225,7 @@ class MainResult(LocalPeer, FreshStart):
 
     def test_owner_first(self):
         def owner():
-            self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ])
+            self.assertEqual([unframe(packet) for packet in self.sent[3:]], [READ, QLIST])
             self.chunks.insert(0, frame({"method": "turn/started",
                                          "params": {"threadId": "main", "turn": {"id": "owner"}}}))
             return True
@@ -274,8 +289,8 @@ class MainResult(LocalPeer, FreshStart):
 
     def test_lost_or_invalid_reply(self):
         self.check("uncertain")
-        for reply in (None, frame(b"{"), frame({"id": 3, "result": {}}),
-                      frame({"id": 3, "error": {"message": "failed"}})):
+        for reply in (None, frame(b"{"), frame({"id": 4, "result": {}}),
+                      frame({"id": 4, "error": {"message": "failed"}})):
             self.check("uncertain", reply)
 
     def test_a_refused_request(self):
@@ -284,7 +299,7 @@ class MainResult(LocalPeer, FreshStart):
         for code, outcome in (-32001, "unsent"), (-32600, "unsent"), (-32602, "unsent"), (-32603, "uncertain"):
             with self.subTest(code=code):
                 self.inputs.write_bytes(prior := b'{"text":"prior"}')
-                self.check(outcome, frame({"id": 3, "error": {"code": code, "message": "no"}}), sent=True)
+                self.check(outcome, frame({"id": 4, "error": {"code": code, "message": "no"}}), sent=True)
                 self.assertIs(self.inputs.read_bytes() == prior, outcome == "unsent")
 
     def test_a_reply_naming_no_turn(self):

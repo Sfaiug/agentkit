@@ -11,7 +11,9 @@ from agentkit import config, harness
 from agentkit.harness import codex
 
 GET = {"id": 3, "method": "thread/goal/get", "params": {"threadId": "main"}}
-RECHECK, START = {**GET, "id": 5}, {**wire.START, "id": 4}
+QLIST = {**wire.QLIST, "id": 4}
+RECHECK, RECHECK_LINE = {**GET, "id": 5}, {**GET, "id": 6}
+START = {**wire.START, "id": 5}
 SET = {"id": 4, "method": "thread/goal/set",
        "params": {"threadId": "main", "status": "active", "origin": "automatic"}}
 
@@ -23,12 +25,16 @@ def load_tests(loader, tests, pattern):
 
 
 class OverTheServer(wire.MainResult):
-    def offer(self, outcome, goal, *writes, again=None, reply=None, status="systemError", **how):
+    def offer(self, outcome, goal, *writes, again=None, reply=None, queued=None, status="systemError", **how):
         """That goal's thread, its last turn refused, takes those writes and answers `reply`."""
         self.serve(self.listener)
+        line = QLIST in writes
+        if line and queued is None:
+            queued = {"data": [], "nextCursor": None}
+        answers = ((4, queued), (6, again), (5, reply)) if line else ((5, again), (4, reply))
         self.chunks += [frame({"id": i, **(r if "error" in r else {"result": r})}) for i, r in (
             (2, {"thread": {"id": "main", "ephemeral": False, "path": str(self.path),
-                            "status": {"type": status}}}), (3, goal), (5, again), (4, reply))
+                            "status": {"type": status}}}), (3, goal), *answers)
             if r is not None]
         self.allow.reset_mock()
         self.inputs.unlink(missing_ok=True)
@@ -60,8 +66,12 @@ class OverTheServer(wire.MainResult):
     def test_without_an_unfinished_goal_the_line_starts_a_turn(self):
         reply = {"turn": wire.TURN}
         for goal in ({"goal": None}, {"goal": {"status": "complete"}}, refusal("goals feature is disabled")):
-            self.assertEqual(self.offer("accepted", goal, RECHECK, START, again=goal, reply=reply), [wire.MESSAGE])
+            self.assertEqual(self.offer("accepted", goal, QLIST, RECHECK_LINE, START, again=goal, reply=reply),
+                             [wire.MESSAGE])
             self.allow.assert_called_once_with()
+        self.assertEqual(self.offer("unsent", {"goal": None}, QLIST,
+                                    queued={"data": [{"id": "q1"}], "nextCursor": None}), [])
+        self.allow.assert_not_called()
 
     def test_a_goal_its_owner_stopped_or_none_can_read_is_left(self):
         for goal in ({"goal": {"status": "paused"}}, {"goal": {}}, {}, refusal("thread not found: main")):
@@ -69,26 +79,27 @@ class OverTheServer(wire.MainResult):
             self.allow.assert_not_called()
 
     def test_a_goal_changed_or_seat_switched_during_recheck_is_left(self):
-        self.allow.side_effect = lambda: (
-            self.assertEqual([unframe(p) for p in self.sent[3:]], [wire.READ, GET, RECHECK]) or True)
         blocked, paused, none = {"goal": {"status": "blocked"}}, {"goal": {"status": "paused"}}, {"goal": None}
+        checks = lambda goal: (QLIST, RECHECK_LINE) if goal is none else (RECHECK,)
         for first, changed in (
                 *((blocked, c) for c in (paused, {"goal": {"status": "complete"}}, none, {}, None)),
                 (none, paused), (none, blocked)):
-            self.assertEqual(self.offer("unsent", first, RECHECK, again=changed), [])
+            self.allow.side_effect = lambda want=[wire.READ, GET, *checks(first)]: (
+                self.assertEqual([unframe(p) for p in self.sent[3:]], want) or True)
+            self.assertEqual(self.offer("unsent", first, *checks(first), again=changed), [])
             self.allow.assert_not_called()
         self.allow.side_effect = lambda: bool(self.path.write_text(self.path.read_text() + "{}\n"))
         for goal in (none, blocked):    # as by a pause while `allow` ran
-            self.assertEqual(self.offer("unsent", goal, RECHECK, again=goal), [])
+            self.assertEqual(self.offer("unsent", goal, *checks(goal), again=goal), [])
             self.allow.assert_called_once_with()
         self.allow.side_effect = None
         receive = codex.Client.receive
         with patch.object(codex.Client, "receive", lambda c: (
-                len(self.sent) > 3 and unframe(self.sent[-1]) == RECHECK
+                len(self.sent) > 3 and unframe(self.sent[-1]) in (RECHECK, RECHECK_LINE)
                 and config.update_session("acme", conversation="side"), receive(c))[1]):
             for goal in (none, blocked):
                 config.update_session("acme", conversation=None)
-                self.assertEqual(self.offer("unsent", goal, RECHECK, again=goal), [])
+                self.assertEqual(self.offer("unsent", goal, *checks(goal), again=goal), [])
                 self.allow.assert_called_once_with()
 
     def test_nested_call_after_write_leaves_outer_reply(self):
