@@ -750,6 +750,7 @@ def ak_prompt(session, said, notice):
 # questions one leaves open (`answered`), only the seat can.
 AGAIN = ("Any message the owner types counts as the answer to every open question: "
          "ask again at once any it leaves open.")
+QUESTION_CONTEXT = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": AGAIN}}
 
 
 def answer_context(session, said):

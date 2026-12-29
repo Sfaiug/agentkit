@@ -15,6 +15,8 @@ import tempfile
 import time
 import unittest
 
+from fixtures.hookdrive import ALLOWED
+
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "hooks/orchestrator-stop.sh"
 SEAT = "done-seat"
@@ -111,21 +113,21 @@ class QuestionAfterDone(unittest.TestCase):
 
     def test_the_owner_writing_since_the_plan_was_done_lets_the_seat_ask_again(self):
         self.owner_wrote(-3600, 60)
-        self.assertIsNone(self.hook(ASKED))
+        self.assertEqual(self.hook(ASKED), ALLOWED)
 
     def test_a_seat_still_owing_a_line_or_with_nothing_done_asks(self):
         self.plan(OWED)
-        self.assertIsNone(self.hook(ASKED))
+        self.assertEqual(self.hook(ASKED), ALLOWED)
         (self.state / f"plan-{SEAT}.md").unlink()
-        self.assertIsNone(self.hook(ASKED))
+        self.assertEqual(self.hook(ASKED), ALLOWED)
 
     def test_a_run_of_its_own_parked_undecided_lets_the_seat_ask(self):
         self.parked()
-        self.assertIsNone(self.hook(ASKED))
+        self.assertEqual(self.hook(ASKED), ALLOWED)
         # past the name it owes too, which holds every other ending
         (self.state / f"session-{SEAT}.json").write_text(json.dumps(
             {"orchestrator": "opus", "workers": [], "cwd": str(self.home), "unnamed": True}))
-        self.assertIsNone(self.hook(ASKED))
+        self.assertEqual(self.hook(ASKED), ALLOWED)
 
     def test_its_own_ak_notify_needs_is_refused_too(self):
         done = self.started([str(REPO / "bin/ak"), "notify", "needs", QUESTION])
