@@ -112,10 +112,12 @@ class ModelsPage(unittest.TestCase):
         self.assertEqual(screen.saved(), {**tomllib.loads(text), "removed_models": {
             "sonnet": ["acme", "claude", "claude-sonnet-5-5"],
             "haiku": ["anthropic", "claude", "claude-haiku-5"]}})
-        # unticking opus, leaving Models, reopening it and ticking Opus back restores acme's opus
+        # After reopening `c`, the file remembers Opus's provider but no longer its effort.
         self.assertEqual(opened(screen, SPACE, "□ Opus 5.5"), "□ Opus 5.5")
         screen.press(ESC + ESC, lambda lines: lines[0].startswith("agentkit · config  "))
-        screen.press(ENTER, lambda lines: lines[0].startswith("agentkit · config · models"))
+        screen.leave()
+        screen = Screen(self, child=CHILD, text=screen.path.read_text(), session=None)
+        models_page(screen)
         self.assertEqual(opened(screen, ENTER + SPACE, "■ Opus 5.5"), "■ Opus 5.5")
         self.assertEqual(screen.saved()["models"]["opus"], {
             "harness": "claude", "model": "claude-opus-5-5", "effort": "high", "provider": "acme"})

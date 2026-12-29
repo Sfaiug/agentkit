@@ -4562,7 +4562,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 kept=()):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
-    Every offered model once, under its harness's name (model_heading; on `c` a row): label,
+    Every offered model once, under its harness's name (model_heading): label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
     (config_columns): words, ranges or their count (effort_row.cell).  With
@@ -5067,8 +5067,9 @@ def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, se
     without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
     and any other id is shared.  Where `seen` is a list, the raw catalog entries are appended so
     callers can tell an empty catalog from one all filtered out; `listed` is it read already."""
-    listed = listed if listed is not None else waited(
-        lambda: config.catalog(harness, cfg), *screen, doing=f"reading the models {harness} offers")
+    if listed is None:
+        listed = waited(lambda: config.catalog(harness, cfg), *screen,
+                        doing=f"reading the models {harness} offers")
     if seen is not None:
         seen.extend(listed)
     listed_ids = {model["id"] for model in listed}
@@ -5426,9 +5427,8 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     and not by Enter on `born`'s screen.  ↑/↓ move in it, and Space or a click ticks or unticks
     one effort, saved at once, the last one taking the model out of the role (tick_effort).
     Enter, Esc, a click beside it, which does nothing else, or its model unmarked closes it.
-    A model's label takes no click: only its marks and efforts do.  Enter or a click on a
-    harness's name on `c` drops its models open there the same way, as it last listed them, then
-    as it lists them asked again: Space or a click takes one in or out (model_lists).  Enter or a
+    A harness on `c` drops its models open the same way (model_lists).
+    A model's label takes no click: only its marks and efforts do.  Enter or a
     click on `Models` opens its page (models_page), on `Subscriptions` its page
     (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
     tables of your own runs (your_runs_screen).
@@ -5470,10 +5470,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are dropped open, and the column that opened them
-    # the harness whose models are dropped open; what it last answered, all they are drawn and
-    # pressed off; it asked again, False once over; the open list's lit line; the harnesses drawn
-    dropped, got, asked, spot, heads = None, None, None, None, {}
-    lists = under and model_lists(cfg, keyboard)[1:]    # what ak offers is no session's own
+    dropped = got = asked = spot = lists = None    # open harness, catalog, refresh, lit index, lists
+    heads = {}
     worked = 0        # the role last worked in, as its mark's column, which `a` starts on
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
@@ -5482,7 +5480,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         # a file that will not load is tried each pass (holding); the config held, as a page
         # opened here may have read it again (_reread)
         if not born:
-            cfg = holding(_held[0])
+            previous, cfg = cfg, holding(_held[0])
+            if under and (lists is None or cfg is not previous):
+                lists = model_lists(cfg, keyboard)    # both screens restore what either took out
         if sheet:
             here = sheet.follow(cfg, here)
         elif not born:
@@ -5491,16 +5491,16 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         moves = []
         over, meters = config_meters(cfg, None if terminal.away() else here, moves)
         names = config_models(cfg)
-        was, heads = [*heads], {}
-        for name in names:
+        was, heads = list(heads), {}
+        for name in names if under else ():
             heads.setdefault(cfg["models"][name]["harness"], name)
         if dropped and dropped not in heads:     # its last model gone, here or by another screen:
-            left = [*heads][was.index(dropped):] or [*heads, None][-2:]     # onto the name there
-            here, dropped = ("harness", left[0]), None
+            next_head = list(heads)[min(was.index(dropped), len(heads) - 1)] if heads else None
+            here, dropped = ("harness", next_head), None
         models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
         rows = [cell[3] for _, cells in meters.values() for cell in cells] + models
-        for harness, name in heads.items() if under else ():    # on `c` a harness over its models
+        for harness, name in heads.items():    # on `c` a harness over its models
             rows.insert(rows.index(("model", name)), ("harness", harness))
         shows = {name: config_columns(cfg, selected, name, pool=pool) for name in names}
         as_drawn = held_over(cfg, selected, held)
@@ -5518,7 +5518,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 note = f"config: {asked.got['error']}"
             got, asked = asked.got.get("answer", got), False
         if dropped:
-            listed = lists[0](cfg, dropped, got)
+            listed, press = lists[1](dropped, got)
         terminal.keep_lit(listed)       # what it has lit is what the next key acts on
         if listed:      # its rows alone are the keys' while it is open
             rows = [row for row, *_ in listed]
@@ -5546,7 +5546,6 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             offered = at and effort_levels(cfg["models"][at[2]], cfg)
             return chosen if at and len({*offered, *chosen}) > 1 else []
         words = listing() if not sheet or column >= 3 else []    # on a mark there Enter applies
-        login = listed and not next(mark for row, mark, *_ in listed if row == here)
         ticks = here == SAFETY_PAUSE or listed and (dropped or ticked != [here[1]] or cell_acts(
             cfg, as_drawn, selected, opened[0], opened[1] % 3, pool=pool))
         several = column >= 3 and len(words) > 1
@@ -5554,7 +5553,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
 
         def make_keys(shown, apply=None):
             if listed:
-                return terminal.keys("esc back", space=ticks and ["on or off", "log in"][login],
+                space = "log in" if here[0] == "login" else "on or off"
+                return terminal.keys("esc back", space=space if ticks else None,
                                      enter="close the list", move=("move",))
             return terminal.keys(
                 *[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * (continues and shown),
@@ -5626,7 +5626,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 keys, room_keys = make_keys(False, apply), keys
         was, (act, here, clicked, top) = here, matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3, under=below,
-                                            timeout=STIR, going=going,
+                                            timeout=STIR, going=asked.is_alive if dropped and asked else going,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
                                             keyed=keyed,
@@ -5678,7 +5678,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 clock.forget()            # another screen: the matrix back from it replays nothing
             if here == ("row", CONFIG_ROWS[0]):
                 if act == "enter":
-                    models_page(cfg, keyboard)
+                    models_page(cfg, keyboard, lists)
             elif here[0] == "usage":
                 if act == "enter":
                     note = config_subscriptions(cfg, keyboard, here[1])
@@ -5709,7 +5709,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 if act == "enter":      # as it last listed them, until it answers
                     dropped, asked, got = here[1], None, (config.catalog_held(here[1], cfg), None)
             elif dropped:       # Space, or a click: in or out, or signed in
-                note, asked = lists[1](cfg, dropped, here[1], got), None if login else asked
+                note, asked = press(here), None if here[0] == "login" else asked
                 if not note:
                     blink(held_cells(places, here))
             elif here[0] == "effort":         # Space, or a click on it: on or off
@@ -7047,15 +7047,13 @@ TICKS_NOTE = "Space on a model under its harness takes it in or out of the confi
 AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest loss."
 
 
-def models_page(cfg, keyboard):
+def models_page(cfg, keyboard, lists=None):
     """`Models`, a row per harness the config's providers run on (model_lists)."""
-    config_page("models", model_lists(cfg, keyboard)[0])
+    config_page("models", (lists or model_lists(cfg, keyboard))[0])
 
 
 def model_lists(cfg, keyboard):
-    """`Models`' rows (config_page's `page`), then `listed(cfg, harness, got)` and `press(cfg,
-    harness, key, got)`, a harness's name's list on `c` and Space or a click there, saying why
-    not or "": a row per harness the config's providers run on (config.provider_harnesses),
+    """The page and the dropdowns on `c` share a row per harness (config.provider_harnesses),
     opening `■` each model the config runs there and `□` only the newest release of each line its
     catalog offers (_offered), or for a harness that logs in to providers
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
@@ -7065,8 +7063,7 @@ def model_lists(cfg, keyboard):
     its harness's first model's effort, else `high`, as near as it goes (_nearest), under that
     model's provider, else one shipped to run there, or the one it is listed under, taken in
     as `add a subscription` takes it (config.take_in).  Enter on a provider logs in to it on
-    `keyboard`'s terminal, and its models are listed.  Saved at once.  A list dropped open reads
-    `got` alone, (its catalog, the providers it lists, None before it has said: the config's)."""
+    `keyboard`'s terminal, and its models are listed.  Saved at once."""
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
     tables = gone = ran = harnesses = runs = None
 
@@ -7149,7 +7146,7 @@ def model_lists(cfg, keyboard):
                     doing=f"asking {config.provider_hosts()[harness]} which providers it has")
                 by = {row[0]: row for row in listed}
                 ready = cfg["providers"] if got and got[1] is None else {
-                    provider: name for provider, name, mode, _ in listed if mode}
+                    provider for provider, _, mode, _ in listed if mode}
                 rows = [(model, by.get(provider) if "/" in model["id"]
                          and (provider := model["id"].partition("/")[0]) in ready else None)
                         for model in _offered(harness, "config · models", cfg=cfg,
@@ -7211,33 +7208,28 @@ def model_lists(cfg, keyboard):
                                                    for name in on(harness)) or "none",
                  ticks(harness)) for harness in harnesses], TICKS_NOTE
 
-    def shown(now, harness, got):     # `Models`' choices of a harness, by model id or login
-        if now is not cfg:
-            keep(now)
-        return {model["id"] if model else ("login", row[0]): (model, row)
-                for model, row in listing(harness, got)[0]
-                if not model or on(harness, model["id"]) or not model.get("older")}
-
-    def listed(now, harness, got):    # its id, never cut before the name, where two have one name
-        marks, found = effort_row.MARKS[not terminal.utf8()], shown(now, harness, got)
+    def listed(harness, got):    # the press uses the same catalog and provider rows as the draw
+        found = {("listed", model["id"]) if model else ("login", row[0]): (model, row)
+                 for model, row in listing(harness, got)[0]
+                 if not model or on(harness, model["id"]) or not model.get("older")}
         names = [model["label"] for model, _ in found.values() if model]
-        rows = []
-        for key, (model, row) in found.items():
+        rows, marks = [], effort_row.MARKS[not terminal.utf8()]
+        for (kind, key), (model, row) in found.items():
             name, kept = (model["label"], bool(on(harness, key))) if model else (row[1], False)
             end = f"  {key}" * (names.count(name) > 1) if model else f"  {_logs_in(row[3])}"
             if not terminal.utf8():     # one cell a letter there, as the box counts them
                 name = name.encode("ascii", "backslashreplace").decode()
             name = terminal.cut(name, terminal.layout_width() - 5 - terminal.cells(end)) + end
-            rows.append((("listed", key), marks[not kept] if model else "", name.strip(), kept))
-        return rows
+            rows.append(((kind, key), marks[not kept] if model else "", name.strip(), kept))
 
-    def press(now, harness, key, got):
-        model, row = shown(now, harness, got)[key]
-        host = model and got[1] is None and config.provider_hosts().get(harness)
-        if host and not on(harness, key) and (harness, key) not in gone:
-            return f"{host} has not said which providers it has"        # nor what pays for it
-        return tick(harness, model, row) if model else log_in(harness, row, [])
-    return page, listed, press
+        def press(identity):
+            model, row = found[identity]
+            host = model and got[1] is None and config.provider_hosts().get(harness)
+            if host and not on(harness, identity[1]) and (harness, identity[1]) not in gone:
+                return f"{host} has not said which providers it has"
+            return tick(harness, model, row) if model else log_in(harness, row, [])
+        return rows, press
+    return page, listed
 
 
 def config_discord():

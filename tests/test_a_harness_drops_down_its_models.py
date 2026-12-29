@@ -1,13 +1,11 @@
-"""A harness's name on new seats' `c` is a row that drops its models open: at once as it last listed
-them, then as it lists them asked again, those kept on, those to sign in to last.  A name goes with
-its last model; on a seat's page the names are headings.  `c` on a pty.  Offline."""
+"""On `c`, a harness drops its models open. On a seat, it stays a heading. Offline on a pty."""
 
 import tomllib
 import unittest
 from unittest.mock import patch
 
-from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen
-from test_models_page import CHILD, ONE, TWO
+from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
+from test_models_page import CHILD, ONE, TWO, models_page, opened
 from agentkit import config, menu, terminal
 
 SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
@@ -18,7 +16,6 @@ SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
 
 
 def shown(lines):
-    """The open list's lines, their marks and words."""
     return [" ".join(line.split("│")[1].split()) for line in lines if line.count("│") == 2]
 
 
@@ -50,7 +47,8 @@ class DropsItsModels(unittest.TestCase):
         lines = screen.press(ENTER, lambda lines: "Anthropic log in" in shown(lines))
         self.assertIn("␣ log in", screen.through(DOWN)[-1])
         self.assertEqual(lit(screen.through(SPACE)), ["Anthropic", "log", "in"])    # called off
-        lines = screen.press(DOWN + SPACE, lambda lines: shown(lines)[-1] == "Anthropic log in")
+        acme = next(n for n, line in enumerate(lines, 1) if "Acme log in" in line)
+        lines = screen.click(6, acme, lambda lines: shown(lines)[-1] == "Anthropic log in")
         self.assertEqual(lit(lines), ["Anthropic", "log", "in"])        # Acme's line gone
         self.assertEqual(shown(lines)[:-1], [       # asked again: Acme's, of the same name
             "□ DeepSeek V4.1 Flash Free acme/flash",
@@ -79,27 +77,34 @@ class DropsItsModels(unittest.TestCase):
         self.assertEqual(shown(lines)[0], "■ DeepSeek V4.1 Flash Free")
         self.assertEqual(acmes(screen.through(ESC)), ["Acme", "Acme ›"])
         screen.press(ENTER + SPACE, lambda lines: acmes(lines) == ["Acme ›"] and not shown(lines))
+        self.assertNotIn("opencode", screen.saved()["providers"])
+        models_page(screen)
+        self.assertEqual(opened(screen, DOWN + ENTER, "□ DeepSeek"), "□ DeepSeek V4.1 Flash Free")
+        opened(screen, SPACE, "■ DeepSeek")
+        self.assertEqual(screen.saved(), tomllib.loads(TWO))
+        self.assertEqual(highlighted(screen.through(ESC)), "› Acme  DeepSeek V4.1 Flash Free")
+        screen.through(ESC)
         screen.leave()
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
-        _, listed, press = menu.model_lists(cfg, None)
+        _, listed = menu.model_lists(cfg, None)
         rows = [dict(id=f"{provider}/flash", label="Flash 星", efforts=["high"])
                 for provider in ("acme", "opencode", "other")]
         with patch.object(config, "catalog_held", side_effect=AssertionError), \
                 patch.object(menu, "_saved", return_value=""), \
                 patch.object(terminal, "layout_width", return_value=24), \
                 patch.object(terminal, "utf8", return_value=False):
-            # which providers it has not said yet: those of the config's, none to be taken in
-            self.assertEqual([row[0][1] for row in listed(cfg, "opencode", (rows, None))],
+            held, press = listed("opencode", (rows, None))
+            self.assertEqual([row[0][1] for row in held],
                              ["acme/flash", "opencode/flash", "opencode/deepseek-v4.1-flash-free"])
-            self.assertEqual(press(cfg, "opencode", "acme/flash", (rows, None)),
-                             "OpenCode has not said which providers it has")
-            got = rows, [("acme", "Acme", "payg", ""), ("opencode", "OpenCode", "free", "")]
-            self.assertEqual(press(cfg, "opencode", "acme/flash", got), "")
-            self.assertEqual(cfg["models"]["flash-2"]["mode"], "payg")
-            self.assertEqual([row[2] for row in listed(cfg, "opencode", got)][:2],
+            self.assertEqual(press(held[0][0]), "OpenCode has not said which providers it has")
+            providers = [("acme", "Acme", "payg", ""), ("opencode", "OpenCode", "free", "")]
+            live, press = listed("opencode", (rows, providers))
+            self.assertEqual([row[2] for row in live[:2]],
                              ["Flash.  acme/flash", "Fl.  opencode/flash"])
+            self.assertEqual(press(live[0][0]), "")
+            self.assertEqual(cfg["models"]["flash-2"]["mode"], "payg")
 
 
 if __name__ == "__main__":
