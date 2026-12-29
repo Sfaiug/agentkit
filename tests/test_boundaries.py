@@ -114,6 +114,12 @@ RULES = [
      "pattern": r"/sys/fs/cgroup/(memory\.(events|peak|max)|cpu\.stat)",
      "home": ("tools/helper/piece.sh",),
      "max": 0},
+    # Machine-wide counters are read locally by host.py and over ssh by the Linux helper.
+    {"name": "machine stat",
+     "flags": (),
+     "pattern": r"/proc/stat\b",
+     "home": ("agentkit/host.py", "tools/helper/linux.sh"),
+     "max": 0},
     # A process's stat and statm fields have one reader: host.proc_stat names them, and
     # host.resident_bytes counts pages. box.py runs as its own script inside the worker's
     # walls, and proc_snapshot.py under sudo with no agentkit imports: each keeps a copy.
@@ -121,6 +127,7 @@ RULES = [
     {"name": "process stat",
      "flags": (),
      "pattern": r'"stat"|"statm"|/stat\b|/statm\b',
+     "names": r"/proc/stat\b",
      "home": ("agentkit/host.py", "tools/helper/mac.sh"),
      "max": 3},
     # The heavy-suite turn owns its lock files, landing wait marker and child flag.
