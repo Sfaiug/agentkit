@@ -4990,7 +4990,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
-                  before_replay=None, spare_replay=None, helper_free=None, night=False):
+                  before_replay=None, spare_replay=None, helper_free=None, night=False,
+                  stop_after=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5007,6 +5008,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
 
     No command starts on a stopped run: each one asks first, so a stop that lands
     mid-list aborts the gate instead of running commands no record wants anymore.
+    If `stop_after(index, code)` returns true for a command's zero-based position and
+    final exit after retries, the list ends there with the results so far.
 
     A command that exits non-zero runs once more at once, within the same ceiling, and the
     re-run decides it: under load a timing test fails by chance far more often than a change
@@ -5123,7 +5126,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             if excluded is not None:
                 excluded.append(seconds)
         log_path.write_text("")
-        for cmd in cmds:
+        for index, cmd in enumerate(cmds):
             # its own stops alone: a hang can end in tests that failed alone, and the list go on
             del reason[:], running[:]
             first_span = None   # the gate log's byte span of a first run that failed, while its
@@ -5357,6 +5360,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 history.test_reds(checked, {} if blamed else reds, fresh, known)
             if killed:
                 spent, kept = cmd, out
+                break
+            if stop_after is not None and stop_after(index, code):
                 break
     if spent is not None:
         ok = False
