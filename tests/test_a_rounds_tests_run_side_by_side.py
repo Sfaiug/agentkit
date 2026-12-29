@@ -275,19 +275,43 @@ class ElsewhereToo(Groups):
         self.enterContext(patch.object(history, "check", check))
         tests = ["a", "b::part"]
         clean = "PASS  b::part (5.4s)\nPASS  a (2s)"
-        for ran, output, expected in (
-                (tests[::-1], clean, {"a": 2, "b::part": 5.4}),
-                (tests + ["other"], clean, "absent"),
-                (tests + ["a"], clean, "absent"),
-                (tests, clean + "\nPASS  a (bad)", "absent")):
-            with self.subTest(ran=ran, output=output), patch.object(
+        files = ["tax.py", "fee.py"]
+        file_cases = ["fee.py::Rates::test_zero[EUR]", "tax.py", "tax.py::test_import", "fee.py"]
+        file_report = "PASS  fee.py (2.5s)\nPASS  tax.py (1s)"
+        for req, ran, output, expected in (
+                (tests, tests[::-1], clean, {"a": 2, "b::part": 5.4}),
+                (tests, tests[::-1] + ["a::case"], clean, {"a": 2, "b::part": 5.4}),
+                (files, file_cases, file_report, {"tax.py": 1, "fee.py": 2.5}),
+                (tests, tests + ["other"], clean, "absent"),
+                (tests, tests + ["a"], clean, "absent"),
+                (tests, tests + ["b"], clean, "absent"),
+                (tests, tests + ["b::other"], clean, "absent"),
+                (tests, tests + ["b::part::more"], clean, "absent"),
+                (tests, tests, clean + "\nPASS  a (bad)", "absent"),
+                (files, files + ["tax.py#block"], file_report, "absent"),
+                (files, files + ["x.py::test"], file_report, "absent"),
+                (files, files + ["tax.py::"], file_report, "absent"),
+                (files, files + ["tax.py::::case"], file_report, "absent"),
+                (files, files + ["tax.py::bad\ufffd"], file_report, "absent"),
+                (files, file_cases + ["tax.py::test_import"], file_report, "absent"),
+                (files, file_cases, file_report + "\nPASS  tax.py::test_import (0.2s)", "absent"),
+                (files, file_cases, "PASS  tax.py (1s)", "absent")):
+            with self.subTest(req=req, ran=ran, output=output), patch.object(
                     helper, "failed", side_effect=lambda a, _, name: ran if name == "ran" else []):
                 self.piece.side_effect = lambda *_: ["echo", output]
-                self.assertTrue(self.run_chosen(tests, cpus=1)[0])
+                self.assertTrue(self.run_chosen(req, cpus=1)[0])
                 self.assertEqual(checks.pop(), ("acme", 0, expected))
 
-        self.piece.side_effect = lambda *_: ["sh", "-c", f"echo '{clean}'; exit 1"]
+        # A missing requested file fails the helper check even when its cases are reported.
+        missing = ["tax.py", "tax.py::test_import", "fee.py::Rates::test_zero[EUR]"]
         (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\nsed "s/.*/PASS  & (3s)/" "$AK_RAN"\n')
+        with patch.object(helper, "failed", side_effect=lambda a, _, name: missing if name == "ran" else []):
+            self.piece.side_effect = lambda *_: ["echo", file_report]
+            self.assertTrue(self.run_chosen(files, cpus=1)[0])
+        self.assertEqual(checks, [("acme", 1, "absent"), (None, 0, {"tax.py": 3, "fee.py": 3})])
+        checks.clear()
+
+        self.piece.side_effect = lambda *_: ["sh", "-c", f"echo '{clean}'; exit 1"]
         self.assertTrue(self.run_chosen(tests, cpus=1)[0])
         self.assertEqual(checks, [("acme", 1, "absent"), (None, 0, {"a": 3, "b::part": 3})])
 

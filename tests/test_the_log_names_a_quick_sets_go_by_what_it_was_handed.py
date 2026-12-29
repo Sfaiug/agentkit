@@ -147,6 +147,69 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
                     self.assertEqual(set(left), {"absent"})
             read.assert_not_called()
 
+    def test_file_timings_survive_clean_case_lines_in_ran_and_reject_bad_ones(self):
+        files = ("tax.py", "fee.py")
+        cases = ("fee.py::Rates::test_zero[EUR]", "tax.py", "tax.py::test_import", "fee.py")
+        report = "PASS  fee.py (2.5s)\nPASS  tax.py (1s)\n"
+        def script(ran, out, extra_raw=""):
+            lines = "".join(f"{name}\n" for name in ran)
+            return (f"printf '%s' '{lines}' >\"$AK_RAN\"\n" + extra_raw
+                    + f"printf '%s' '{out}'\n")
+
+        self.assertEqual(self.measured(script(cases, report), only=files),
+                         (True, [{"tax.py": 1, "fee.py": 2.5}]))
+        mixed = ("tax.py", "fee.py::test_a")
+        mixed_out = "PASS  tax.py (1s)\nPASS  fee.py::test_a (0.5s)\n"
+        self.assertEqual(
+            self.measured(script(("tax.py", "tax.py::test_import", "fee.py::test_a"), mixed_out),
+                          only=mixed),
+            (True, [{"tax.py": 1, "fee.py::test_a": 0.5}]))
+        self.assertEqual(
+            self.measured(script(("tax.py::test_a",), "PASS  tax.py::test_a (0.5s)\n"),
+                          only=("tax.py::test_a",)),
+            (True, [{"tax.py::test_a": 0.5}]))
+
+        # Case lines alone never prove a missing requested file ran.
+        missing_file = ("tax.py", "tax.py::test_import", "fee.py::Rates::test_zero[EUR]")
+        self.assertEqual(self.measured(script(missing_file, report), only=files),
+                         (False, ["absent", "absent"]))
+
+        # Extra or missing timing lines keep exact one-for-one report matching.
+        for out in (report + "PASS  tax.py::test_import (0.2s)\n", "PASS  tax.py (1s)\n"):
+            with self.subTest(out=out):
+                self.assertEqual(self.measured(script(cases, out), only=files),
+                                 (True, ["absent"]))
+
+        # Explicit case requests allow no parent, sibling or deeper case extras.
+        for extra in ("tax.py", "tax.py::test_b", "tax.py::test_a::more"):
+            with self.subTest(case_extra=extra):
+                self.assertEqual(
+                    self.measured(script(("tax.py::test_a", extra), "PASS  tax.py::test_a (0.5s)\n"),
+                                  only=("tax.py::test_a",)),
+                    (True, ["absent"]))
+
+        # Unrelated, prefix-only, malformed or damaged extras leave nothing.
+        for extra in ("tax.py#block", "x.py::test", "tax.py::", "tax.py::::case",
+                      "tax.py:::case", "tax.py::case::", "tax.py2::test", "./tax.py::test",
+                      "tax.py:: "):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.measured(script((*files, extra), report), only=files),
+                                 (True, ["absent"]))
+        for raw in ("printf 'tax.py::bad\\377\\n' >>\"$AK_RAN\"\n",
+                    "printf 'tax.py::bad\\000x\\n' >>\"$AK_RAN\"\n"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.measured(script(files, report, raw), only=files),
+                                 (True, ["absent"]))
+
+        for names, ran in (
+                (files, (*files, "tax.py")),
+                (files, (*files, "tax.py::test_import", "tax.py::test_import")),
+                (("tax.py", "tax.py"), ("tax.py",)),
+                (files, (*files, "tax.py::bad\ufffd")),
+                (files, (*files, "tax.py::bad\nline"))):
+            with self.subTest(names=names, ran=ran):
+                self.assertFalse(suite_times.selected_ran(names, ran))
+
 
 if __name__ == "__main__":
     unittest.main()
