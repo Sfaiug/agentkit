@@ -252,13 +252,17 @@ class AProbePassesOnlyOnWhatItsHelperHandsBack(test_lander.LanderFixture, unitte
     def probe(self, command, tests=("test_new.sh",), unread=(), here=False):
         """land._probe's answer for `tests`, its piece `command` run here naming into files, as
         piece.sh's do, the lists `unread` never handed back; `here`, with no helper at all."""
-        names = {name: self.root / name for name in ("ran", "failed", "not-there")}
+        names = {name: self.root / name for name in ("ran", "failed", "flaky", "not-there")}
         for path in names.values():
             path.unlink(missing_ok=True)
         files = " ".join(f"AK_{name.upper().replace('-', '_')}={shlex.quote(str(path))}"
                          for name, path in names.items())
 
-        def remote(_alias, _verb, _key, _vm, named, **_kw):
+        def remote(_alias, verb, _key, _vm, named, **_kw):
+            if verb == "reports":
+                raw = b"".join((path.read_bytes() if path.exists() else b"") + b"\0"
+                               for path in names.values())
+                return subprocess.CompletedProcess([], 255 if unread else 0, raw, b"")
             text = names[named].read_text() if names[named].exists() else ""
             return subprocess.CompletedProcess([], 255 if named in unread else 0, text, "")
 

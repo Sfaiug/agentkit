@@ -2936,8 +2936,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
                 with suppress(OSError):
                     helper.short(away)
             if not killed and ran_to_end(code):
-                for key in named:
-                    named[key] = helper.failed(away, "1/1", "not-there" if key == "absent" else key)
+                named = helper.report_names(away, "1/1", named)
         else:
             code, _, killed = worker.boxed(
                 ["bash", "-c", script], limit, used=used, times=times, only=tests,

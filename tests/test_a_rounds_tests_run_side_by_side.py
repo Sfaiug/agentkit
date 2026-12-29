@@ -244,6 +244,9 @@ class RoundsTestsSideBySide(Groups):
 
 
 class ElsewhereToo(Groups):
+    def reports(self, ran, *, failed=b"", flaky=b"", absent=b""):
+        return "\n".join(ran).encode(), failed, flaky, absent
+
     def machine(self, places=2):
         def start(_cpus, mem_mb, cwd, *_args, files, one, **_kw):
             self.assertTrue(one)
@@ -259,8 +262,8 @@ class ElsewhereToo(Groups):
         self.start = self.enterContext(patch.object(helper, "start", side_effect=start))
         self.finish = self.enterContext(patch.object(helper, "finish"))
         self.piece = self.enterContext(patch.object(helper, "piece", return_value=["true"]))
-        self.enterContext(patch.object(helper, "failed", side_effect=lambda a, _, name:
-                          a.tests if name == "ran" else []))
+        self.enterContext(patch.object(helper, "reports", side_effect=lambda a, _: self.reports(a.tests)))
+        self.enterContext(patch.object(helper, "failed", side_effect=AssertionError("unexpected separate read")))
 
     def test_only_the_exact_clean_helper_report_leaves_times_on_its_check(self):
         self.machine()
@@ -296,8 +299,10 @@ class ElsewhereToo(Groups):
                 (files, file_cases + ["tax.py::test_import"], file_report, "absent"),
                 (files, file_cases, file_report + "\nPASS  tax.py::test_import (0.2s)", "absent"),
                 (files, file_cases, "PASS  tax.py (1s)", "absent")):
+            # Inject lists after decoding so duplicate names reach the timing check.
+            named = dict(ran=ran, failed=[], absent=[], flaky=[])
             with self.subTest(req=req, ran=ran, output=output), patch.object(
-                    helper, "failed", side_effect=lambda a, _, name: ran if name == "ran" else []):
+                    helper, "report_names", return_value=named):
                 self.piece.side_effect = lambda *_: ["echo", output]
                 self.assertTrue(self.run_chosen(req, cpus=1)[0])
                 self.assertEqual(checks.pop(), ("acme", 0, expected))
@@ -305,7 +310,7 @@ class ElsewhereToo(Groups):
         # A missing requested file fails the helper check even when its cases are reported.
         missing = ["tax.py", "tax.py::test_import", "fee.py::Rates::test_zero[EUR]"]
         (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\nsed "s/.*/PASS  & (3s)/" "$AK_RAN"\n')
-        with patch.object(helper, "failed", side_effect=lambda a, _, name: missing if name == "ran" else []):
+        with patch.object(helper, "reports", return_value=self.reports(missing)):
             self.piece.side_effect = lambda *_: ["echo", file_report]
             self.assertTrue(self.run_chosen(files, cpus=1)[0])
         self.assertEqual(checks, [("acme", 1, "absent"), (None, 0, {"tax.py": 3, "fee.py": 3})])
@@ -336,7 +341,7 @@ class ElsewhereToo(Groups):
                     sent.append((parcel.extractfile("heads").read().split(),
                                  parcel.extractfile("AK_ONLY").read()))
             reply = {"probe": "cpus 4\nroom_mb 8192\nload 0", "known": self.head,
-                     "finish": b""}.get(verb, "a" if args and args[-1] == "ran" else "")
+                     "reports": b"a\0\0\0\0", "finish": b""}.get(verb, "")
             return SimpleNamespace(returncode=0, stdout=reply)
 
         limited = worker.limited
@@ -346,7 +351,9 @@ class ElsewhereToo(Groups):
             return limited(argv, limit, **kw)
 
         with patch.object(helper.machines, "helpers", return_value=["acme"]), \
-                patch.object(helper, "_remote", side_effect=remote), patch.object(worker, "limited", launch):
+                patch.object(helper, "_remote", side_effect=remote), patch.object(worker, "limited", launch), \
+                patch.object(gate, "places", return_value=1), patch.object(gate, "_piece_fits", return_value=True), \
+                patch.object(gate, "run_done_when", side_effect=AssertionError("unexpected local retry")):
             self.assertTrue(quick.run()[0])
         self.assertEqual(sent, [([tip.encode(), self.head.encode()], b"a\n")])
         self.assertTrue(history.check_passed(self.run_id, "chosen", tip))
@@ -454,10 +461,9 @@ class ElsewhereToo(Groups):
                     return room(*args, **kw)
                 def bad_piece(away, *_):
                     return ["sh", "-c", f"exit {helper.LOST}"] if kind == "loss" and away.tests == ["a"] else ["true"]
-                def bad_failed(away, _, name):
-                    if name != "ran":
-                        return []
-                    return [] if kind == "incomplete" and away.tests == ["a"] else away.tests
+                def reports(away, _):
+                    ran = [] if kind == "incomplete" and away.tests == ["a"] else away.tests
+                    return self.reports(ran)
                 def step_wait(watching, **kw):
                     if kw.get("return_when") != roundloop.FIRST_COMPLETED:
                         return real_wait(watching, **kw)
@@ -477,7 +483,7 @@ class ElsewhereToo(Groups):
                 with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", step_wait), \
                         patch.object(gate, "places", return_value=0), \
                         patch.object(helper, "piece", side_effect=bad_piece), \
-                        patch.object(helper, "failed", side_effect=bad_failed):
+                        patch.object(helper, "reports", side_effect=reports):
                     self.assertTrue(self.run_chosen(
                         ["a", "b"], fake=lambda *_a, only, **_kw: local.extend(only) or (True, "here"))[0])
                 want_asked = ["a", "a", "b"] if kind == "refusal" else ["a", "b"]
@@ -527,21 +533,29 @@ class ElsewhereToo(Groups):
 
     def test_only_a_clean_complete_report_counts(self):
         self.machine()
-        for code, bad in [(1, ""), (helper.SHORT, ""), (helper.FULL, ""), (0, "ran"),
-                          (0, "failed"), (0, "flaky"), (0, "not-there"), (0, "lost")]:
-            def report(_a, _s, name):
-                if bad == "lost":
+        tests = ["a", "b"]
+
+        def retry(code, reports, lost=()):
+            def report(away, _, name):
+                if name in lost:
                     return None
-                if name == "ran":
-                    return ["a"] if bad == "ran" else ["a", "b"]
-                return ["b"] if name == bad else []
-            with self.subTest(code=code, bad=bad), patch.object(helper, "failed", report), \
+                return away.tests if name == "ran" else []
+            with self.subTest(code=code, reports=reports, lost=lost), \
+                    patch.object(helper, "reports", return_value=reports), patch.object(helper, "failed", report), \
                     patch.object(worker, "limited", return_value=(code, "", False)), \
                     patch.object(gate, "run_done_when", return_value=(False, "local")) as here:
-                self.assertEqual(self.run_chosen(["a", "b"], cpus=1), (False, "local"))
+                self.assertEqual(self.run_chosen(tests, cpus=1), (False, "local"))
                 self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
                 here.assert_called_once()
                 self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
+
+        for code in (1, helper.SHORT, helper.FULL):
+            retry(code, self.reports(tests))
+        retry(0, self.reports(["a"]))
+        for name in ("failed", "flaky", "absent"):
+            retry(0, self.reports(tests, **{name: b"b"}))
+        for lost in (("ran", "failed", "not-there", "flaky"), ("ran",), ("flaky",)):
+            retry(0, None, lost)
 
     def test_a_group_refused_there_during_the_review_asks_at_each_look_until_it_has_run_there(self):
         self.machine()
