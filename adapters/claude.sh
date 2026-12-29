@@ -130,12 +130,15 @@ lapsed() {
   [ "${#exp}" -gt 11 ] || exp="${exp}000"
   [ "$exp" -le "$(( ($(date +%s) + 270) * 1000 ))" ]
 }
+# The turn's python3 keeps fd 9 until Claude finishes writing. Sign-out waits for
+# that write even if the adapter that began it is gone. macOS has no flock(1).
+lock_login() {
+  mkdir -p -- "$TMPD" && exec 9>>"$TMPD/claude-login${ACCOUNT:+.$ACCOUNT}.lock" &&
+    python3 -I -c 'import fcntl, signal, sys; signal.alarm(int(sys.argv[1])); fcntl.flock(9, fcntl.LOCK_EX)' "${1:-0}"
+}
 renew() {
-  lapsed && mkdir -p -- "$TMPD" 2>/dev/null || return 0
-  # flock(2) on fd 9 holds until the turn's own python3 closes it, after the turn; python3 because
-  # macOS has no flock(1).  Silent throughout: `auth` answers in one line.
-  ( python3 -c 'import fcntl, signal; signal.alarm(30); fcntl.flock(0, fcntl.LOCK_EX)' <&9 &&
-      lapsed && cd -- "$TMPD" || exit 0
+  lapsed || return 0
+  ( lock_login 30 && lapsed && cd -- "$TMPD" || exit 0
     # the seat login's own directory, never a token that would stand in for it; a worker's
     # role keeps the seat hooks quiet when the caller is a seat
     unset CLAUDE_CODE_OAUTH_TOKEN
@@ -143,7 +146,7 @@ renew() {
 os.setsid()
 subprocess.run(sys.argv[1:], timeout=300)' claude -p --model haiku --tools "" --no-session-persistence \
       --settings "$PINS"
-  ) >/dev/null 2>&1 9>>"$TMPD/claude-login${ACCOUNT:+.$ACCOUNT}.lock"
+  ) >/dev/null 2>&1
 }
 
 # An account's login reads the usual one's conversations and settings through links: Claude Code
@@ -565,6 +568,7 @@ while wait "$commit_pid"; rc=$?; [ "$rc" -gt 128 ] && kill -0 "$commit_pid" 2>/d
 [ "$rc" -le 128 ] || { wait "$commit_pid"; rc=$?; }
 exit "$rc"' claude-login "$STAGE_PY" "$KEYCHAIN_ACCT" "$KEYCHAIN_SVC" "$CREDS" "$cfg_json" "$lead" "$finish" ;;
 logout)
+  lock_login || exit 1
   rm -f -- "$TOKEN" || exit 1
   # Nothing to sign out is no file and no Keychain item, which only the Keychain's own not-found
   # (44) says: one that will not answer (36, interaction not allowed) may still hold the login.
@@ -576,6 +580,7 @@ logout)
   claude auth logout ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "claude.sh forget: the usual login is never forgotten" >&2; exit 2; }
+  lock_login || exit 1
   rm -rf -- "$CLAUDE_CONFIG_DIR" "$TOKEN" || exit $?
   if program security; then
     [ -n "$KEYCHAIN_SVC" ] && [ -n "$KEYCHAIN_ACCT" ] || exit 1

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -103,6 +103,25 @@ class AdapterCall(unittest.TestCase):
     def test_a_usage_call_past_its_limit_is_killed_with_what_it_runs(self):
         self.assert_killed(
             lambda: self.assertIsNone(usage._adapter_json("acme", "reset-status", LIMIT)))
+
+    def test_a_child_starts_its_session_while_the_call_is_being_killed(self):
+        sid = os.getsid(0)
+        adapter, child = sid + 1, sid + 2
+        # setsid just after the session read, or just after the group read.
+        for group in (child, adapter):
+            sessions = iter((sid, child))
+
+            def session(pid):
+                return next(sessions, child) if pid == child else sid
+
+            with self.subTest(group=group), \
+                    patch.object(host, "parents", side_effect=[{child: adapter}, {}]), \
+                    patch.object(config, "_session", session), \
+                    patch.object(config, "_group", lambda pid: group if pid == child else adapter), \
+                    patch.object(os, "killpg") as killpg, patch.object(os, "kill") as kill:
+                config._end(adapter)
+                killpg.assert_called_once_with(adapter, signal.SIGKILL)
+                self.assertNotIn(call(child, signal.SIGKILL), kill.call_args_list)
 
     def test_a_listing_in_time_reads_as_before_and_kills_nothing(self):
         self.assertEqual(config._listed("acme", None, []), [

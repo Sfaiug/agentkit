@@ -19,7 +19,7 @@ import time
 import tomllib
 import unittest
 
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -234,7 +234,8 @@ dir="$HOME/fake"
 printf '%s\\n' "$*" >>"$dir/grok-asked"
 until [ ! -f "$dir/held" ]; do sleep .05; done
 if [ -f "$dir/renewed" ]; then
-  cp "$dir/renewed" "$GROK_HOME/auth.json"; echo 'You are logged in with grok.com.'
+  cp "$dir/renewed" "$GROK_HOME/auth.json" && touch "$dir/written"
+  echo 'You are logged in with grok.com.'
 elif [ -f "$dir/refused" ]; then
   rm -f "$GROK_HOME/auth.json"
   echo 'Your session has expired. Run `grok login` to sign in again.' >&2
@@ -515,21 +516,40 @@ fi
                 self.assertEqual(self.row(out)[0], "50% left")
                 self.assertRegex(self.row(out)[1], r"^Grok resets \w{3} \d\d:\d\d$")
 
-    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+    def end_during_renewal(self):
         (self.fake / "renewed").write_text(json.dumps(self.RENEWED))
         (self.fake / "held").touch()
+        self.addCleanup((self.fake / "held").unlink, missing_ok=True)
         (self.grok_home / "auth.json").write_text(json.dumps(self.UNKEYED))
-        call = subprocess.Popen([str(ADAPTER), "usage"], env=self.env, stdout=subprocess.DEVNULL)
+        call = subprocess.Popen([str(ADAPTER), "usage"], env={**self.env, "TMPDIR": str(self.fake)},
+                                process_group=0, stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 30
         while not self.grok_asked():
             self.assertLess(time.monotonic(), deadline, "grok was never asked")
             time.sleep(.05)
         config._end(call.pid)
         call.wait(timeout=30)
+
+    def finish_renewal(self):
         (self.fake / "held").unlink()
-        while json.loads((self.grok_home / "auth.json").read_text()) != self.RENEWED:
+        deadline = time.monotonic() + 30
+        while not (self.fake / "written").exists():
             self.assertLess(time.monotonic(), deadline, "the renewal was cut off")
             time.sleep(.05)
+
+    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+        self.end_during_renewal()
+        self.finish_renewal()
+        self.assertEqual(json.loads((self.grok_home / "auth.json").read_text()), self.RENEWED)
+
+    def test_logout_wins_over_a_late_renewal(self):
+        self.end_during_renewal()
+        logout = subprocess.Popen([str(ADAPTER), "logout"], env=self.env)
+        with suppress(subprocess.TimeoutExpired):
+            logout.wait(timeout=1)
+        self.finish_renewal()
+        self.assertEqual(logout.wait(timeout=30), 0)
+        self.assertFalse((self.grok_home / "auth.json").exists())
 
     def test_usage_refused_after_renewal_is_no_login(self):
         # Grok had its chance and the endpoint still refuses: a real logout, in every shape

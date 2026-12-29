@@ -3402,10 +3402,16 @@ def _end(pid):
         if (current := stack.pop()) not in tree:
             tree.append(current)
             stack.extend(below.get(current, ()))
-    ours = [member for member in tree if _session(member) == os.getsid(0)]
+    sid = os.getsid(0)
+    ours = [member for member in tree if _session(member) == sid]
     groups = {member for member in ours if _group(member) == member}
     for kill, targets in ((os.killpg, groups), (os.kill, ours)):
         for target in targets:
+            # A child can call setsid between the two reads above. Check again once it
+            # leads a group (and cannot setsid), and after killing the old groups for
+            # a child that left one of them just before the kill.
+            if _session(target) != sid:
+                continue
             try:
                 kill(target, signal.SIGKILL)
             except OSError:

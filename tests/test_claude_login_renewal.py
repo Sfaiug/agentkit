@@ -8,6 +8,7 @@ login at a time, and then answer as they would for a fresh one. The real
 temporary HOME: no real login, and nothing that reaches a network.
 """
 
+from contextlib import suppress
 import fcntl
 import json
 import os
@@ -38,7 +39,7 @@ sleep "${FAKE_SLEEP:-0}"
 until [ -z "${FAKE_HELD:-}" ] || [ -e "$FAKE/go" ]; do sleep .05; done
 [ ! -e "$FAKE/fail" ] || { echo "OAuth token refresh failed" >&2; exit 1; }
 printf '{"claudeAiOauth":{"accessToken":"renewed","refreshToken":"refresh-2","expiresAt":%s}}' \
-  "$(( ($(date +%s) + 28800) * 1000 ))" >"$dir/.credentials.json"
+  "$(( ($(date +%s) + 28800) * 1000 ))" >"$dir/.credentials.json" && touch "$FAKE/written"
 echo Hello
 """
 
@@ -102,7 +103,7 @@ class LoginRenewal(unittest.TestCase):
     def start(self, account, *argv, **env):
         return subprocess.Popen(["bash", str(REPO / "adapters" / "claude.sh"), *argv],
                                 env={**self.env, "AGENTKIT_ACCOUNT": account, **env},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                process_group=0, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, encoding="utf-8")
 
     def ask(self, account, *argv, **env):
@@ -227,17 +228,36 @@ class LoginRenewal(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, what)
             time.sleep(0.05)
 
-    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+    def end_during_renewal(self):
         creds = self.login("second", LAPSED)
+        self.addCleanup((self.fake / "go").touch)
         call = self.start("second", "auth", "seat", FAKE_HELD="1")
         self.until(self.turns, "no turn began")
         config._end(call.pid)
         call.communicate(timeout=60)
+        return creds
+
+    def finish_renewal(self):
+        (self.fake / "go").touch()
+        self.until((self.fake / "written").exists, "the renewal was cut off")
+
+    def test_a_renewal_outlives_the_call_ended_for_taking_too_long(self):
+        creds = self.end_during_renewal()
         with open(self.root / ".agentkit/tmp/claude-login.second.lock") as lock, \
                 self.assertRaises(BlockingIOError):         # nobody renews it a second time
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        (self.fake / "go").touch()
-        self.until(lambda: "renewed" in creds.read_text(), "the renewal was cut off")
+        self.finish_renewal()
+        self.assertIn("renewed", creds.read_text())
+
+    def test_logout_wins_over_a_late_renewal(self):
+        creds = self.end_during_renewal()
+        logout = self.start("second", "logout")
+        with suppress(subprocess.TimeoutExpired):
+            logout.wait(timeout=1)
+        self.finish_renewal()
+        out, err = logout.communicate(timeout=30)
+        self.assertEqual(logout.returncode, 0, out + err)
+        self.assertFalse(creds.exists())
 
     def test_two_asks_at_once_renew_only_once(self):
         self.login("second", LAPSED)

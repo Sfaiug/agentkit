@@ -92,6 +92,13 @@ if [ -n "$ACCOUNT" ]; then
   unset XAI_API_KEY
 fi
 AUTH="$GROK_HOME/auth.json"
+# Grok takes auth.json.lock itself. Keep sign-out behind any outstanding renewal
+# on a separate lock that sign-out never unlinks.
+lock_login() {
+  local dir="$HOME/.agentkit/tmp"
+  mkdir -p -- "$dir" && exec 9>>"$dir/grok-login${ACCOUNT:+.$ACCOUNT}.lock" &&
+    python3 -I -c 'import fcntl, sys; fcntl.flock(9, fcntl.LOCK_SH if sys.argv[1] == "usage" else fcntl.LOCK_EX)' "$cmd"
+}
 # Conversations and user preferences belong to every login; auth.json stays each one's.
 share() {
   [ -n "$ACCOUNT" ] || return 0
@@ -256,7 +263,11 @@ usage)
         # file grok left, which no longer holds a login grok gave up on.
         first=$key
         case "$code" in ""|401|403)
-          GROK_DISABLE_AUTOUPDATER=1 python3 -I -c 'import os, subprocess, sys; os.setsid(); subprocess.run(sys.argv[1:], timeout=45)' grok models </dev/null >/dev/null 2>&1
+          ( lock_login && [ -s "$AUTH" ] &&
+            GROK_DISABLE_AUTOUPDATER=1 python3 -I -c 'import os, subprocess, sys
+os.setsid()
+subprocess.run(sys.argv[1:], timeout=45)' grok models
+          ) </dev/null >/dev/null 2>&1
           key=$(keyof); code=""
           [ -z "$key" ] || bill ;;
         esac
@@ -380,9 +391,11 @@ login)
   share || exit 2
   grok login ;;
 logout)
+  lock_login || exit 1
   rm -f -- "$AUTH" "$AUTH.lock" "$REFUSED" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "grokbuild.sh forget: the usual login is never forgotten" >&2; exit 2; }
+  lock_login || exit 1
   rm -rf -- "$GROK_HOME" "$REFUSED" ;;
 login-end)
   # grok trades its refresh token for a six-hour key itself, and that token names no end: a
