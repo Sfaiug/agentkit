@@ -24,7 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import activity, config, menu, record, terminal, watch  # noqa: E402
+from agentkit import activity, config, host, menu, record, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -61,18 +61,56 @@ class CrewAndSquares(Sandbox):
 
     def test_a_running_loop_that_only_waits_is_waiting(self):
         """Its pid on a transient wait not yet over, a suite turn or another delivery's turn."""
+        owner = record.process_owner()
+        pid = owner["pid"]
         records = [
-            run("g1-retry", state="running", step="executor", pid=42,
-                transient_wait={"until": NOW + 60, "pid": 42}),
-            run("g2-retried", state="running", step="executor", pid=42,
-                transient_wait={"until": NOW - 1, "pid": 42}),
-            run("g3-suite", state="running", step="done-when", pid=42,
-                gate_turn={"pid": 42, "of": "acme", "since": NOW}),
-            run("g4-delivery", state="running", step="merge", pid=42, delivery_wait=42),
+            run("g1-retry", state="running", step="executor", **owner,
+                transient_wait={"until": NOW + 60, "pid": pid}),
+            run("g2-retried", state="running", step="executor", **owner,
+                transient_wait={"until": NOW - 1, "pid": pid}),
+            run("g3-suite", state="running", step="done-when", **owner,
+                gate_turn={"pid": pid, "of": "acme", "since": NOW}),
+            run("g4-delivery", state="running", step="merge", **owner, delivery_wait=pid),
         ]
-        with patch.object(record, "process_active", return_value=True):
-            self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
-                             [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+        self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
+                         [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+        with patch.object(record, "process_active", side_effect=[True, False]):
+            self.assertEqual(menu.own_tasks([records[-1]], NOW), [(2, "waiting")])
+
+    def test_only_the_current_worker_moves_even_after_a_stall(self):
+        owner = record.process_owner()
+        birth = owner["process_identity"]
+        old = dict(birth, ticks=birth["ticks"] + 1)
+
+        def tasks(**changes):
+            worker = run("worker", state="running", step="reviewer", **{**owner, **changes})
+            return menu.own_tasks([worker], NOW)
+
+        with patch.object(host, "frozen_cgroup", return_value=None) as frozen:
+            with descriptors(0):
+                self.assertEqual(tasks(process_identity=old), [(1, "waiting")])
+            with patch.object(host, "process_identity", return_value=None):
+                self.assertEqual(menu.own_tasks([run("legacy", state="running", pid=owner["pid"])], NOW),
+                                 [(0, "waiting")])
+                self.assertEqual(tasks(process_identity=None), [(1, "waiting")])
+                self.assertEqual(tasks(process_identity=old), [(1, "waiting")])
+                self.assertEqual(tasks(process_identity=dict(birth, boot="other")), [(1, "waiting")])
+            for wait in (dict(launch_pending=True, launch_owner=owner), dict(slot_waiting=True),
+                         dict(frozen_since=NOW - 60), dict(pid=None), dict(pid=2 ** 30),
+                         dict(process_identity=old)):
+                with self.subTest(wait=wait):
+                    self.assertEqual(tasks(**wait), [(1, "waiting")])
+            frozen.assert_not_called()
+            self.assertEqual(tasks(stalls=[{"time": NOW - 60, "step": "reviewer"}]),
+                             [(1, "moving")])
+            frozen.assert_called_once_with(owner["pid"])
+            frozen.return_value = "/acme.slice"
+            self.assertEqual(tasks(), [(1, "waiting")])
+            frozen.side_effect = OSError
+            self.assertEqual(tasks(), [(1, "waiting")])
+            frozen.side_effect = record.StopRequested
+            with self.assertRaises(record.StopRequested):
+                tasks()
 
     def test_landing_moves_only_during_its_own_health_and_deployment_commands(self):
         sha = "a" * 40

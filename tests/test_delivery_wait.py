@@ -1,4 +1,4 @@
-"""Delivery lock contention is waiting, not silence. Offline, with a fake live process."""
+"""Delivery lock contention is waiting, not silence. Offline, with this process as the worker."""
 
 from contextlib import ExitStack
 import fcntl
@@ -17,8 +17,6 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import activity, config, deliver as delivery, gitcall, record, run, watch
 
-PID = 999999991
-
 
 class DeliveryWait(unittest.TestCase):
     def setUp(self):
@@ -33,14 +31,12 @@ class DeliveryWait(unittest.TestCase):
             "HOME": str(self.root), "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "",
             "AGENTKIT_RUN_DIR": ""}))
-        self.stack.enter_context(patch.object(run.os, "getpid", return_value=PID))
-        self.stack.enter_context(patch.object(record, "process_active", return_value=True))
         self.stack.enter_context(patch.object(gitcall, "git", return_value="base"))
         config.ensure_dirs()
         directory = config.RUNS / "acme-waiter"
         directory.mkdir()
         (directory / "log.txt").touch()
-        state = {"run_id": directory.name, "state": "running", "pid": PID,
+        state = {"run_id": directory.name, "state": "running", **record.process_owner(),
                  "repo": str(self.root / "acme"), "rounds": 3, "base": "origin/main"}
         self.lp = SimpleNamespace(state=state, run_dir=directory, wt=self.root / "acme",
                                   base_sha="base", log=lambda _: None)
@@ -185,7 +181,8 @@ class DeliveryWait(unittest.TestCase):
 
     def test_dead_or_resumed_wait_does_not_exempt_silence(self):
         old = self.age_files()
-        for alive, pid in ((False, PID), (True, PID + 1)):
+        current = self.lp.state["pid"]
+        for alive, pid in ((False, current), (True, current + 1)):
             with self.subTest(alive=alive, pid=pid), \
                     patch.object(record, "process_active", return_value=alive):
                 state = {**self.lp.state, "delivery_wait": pid}

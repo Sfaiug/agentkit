@@ -1437,7 +1437,30 @@ def own_tasks(mine, now=None):
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
     older change, for a login, for its turn in the line, for the live check.  A run that ended is no task in flight, whatever it delivered:
     the owner's word of 19 Oct 2026, as red squares of ended runs read as work still going."""
-    from . import gate, watch   # here, not at the top: watch imports this module
+    from . import gate, host, watch   # here, not at the top: watch imports this module
+
+    def worker_moving(state):
+        try:
+            # Ask about the wait first: if the delivery owner dies between reads, the
+            # loss of its wait must not look like a return to work.
+            if gate.gate_turn_note(state) or watch.loop_wait(state) > now:
+                return False
+            if handback.pending_handoff(state) or state.get("slot_waiting") or state.get("frozen_since"):
+                return False
+            if "pid" not in state:
+                return "process_identity" not in state
+            # Recovery spares a PID when /proc is unreadable. Showing work needs
+            # a recorded birth we can still confirm.
+            birth = handback._birth(state)
+            if birth is None or not record.process_active(state):
+                return False
+            pid, boot, ticks = birth
+            stat = host.proc_stat(pid)
+            return (stat is not None and not stat.exited and stat.start == ticks
+                    and host.boot_id() == boot and not host.frozen_cgroup(pid))
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            return False
+
     now = time.time() if now is None else now
     found = []
     for run_dir, state in mine:
@@ -1445,8 +1468,7 @@ def own_tasks(mine, now=None):
         if transitions.landing_line(state):
             found.append(Task(2, "waiting", run))
         elif state.get("state") == "running":
-            paused = gate.gate_turn_note(state) or watch.loop_wait(state) > now
-            found.append(Task(stage, "waiting" if paused else "moving", run))
+            found.append(Task(stage, "moving" if worker_moving(state) else "waiting", run))
         elif transitions.going(state, now=now):
             spent = transitions.exhausted_wait(state) == "window"     # every pick out of usage
             found.append(Task(stage, "spent" if spent else "waiting", run))

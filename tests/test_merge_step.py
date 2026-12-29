@@ -1151,7 +1151,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 head = lp.state["delivery_sha"]
                 line = delivery.turn_path(lp, "origin/main").name
                 lp.state.update(own_pr=True, review_pr=URL, own_orchestrator="opus",
-                                step="reviewer", pid=os.getpid(), head_sha=head)
+                                step="reviewer", head_sha=head, **record.process_owner())
                 if path == "woken":
                     lp.state["waiting_on"] = {"line": line, "land": lp.state["review"]["tree_sha"],
                                               "joined": 1}
