@@ -5,8 +5,9 @@ import json
 import unittest
 
 from fixtures import fakeadapter, taskfile
-from test_key_run_requires_served_plan_line import PAGE, WEB, SeatLaunch
+from test_key_run_requires_served_plan_line import WEB, SeatLaunch
 
+PAGE = "test -f page.txt"
 SHARED = "node --test test/all.test.mjs"
 
 
