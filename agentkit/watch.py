@@ -30,6 +30,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, 
 import base64
 import codecs
 import fcntl
+import functools
 import hashlib
 import io
 import itertools
@@ -2896,6 +2897,11 @@ def _launch_frame(name, server):
     return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
 
 
+def _look_frame(name, session):
+    """`_launch_frame` for one look: captured when first asked for, and the same one from then on."""
+    return functools.cache(lambda: _launch_frame(name, orch.seat_socket(session)))
+
+
 def _prompt_turn(name):
     """(prompted_at, native_turn) of the current prompt latch for `name`."""
     from . import plan as plan_mod
@@ -2929,7 +2935,7 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
-def _queue_cards(name, harness, session, pane, previous, pending, drawn):
+def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
     own chat, tall enough for the queue, draws its composer and no queue."""
@@ -2942,17 +2948,16 @@ def _queue_cards(name, harness, session, pane, previous, pending, drawn):
     cards = dict.fromkeys(hidden, True) | cards
     waits = {qid for qid, waiting in cards.items() if waiting}
     if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
-            and (frame := _launch_frame(name, orch.seat_socket(session)))
-            and frame[0] >= screen(harness)["queue_rows"] and not side_chat(harness, frame[1])
-            and screen_state(harness, frame[1])[1] != notify.QUEUED_RULE
-            and composer_draft(harness, frame[1]) is not None):
+            and (launch := frame()) and launch[0] >= screen(harness)["queue_rows"]
+            and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
+            and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
         cards = dict.fromkeys(cards, False)
     return cards or None
 
 
-def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
+def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
-    `frame` where the caller already has the launch's.  With a side chat in the pane, whichever
+    `frame`, which captures it once a look (`_look_frame`).  With a side chat in the pane, whichever
     of the two a queue drawn there belongs to, all of the seat's own live ones not gone (`_queue_cards`)."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
@@ -2969,7 +2974,7 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
     check = candidates and pane.strip()
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
-        frame = frame or _launch_frame(name, orch.seat_socket(session))
+        frame = frame()
         if active and frame and frame[0] >= limit:
             origins.retire(active)
     if beside:
@@ -3287,8 +3292,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
-    found["queue_cards"] = _queue_cards(name, harness, session, pane, previous, pending, drawn)
-    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
+    frame = _look_frame(name, session)      # first for the ids to retire, which are read before it
+    found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame, retire=True)
+    found["queue_cards"] = _queue_cards(name, harness, pane, previous, pending, drawn, frame)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -5294,14 +5300,13 @@ def unseen(launched, harness, pane):
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
         limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
-        frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
-        if frame and frame[0] >= limit:
+        frame = _look_frame(name, {"name": name})
+        if asks and limit is not None and frame() and frame()[0] >= limit:
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]
         if _question_ids(previous.get("clipped_questions")) or side_chat(harness, pane):
-            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
-                                                        frame=frame)
+            found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame)
     except (config.Error, OSError):
         return False
     reading = word_from(found, asks)
