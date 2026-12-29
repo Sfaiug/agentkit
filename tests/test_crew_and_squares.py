@@ -61,21 +61,20 @@ class CrewAndSquares(Sandbox):
 
     def test_a_running_loop_that_only_waits_is_waiting(self):
         """Its pid on a transient wait not yet over, a suite turn or another delivery's turn."""
+        owner = record.process_owner()
+        pid = owner["pid"]
         records = [
-            run("g1-retry", state="running", step="executor", pid=42,
-                transient_wait={"until": NOW + 60, "pid": 42}),
-            run("g2-retried", state="running", step="executor", pid=42,
-                transient_wait={"until": NOW - 1, "pid": 42}),
-            run("g3-suite", state="running", step="done-when", pid=42,
-                gate_turn={"pid": 42, "of": "acme", "since": NOW}),
-            run("g4-delivery", state="running", step="merge", pid=42, delivery_wait=42),
+            run("g1-retry", state="running", step="executor", **owner,
+                transient_wait={"until": NOW + 60, "pid": pid}),
+            run("g2-retried", state="running", step="executor", **owner,
+                transient_wait={"until": NOW - 1, "pid": pid}),
+            run("g3-suite", state="running", step="done-when", **owner,
+                gate_turn={"pid": pid, "of": "acme", "since": NOW}),
+            run("g4-delivery", state="running", step="merge", **owner, delivery_wait=pid),
         ]
-        with patch.object(record, "process_active", return_value=True) as active, \
-                patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 1, 1)), \
-                patch.object(host, "frozen_cgroup", return_value=None):
-            self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
-                             [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
-            active.side_effect = [True, False]
+        self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
+                         [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+        with patch.object(record, "process_active", side_effect=[True, False]):
             self.assertEqual(menu.own_tasks([records[-1]], NOW), [(2, "waiting")])
 
     def test_only_the_current_worker_moves_even_after_a_stall(self):
@@ -91,6 +90,9 @@ class CrewAndSquares(Sandbox):
             with descriptors(0):
                 self.assertEqual(tasks(process_identity=old), [(1, "waiting")])
             with patch.object(host, "process_identity", return_value=None):
+                self.assertEqual(menu.own_tasks([run("legacy", state="running", pid=owner["pid"])], NOW),
+                                 [(0, "waiting")])
+                self.assertEqual(tasks(process_identity=None), [(1, "waiting")])
                 self.assertEqual(tasks(process_identity=old), [(1, "waiting")])
                 self.assertEqual(tasks(process_identity=dict(birth, boot="other")), [(1, "waiting")])
             for wait in (dict(launch_pending=True, launch_owner=owner), dict(slot_waiting=True),

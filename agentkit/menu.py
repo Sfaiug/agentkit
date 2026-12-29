@@ -1449,18 +1449,15 @@ def own_tasks(mine, now=None):
                 return False
             if "pid" not in state:
                 return "process_identity" not in state
-            if not record.process_active(state):
+            # Recovery spares a PID when /proc is unreadable. Showing work needs
+            # a recorded birth we can still confirm.
+            birth = handback._birth(state)
+            if birth is None or not record.process_active(state):
                 return False
-            # Recovery spares an owner when /proc is unreadable. Showing work needs
-            # a live process whose birth we can confirm even on that fallback.
-            pid, saved = state["pid"], state.get("process_identity")
+            pid, boot, ticks = birth
             stat = host.proc_stat(pid)
-            if stat is None or stat.exited:
-                return False
-            if saved is not None and (saved.get("ticks") != stat.start or not saved.get("boot")
-                                      or saved["boot"] != host.boot_id()):
-                return False
-            return not host.frozen_cgroup(pid)
+            return (stat is not None and not stat.exited and stat.start == ticks
+                    and host.boot_id() == boot and not host.frozen_cgroup(pid))
         except (OSError, ValueError, TypeError, AttributeError, OverflowError):
             return False
 
