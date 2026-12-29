@@ -117,10 +117,12 @@ class EveryPassMovesTheLine(fixture.LanderFixture, unittest.TestCase):
         with patch.object(record, "process_active",
                           side_effect=lambda state: state.get("pid") == 5678), \
                 patch.object(gate, "derived_heavy_limit", return_value=1), \
+                patch.object(land, "CHECKED", 0), \
                 patch.object(gate, "run_done_when", side_effect=check):
             self.checks.clear()
             land.check_line(self.turn)
         self.assertEqual(len(self.checks), 1)
+        self.assertNotIn("fruitless", land.passes(self.turn))
         self.unanswered(*behind)
         self.wake.assert_not_called()
 

@@ -2,12 +2,13 @@
 
 import fcntl
 import json
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 import test_key_every_change_lands_through_the_whole_suite as whole
 import test_merge_step as step
-from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run
+from agentkit import behind, change_rules, config, deliver, gitcall, history, land, record, roundloop, run, watch
 from fixtures.clock import Clock
 
 RULES = whole.RULES.replace("health:", "users: none\nhealth:")
@@ -363,6 +364,30 @@ class RealUsers(JoinBench):
         lp = self.checked()
         lp.state["waiting_on"]["after"] = {"earlier": "a" * 40}
         self.parked(lp)
+
+    def test_one_checked_on_top_wakes_once_the_one_that_lands_anew_merged(self):
+        lp, woken = self.checked(), []
+        lp.state.update(state="running", **record.process_owner())
+        lp.write()
+        wait, later = lp.state["waiting_on"], lp.run_dir.with_name("later")
+        later.mkdir()
+        on_top = {"run_id": "later", "state": "waiting", "waiting_on": {
+            **wait, "joined": time.time(), "after": {lp.run_dir.name: wait["land"]}}}
+        record.save_state(later, on_top)
+
+        def wake(name, _log):
+            woken.append((name, record.read_state(lp.run_dir)["merged"]))
+            if not woken[-1][1]:    # it finds the one ahead of it not landed, and goes back
+                record.save_state(later, {**on_top, "waiting_on": {"line": wait["line"], "joined": 1}})
+
+        with patch.object(config, "RUNS", later.parent), patch.object(watch, "launch_resume", side_effect=wake):
+            self.assertTrue(deliver.join_line(
+                lp, lp.upstream, lambda: lp.state.update(merged=True) or lp.write() or True))
+            self.assertEqual(woken, [("later", True)])
+            for change, anew in (({}, {"run"}), ({"step": "merge"}, {"run"}), ({"step": "executor"}, set()),
+                                 ({"state": "waiting"}, set()), ({"merged": True}, set())):
+                record.save_state(lp.run_dir, {**lp.state, "merged": False, "step": "done-when", **change})
+                self.assertEqual(land.landing_anew(), anew, change)
 
     def test_a_conflict_fix_needs_its_own_pass(self):
         lp = self.checked(shared="our work")

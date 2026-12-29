@@ -152,8 +152,8 @@ def _pass(turn):
     pass's own: `fruitless`, how many passes before it in a row checked something and moved
     nobody, a pass whose process died mid-check one of them unless its record says it `moved`,
     and `moved`, None until it checks members, then whether it wrote one a verdict, and `waited`,
-    whether it ended holding a whole suite off for company (`_waits_for_company`), and `idle`,
-    the reading of the host it keeps should it hold one off (`_idle_mean`).  A pass that
+    whether it ended holding a whole suite off for company (`_waits_for_company`) or as a green
+    delivery ahead changed, and `idle`, the reading of the host it keeps (`_idle_mean`).  A pass that
     only waited counts for neither, and one that held a suite off neither, nor among the last
     20: a busy host holds one off at every retry, and their time would set the pace `stuck`
     reads."""
@@ -334,6 +334,16 @@ def _waking(turn, log):
     wake()
 
 
+def landing_anew():
+    """Names of the runs their line passed that land anew, outside the merge lock: rebased onto a
+    target that moved, their own checks run again (`deliver.land_from_line`); one at its fixer is
+    none.  Those checked on top of one are neither woken nor ahead of it meanwhile: they would find
+    it not landed and go back for another suite, as 23 of a green 24 did in 3 min (29 Dec 2026)."""
+    return {directory.name for directory, state in record.unended_or_snapshot()
+            if state.get("line_pass") and state.get("state") == "running"
+            and state.get("step") in ("merge", "done-when") and not state.get("merged")}
+
+
 def deliver_next(turn, log=lambda _: None, launched=None, members=None):
     """Wake the line's head, its first green delivery, once it is parked with no process and
     no resume of it is coming up; no other delivery is woken for its place.
@@ -350,8 +360,10 @@ def deliver_next(turn, log=lambda _: None, launched=None, members=None):
     from . import host, watch
     try:
         members = line(turn) if members is None else members
+        anew = landing_anew()
         green = [(directory, state) for directory, state in members
-                 if green_delivery(state["waiting_on"])]
+                 if green_delivery(state["waiting_on"])
+                 and anew.isdisjoint(state["waiting_on"].get("after", ()))]
         if not green:
             return False
         head, state = green[0]
@@ -1074,6 +1086,8 @@ def check_line(turn, log=lambda _: None):
                             same = current == saved and not record.process_active(current)
                         if not same:
                             cut = max(0, place - len(prefix))
+                            # a delivery ahead that lands anew says nothing of those behind it
+                            held.waited |= place < len(prefix)
                             if cut:
                                 log(f"{member.name} changed during this pass, which goes on for the "
                                     f"{cut} ahead of it: it and the {len(candidates) - cut - 1} "

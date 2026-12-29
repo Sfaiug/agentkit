@@ -1611,6 +1611,7 @@ def land_from_line(lp, upstream, deliver):
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
                         lp.state.update(line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
+                        lp.step("merge")     # those checked on top of it wait for it (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
@@ -1838,7 +1839,9 @@ def members_ahead(lp, turn):
     members = landing.line(turn)
     if not members or not landing.green_delivery(members[0][1]["waiting_on"]):
         return 0
-    places = [directory for directory, _ in members]
+    anew = landing.landing_anew()
+    places = [directory for directory, state in members
+              if directory == lp.run_dir or anew.isdisjoint(state["waiting_on"].get("after", ()))]
     return places.index(lp.run_dir) if lp.run_dir in places else len(places)
 
 
