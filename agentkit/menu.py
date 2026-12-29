@@ -5128,12 +5128,15 @@ def page_room(under, keys, over=(), lead=None):
     return terminal.height() - 5 - len(terminal.key_line(keys, first=lead)) - len(under) - len(over)
 
 
+LISTS = ("effort", "listed", "login")    # what a row of a list open over the models table is
+
+
 def page_least(body, places):
     """The lines a page of `body` needs to show any row of it whole between page_said's two; 0
     where no models table is on it.  On fewer the page is a short one: its last line is the
     counts' alone, and a row taller than the rest of it keeps its first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
-    listed = any(isinstance(row, tuple) and row[:1] == ("model",) for row in lines)
+    listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
     return min(len(body), 2 + max(lines.values())) if listed else 0
 
 
@@ -5195,10 +5198,10 @@ def page_said(body, places, top, room):
 
     def rows(first, end):
         return {row for line in range(first, end) for row in rows_on(places, line)
-                if row[0] not in ("effort", "listed")}
+                if row[0] not in LISTS}
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
-                  and any(row[0] in ("model", "effort", "listed") for at in range(top + 1, end)
+                  and any(row[0] in ("model", *LISTS) for at in range(top + 1, end)
                           for row in rows_on(places, at))), "")
     above, below = rows(0, top + bool(names)), rows(last + 1, end)
     if not short:       # and what the counts themselves cover
