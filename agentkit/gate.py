@@ -3571,7 +3571,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
-              confirmed, flaky=None, named=None, checked=None, asked=None,
+              confirmed, flaky=None, named=None, requested=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, **kwargs):
@@ -3611,6 +3611,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
     or `shard`) named as failed, confirmed or not.
+    `requested`, a set, collects every name handed in AK_ONLY, including a piece's retries.
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
@@ -3691,6 +3692,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                          .encode())
             code = 1
         if only is not None:
+            if requested is not None:
+                requested.update(only)
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
                                       and not killed and test in ran and test in failed])
@@ -3968,8 +3971,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
                             ended["prepare_seconds"] = prepared.pop(there.key, None)
-                    if used is not None:
-                        with writing:   # its siblings' threads add theirs
+                    with writing:   # its siblings' threads add theirs
+                        if only and requested is not None:
+                            requested.update(only)
+                        if used is not None:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
                     if stops == ["silence"]:
@@ -4855,6 +4860,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False
+    requested = None if chosen else set()    # all commands and their retries share one log
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -4958,7 +4964,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen_go,
+                        chosen=chosen_go, requested=requested,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
@@ -5127,8 +5133,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         if log is not None:
             log(stopped_line)
     text = "\n\n".join(chunks)
-    if not chosen:
-        suite_times.keep(cwd, log_path)
+    if requested is not None:
+        suite_times.keep(cwd, log_path, requested)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
