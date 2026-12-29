@@ -686,6 +686,7 @@ class ReturningResume(WorkingResume):
             ("other run argv", {config.RUN_DIR_ENV: str(pinned)}, [str(REPO / "bin" / "ak"), "run", "resume", "other"], {}, None),
             ("linked receipt", {config.RUN_DIR_ENV: str(pinned)}, resume_argv, {}, "symlink"),
             ("missing birth", {config.RUN_DIR_ENV: str(pinned)}, resume_argv, {"process_identity": None}, None),
+            ("unavailable birth", {config.RUN_DIR_ENV: str(pinned)}, resume_argv, {}, "no_birth"),
         ):
             with self.subTest(guard=label), patch.dict(os.environ, env), patch.object(sys, "argv", argv), \
                     patch.object(run, "_PICKUP_START", "rev1"):
@@ -707,6 +708,9 @@ class ReturningResume(WorkingResume):
                         self.assertEqual(out, [False])
                     elif extra == "muted":
                         with jobs.job_muted():
+                            self.assertFalse(call())
+                    elif extra == "no_birth":
+                        with patch.object(host, "process_identity", return_value=None):
                             self.assertFalse(call())
                     else:
                         self.assertFalse(call())

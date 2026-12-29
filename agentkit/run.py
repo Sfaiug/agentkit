@@ -801,7 +801,11 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
             if not identity or resume and state.get("resume_from") not in _RESUME_ORIGINS:
                 raise run_record.StopRequested
             if pinned:
-                if not _born_as(run_dir, state, {}):
+                birth = _own_birth({})
+                if not (isinstance(birth, dict) and isinstance(birth.get("boot"), str)
+                        and birth["boot"] and type(birth.get("ticks")) is int):
+                    return False    # An unavailable birth reading keeps polling; only a mismatch stops.
+                if not _born_as(run_dir, state, {"birth": birth}):
                     raise run_record.StopRequested
                 if _resume_child_dir(sys.argv[3:]) != run_dir:
                     return False
