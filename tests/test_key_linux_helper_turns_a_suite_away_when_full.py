@@ -44,9 +44,11 @@ run) : >asked; while [ -e starting ]; do sleep 0.1; done
     while [ -e live ]; do sleep 0.1; done
     rm "containers/$name"
   fi ;;
-ps) ls containers ;;
+ps) ls containers
+  if [ -x on-ps ]; then mv on-ps on-ps.ran && ./on-ps.ran; fi ;;
 inspect)    # inspect --format FORMAT NAME...: an unknown container fails it, as docker's does
   : >inspected
+  if [ -x on-inspect ]; then mv on-inspect on-inspect.ran && ./on-inspect.ran; fi
   if [[ -f ending && $3 == *"$(cat ending)"* ]]; then
     for old in containers/old-*; do
       if [ -f "$old" ]; then rm "$old"; break; fi
@@ -345,6 +347,86 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         self.running("ak-other-2-2", 3)
         self.assertEqual(self.probe(), (2, 4))
         self.assertEqual((self.prepare("a"), self.prepare("b")), (0, 252))
+
+    def test_a_starting_suite_holds_its_cpus_once(self):
+        state = self.machine / "docker"
+        containers = state / "containers"
+
+        def reset():
+            for path in (*containers.iterdir(), *self.root.glob("*/reserved"),
+                         *state.glob("on-*")):
+                path.unlink()
+
+        def arm(hook, script):
+            path = state / hook
+            path.write_text("#!/bin/bash\n" + script)
+            path.chmod(0o755)
+
+        handoff = ('echo "4000000000 1073741824" >containers/ak-first-1-2\n'
+                   'rm -f "$ROOT/first/reserved"\n')
+
+        with self.subTest("container visible before reservation leaves"):
+            self.assertEqual((self.prepare("first", "", "", "32768"),
+                              self.prepare("second", "2", "", "1024")), (0, 0))
+            self.assertEqual(self.probe(), (2, 4))
+            self.running("ak-first-1-2", 4)
+            self.assertEqual(self.probe(), (2, 4))
+            self.assertEqual(self.readings()["room_mb"], "56934")
+            self.assertEqual(self.prepare("third", "3"), 252)
+            (self.root / "first/reserved").unlink()
+            self.assertEqual(self.probe(), (2, 4))
+            self.assertEqual(self.readings()["room_mb"], "56934")
+
+        with self.subTest("handoff during docker ps"):
+            reset()
+            self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
+            arm("on-ps", handoff)
+            self.assertEqual(self.probe(), (2, 4))
+            self.assertTrue((containers / "ak-first-1-2").exists())
+            self.assertFalse((self.root / "first/reserved").exists())
+            self.assertEqual(self.probe(), (2, 4))
+            reset()
+            self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
+            arm("on-ps", handoff)
+            self.assertEqual(self.prepare("third", "3"), 252)
+
+        with self.subTest("quota replaces reservation and multiple pieces add"):
+            reset()
+            self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
+            self.running("ak-first-1-2", 2)
+            self.assertEqual(self.probe(), (4, 4))
+            self.running("ak-first-2-2", 3)
+            self.assertEqual(self.probe(), (1, 4))
+
+        with self.subTest("exact keys with prefixes and hyphens"):
+            reset()
+            for key in ("first", "first-1", "first-extra"):
+                self.assertEqual(self.prepare(key, "2"), 0)
+            self.assertEqual(self.probe(), (2, 4))
+            for container in ("ak-first-1-2", "ak-first-1-1-2", "ak-first-extra-1-2"):
+                self.running(container, 3)
+                self.assertEqual(self.probe(), (1, 4))
+                (containers / container).unlink()
+
+        with self.subTest("turns and uncounted pieces keep their reservations"):
+            reset()
+            self.assertEqual((self.prepare("turn-a", "3"), self.prepare("second", "2")), (0, 0))
+            self.running("ak-turn-a-turn", 0)
+            self.assertEqual(self.probe(), (3, 4))
+            (self.root / "turn-a/reserved").unlink()
+            self.assertEqual(self.probe(), (4, 4))
+            reset()
+            self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
+            self.running("ak-first-1-2", 4)
+            arm("on-inspect", 'rm -f containers/ak-first-1-2\n')
+            self.assertEqual(self.probe(), (2, 4))
+
+        with self.subTest("failed reservation read fails probe and admission"):
+            reset()
+            self.assertEqual(self.prepare("first"), 0)
+            (self.root / "first/reserved").write_text("bad\n")
+            self.assertEqual(self.helper("probe").returncode, 253)
+            self.assertEqual(self.prepare("second", "1"), 253)
 
 
 if __name__ == "__main__":

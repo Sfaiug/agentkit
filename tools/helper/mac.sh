@@ -231,17 +231,29 @@ reservations() (
   done
   exit 1
 )
+# unstarted FIELD NAMES CLAIMS: sum FIELD (1: CPUs, 2: MiB) of CLAIMS whose suite has no
+# counted test piece in NAMES. A piece is `ak-<key>-<n>-<total>` (helper._vm); turns (`-turn`)
+# keep their claim until `started` removes it.
+unstarted() {
+  printf '%s\n' "$2" "$3" | awk -v field="$1" '
+    NF == 1 && sub(/^ak-/, "") && sub(/-[0-9]+-[0-9]+$/, "") {running[$0] = 1}
+    NF >= 3 {
+      if (field == 2 ? ($2 !~ /^[0-9]+$/) : ($1 !~ /^[0-9]+(\.[0-9]+)?$/)) exit 1
+      if (!($3 in running)) sum += $field
+    }
+    END {if (field == 2) printf "%.0f\n", sum; else print sum + 0}'
+}
 # room [TREE]: probe does not wait behind VM starts. Read quotes first so a handoff between
 # readings cannot hide both the quote and the VM. `left` gives the MiB then the names it
 # counted, so a visible piece (helper._vm) replaces its quote even before `started` removes it.
 room() (
+  nl=$'\n'
   set -o pipefail
   claims=$(reservations "$1") && available=$(left) || exit 1
-  printf '%s\n' "$available" "$claims" | awk '
-    NR == 1 {if ($0 !~ /^-?[0-9]+$/) exit 1; mb = $0; next}
-    NF == 1 && sub(/^ak-/, "") && sub(/-[0-9]+-[0-9]+$/, "") {running[$0] = 1}
-    NF >= 3 {if ($2 !~ /^[0-9]+$/) exit 1; if (!($3 in running)) mb -= $2}
-    END {print mb}'
+  mb=${available%%"$nl"*}
+  case $available in *"$nl"*) names=${available#*"$nl"} ;; *) names= ;; esac
+  [[ $mb =~ ^-?[0-9]+$ ]] && held=$(unstarted 2 "$names" "$claims") || exit 1
+  echo $(( mb - held ))
 )
 # admit KEY CPUS KIND MEMORY_MB, under suites.lock. A retry (exit 3) replaces its own quote.
 admit() {
