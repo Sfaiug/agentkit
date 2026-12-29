@@ -221,26 +221,28 @@ class CapacityProjectGrowth(Sandbox):
             self.assertTrue(ok)
             self.assertIn("went in on a stall", st["slot_stall"])
 
-    def test_forecast_comparison_leaves_real_admission_unchanged(self):
-        self.enterContext(patch.object(gate, "SLOT_POLL", 30))
+    def add_launch(self, name, role, first, at, slot, peak, observed=0):
+        self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
+                  (name, slot, at, observed, role, first, peak))
+
+    def seed_launch_history(self):
         self._sql(launch_memory.SCHEMA)
-        stamp, observed = (NOW - 10) * 10**9 + 1, 2**58 + 1
-
-        def launch(name, role, first, at, slot, peak):
-            self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
-                      (name, slot, at, observed, role, first, peak))
-
         for i in range(4):
             name = self.add_history(512, SMALL_REPO)
-            launch(name, "executor", 1, (NOW - 200 + i) * 10**9, NOW - 300, 256)
-            launch(name, "reviewer", 0, (NOW - 100 + i) * 10**9, NOW - 300, 100)
+            self.add_launch(name, "executor", 1, (NOW - 200 + i) * 10**9, NOW - 300, 256)
+            self.add_launch(name, "reviewer", 0, (NOW - 100 + i) * 10**9, NOW - 300, 100)
+
+    def test_forecast_comparison_leaves_real_admission_unchanged(self):
+        self.enterContext(patch.object(gate, "SLOT_POLL", 30))
+        self.seed_launch_history()
+        stamp, observed = (NOW - 10) * 10**9 + 1, 2**58 + 1
         for name, role, measured in (("first", "executor", 100), ("retry", "reviewer", 150)):
             holder = self.add_holder(name, SMALL_REPO, measured=measured)
             directory = config.RUNS / name
             record.save_state(directory, dict(holder, step=role, prompt="private"))
             (directory / worker.LAUNCHED).touch()
             os.utime(directory / worker.LAUNCHED, ns=(stamp, stamp))
-            launch(name, role, name == "first", stamp, holder["slot_started_at"], measured)
+            self.add_launch(name, role, name == "first", stamp, holder["slot_started_at"], measured, observed)
         (config.RUNS / "latest").symlink_to("first")
         self.add_holder("missing", SMALL_REPO)
 
@@ -249,13 +251,13 @@ class CapacityProjectGrowth(Sandbox):
                 db.row_factory = sqlite3.Row
                 return list(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid"))
 
-        prior = dict(slot_started_at=NOW - 900, process_identity={"boot": "prior", "ticks": 2})
+        prior = dict(queued_at=NOW - 10, slot_started_at=NOW - 900, process_identity={"boot": "prior", "ticks": 2})
         ok, state = self.probe(SMALL_REPO, self.unit_readings(1300), extra=prior)
         self.assertFalse(ok)
         self.assertEqual((state["slot_wait_kind"], gate.slot_queue()[2]), ("unit memory", ["caller"]))
         row, = rows()
         self.assertEqual((row["run_id"], row["at"], row["queue_since"], row["incoming_boot"],
-                          row["slot_started_at"], row["slot_boot"]), ("caller", NOW, NOW, "prior", None, None))
+                          row["slot_started_at"], row["slot_boot"]), ("caller", NOW, NOW - 10, "prior", None, None))
         self.assertEqual((row["admitted"], row["trial_admitted"], row["free_mb"], row["min_free_mb"]),
                          (0, 1, 32768, 65536 * .2))
         # Live prices count the alias. Projection counts each run once, even around unknowns.
@@ -289,7 +291,7 @@ class CapacityProjectGrowth(Sandbox):
         _, _, grant = rows()
         self.assertEqual((grant["at"], grant["queue_since"], grant["incoming_boot"], grant["admitted"],
                           grant["trial_admitted"], grant["slot_started_at"], grant["slot_boot"]),
-                         (NOW + 2, NOW, "prior", 1, 1, state["slot_started_at"], "acme"))
+                         (NOW + 2, NOW - 10, "prior", 1, 1, state["slot_started_at"], "acme"))
 
         with patch.object(waiter, "writing", side_effect=BlockingIOError) as busy:
             self.assertTrue(self.probe(SMALL_REPO, roomy)[0])
@@ -297,6 +299,43 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(memory_forecast, "project", side_effect=RuntimeError):
             self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(1300))[0])
         self.assertEqual(len(rows()), 3)
+
+    def test_trial_matches_a_grant_after_priority_work_goes_first(self):
+        self.seed_launch_history()
+        self.enterContext(patch.object(gate, "SLOT_POLL", 30))
+        clock = self.enterContext(patch.object(gate.time, "time", return_value=NOW))
+        tight, roomy = self.unit_readings(400), self.unit_readings(4096)
+        caller = dict(pid=10, process_identity=BIRTH, started_at=NOW - 10)
+        for episode in (dict(queued_at=NOW - 10), {}, dict(queued_at=str(NOW))):
+            self.assertFalse(self.probe(SMALL_REPO, tight, extra=caller | episode)[0])
+
+        ok, waiting = self.probe(SMALL_REPO, tight, extra=dict(caller, queued_at=NOW))
+        self.assertFalse(ok)
+        self.assertEqual(waiting["slot_wait_kind"], "unit memory")
+        (config.RUNS / "caller").mkdir()
+        record.save_state(config.RUNS / "caller", waiting)
+        self.assertEqual(gate.slot_queue()[2:4], (["caller"], NOW))
+
+        clock.return_value = NOW + 1
+        priority = dict(run_id="urgent", first=True, queued_at=NOW + 1, process_identity=BIRTH)
+        self.assertTrue(self.probe(SMALL_REPO, roomy, extra=priority)[0])
+        self.assertEqual(gate.slot_queue()[2:4], (["caller"], NOW + 1))
+        clock.return_value = NOW + 2
+        with gate.admission():
+            self.assertTrue(gate.claim_slot(waiting, roomy))
+
+        clock.return_value = NOW + 4
+        self._sql("INSERT INTO runs (run_id, started_at, final_state, finished_at) VALUES ('caller', ?, 'pass', ?)",
+                  (caller["started_at"], NOW + 4))
+        self.add_launch("caller", "executor", 1, (NOW + 3) * 10**9, waiting["slot_started_at"], 450)
+        previous, missing, invalid, held, urgent, grant = memory_comparison.evaluate(NOW)
+        self.assertEqual((held["admitted"], held["trial_admitted"], urgent["run_id"]), (0, 1, "urgent"))
+        self.assertEqual((held["startup"]["delayed"], held["startup"]["grant_at"],
+                          held["startup"]["observed_mb"]), (True, NOW + 2, 450))
+        self.assertFalse(grant["startup"]["delayed"])
+        self.assertEqual((missing["queue_since"], invalid["queue_since"]), (None, None))
+        for poll in (previous, missing, invalid):
+            self.assertIsNone(poll["startup"])
 
     def test_recorded_decisions_are_compared_with_later_memory(self):
         at = NOW - 300
@@ -344,8 +383,7 @@ class CapacityProjectGrowth(Sandbox):
                       (run, at - 500, at + 4 if run == "peer" else NOW))
 
         def launch(ns, obs, peak, first=False, run="peer", slot=at - 300):
-            self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
-                      (run, slot, ns, obs, "executor" if first else "reviewer", first, peak))
+            self.add_launch(run, "executor" if first else "reviewer", first, ns, slot, peak, obs)
 
         launch(stamp, observed - 1, 220, True)
         launch(stamp, observed, 260)

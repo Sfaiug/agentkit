@@ -43,6 +43,11 @@ def _keep(row):
             db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
 
 
+def _queue_start(value, at):
+    if record.finite_number(value) and 0 < value <= at:
+        return float(value)
+
+
 def observe(decision):
     peak, starting, details = memory_forecast.project(
         decision.prices, decision.state, decision.peak, decision.starters)
@@ -50,7 +55,9 @@ def observe(decision):
     starters = [dict(run_id=record.text(holder.state, "run_id"), role=record.text(holder.state, "step"),
                      remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection)
                 for holder, projection in zip(holders, details["starters"], strict=True)]
-    _keep((decision.run_id or None, decision.queue_since, decision.at, record.process_boot(decision.state),
+    # Priority work can reset the head's queue_since while the same run is still queued.
+    queued_at = _queue_start(decision.state.get("queued_at"), decision.at)
+    _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
            decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
            decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
            details["startup_mb"], json.dumps(starters, separators=(",", ":"), allow_nan=False)))
@@ -75,9 +82,8 @@ def _boot(row):
 
 def _episode(row):
     run, boot = record.text(row, "run_id"), row["boot"]
-    since = row["queue_since"]
-    if run and boot and record.finite_number(since) and 0 < since <= row["at"]:
-        return run, boot, since
+    if run and boot and (queued_at := _queue_start(row["queue_since"], row["at"])):
+        return run, boot, queued_at
 
 
 def _startup(row, grants, first_by_slot):
