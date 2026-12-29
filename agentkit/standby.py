@@ -15,10 +15,8 @@ A pass judges nothing in ~/code: what a path there names outside it, a link's ta
 directory kept elsewhere, objects a repository borrows, is neither followed nor looked at, and
 what this machine keeps in its own ~/code goes with what the home lacks there; it refuses an ak
 here running from there.
-Every run crosses, open or ended, so a takeover has the home's whole record of its runs.  A run or
-checkout in which nothing changed since the last good pass is left out (`_marks`): on 29 Dec the
-home's 9,567 runs and 612 checkouts held 3.7 million files, and rsync comparing them over the
-owner's line took five and a half of a pass's seven minutes.  After the copy,
+Runs and checkouts unchanged since the last good pass stay out (`_marks`): comparing them
+on 29 Dec took five and a half of a pass's seven minutes.  After the copy,
 ak here moves as every client's does (`update.follow`), to the commit ak is at on the home once
 the home's move there is final, so the ak that takes over is the one that was live.
 
@@ -71,6 +69,7 @@ whether it does.
 import contextlib
 import fcntl
 import glob
+import hashlib
 import io
 import json
 import math
@@ -115,64 +114,51 @@ LINKED = {3: config.RUNS, 4: config.CODE}
 # below them (10 Dec 2026).  An rsync opening deeper changes nothing; one opening shallower fails
 # the pass as before, and this goes down.
 DEEP = 512
-# The ask of the home, each name NUL-ended: the names of its runs, each folder in its runs'
-# folder, as `record.run_dirs` lists them; a runs' folder the home lacks holds none.  Then an
-# empty name, and the path of each folder under ~/code and ak's checkouts' folders the home's
-# account cannot list or enter, and of each regular file it cannot read, as access(2) answers for
-# it: rsync's sender exits 23 for one and deletes nothing.  The walk opens no file, of the
-# million in them; it follows no link, which rsync copies as one, and enters no `.git` folder:
-# none crosses from ak's folder, and under ~/code what the home cannot read in one fails the pass.
-# Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
-# a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
-# It lists too, and enters not, each folder more than DEEP below the top it walks from.
-# Then an empty name, and each run's and checkout's path and mark: the times all in it but a `.git`
-# folder and scratch last changed (ctime), added up, so any change in it gives it another.
+# The ask of the home: its runs as `record.run_dirs` lists them, what it cannot read under
+# ~/code and ak's checkouts, and each run's and checkout's mark, the sum of the change times
+# (ctime) of everything that crosses in it.  A folder's own ctime catches a rename or removal.
+# The walk opens no file, follows no link and enters no `.git` folder.  Under ~/code what the
+# home cannot read in one fails the pass.  In a run rsync itself must still report read errors.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
-ASK = f"""import os, sys
-runs, code, wt, work = sys.argv[1:]
+ASK = f"""import json, os, sys
+runs, code, wt, work = map(os.fsencode, sys.argv[1:])
 for status, top in zip({tuple(LINKED)}, (runs, code)):
     if os.path.islink(top):
         sys.exit(status)
-try:
-    found = list(os.scandir(os.fsencode(runs)))
-except FileNotFoundError:
-    found = []
-for run in found:
-    if run.is_dir():
-        sys.stdout.buffer.write(run.name + b"\\0")
-sys.stdout.buffer.write(b"\\0")
-marks = {{}}
-folders = [(os.fsencode(top), skip_box, 0, None)
-           for top, skip_box in ((code, False), (wt, True), (work, True), (runs, True))
-           if not os.path.islink(top)]
+names, unread, marks = [], [], {{}}
+folders = [(top, top, 0, None) for top in (code, wt, work, runs) if not os.path.islink(top)]
 while folders:
-    folder, skip_box, depth, of = folders.pop()
+    top, folder, depth, parent = folders.pop()
     try:
         found = list(os.scandir(folder))
     except FileNotFoundError:
-        found = []
+        continue
     for entry in found:
+        if folder == runs and entry.is_dir():
+            names.append(os.fsdecode(entry.name))
+        mark = parent
         if entry.is_dir(follow_symlinks=False):
-            if entry.name == b".git" or (
-                    skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
+            if (entry.name == b".git"
+                    or top != code and entry.name.startswith({os.fsencode(box.SCRATCH)!r})
+                    or top == runs and depth and entry.name.startswith(b"tmp")):
                 continue
-            if skip_box and not depth:
-                marks[entry.path] = 0
-            if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
-                folders.append((entry.path, skip_box, depth + 1, of or entry.path))
-            else:
-                sys.stdout.buffer.write(entry.path + b"\\0")
-        elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
-            sys.stdout.buffer.write(entry.path + b"\\0")
-        if (mark := of or entry.path) in marks:
+            if not depth and top != code:
+                mark = os.fsdecode(entry.path)
+                marks[mark] = 0
+            if (top == runs or depth < {DEEP}) and os.access(entry.path, os.R_OK | os.X_OK):
+                folders.append((top, entry.path, depth + 1, mark))
+            elif top != runs:
+                unread.append(os.fsdecode(entry.path))
+        elif (top != runs and entry.is_file(follow_symlinks=False)
+              and not os.access(entry.path, os.R_OK)):
+            unread.append(os.fsdecode(entry.path))
+        if mark:
             try:
                 marks[mark] += entry.stat(follow_symlinks=False).st_ctime_ns
             except FileNotFoundError:
                 pass
-sys.stdout.buffer.write(b"\\0")
-for folder, mark in marks.items():
-    sys.stdout.buffer.write(b"%b\\0%d\\0" % (folder, mark))
+json.dump((names, unread, marks), sys.stdout)
 """.encode()
 # The home's sender of the history pair, started by these lines (`--rsync-path`), given
 # history.db's path and rsync's words.  history.db is in WAL mode and the home's tick alone
@@ -368,11 +354,10 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
             return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
-def _copy(alias, home, copied, marks):
+def _copy(alias, home, copied, stamp, began):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
-    machine's, then the rest of ak's folder, then history.db, made one whole file here; but no
-    run or checkout here that has the mark in `marks` (`_marks`) still, which then holds this
-    pass's.  Why it failed, or None."""
+    machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
+    failed, or None."""
     # The home's runs and what it cannot read first, so one whose runs' folder or ~/code is a link
     # fails the pass before it copies anything.
     try:
@@ -386,17 +371,12 @@ def _copy(alias, home, copied, marks):
         return f"{config.tilde(LINKED[asked.returncode])} is a link there"
     if asked.returncode:
         return f"reading what to copy exited {asked.returncode}"
-    names = asked.stdout.split(b"\0")[:-1]
-    gap = names.index(b"")
-    end = names.index(b"", gap + 1)
-    unread = [Path(os.fsdecode(path)) for path in names[gap + 1:end]]
-    said = list(map(os.fsdecode, names[end + 1:]))
-    seen, new = marks.copy(), dict(zip(said[::2], said[1::2]))
-    marks.clear()
-    marks.update(new)
-    same = {Path(path) for path, mark in new.items()
-            if seen.get(path) == mark and os.path.isdir(path) and not os.path.islink(path)}
-    runs = sorted({*map(os.fsdecode, names[:gap]), *(run.name for run in record.run_dirs())}
+    names, unread, marks = json.loads(asked.stdout)
+    unread = list(map(Path, unread))
+    seen = _marks(alias, stamp)
+    same = {Path(path) for path, mark in marks.items()
+            if seen.get(path) == mark and not os.path.islink(path) and os.path.isdir(path)}
+    runs = sorted({*names, *(run.name for run in record.run_dirs())}
                   - {path.name for path in same if path.parent == config.RUNS})
     # Each harness path a source of its own, and ~/code: one the home lacks is never read as a
     # deletion.  The home's rsync expands each `*` (-s), not its login shell, which as zsh fails on
@@ -431,11 +411,10 @@ def _copy(alias, home, copied, marks):
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
              *_too_deep(config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
-    rest = _left_out(unread, config.HOME, config.HOME) + b"".join(
-        os.fsencode(f"{rule}\0") for rule in (
-            *(f"+ /{top.relative_to(config.HOME)}/*/**" for top in (config.WT, config.WORK)),
-            *(f"- /{_literal(path.relative_to(config.HOME))}" for path in same
-              if path.parent != config.RUNS)))
+    rest = _left_out(unread, config.HOME, config.HOME)
+    rest += b"".join(os.fsencode(f"+ /{top.name}/*/**\0") for top in (config.WT, config.WORK))
+    checkouts = (p for p in same if p.parent != config.RUNS and not p.parent.is_symlink())
+    rest += _left_out(checkouts, config.HOME, config.HOME)
     base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else [])]
     for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args", *_too_deep(home),
@@ -444,8 +423,8 @@ def _copy(alias, home, copied, marks):
                           *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"],
                          _left_out(unread, config.CODE, home)),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
+                          "--from0", "--include-from=-", f"--filter=- /{at}/*/",
                           *(f"--filter=+ /{at}/.merge-*.{name}" for name in KNOWN),
-                          "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
                         ([f"--exclude=/{at}", f"--exclude=/{db.name}-shm",
@@ -467,12 +446,17 @@ def _copy(alias, home, copied, marks):
     fresh = config.HOME / f".standby-{secrets.token_hex(16)}"
     try:
         # A checkpoint writes both staged files even when the home's copies are read-only.
-        return _rsync([*base, "--ignore-times", "--copy-dest=..", "--chmod=Fu+rw",
-                       *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
-                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
-                       f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
+        why = _rsync([*base, "--ignore-times", "--copy-dest=..", "--chmod=Fu+rw",
+                      *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+                      "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
+                      f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
+    if why:
+        return why
+    data = json.dumps(marks)
+    with contextlib.suppress(OSError):
+        _stamp(config.TMP / FOLDER / MARKS, _checksum(alias, began, data), data)
 
 
 def _branches(alias):
@@ -887,14 +871,18 @@ def _copied(alias):
     return stamp if of == alias else None, stayed
 
 
-def _marks(stamp):
-    """What the last good pass, begun at `stamp`, kept of the ask: {path: mark} for each run and
-    checkout of the home's.  None of another boot's, as a power cut may have cost files here what
-    they held, nor `lease.STILL` old, as this machine may have been a home since."""
+def _checksum(alias, stamp, data):
+    return hashlib.sha256(f"{alias}\n{stamp.line()}\n{data}".encode()).hexdigest()
+
+
+def _marks(alias, stamp):
+    """Marks of the last good pass.  A power cut may have cost the copy files, and after
+    `lease.STILL` this machine may have been a home itself."""
     with contextlib.suppress(OSError, ValueError):
         if stamp and stamp.boot == pair_clock.now().boot and stamp.age_at_most() < lease.STILL:
-            line, marks = config.read_regular(config.TMP / FOLDER / MARKS).decode().splitlines()
-            if line == stamp.line():
+            held = config.read_regular(config.TMP / FOLDER / MARKS)
+            check, marks, end = held.decode().split("\n", 2)
+            if not end and check == _checksum(alias, stamp, marks):
                 return json.loads(marks)
     return {}
 
@@ -1081,13 +1069,12 @@ def main(argv):
         if not _keep_job(alias):
             return 1
         notify.retry_pending()
-        began, held, marks = pair_clock.now(), _home_began(alias), _marks(stamp)
-        if why := _copy(alias, home, copied, marks):
+        began, held = pair_clock.now(), _home_began(alias)
+        if why := _copy(alias, home, copied, stamp, began):
             print(f"ak standby: the pass from {machines.label(alias)} failed: {why}", file=sys.stderr)
             _page(alias, why)
             return 1
         _stamp(own / COPIED, began.line(), alias)
-        _stamp(own / MARKS, began.line(), json.dumps(marks))
         stayed = update.follow(alias)[1], _branches(alias) or ""
         if any(stayed):
             _stamp(own / COPIED, began.line(), alias, *stayed)

@@ -102,33 +102,72 @@ class APassCopiesEveryRun(unittest.TestCase):
         for folder in (*OPEN, ENDED):
             self.assertCopied(folder)
 
-    def test_a_run_or_checkout_is_left_out_while_nothing_in_it_changed_since_the_last_good_pass(self):
+    def test_only_runs_and_checkouts_unchanged_since_the_last_good_pass_stay_out(self):
         home, here = self.home, self.here
-        seat = ".agentkit/wt/acme-[seat]/"
-        home.write(f"{seat}src/main.py", "print('acme')\n")
+        name = "acme-[*]\\\n\udcff"
+        seat, other = f".agentkit/wt/{name}/", f"{RUNS}.merge-{name}.green/"
+        folders = [OPEN[0], other, seat]
+        source = home.write(f"{seat}src/main.py", "print('acme')\n")
+        notes = home.write(f"{other}deep/in/notes", "old")
 
         def left_out(at, code=0):
-            """Which of the three keep a file only this copy holds, in a pass `at` then."""
+            """Which folders keep a file only this copy holds, in a pass at `at`."""
             here.env["AK_NOW"] = at
-            for folder in (OPEN[0], ENDED, seat):
+            for folder in folders:
                 here.write(f"{folder}only-here", "")
-            self.assertEqual(here.ak("standby", home.name).code, code)
-            return [folder for folder in (OPEN[0], ENDED, seat)
-                    if (here.path / folder / "only-here").exists()]
+            done = here.ak("standby", home.name)
+            self.assertEqual(done.code, code, done.out + done.err)
+            return [folder for folder in folders if (here.path / folder / "only-here").exists()]
 
         self.assertEqual(left_out(now(0)), [])
-        self.assertEqual(left_out(now(3)), [OPEN[0], ENDED, seat])
-        home.write(f"{OPEN[0]}round-1/executor/events.jsonl", "a later event")
-        (home.path / seat / "src/main.py").chmod(0o700)
-        self.assertEqual(left_out(now(6)), [ENDED])
-        home.write(f"{seat}src/main.py", "print('changed')\n")
-        failing = here.fake("rsync", "#!/bin/sh\nexit 23\n")
+        for path in (*SCRATCH, FILES[2]):
+            home.write(f"{OPEN[0]}{path}", "changed")
+        self.assertEqual(left_out(now(3)), folders)
+        home.write(f"{OPEN[0]}{FILES[0]}", "a later event")
+        source.chmod(0o700)
+        self.assertEqual(left_out(now(6)), [other])
+        self.assertEqual((here.path / seat / "src/main.py").stat().st_mode, source.stat().st_mode)
+        notes = notes.rename(notes.with_name("renamed"))
+        os.utime(source, (1, 1))
+        self.assertEqual(left_out(now(7)), [OPEN[0]])
+        self.assertCopied(other)
+        self.assertEqual((here.path / seat / "src/main.py").stat().st_mtime, 1)
+        notes.unlink()
+        source.write_text("print('changed')\n")
+        failing = here.fake("rsync", '#!/bin/sh\ncase "$*" in *"+ /history.db"*) exit 23;; esac\n'
+                                     f'exec {REAL} "$@"\n')
         left_out(now(9), code=1)
         failing.unlink()
-        self.assertEqual(left_out(now(12)), [OPEN[0], ENDED])
+        self.assertEqual(left_out(now(12)), [OPEN[0]])
         self.assertEqual(run(here, seat), run(home, seat))
-        self.assertEqual(left_out(now(33)), [])
-        self.assertEqual(left_out(now(34, "acme-vm-boot-2")), [])
+        self.assertCopied(other)
+        self.assertEqual(left_out(now(32)), [])
+        self.assertEqual(left_out(now(33, "acme-vm-boot-2")), [])
+
+    def test_marks_cut_short_damaged_or_of_another_home_leave_nothing_out(self):
+        here = self.here
+        stamp = here.path / STAMP
+        home = self.home.name.encode()
+        marks = stamp.with_name("marks")
+        self.standby()
+        for file, damage in ((marks, lambda data: data[:-1]),
+                             (marks, lambda data: data.replace(b"fix-cli", b"fix-app")),
+                             (stamp, lambda data: data.replace(home, b"acme-mac"))):
+            held = file.read_bytes()
+            file.write_bytes(damage(held))
+            self.assertNotEqual(file.read_bytes(), held)
+            only = here.write(f"{ENDED}only-here", "")
+            self.standby()
+            self.assertFalse(only.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
+    def test_an_unreadable_file_in_a_run_still_fails_rsync(self):
+        self.standby()
+        locked = self.home.write(f"{ENDED}locked", "new")
+        locked.chmod(0)
+        done = self.here.ak("standby", self.home.name)
+        self.assertEqual(done.code, 1)
+        self.assertIn(f"the pass from {self.home.name} failed: rsync exited 23", done.err)
 
     def test_a_run_ended_on_the_home_crosses_with_its_record_and_each_change_after(self):
         home, here = self.home, self.here
@@ -172,14 +211,20 @@ class APassCopiesEveryRun(unittest.TestCase):
             here.write(f"{folder}run.json", {"run_id": folder, "state": state})
             for path in FILES[:-1] + SCRATCH:
                 here.write(f"{folder}{path}", "this machine's")
+        seat = ".agentkit/work/acme-seat/"
+        home.write(f"{seat}notes", "home")
         self.standby()
         for folder in only:
             self.assertFalse(os.path.lexists(here.path / folder))
         self.assertCopied(OPEN[1])
         self.assertCopied(ENDED)
+        for folder in (OPEN[0], seat):
+            shutil.rmtree(here.path / folder)
         shutil.rmtree(home.path / OPEN[1])
         shutil.rmtree(home.path / ENDED)
         self.standby()
+        for folder in (OPEN[0], seat):
+            self.assertCopied(folder)
         for folder in (OPEN[1], ENDED):
             self.assertFalse(os.path.lexists(here.path / folder))
 
@@ -197,7 +242,6 @@ class APassCopiesEveryRun(unittest.TestCase):
                 with self.subTest(folder=folder, to=to):
                     shutil.rmtree(here.path / folder)
                     (here.path / folder.rstrip("/")).symlink_to(f"{here.env['HOME']}/{to}")
-                    home.write(f"{folder}notes.md", f"the home's, changed for {to}")
                     self.standby()
                     self.assertEqual(run(here, OWN), own)
                     self.assertCopied(folder)
