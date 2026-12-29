@@ -212,6 +212,36 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(done.out, "acme: 1 thing its owner asked not in its work\n"
                          '- Missing line\n  the owner: "    send()", open since an earlier check\n', done.err)
 
+    def test_mended_asks_sharing_a_line_stay_distinct_and_lock_failures_preserve_them(self):
+        intro = "Email a receipt to:"
+        done = self.check(f"Add search.\n{intro}\nBuyer\n{intro}\nSeller", [("Add search.", "search")], f"""
+            echo '1 | searched' > "$holds"
+            {HAND_IN} finding owner/1.md:2 'No receipt' 'Buyer missed' --quote '{intro}
+Buyer'
+            {HAND_IN} finding owner/1.md:4 'No receipt' 'Seller missed' --quote '{intro}
+Seller'
+            {HAND_IN} done""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        done, _ = self.again(f"""echo '2 | emailed buyer' > "$holds"
+            {HAND_IN} finding asks.md:3 'No receipt' 'Seller missed'""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        done, _ = self.again(f"""echo '3 | gap at line 2' > "$holds"
+            {HAND_IN} finding asks.md:2 'No receipt' 'Neither got mail'""")
+        self.assertEqual(done.code, 1, done.out + done.err)
+        self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
+                         f'- No receipt\n  the owner: "{intro}"\n'
+                         f'    owner/1.md | mended: No receipt ("{intro}\\nBuyer")\n'
+                         f'    owner/1.md | mended: No receipt ("{intro}\\nSeller"), open since an earlier check\n',
+                         done.err)
+        state = self.home.path / ".agentkit/state"
+        lock = state / ".session-acme.lock"
+        lock.chmod(0o400)
+        self.addCleanup(lock.chmod, 0o600)
+        failed, _ = self.again("echo '1 | searched' > \"$holds\"")
+        self.assertEqual(failed.code, 2, failed.out + failed.err)
+        self.assertIn("Seller", (state / "answers-acme.json").read_text())
+        self.assertFalse((state / "checked-acme.txt").exists())
+
     def test_a_failed_fetch_keeps_that_projects_last_commit(self):
         app, mail = Rig(self.home), Rig(self.home, "mail")
         for rig in (app, mail):

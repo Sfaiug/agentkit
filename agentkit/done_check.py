@@ -890,7 +890,7 @@ def check(name, launch):
             lines.append(f'  the owner: "{quote}"'.replace("\n", "\n  "))
             for line, again in on.items():
                 if len(on) > 1:
-                    lines.append("    " + asks.apart(line, quote))
+                    lines.append("    " + asks.apart(line, quote, reasons))
                 if again:
                     lines[-1] += ", open since an earlier check"
     return GAPS, "\n".join(lines)

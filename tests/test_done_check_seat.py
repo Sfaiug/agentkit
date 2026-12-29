@@ -215,6 +215,13 @@ class ManualSeat(Seats):
 
         with patch.object(Path, "read_text", reading):
             self.assertEqual(done_check.asks.again(SEAT, ["a", "b"], {})[2], [2])
+        lock = config.record_lock_path(config.session_path(RENAMED))
+        lock.chmod(0o400)
+        self.addCleanup(lock.chmod, 0o600)
+        with self.assertRaises(OSError):
+            done_check.asks.since(SEAT, [(1, "a", "a")], [], {})
+        with self.assertRaises(OSError):
+            done_check.asks.again(SEAT, ["a", "b"], {})
 
     def test_unreadable_answers_leave_no_lines_to_skip(self):
         path = config.seat_file("answers", SEAT)
@@ -252,6 +259,12 @@ class ManualSeat(Seats):
         buyer, seller = [line for line in left["gaps"] if line.startswith("owner/")]
         self.assertIn("Buyer", buyer)
         self.assertIn("Seller", seller)
+        self.assertNotEqual(asks.apart(buyer, "Email the following:", ("no email",)),
+                            asks.apart(seller, "Email the following:", ("no email",)))
+        self.assertEqual(asks.apart("owner/1.md | Print. | mended: No header", "Print.", ("Broken",)),
+                         "owner/1.md | mended: No header")
+        self.assertEqual(asks.apart("owner/1.md | Print. | mended: Broken", "Print.", ("Broken",)),
+                         "owner/1.md")
         self.assertEqual(left, {"held": {"a": "ran it"}, "gaps": {
             "b": [], "c": [["no c", "asked for", old]], buyer: [["no email", "asked for", old]],
             seller: [["no email", "asked for", old]], "d": []}})

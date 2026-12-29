@@ -86,11 +86,14 @@ def quote(line, said):
     return None
 
 
-def apart(line, words):
+def apart(line, words, reasons=()):
     """What tells asks with the same gap and the same words apart."""
-    if MENDED in line:      # its description is the gap itself
+    path, sep, holds = line.partition(f" | {words} | ")
+    if not sep:     # multiline quote on a mended line: `line` holds one line of it
         return line.partition(" | ")[0]
-    return line.replace(f" | {words} | ", " | ", 1)
+    if len(reasons) == 1 and holds == MENDED.removeprefix(" | ") + reasons[0]:
+        return path
+    return f"{path} | {holds}"
 
 
 def _problems(lines, said):
@@ -179,8 +182,11 @@ def unanswered(asked, records):
 
 def _read(name, kind):
     # A rename publishes the new name before moving the list and its answers.
+    # Only a missing or unreadable file falls back: a lock failure aborts the check.
     with config.locked_session_name(name) as current:
-        return config.seat_file(kind, current).read_text(encoding="utf-8")
+        with suppress(OSError, UnicodeDecodeError):
+            return config.seat_file(kind, current).read_text(encoding="utf-8")
+    return None
 
 
 def since(name, owner, pictures, sent):
@@ -188,14 +194,14 @@ def since(name, owner, pictures, sent):
     `owner`: its lines, and by name each message and each file that came after it.  `sent` is the
     copies ak has of the owner's files (`done_check.owner_files`)."""
     said = {f"{hand_in.OWNER_DIR}/{n}.md": words for n, (_, words, *_) in enumerate(owner, 1)}
-    with suppress(OSError, UnicodeDecodeError, config.Error):
-        raw = _read(name, "asks").splitlines()
-        if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
-                and _digest(owner[:n]) == m[3] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
-            files = [picture_path(at, picture) for at, picture in enumerate(pictures, 1) if at > int(m[2] or 0)]
-            # the lines on a copy seen before stay: they may be all that is left of what it showed
-            return raw[:-1], list(said)[n:], files + [
-                f"{hand_in.OWNER_DIR}/{at}.md for sent/{copy}" for copy, at in sent.items() if copy not in m[4].split()]
+    text = _read(name, "asks")
+    raw = text.splitlines() if text is not None else ()
+    if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
+            and _digest(owner[:n]) == m[3] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
+        files = [picture_path(at, picture) for at, picture in enumerate(pictures, 1) if at > int(m[2] or 0)]
+        # the lines on a copy seen before stay: they may be all that is left of what it showed
+        return raw[:-1], list(said)[n:], files + [
+            f"{hand_in.OWNER_DIR}/{at}.md for sent/{copy}" for copy, at in sent.items() if copy not in m[4].split()]
     return None
 
 
@@ -283,19 +289,20 @@ def again(name, lines, owner):
     """`(before, lines, numbers)`: what the last check of seat `name` left (`answered`), `lines` with
     those made for its gaps on none, and the numbers of those it did not leave held (None: no check yet)."""
     before, made = None, ()
-    with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
-        kept = json.loads(_read(name, "answers"))
-        code = _commits(kept["code"])
+    if (text := _read(name, "answers")) is not None:
+        with suppress(ValueError, LookupError, TypeError, AttributeError):
+            kept = json.loads(text)
+            code = _commits(kept["code"])
 
-        def gap(what, why, at):
-            if not what.strip() or not why.strip():
-                raise ValueError
-            return [what, why, _commits(at)]
+            def gap(what, why, at):
+                if not what.strip() or not why.strip():
+                    raise ValueError
+                return [what, why, _commits(at)]
 
-        before = {"code": code,
-                  "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
-                  "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
-        made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
+            before = {"code": code,
+                      "held": {line: saw for line, saw in kept["held"].items() if saw.strip()},
+                      "gaps": {line: [gap(*row) for row in rows] for line, rows in kept["gaps"].items()}}
+            made = [line for line in (*before["held"], *before["gaps"]) if MENDED in line and quote(line, owner)]
     lines = [*dict.fromkeys([*lines, *made])]
     left = before and [n for n, line in enumerate(lines, 1) if line not in before["held"]]
     return before, lines, left
