@@ -30,8 +30,10 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,32 @@ def holding():
         os.close(fd)
 
 
+def _prepare_watch(path):
+    """Compile the largest import before exec so the controller doesn't keep the compiler's memory."""
+    if (path == config.REPO or sys.modules.get("agentkit.watch") is None
+            or sys.dont_write_bytecode or sys.pycache_prefix is not None):
+        return
+    try:
+        from importlib.util import cache_from_source
+        import py_compile
+        package = path / "agentkit"
+        source = package / "watch.py"
+        if package.is_symlink() or os.path.lexists(package / "__pycache__"):
+            return
+        info = source.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            # enter inherits PYTHONOPTIMIZE but drops the launcher's -O and -OO.
+            level = os.environ.get("PYTHONOPTIMIZE") or "0"
+            optimize = int(level) if re.fullmatch(r"\s*[+-]?\d+", level, re.ASCII) else 1
+            if not 0 <= optimize < 2**31:
+                optimize = 1
+            # Higher levels have distinct cache names but compile() stops at 2.
+            cache = cache_from_source(str(source), optimization=optimize or "")
+            py_compile.compile(str(source), cfile=cache, optimize=min(optimize, 2), doraise=True)
+    except Exception:
+        pass    # leave it to the normal import
+
+
 @contextmanager
 def checkout(code=None):
     """A stable code path; only the swappable install needs a shared commit checkout."""
@@ -94,6 +122,7 @@ def checkout(code=None):
             if code:
                 raise config.Error(f"cannot check out ak {sha[:12]}: {said}")
             new.rename(path)
+            _prepare_watch(path)
         yield path.resolve()
 
 
