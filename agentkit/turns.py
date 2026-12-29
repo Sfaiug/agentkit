@@ -23,7 +23,7 @@ from itertools import islice
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import (box, config, gitcall, hand_in, history, host, login_refusals, orch,
+from . import (box, change_rules, config, gitcall, hand_in, history, host, login_refusals, orch,
                record as run_record, terminal, update, worker)
 from .harness import FAULT, LIMITED, SPENT, load as harness_plugin, says
 
@@ -1156,6 +1156,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
         "you finish, tests included, each formatted as the project formats code. "
         "A change drops no asked-for behaviour to fit.\n\n")
+    if (checks or {}).get("base"):
+        budget += change_rules.told(checks)
 
     def opened(text):
         # the executor and fixer bodies already carry the note in the context header; the

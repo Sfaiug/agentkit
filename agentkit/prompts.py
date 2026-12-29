@@ -465,11 +465,13 @@ def test_named(path):
 
 # Where tests live and what they are called, in the common languages' own conventions:
 # Python's tests/ and test_*.py, Go's *_test.go, Ruby's spec/ and *_spec.rb, JavaScript's
-# __tests__/, *.test.js and *.spec.js.
+# __tests__/, *.test.js and *.spec.js, CartTest and CartTests in the languages of classes.
 TEST_DIRS = ("tests", "test", "spec", "specs", "__tests__")
 
 
-TEST_NAMES = ("*_test.*", "*_spec.*", "*.test.*", "*.spec.*")
+TEST_NAMES = ("*_test.*", "*_spec.*", "*.test.*", "*.spec.*",
+              *(f"*{name}.{kind}" for name in ("Test", "Tests")
+                for kind in ("java", "kt", "php", "cs", "swift")))
 
 
 def hunks(lp, path, since, head, was=None):
