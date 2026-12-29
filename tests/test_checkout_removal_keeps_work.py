@@ -687,11 +687,19 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertEqual((hidden / ".secret").read_bytes(), b"hidden")
         self.assertEqual(outside.read_bytes(), b"keep")
         self.assertTrue((deep / ".git" / "HEAD").is_file())
-        # Explicit manual cleanup preserves its handling of interrupted worktree removal.
+        # Explicit manual cleanup preserves its handling of interrupted worktree removal
+        # and still checks Git activity (`last_used`) for folders without `.git`.
+        bare = config.WT / "acme.git"
+        self.git(self.root, "init", "-q", "--bare", "-b", "main", str(bare))
+        self.git(self.repo, "push", "-q", str(bare), "main")
+        self.git(bare, "update-ref", "--create-reflog", "HEAD", "refs/heads/main")
+        self._age_dir(bare)
         with patch.object(gc.retention, "process_dirs", return_value=[]):
             manual = gc.gc(lambda _: None)
         self.assertIn(str(cut), manual)
         self.assertFalse(cut.exists())
+        self.assertNotIn(str(bare), manual)
+        self.assertTrue((bare / "HEAD").is_file())
 
     def test_automatic_empty_orphan_becoming_populated_stays_without_recursing(self):
         planned_dir = config.WT / "acme-planned"

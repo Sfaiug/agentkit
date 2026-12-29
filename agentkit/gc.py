@@ -658,13 +658,9 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
                     return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                             "why": "no run record", "empty": True}
                 return None
-        elif not os.path.lexists(os.path.join(wt, ".git")):
-            if retention.expired(wt.lstat().st_mtime, now, retention.EPHEMERAL_AGE):
-                return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
-                        "why": "no run record"}
-            return None
         if (retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
-                and not holds_work(wt)):
+                and (not automatic and not os.path.lexists(os.path.join(wt, ".git"))
+                     or not holds_work(wt))):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
                     "why": "no run record"}
         return None
