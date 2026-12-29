@@ -2848,12 +2848,13 @@ def pinned(command, times, only=None):
 
 
 @contextmanager
-def selected_piece(cwd, command, tests, times, cost, *, here=False):
+def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     """Prepare one pinned piece. Yield its machine, why none took it and its one run.
+    `asked` goes to `helper.start`.
     A local probe uses the same script and reports. The caller decides what they prove."""
     script, files = pinned(command, times, only=tests)
     away, why = (None, "") if here else helper.start(
-        *cost, cwd, lambda _: None, script, one=True, files=files)
+        *cost, cwd, lambda _: None, script, one=True, files=files, **asked)
 
     def run(limit, used, *, flaky=False, **how):
         named = {"ran": [], "failed": [], "absent": []}
