@@ -560,7 +560,46 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         green.add(piece)
         return True
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log)
+                    again, log, recheck=bool(again and not over and not cut
+                                             and not state.get("review_pr")
+                                             and not state.get("repair")))
+
+
+def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log):
+    """The newer commit SHA if `upstream` moved to a descendant with a different tree and
+    identical sharded `suite` where one clean first attempt ran and passed every test in `again`,
+    else None.  Any doubt keeps normal repair handling; stop requests propagate."""
+    from . import gate, run
+    if not (suite and gate.names_shard(suite) and again):
+        return None
+    try:
+        repo, fetched_upstream, newer, new_tree = _fetch_target(state, merged=True)
+        if (fetched_upstream != upstream or newer == tip or new_tree == tree
+                or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
+            return None
+        code, rules = run.git_out(repo, "show", f"{newer}:AGENTS.md")
+        if code != 0 or gitcall.front_value(rules, "tests") != suite:
+            return None
+        with ExitStack() as opened:
+            fresh, _ = _scratch(repo, newer, opened)
+            if (fresh is None
+                    or gitcall.commit_identity(fresh) != {"head_sha": newer, "tree_sha": new_tree}):
+                return None
+            marks, exits, flaky, absent = [], [], [], []
+            ok, _, fresh_red = _check(
+                directory, state, fresh, [suite], directory / f"target-probe-{newer[:12]}.log",
+                log, suite=suite, shard="1/1", only=list(again), kind="tip",
+                marks=marks, exits=exits, flaky=flaky, absent=absent, night=True)
+        if (ok is True and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
+                and len(exits) == 1 and len(exits[0]) == 1
+                and type(exits[0][0]) is int and exits[0][0] == 0
+                and not flaky and not absent and not fresh_red):
+            return newer
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError):
+        return None
+    return None
 
 
 def _cheaper_tip_walk(attempt, suite, piece, again):
@@ -621,7 +660,7 @@ def _cheaper_tip_walk(attempt, suite, piece, again):
 
 
 def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
-             *, attempt=None):
+             *, attempt=None, recheck=False):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
@@ -642,6 +681,13 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
     if probes > len(turns.TRANSIENT_BACKOFF):
         how = (f"{' '.join(again)} of {what} again, run alone" if again else
                f"{what} alone through the retry ladder")
+        newer = (_passed_on_newer_target(directory, state, tip, upstream, tree, suite, again, log)
+                 if recheck and again and not held else None)
+        if newer:
+            log(f"{upstream} at {tip[:12]} fails {how}, while {upstream} at {newer[:12]} passes "
+                f"{' '.join(again)} alone: no repair started")
+            _blame_tip(directory, state, scratch, tip, suite, piece, again, log)
+            return False
         log(f"{upstream} at {tip[:12]} fails {how}: the target's own red, repaired")
         repaired = _repair(turn, directory, state, tree, red, log)
         # A red that named no test blames nobody: on an earlier commit a piece's number holds
@@ -1377,7 +1423,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
-           attempt=None, clean_timings=None, checked_target=None, before_replay=None):
+           attempt=None, clean_timings=None, checked_target=None, before_replay=None,
+           marks=None, night=False):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1403,7 +1450,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     wait = state["waiting_on"]
     context = {"repo": state["repo"], "run_id": directory.name, "landing": True,
                "since": wait["joined"], "line": wait["line"]}
-    marks = attempt.marks if attempt else []
+    marks = attempt.marks if attempt else ([] if marks is None else marks)
     pieces, confirmed = {}, {}
     timings, lengths, excluded = {}, {}, []
     prices = None
@@ -1450,7 +1497,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
-                shard or only or over) else None, helper_free=helper_free)
+                shard or only or over) else None, helper_free=helper_free,
+            **({"night": True} if night else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
@@ -1477,7 +1525,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             gate.tidy_suite_run(directory, state, own, scratch, costs[own], log)
     text = f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n{text}"
     log_path.write_text(text)
-    if not moved:
+    if not moved and not night:
         # a pinned piece passing ran just `only` of its tests, and without them, none it names
         _flaked(config.RUNS / wait["line"], directory, state, scratch, identity["tree_sha"],
                 log_path, log, flaky,
