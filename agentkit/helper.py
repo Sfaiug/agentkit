@@ -44,9 +44,10 @@ LARGER = 24 * 3600    # the seconds VMs that ran out of memory are followed by l
 
 # A suite on the helper: `key` names its directory there and its VMs, `repo` the history it
 # keeps there, `image` its pieces' image, `most` the VMs it fits empty, `default` the branch
-# origin/HEAD names, `programs` the harness programs this host has, stand-ins there.
+# origin/HEAD names, `programs` the harness programs this host has, stand-ins there, `only` the
+# `AK_ONLY` text its tree holds, None for none.
 Away = namedtuple("Away", "alias key repo image count cpus memory_mb most branch default "
-                          "programs")
+                          "programs only", defaults=(None,))
 
 
 def _remote(alias, verb, *args, **kwargs):
@@ -224,8 +225,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     share, and by (alias, image) what broke there: until when no suite of the list is prepared
     there again, and how many times in a row it broke.
     `trees`, {alias: Away}, are those a list's commands of one checkout and `files` share: the
-    tree one prepared on a machine serves the next there, each asking for room anew; the list
-    finishes them, those of a machine that had no room or role for a command too.
+    tree one prepared on a machine serves the next there, each asking for room anew, unless it
+    holds another's `AK_ONLY`, which every piece of a tree reads; the list finishes them, those
+    of a machine that had no room or role for a command too.
     `retire` takes over finishing a replaced tree, whose pieces may still be running.
     `warm` is for an optional probe that must take seconds: `one` piece of `commit`, a full commit
     ID, sent only where the image, that commit and origin's default branch's are already. It
@@ -257,7 +259,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     wide = 2 ** 64 - 1    # the shard, CPUs and MiB, unknown before the probe, at their widest
     fresh = Away("", secrets.token_hex(6), repo, image, wide, wide, wide, wide,
                  "" if code else branch,
-                 "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)))
+                 "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)),
+                 (files or {}).get("AK_ONLY"))
     # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
     if warm and (gitcall.git_out(cwd, "rev-parse", f"{commit}^{{commit}}") != (0, commit)
                  or gitcall.git_out(cwd, "for-each-ref", "--format=%(symref) %(objecttype)",
@@ -294,7 +297,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         # A machine whose role went is sent nothing more, nor granted what it answers after;
         # `sent` stays None while nothing was sent.
         sent, kept = None, trees.get(alias)
-        if kept and longs[kept]:    # cannot take this command: a fresh one replaces it
+        # One that cannot take this command, or would hand it another's tests, gives way to a fresh one.
+        if kept and (longs[kept] or kept.only != fresh.only):
             kept = None
         if kept and alias in _takers(work):
             try:
