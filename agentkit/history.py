@@ -326,7 +326,7 @@ CREATE TABLE IF NOT EXISTS meter_readings (
 )
 """
 METER_READING_MIGRATIONS = (("plan", "TEXT"), ("scope", "TEXT"))
-READINGS_KEPT_FOR = 35 * 86400     # five weeks, of meters and of machines (readings.py) alike
+READINGS_KEPT_FOR = 35 * 86400     # five weeks of meters, machines and worker launches
 
 
 # One row per model a worker turn's harness reported its tokens by (`Harness.turn_usage`),
@@ -2180,8 +2180,7 @@ def _rss_pids(pid):
 
 
 def _start_reading(run_id, pid):
-    """{step: MiB its unit holds, "boot": id} while `run_id`'s executor or reviewer is starting
-    under the loop `pid`, else {}.
+    """Startup maxima inputs and the matching local launch, if known.
 
     Admission takes a missing launch stamp for a start (`gate._shows_nothing_yet`); a measurement
     needs proof of one, read again after the memory so nothing it names changed meanwhile.
@@ -2193,12 +2192,14 @@ def _start_reading(run_id, pid):
 
     with contextlib.suppress(Exception):    # a lost measurement must not cost the RSS sample
         from . import gate, worker
+        launch = launch_memory.snapshot()
         owner = launch_memory.identity(run_id, pid)
         if owner and (launched := starting()):
             mb = owner.measure()
             if mb and starting() == launched:
-                return {owner.step: mb, "boot": owner.boot}
-    return {}
+                matched = launch if launch and launch.matches(owner, launched) else None
+                return {owner.step: mb, "boot": owner.boot}, matched
+    return {}, None
 
 
 def _unit_mb(run_id, pid):
@@ -2228,16 +2229,25 @@ def sample_rss(run_id, pid=None, *, log=None):
             mb = sum(host.resident_bytes(current) or 0 for current in _rss_pids(pid)) / (1024 * 1024)
     except (OSError, ValueError, TypeError):
         return None
-    values = {"mb": mb, "run_id": run_id, "boot": None, "executor": None, "reviewer": None,
-              **_start_reading(run_id, pid)}
+    reading, launch = _start_reading(run_id, pid)
+    values = {"mb": mb, "run_id": run_id, "boot": None, "executor": None, "reviewer": None, **reading}
     # Another boot's first reading replaces both maxima; no reading keeps them.
     starts = ", ".join(
         f"{role}_start_mb=CASE WHEN COALESCE(:boot, start_boot) IS start_boot "
         f"THEN MAX(COALESCE({role}_start_mb, :{role}), COALESCE(:{role}, {role}_start_mb)) "
         f"ELSE :{role} END" for role in ("executor", "reviewer"))
-    _write(lambda connection: connection.execute(
-        f"UPDATE runs SET peak_rss_mb=MAX(COALESCE(peak_rss_mb,0), :mb), {starts}, "
-        "start_boot=COALESCE(:boot, start_boot) WHERE run_id=:run_id", values), log)
+
+    def keep(connection):
+        updated = connection.execute(
+            f"UPDATE runs SET peak_rss_mb=MAX(COALESCE(peak_rss_mb,0), :mb), {starts}, "
+            "start_boot=COALESCE(:boot, start_boot) WHERE run_id=:run_id", values)
+        if launch and updated.rowcount:
+            # SQLITE_FULL on the optional write can roll back the whole transaction.
+            connection.commit()
+            with contextlib.suppress(Exception):
+                launch.keep(connection, reading[launch.identity.step], time.time() - READINGS_KEPT_FOR)
+
+    _write(keep, log)
     return mb
 
 

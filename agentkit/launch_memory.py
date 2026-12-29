@@ -14,6 +14,23 @@ from typing import NamedTuple
 from . import config, host, record
 
 
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS launch_memory (
+    run_id TEXT,
+    boot TEXT,
+    slot_started_at REAL,
+    launched_ns INTEGER,
+    stamp_inode INTEGER,
+    role TEXT,
+    first INTEGER,
+    baseline_mb REAL,
+    peak_mb REAL,
+    growth_mb REAL AS (MAX(0, peak_mb - baseline_mb)),
+    PRIMARY KEY (launched_ns, stamp_inode, run_id, boot, slot_started_at)
+) WITHOUT ROWID
+"""
+
+
 class Identity(NamedTuple):
     run_dir: Path
     pid: int
@@ -41,6 +58,21 @@ class Observation(NamedTuple):
     stamp: tuple[int, int]
     mb: float
     first: bool
+
+    def matches(self, owner, stamp):
+        # A retry clears _current before touching the stamp, even if its mtime won't change.
+        return self is _current and self.identity == owner and self.stamp == stamp
+
+    def keep(self, db, peak_mb, since):
+        owner = self.identity
+        inode, launched_ns = self.stamp
+        db.execute(SCHEMA)
+        db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                   "ON CONFLICT(launched_ns, stamp_inode, run_id, boot, slot_started_at) "
+                   "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
+                   (owner.run_dir.name, owner.boot, owner.slot_started_at, launched_ns, inode,
+                    owner.step, self.first, self.mb, peak_mb))
+        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * 1_000_000_000),))
 
 
 _current = None
