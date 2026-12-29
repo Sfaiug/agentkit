@@ -1,4 +1,4 @@
-"""One helper red failing again alone settles the suite; later reds keep their helper output.
+"""One helper red failing twice alone settles the suite; later reds keep their helper output.
 
 Black-box: AK_BIN checks a Line whose four helper pieces name different failed tests. Named
 reruns and the tip probe leave their test names in Git storage, and history records their outcomes.
@@ -58,7 +58,7 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
 
     def test_one_repeat_failure_leaves_every_other_helper_red_untouched(self):
         line, alone = self.land(NAMES)
-        self.assertEqual(alone, ['a.sh', 'a.sh'])  # stack confirmation, then tip probe
+        self.assertEqual(alone, ['a.sh'] * 3)  # stack confirmation, twice, then tip probe
         red = line.verdict(1)['fix']
         self.assertEqual((red['piece'], red['tests']), ('1/4', ['a.sh']))
         self.assertEqual(self.outcomes(line), [('a.sh', 0)])
@@ -68,7 +68,7 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
 
     def test_flakes_advance_until_a_repeat_failure_and_blame_that_confirmed_piece(self):
         line, alone = self.land(NAMES[1:], whole_red=True)
-        self.assertEqual(alone, ['a.sh', 'b.sh', 'b.sh'])
+        self.assertEqual(alone, ['a.sh', 'b.sh', 'b.sh', 'b.sh'])
         red = line.verdict(1)['fix']
         self.assertEqual((red['piece'], red['tests']), ('2/4', ['b.sh']))
         self.assertEqual(self.outcomes(line), [('a.sh', 1), ('b.sh', 0)])
