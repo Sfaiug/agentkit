@@ -705,6 +705,69 @@ class CheckoutRemoval(unittest.TestCase):
                                          self._auto_gc() if automatic else gc.gc(lambda _: None))
                     self.assertIn("new handback notice", result.read_text())
 
+    def test_throwaway_removal_rechecks_eligibility_for_stale_plans(self):
+        now = time.time()
+        old = now - 8 * DAY
+        cases = (
+            ("fresh-finish", {"state": "fail", "finished_at": now}),
+            ("fresh-handback", {"state": "fail", "finished_at": now, "handback_pending": True}),
+            ("aged-handback", {"handback_pending": True}),
+            ("aged-inbox", {"pending_inbox": ["note"]}),
+        )
+        for name, updates in cases:
+            with self.subTest(name):
+                directory = config.RUNS / f"acme-{name}"
+                unchanged = config.RUNS / f"acme-{name}-unchanged"
+                for path in (directory, unchanged):
+                    path.mkdir()
+                    record.save_state(path, {
+                        "run_id": path.name, "repo": str(config.TMP / "smoke-repo"),
+                        "state": "error", "finished_at": old, "started_at": old, "pid": 99999999,
+                    })
+                real = gc.retention.fingerprint
+                published = False
+
+                def fingerprint(path):
+                    nonlocal published
+                    if path == directory / "run.json" and not published:
+                        published = True
+                        state = record.read_state(directory)
+                        state.update(updates)
+                        record.save_state(directory, state)
+                        (directory / "result.md").write_text(f"result for {name}")
+                    return real(path)
+
+                with patch.object(gc.retention, "fingerprint", fingerprint):
+                    plan = [item for item in gc.gc_plan()
+                            if item.get("run") in {str(directory), str(unchanged)}]
+                self.assertCountEqual([(item["kind"], item["run"]) for item in plan],
+                                      [("throwaway-run", str(directory)),
+                                       ("throwaway-run", str(unchanged))])
+                self.assertEqual([item["run"] for item in gc.gc_plan()
+                                  if item.get("run") in {str(directory), str(unchanged)}],
+                                 [str(unchanged)])
+                with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                    removed = gc.gc(lambda _: None)
+                self.assertEqual(removed, [str(unchanged)])
+                self.assertFalse(unchanged.exists())
+                self.assertEqual((directory / "result.md").read_text(), f"result for {name}")
+                self.assertEqual(record.read_state(directory)["run_id"], directory.name)
+
+        # Disk pressure keeps its shorter throwaway age while still enforcing eligibility.
+        under_pressure = config.RUNS / "acme-pressure"
+        under_pressure.mkdir()
+        record.save_state(under_pressure, {
+            "run_id": under_pressure.name, "repo": str(config.TMP / "smoke-repo"),
+            "state": "error", "finished_at": now - 2 * DAY, "started_at": now - 2 * DAY,
+            "pid": 99999999,
+        })
+        with patch.object(gc, "disk_pressure", return_value=(99, 85)):
+            plan = [item for item in gc.gc_plan() if item.get("run") == str(under_pressure)]
+            self.assertEqual([item["kind"] for item in plan], ["throwaway-run"])
+            with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                self.assertEqual(gc.gc(lambda _: None), [str(under_pressure)])
+        self.assertFalse(under_pressure.exists())
+
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")
