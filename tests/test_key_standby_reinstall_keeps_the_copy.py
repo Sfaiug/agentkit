@@ -12,12 +12,13 @@ import contextlib
 import os
 from pathlib import Path
 import shutil
+from stat import S_IMODE
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
-from fixtures.akbin import Home
+from fixtures.akbin import Home, boxable
 
 HOME = "acme-mini"
 LOOP = ("runs", "wt", "work")
@@ -140,6 +141,64 @@ class AReinstall(unittest.TestCase):
                                  rf"^summary: client of {HOME}; nothing left to do")
                 self.assertEqual(self.loop(), {})
                 self.assertEqual(draft.read_text(), "only copy\n")
+
+    def test_a_client_update_leaves_kept_server_symlinks_alone_online_and_offline(self):
+        ak = self.home.path / ".agentkit"
+        client = str(self.home.path / ".local/bin/ak")
+        for top in LOOP:
+            with self.subTest(top):
+                self.clear_loop()
+                shared_root = self.home.path / f"shared-{top}"
+                if top == "runs":
+                    shared = self.home.write(
+                        f"shared-{top}/fix-api/run.json",
+                        {"run_id": "fix-api", "state": "pass", "finished_at": 1789000000},
+                    ).parent.parent
+                    self.home.write(".agentkit/work/acme/notes.md", "draft\n")
+                else:
+                    shared = self.home.write(f"shared-{top}/notes.md", "shared draft\n").parent
+                shared.chmod(0o775)
+                (ak / top).symlink_to(shared, target_is_directory=True)
+                self.summary("--client", HOME)
+                online = self.home.run(client, "update", "--dry-run")
+                self.assertEqual(online.code, 0, online.out + online.err)
+                self.assertEqual(S_IMODE(shared.stat().st_mode), 0o775)
+                moved = self.home.path / f"moved-{top}"
+                shared_root.rename(moved)
+                offline = self.home.run(client, "update", "--dry-run")
+                self.assertEqual(offline.code, 0, offline.out + offline.err)
+
+    @unittest.skipUnless(boxable(), "no bwrap able to bind-mount a folder here")
+    def test_a_client_that_is_no_standby_refuses_mounted_folders_without_emptying_them(self):
+        ak = self.home.path / ".agentkit"
+        draft = self.home.write("code/acme/notes.md", "shared draft\n")
+        empty_mount = self.home.path / "code/empty-mount"
+        empty_mount.mkdir(parents=True)
+        for top, other, source in (
+            ("wt", "work", draft.parent),
+            ("work", "wt", draft.parent),
+            ("wt", "work", empty_mount),
+        ):
+            with self.subTest(top=top, source=source.name):
+                self.clear_loop()
+                kept_runs = self.holding(RUN_AT_REST)
+                (ak / top).mkdir()
+                (ak / other).mkdir()
+                done = self.home.run(
+                    "bwrap", "--dev-bind", "/", "/", "--bind", source, ak / top,
+                    "--", "bash", installer.INSTALL, "--client", HOME,
+                )
+                self.assertEqual(done.code, 0, done.out + done.err)
+                summary = done.out[done.out.index("summary: "):]
+                self.assertRegex(summary, r"could not do:\n.*\bkept\b.*\bmount")
+                self.assertNotIn("empty both and install again", summary)
+                self.assertTrue(kept_runs.items() <= self.loop().items())
+                self.assertEqual(draft.read_text(), "shared draft\n")
+                # Detaching the mount lets cleanup finish with the mounted project intact.
+                self.assertRegex(self.summary("--client", HOME),
+                                 rf"^summary: client of {HOME}; nothing left to do")
+                self.assertEqual(self.loop(), {})
+                self.assertEqual(draft.read_text(), "shared draft\n")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ CODE_WRITTEN = code_written()   # of the code this process read (`update.code_mo
 HOME = Path.home() / ".agentkit"
 PLACES = {"RUNS": "runs", "WT": "wt", "STATE": "state", "SECRETS": "secrets", "TMP": "tmp",
           "ENV": "env", "WORK": "work", "JOBS": "jobs"}
+SERVER_PLACES = frozenset(("RUNS", "WT", "WORK", "JOBS"))
 _self = sys.modules[__name__]   # config.STATE and the rest, as this module reads them too
 
 
@@ -3910,7 +3911,10 @@ def provider_harness(cfg, provider):
 
 def ensure_dirs():
     def ensure():       # once in a pass (`look`), which asks for each seat
-        for d in (HOME, *(getattr(_self, name) for name in PLACES)):
+        # A client has no local loop; its runs, wt, work and jobs may be kept symlinks to shared
+        # storage or a standby's copy, so only a server creates or chmods them.
+        skip = SERVER_PLACES if server_alias() else ()
+        for d in (HOME, *(getattr(_self, name) for name in PLACES if name not in skip)):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(d, 0o700)   # a dir someone else created stays 0700 too
     look.once("directories", ensure)

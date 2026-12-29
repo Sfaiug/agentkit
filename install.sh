@@ -297,9 +297,40 @@ PYPRUNE
     prune_rc=0
     if [ -e "$AK/wt" ] || [ -L "$AK/wt" ] || [ -e "$AK/work" ] || [ -L "$AK/work" ]; then
       python3 - "$AK/wt" "$AK/work" <<'PYEMPTY' || prune_rc=$?
-import errno, os, sys
+import errno, os, re, sys
 
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+mounts = set()
+try:
+    with open("/proc/self/mountinfo", "rb") as fh:
+        for line in fh:
+            fields = line.split(b" ")
+            if len(fields) > 4:
+                mounts.add(re.sub(rb"\\([0-7]{3})",
+                                  lambda m: bytes([int(m.group(1), 8)]),
+                                  fields[4]))
+except OSError:
+    pass
+
+
+def has_mount(path, fd=None):
+    if os.path.ismount(path):
+        return True
+    if not mounts:
+        return False
+    real = None
+    if fd is not None:
+        try:
+            real = os.fsencode(os.readlink(f"/proc/self/fd/{fd}"))
+        except OSError:
+            pass
+    if real is None:
+        parent = os.path.realpath(os.path.dirname(path) or ".")
+        real = os.fsencode(os.path.join(parent, os.path.basename(path)))
+    prefix = real if real.endswith(b"/") else real + b"/"
+    return real in mounts or any(m.startswith(prefix) for m in mounts)
+
+
 existing = []
 status = 0
 for path in sys.argv[1:]:
@@ -311,11 +342,18 @@ for path in sys.argv[1:]:
         if exc.errno == errno.ELOOP or os.path.islink(path):
             print(f"client prune: {path} is a symlink; not following", file=sys.stderr)
             status = max(status, 4)
+        elif has_mount(path):
+            print(f"client prune: {path} is or holds mounted storage; not removing", file=sys.stderr)
+            status = max(status, 5)
         else:
             print(f"client prune: cannot inspect {path}: {exc}", file=sys.stderr)
             status = max(status, 3)
         continue
     try:
+        if has_mount(path, fd):
+            print(f"client prune: {path} is or holds mounted storage; not removing", file=sys.stderr)
+            status = max(status, 5)
+            continue
         with os.scandir(fd) as entries:
             if next(entries, None) is not None:
                 print(f"client prune: work remains in {path}", file=sys.stderr)
@@ -339,6 +377,9 @@ for path in existing:
         if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
             print(f"client prune: work remains in {path}", file=sys.stderr)
             sys.exit(2)
+        if exc.errno == errno.EBUSY:
+            print(f"client prune: {path} is busy or mounted; not removing", file=sys.stderr)
+            sys.exit(5)
         if os.path.islink(path):
             print(f"client prune: {path} is a symlink; not following", file=sys.stderr)
             sys.exit(4)
@@ -348,8 +389,9 @@ PYEMPTY
     fi
     case "$prune_rc" in
       0) rm -rf -- "$AK/runs" ;;
-      2) CLIENT_PRUNE_PENDING="local loop state kept: there is work in $AK/wt or $AK/work; save what you need of it, then empty both and install again" ;;
+      2) CLIENT_PRUNE_PENDING="local loop state kept: there is work in $AK/wt or $AK/work; check for mounted storage first (detach any mount without emptying it), then save and clear local work before installing again" ;;
       4) CLIENT_PRUNE_PENDING="local loop state kept: $AK/wt or $AK/work is a symlink and was not followed; inspect or unlink the symlink itself without emptying its target, then install again" ;;
+      5) CLIENT_PRUNE_PENDING="local loop state kept: $AK/wt or $AK/work is or holds mounted storage; detach the mount without emptying its target, then install again" ;;
       *) CLIENT_PRUNE_PENDING="local loop state kept: could not inspect or remove $AK/wt or $AK/work; inspect them and resolve the error before installing again" ;;
     esac
   fi
