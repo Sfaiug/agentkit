@@ -118,7 +118,8 @@ def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red
     """Keep stack evidence, with the `checks` it ran and the lander `code` that ran them,
     separately from target probes awaiting their repair.  A pass a later one of the same tree
     replaces stays on record as its code's (`passed`), as it still proves that code passed the
-    line.  Evidence kept again from an earlier pass (`at`) keeps that pass's code.  A newly
+    line.  Evidence kept again from an earlier pass (`at`) keeps that pass's code.  A tree that
+    now passes itself holds no red: one kept beside its pass would outlive it (`_trees`).  A newly
     executed passing batch's final entry may also keep `delivery` (`members` and `trees` in
     tested stack order)."""
     # Runs check beside the lander and each other; only the evidence write is serialized.
@@ -136,12 +137,12 @@ def note(turn, trees, leader, *, checks=(), tested=None, at=None, code=None, red
                             **({"delivery": delivery} if delivery and at is None and tree == tested
                                else {})}
                      for tree in trees})
+        for tree in trees:
+            if at is None and tree == (tested or tree):
+                repairs.pop(tree, None)
         for tree, entry in (red or {}).items():
-            if entry is None:
-                repairs.pop(tree, None)     # the target's tip passed the piece again
-            else:
-                repairs[tree] = entry
-                kept.pop(tree, None)     # a target found red holds no earlier pass
+            repairs[tree] = entry
+            kept.pop(tree, None)     # a target found red holds no earlier pass
         failed.update({tree: {"at": time.time(), **fix, "checks": list(checks), "code": _code()}
                        for tree, fix in (red_stacks or {}).items()})
         for tree in trees:
@@ -551,8 +552,7 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
             return bool(absent)
     if ok:
         # the pass is the piece's, named so it covers no stack's own checks
-        note(turn, [tree], directory.name, checks=[f"{suite} (AK_SHARD={piece})" if piece else suite],
-             red={tree: None})
+        note(turn, [tree], directory.name, checks=[f"{suite} (AK_SHARD={piece})" if piece else suite])
         green.add(piece)
         return True
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
@@ -1284,7 +1284,7 @@ def _prove_tip(turn, held, log):
                     **_red(turn, tree)[1],
                     "failed": sorted({*failed_tests(turn, tree), *failed})}})
                 return False
-            note(turn, [tree], directory.name, checks=[suite], red={tree: None})
+            note(turn, [tree], directory.name, checks=[suite])
     behind.settle(turn, owed)
     log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
 

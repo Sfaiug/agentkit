@@ -152,7 +152,7 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
                 land.check_line(self.turn)
             self.assertEqual((land.red_tests(self.turn, tree), land.failed_tests(self.turn, tree)),
                              ([], ["test_ship.sh", "test_tax.sh"] if first_step else ["test_ship.sh"]))
-            land.note(self.turn, [], "fix-a", red={tree: None})
+            land.note(self.turn, [tree], "fix-a")
 
     def test_a_split_suite_keeps_the_names_every_piece_failed(self):
         self.seed_suite(times=None)
@@ -163,7 +163,7 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(land.failed_tests(self.turn, tree), ["test_ship.sh", "test_sums.sh"])
 
-        land.note(self.turn, [], "fix-a", red={tree: None})     # then probed whole for a waiting member
+        land.note(self.turn, [tree], "fix-a")     # then probed whole for a waiting member
         directory = config.RUNS / "fix-a"
         state = {**record.read_state(directory), "waiting_on": {"line": self.turn.name, "joined": 1.0}}
         repo, upstream, tip, _ = land._fetch_target(state, merged=True)
@@ -172,6 +172,27 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
             land._probe_tip(self.turn, directory, state, scratch, tip, upstream, tree, SUITE, "",
                             lambda _: None, set())
         self.assertEqual(land.failed_tests(self.turn, tree), ["test_ship.sh", "test_sums.sh"])
+
+    def test_a_red_ends_once_the_line_passes_the_same_tree_whole(self):
+        service = self.root / "service"     # what the change's test needs of the host
+        self.seed_suite(times=None, **{
+            "test_ship.sh": f"# ship_box\ngrep -q 'ship_box = 1' ship.py || [ -f '{service}' ]\n"})
+        change = {"ship.py": "ship_box = 2\n", "fix-a.txt": "fix-a\n"}
+        with patch.object(gate, "derived_heavy_limit", return_value=2):
+            self.merge("fix-a", **change)
+            land.check_line(self.turn)
+            tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+            self.assertEqual(land.failed_tests(self.turn, tree), ["test_ship.sh"])
+            run.git(self.repo, "revert", "--no-edit", "HEAD")
+            run.git(self.repo, "push", "origin", "main")
+            self.base = run.git(self.repo, "rev-parse", "HEAD")
+            land.check_line(self.turn)
+            service.touch()
+            self.member("fix-b", **{"work.txt": "work\n", **change})
+            land.check_line(self.turn)
+        self.assertEqual(run.git(self.repo, "rev-parse", "ak/fix-b^{tree}"), tree)
+        self.assertEqual(land.passed(self.turn, tree)["tested"], tree)
+        self.assertIsNone(land.failed_tests(self.turn, tree))
 
     def test_unreported_project_and_waiting_member_keep_one_step(self):
         self.seed_suite()
