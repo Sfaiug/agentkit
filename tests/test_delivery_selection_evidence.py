@@ -242,6 +242,68 @@ class SelectionEvidence(Selection):
         self.git(self.wt, "add", ".")
         self.git(self.wt, "commit", "-qm", msg)
 
+    def test_removed_reference_matches_freeze_extra_readers_in_reference_order(self):
+        source = "from helper import TITLE\n"
+        self._commit({**dict.fromkeys(("recent.py", "part.py", "dot.py", "z.py", "a.py", "changed.py"), source),
+                      "still.py": "from helper import NEXT\n", "helper.py": "NEXT = 1\n"}, "target")
+        target = self.head()
+        self._commit({"helper.py": "TITLE = 1\nNEXT = 2\n"}, "round base")
+        self.base = self.head()
+        self.keep_times({"helper.py": 5, "part.py::one": 1, "recent.py": 2, "limit.py": 297,
+                         "./dot.py": 3, "part.py": 4, "z.py": 5, "still.py": 6, "changed.py": 7, "a.py": 8})
+        self._commit({"helper.py": "NEXT = 2\n", "changed.py": source + "pass\n"}, "reviewed")
+        head = self.head()
+        self._commit({"helper.py": "TITLE = 3\nNEXT = 2\n", "changed.py": source}, "later checkout")
+        (self.wt / "z.py").write_text("pass\n")
+        ranked = ["part.py::one", "recent.py", "limit.py"]
+        with (patch.object(land, "red_tests", return_value=()),
+              patch.object(round_tests, "_ranked", return_value=ranked),
+              patch.object(verification_history, "root", wraps=verification_history.root) as root):
+            for _ in range(2):
+                self.assertEqual(round_tests.chosen(self.loop(head=head, target=target)),
+                                 (LINE, ["helper.py", *ranked]))
+            self.assertEqual([call.args for call in root.call_args_list], [(self.wt, self.base), (self.wt, head)])
+        data = strict_json(self.round_dir / f"selection-{head}.json")
+        self.assertEqual(data["reference_matches"],
+                         ["recent.py", "./dot.py", "part.py", "z.py", "still.py", "changed.py", "a.py"])
+        self.assertEqual(data["removed_reference_matches"], ["z.py", "a.py"])
+
+    def test_removed_reference_matches_need_both_exact_inputs_before_reading_trees(self):
+        self._commit({"helper.py": "TITLE", "reader.py": "helper TITLE", "bad#1": "TITLE"}, "prior")
+        self.base = self.head()
+        self._commit({"helper.py": "", "bad#1": "", "added.py": "TITLE"}, "change")
+        with (patch.object(verification_history, "root") as root,
+              patch.object(verification_patterns, "removed_references") as narrow,
+              patch.object(round_tests, "_ranked", return_value=["limit.py"])):
+            for idx, times in enumerate(({"helper.py": 1}, {"helper.py": 1, "./reader.py": 2},
+                                         {"./helper.py": 1, "added.py": 1, "bad#1": 1, "reader.py": 2},
+                                         {"helper.py": 1, "reader.py": 0})):
+                self.times = times | {"limit.py": 300}
+                _, data = self._receipt(str(idx) * 40)
+                self.assertNotIn("removed_reference_matches", data)
+            root.assert_not_called()
+            narrow.assert_not_called()
+
+    def test_removed_reference_observation_fails_locally_and_propagates_stops(self):
+        self._commit({"helper.py": "TITLE", "reader.py": "helper TITLE\n'*.py'"}, "prior")
+        self.base = self.head()
+        self._commit({"helper.py": "NEXT"}, "change")
+        self.times = {"helper.py": 1, "reader.py": 301}
+        head = self.head()
+        path = self.round_dir / f"selection-{head}.json"
+        chosen, whole = self._receipt(head)
+        self.assertEqual(whole.pop("removed_reference_matches"), ["reader.py"])
+        path.unlink()
+        for module, method in ((verification_history, "root"), (verification_patterns, "removed_references")):
+            for failure in (Mock(return_value=None), Mock(side_effect=RuntimeError), Mock(return_value=[])):
+                with patch.object(module, method, failure):
+                    self.assertEqual(self._receipt(head), (chosen, whole))
+                path.unlink()
+            for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+                with patch.object(module, method, side_effect=stop):
+                    self.assertRaises(type(stop), self._receipt, head)
+                self.assertFalse(path.exists())
+
     def test_removed_references_pair_whole_names_per_edited_file_and_reader_line(self):
         readers = {
             "test.py": "from helper import TITLE\n", "a.js": "// TITLE\rhelper",
