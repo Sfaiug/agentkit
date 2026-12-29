@@ -1841,8 +1841,8 @@ def members_ahead(lp, turn):
         return 0
     anew = landing.landing_anew()
     places = [directory for directory, state in members
-              if directory == lp.run_dir or anew.isdisjoint(state["waiting_on"].get("after", ()))]
-    return places.index(lp.run_dir) if lp.run_dir in places else len(places)
+              if anew.isdisjoint(state["waiting_on"].get("after", ()))]
+    return places.index(lp.run_dir) if lp.run_dir in places else len(places) or 1   # 1: on one landing anew
 
 
 def turn_path(lp, upstream):

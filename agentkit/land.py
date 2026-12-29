@@ -337,8 +337,8 @@ def _waking(turn, log):
 def landing_anew():
     """Names of the runs their line passed that land anew, outside the merge lock: rebased onto a
     target that moved, their own checks run again (`deliver.land_from_line`); one at its fixer is
-    none.  Those checked on top of one are neither woken nor ahead of it meanwhile: they would find
-    it not landed and go back for another suite, as 23 of a green 24 did in 3 min (29 Dec 2026)."""
+    none.  Those checked on top of one hold no place meanwhile and are not woken: they would find it
+    not landed and go back for another suite, as 23 of a green 24 did in 3 min (29 Dec 2026)."""
     return {directory.name for directory, state in record.unended_or_snapshot()
             if state.get("line_pass") and state.get("state") == "running"
             and state.get("step") in ("merge", "done-when") and not state.get("merged")}

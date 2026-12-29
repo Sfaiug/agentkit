@@ -2,7 +2,6 @@
 
 import fcntl
 import json
-import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -372,7 +371,7 @@ class RealUsers(JoinBench):
         wait, later = lp.state["waiting_on"], lp.run_dir.with_name("later")
         later.mkdir()
         on_top = {"run_id": "later", "state": "waiting", "waiting_on": {
-            **wait, "joined": time.time(), "after": {lp.run_dir.name: wait["land"]}}}
+            **wait, "after": {lp.run_dir.name: wait["land"]}}}
         record.save_state(later, on_top)
 
         def wake(name, _log):
@@ -387,7 +386,8 @@ class RealUsers(JoinBench):
             for change, anew in (({}, {"run"}), ({"step": "merge"}, {"run"}), ({"step": "executor"}, set()),
                                  ({"state": "waiting"}, set()), ({"merged": True}, set())):
                 record.save_state(lp.run_dir, {**lp.state, "merged": False, "step": "done-when", **change})
-                self.assertEqual(land.landing_anew(), anew, change)
+                ahead = deliver.members_ahead(Mock(run_dir=later, state=on_top), later.with_name(wait["line"]))
+                self.assertEqual((land.landing_anew(), ahead), (anew, len(anew)), change)   # woken early, it waits
 
     def test_a_conflict_fix_needs_its_own_pass(self):
         lp = self.checked(shared="our work")
