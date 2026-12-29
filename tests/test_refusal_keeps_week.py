@@ -207,6 +207,16 @@ class RefusalKeepsWeek(unittest.TestCase):
         self.sign_in([{"name": "weekly", "used": 10, "resets_at": end, "window_secs": WEEK}])
         self.assertEqual(self.pick(), ["acme"])
 
+    def test_a_weekly_probe_refusal_and_the_session_it_keeps_are_both_named_window(self):
+        end = self.now[0] + FIVE + 60
+        self.answer([{"name": "window", "used": 100, "resets_at": end, "window_secs": WEEK}])
+        usage.collect(self.cfg)
+        # By the time the refusal is booked, the time left fits either meter.
+        self.now[0] += 120
+        usage.mark_exhausted(self.cfg, "meta", until=end, model="acme")
+        self.sign_in([{"name": "weekly", "used": 10, "resets_at": end, "window_secs": WEEK}])
+        self.assertEqual(self.pick(), ["acme"])
+
     def test_a_weekly_probe_refusal_before_and_inside_the_last_five_hours(self):
         for left, length, turn in ((FIVE + 60, WEEK, False), (FIVE + 60, WEEK, True),
                                    (1800, FIVE, False), (1800, FIVE, True)):
