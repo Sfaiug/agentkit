@@ -251,20 +251,21 @@ class NightlyFixCost(Sandbox):
     def test_a_helper_joining_a_split_night_late_reads_its_names_too(self):
         seen = self.launch(self.repo, tests=SHARDED, names=NAMES)
         self.on_helper()
-        joined, start = threading.Event(), helper.start
+        there, limited = threading.Event(), worker.limited
 
         def turn(*_args, **_kw):
             files = ExitStack()
             return gate._GateHold(files, [files.enter_context((self.root / "slot").open("a"))], pieces=2)
 
-        def late(*args, **kwargs):
-            away, why = start(*args, **kwargs)
-            joined.set()
-            return away, why
+        def piece(*args, **kwargs):
+            there.set()
+            return limited(*args, **kwargs)
 
-        self.home.side_effect = lambda *_a, **_kw: (0 if joined.wait(30) else 1, "", False)
+        # The home keeps its first piece until one starts there: a helper that only answered can
+        # still find no piece left.
+        self.home.side_effect = lambda *_a, **_kw: (0 if there.wait(120) else 1, "", False)
         with patch.object(gate, "_acquire_gate_turn", turn), patch.object(gate, "GATE_POLL", 0.01), \
-                patch.object(helper, "start", late):
+                patch.object(worker, "limited", piece):
             ok, text = gate.run_done_when([seen["cmd"]], self.repo, self.root / "gate.log", set(),
                                           run_dir=seen["run_dir"], heavy=True)
         self.assertTrue(ok, text)
