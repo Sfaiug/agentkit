@@ -4322,27 +4322,34 @@ def goes_back(name, harness, found, session, stalls):
 
 
 def _news_owed(name, mine, read=True, marks=None):
-    """(word, reason) for a line ak still has to type into that seat, or (None, None): a line
-    `revive` owes it (`tell_owed`, non-switch `owed_lines`) is active recovery (`working`), even
-    while no rule or hook `read` its screen (a reopened harness is still drawing its prompt).
+    """(word, reason, bar) for a line ak still has to type into that seat, or (None, None, None):
+    a line `revive` owes it (`tell_owed`, non-switch `owed_lines`) is active recovery (`working`),
+    even while no rule or hook `read` its screen (a reopened harness is still drawing its prompt).
     Once a rule or hook `read` the screen, a result queued for the next quiet prompt leaves
     the seat `idle`.  This includes the end of its `ak wait`, a job's pending hand-back and
     a run ending the seat must decide, excluding routine endings and those riding on its
-    next prompt (`handback.ending_rides`).  A move's line (`switch`) is none of them:
-    it tells the seat nothing, and waits only for a prompt that takes it (`takes_line`)."""
+    next prompt (`handback.ending_rides`).  `reason` names the wait, run or job for diagnostics
+    (`ak orch why`); `bar` holds the short wording for line two of the seat's own bar, naming no
+    run or job id.  A move's line (`switch`) is none of them: it tells the seat nothing, and
+    waits only for a prompt that takes it (`takes_line`)."""
     marks = seat_read(name) if marks is None else marks
     if any(not owed.get("switch") for owed in marks.get("owed_lines") or ()):
-        return "working", "telling it what it missed while it was gone"
+        return "working", "telling it what it missed while it was gone", ""
     if not read:
-        return None, None
-    if wait_unheard(marks):
-        return "idle", "its wait is over: it hears so once the chat is free"
+        return None, None, None
+    if wait := wait_unheard(marks):
+        return ("idle", f"waiting to deliver end of wait on {wait.get('on')}",
+                "its wait is over: it hears so once the chat is free")
+    for run_dir, state in mine:
+        if (handback.owes_ending(state) and not handback.routine_ending(state)
+                and not handback.ending_rides(state)):
+            return ("idle", f"waiting to deliver run {run_dir.name} result",
+                    "a result waits until the chat is free")
     from . import job as jobs
-    if (any(handback.owes_ending(state) and not handback.routine_ending(state)
-            and not handback.ending_rides(state) for _, state in mine)
-            or look.once("pending job handbacks", jobs.pending_handbacks).get(name)):
-        return "idle", "a result waits until the chat is free"
-    return None, None
+    if job_ids := look.once("pending job handbacks", jobs.pending_handbacks).get(name):
+        return ("idle", f"waiting to deliver job {job_ids[0]} result",
+                "a result waits until the chat is free")
+    return None, None, None
 
 
 def wait_unheard(marks):
@@ -4709,8 +4716,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         """5. ak still has a line to type into it at its next quiet prompt"""
         if gone or found.get("state") not in ("at_prompt", "draft"):
             return None
-        word, reason = _news_owed(name, mine, bool(found.get("authority")), record)
-        return reason and {"word": word, "reason": reason, "since": found.get("began")}
+        word, reason, bar = _news_owed(name, mine, bool(found.get("authority")), record)
+        return reason and {"word": word, "reason": reason, "since": found.get("began"),
+                           **({"bar": bar} if bar else {})}
 
     # 2. a run of its own is unfinished and resumes itself: the seat is working.
     going = [(run_dir, state) for run_dir, state in mine if resumes_itself(state, at)]
@@ -4796,12 +4804,13 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # 3a. ... or a run of its own merged and its project has yet to prove itself live: ak's own
     # probe, read every tick (`awaiting_live`), so the stop hook, this word and the card it
     # decides agree that nothing here is his.  Only where nothing below is his either: a run
-    # parked or undecided (the hook's `unfinished`, which it puts first) or a watcher's alert
-    # keeps the word the rungs below give it.
+    # parked or undecided (the hook's `unfinished`, which it puts first), a watcher's alert, or
+    # a seat the owner closed (which rests below so waiting hand-backs stay visible; a live
+    # check reopens no closed seat) keeps the word the rungs below give it.
     pending = [state for _, state in mine if awaiting_live(state, now=at)]
     if pending and not (
             parked or any(transitions.unfinished(state, index=index) for _, state in mine)
-            or last):
+            or last or (gone and seat_closed_by_owner(name))):
         newest = max(pending, key=lambda state: state.get("finished_at") or 0)
         title = " ".join(str(newest.get("title") or newest.get("run_id") or "").split())
         return {"word": "working", "reason": f"waiting on the live check · {title}".rstrip(" ·"),

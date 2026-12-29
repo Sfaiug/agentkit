@@ -55,6 +55,19 @@ class ClosedSeatCountsWaitingHandbacks(Sandbox):
         watch.seat_write(SEAT, wait={"kind": "until", "on": "the review", "until": "2099-01-01",
                                      "at": 9000})
         self.assertEqual(self.reason(self.heard), ("idle", f"{CLOSED} · 1 hand-back waiting"))
+        # A merged run awaiting its live check also leaves an owner-closed seat idle with its
+        # waiting hand-backs visible, while a pane that died on its own still waits on the check.
+        live = ended("fix-api-live", merged=True, repo=str(config.CODE / "acme"),
+                     finished_at=9950, handed_back=9960, reported=True,
+                     health={"command": "true"})
+        self.assertEqual(self.reason([*self.heard, live]),
+                         ("idle", f"{CLOSED} · 1 hand-back waiting"))
+        watch.seat_write(SEAT, closed_by_owner=None, stopped_at=None, wait=None)
+        dead = watch.session_state(SEAT, now=10000, session={"name": SEAT, "exited": True},
+                                   number=3, records=[*self.heard, live], live={}, harness=None,
+                                   auth_out={}, gh_out={}, token_out=None, previous={})
+        self.assertEqual(dead["word"], "working")
+        self.assertIn("waiting on the live check", dead["reason"])
 
 
 if __name__ == "__main__":

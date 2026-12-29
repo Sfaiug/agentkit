@@ -1,9 +1,10 @@
 """A queued result waiting for delivery at a quiet prompt leaves an idle seat idle.
 
 When the main turn has stopped and no work is running, a wait, run or job result waiting to be
-typed into a quiet prompt is neither `working` nor `needs you`: it reuses `idle` with a short
-reason, on its own bar too, keeping the Oct 19 safeguard against paging the owner
-while leaving real work, active revives, retries, live waits and unanswered questions unchanged.
+typed into a quiet prompt is neither `working` nor `needs you`: it reuses `idle` with a reason
+naming what waits for `ak orch why` and a short wording on its own bar, keeping the Oct 19 safeguard
+against paging the owner while leaving real work, active revives, retries, live waits and
+unanswered questions unchanged.
 Offline: temporary HOME, real records and Codex fixtures, faked tmux.
 """
 
@@ -103,14 +104,18 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.hook("Stop")
         watch.seat_write(SEAT, wait={"on": THEIRS, "kind": "run", "at": NOW - 3600, "over": OVER})
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]), ("idle", OVER_SAID))
+        self.assertEqual((found["word"], found["reason"]),
+                         ("idle", f"waiting to deliver end of wait on {THEIRS}"))
         self.bar_writes.clear()
         self.assertEqual(menu.v5o_seat_info(self.cfg, 1, self.seat, menu.run_records(), {}, {}, NOW)["word"], "idle")
-        self.assertIn("idle", "\n".join(orch.explain(self.seat, self.cfg)))
+        explained = "\n".join(orch.explain(self.seat, self.cfg))
+        self.assertIn("idle", explained)
+        self.assertIn(f"waiting to deliver end of wait on {THEIRS}", explained)
         top = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.TOP]
         self.assertTrue(top and "idle" in top[-1] and "working" not in top[-1], top)
         under = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.WHY]
         self.assertIn(OVER_SAID, under[-1])
+        self.assertNotIn(THEIRS, under[-1])
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
         wait = watch.seat_read(SEAT)["wait"]
@@ -123,7 +128,14 @@ class WaitingToDeliverIsIdle(Sandbox):
         watch.seat_write(SEAT, wait=None)
         run_dir = self.run_rec(OURS, SEAT, handback_pending=True)
         found = self.look_and_state()
-        self.assertEqual((found["word"], found["reason"]), ("idle", RESULT_SAID))
+        self.assertEqual((found["word"], found["reason"]),
+                         ("idle", f"waiting to deliver run {OURS} result"))
+        self.bar_writes.clear()
+        self.assertIn(f"waiting to deliver run {OURS} result",
+                      "\n".join(orch.explain(self.seat, self.cfg)))
+        under = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.WHY]
+        self.assertIn(RESULT_SAID, under[-1])
+        self.assertNotIn(OURS, under[-1])
         self.assertTrue(record.read_state(run_dir).get("handback_pending") and not record.read_state(run_dir).get("handed_back"))
 
     def test_real_draft_protects_composer_and_stays_idle_without_paging(self):
@@ -136,9 +148,16 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.assertEqual((wait["over"], "told" in wait), (OVER, False))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),
-                         ("idle", OVER_SAID, "Fix the login redirect"))
+                         ("idle", f"waiting to deliver end of wait on {THEIRS}",
+                          "Fix the login redirect"))
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
+        waits = [(watch.seat_write(SEAT, wait={"kind": "pr", "on": f"https://github.com/acme/api/pull/{n}",
+                                               "at": NOW - 600, "over": "merged"}),
+                  orch.explain(self.seat, self.cfg)[1])[1] for n in ("7", "8")]
+        self.assertEqual(waits, [
+            "  reason:    waiting to deliver end of wait on https://github.com/acme/api/pull/7",
+            "  reason:    waiting to deliver end of wait on https://github.com/acme/api/pull/8"])
 
     def test_job_result_behind_a_draft_keeps_its_seat_idle_until_delivery(self):
         self.pane = DRAFT
@@ -152,7 +171,14 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.assertIsNone(watch.news_owed(OTHER, []))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),
-                         ("idle", RESULT_SAID, "Fix the login redirect"))
+                         ("idle", "waiting to deliver job job-acme result",
+                          "Fix the login redirect"))
+        self.bar_writes.clear()
+        self.assertEqual(orch.explain(self.seat, self.cfg)[1],
+                         "  reason:    waiting to deliver job job-acme result")
+        under = [t for lists in self.bar_writes for _, opts in lists for _, o, t in opts if o == statusbar.WHY]
+        self.assertIn(RESULT_SAID, under[-1])
+        self.assertNotIn("job-acme", under[-1])
         self.assertEqual(notify.transition(SEAT, now=NOW, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
         self.pane = QUIET
