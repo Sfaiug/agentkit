@@ -32,8 +32,7 @@ elif pos[:2] == ["auth", "logout"] and len(pos) >= 4:
     creds[pos[2]] = [c for c in creds.get(pos[2], []) if c != pos[3]]
     if not creds[pos[2]]: del creds[pos[2]]
     db.write_text(json.dumps(creds), encoding="utf-8")
-elif pos[:2] in (["api", "integration.list"], ["api", "provider.list"]): print('{"data":[]}')
-elif pos[:2] == ["api", "config.get"]: print("[]")
+elif pos[:2] == ["api", "integration.list"]: print('{"data":[]}')
 else: sys.stderr.write(f"fake opencode: {args}\\n"); sys.exit(2)
 """
 
