@@ -23,6 +23,7 @@ from unittest.mock import patch
 REAL_TMUX = shutil.which("tmux")
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.hand_in import scripted
 from fixtures.tick import only_passes
 from agentkit import config, gate, gc, gitcall, host, menu, notify, orch, retention, run, status, update, watch
@@ -33,8 +34,10 @@ RETENTION = ("collection", "exit clocks", "seat sweep")    # the tick's retentio
 
 
 class RetainState(unittest.TestCase):
+    fixture_parent = REPO
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-retention-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-retention-", dir=self.fixture_parent)
         self.addCleanup(tmp.cleanup)
         # Unlistable from creation: no reader of the checkout ever learns the fixture's name,
         # whose access times the snapshots compare. Cleanup restores the permission itself.
@@ -52,6 +55,8 @@ class RetainState(unittest.TestCase):
             directory.mkdir(mode=0o700)
         self.stack.enter_context(patch.dict(os.environ, {
             "HOME": str(self.root), "PATH": f"{binaries}:{os.environ['PATH']}",
+            # The scratch run has no checkout, even under the suite's own .git.
+            "GIT_CEILING_DIRECTORIES": str(self.root),
             "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
             "AK_RUN_LOG": "", "AGENTKIT_DISCORD_WEBHOOK": "off", "TMUX": "",
             "AGENTKIT_TMUX_SOCKET": "agentkit-test", "TMUX_TMPDIR": str(sockets),
@@ -202,10 +207,10 @@ if not review:
             self.skipTest("root reads a directory it has no permission for")
         # Git, grep or a parallel test list the checkout with ordinary reads, also while
         # setUp builds the fixture; the snapshots compare access times, so none may reach it.
-        others, seen, mkdir = set(REPO.glob(".ak-test-retention-*")), set(), os.mkdir
+        others, seen, mkdir = set(self.fixture_parent.glob(".ak-test-retention-*")), set(), os.mkdir
         def reader(*args, **kwargs):
             mkdir(*args, **kwargs)
-            for top in set(REPO.glob(".ak-test-retention-*")) - others:
+            for top in set(self.fixture_parent.glob(".ak-test-retention-*")) - others:
                 seen.update(directory for directory, _, _ in os.walk(top))
         with patch.object(os, "mkdir", reader):
             self.setUp()
@@ -1013,4 +1018,5 @@ sys.exit(int(os.environ["FIXTURE_UPDATE_RC"]))
 
 
 if __name__ == "__main__":
+    RetainState.fixture_parent = rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

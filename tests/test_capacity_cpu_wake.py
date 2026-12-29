@@ -8,6 +8,7 @@ import json, os, sqlite3, sys, unittest
 from contextlib import closing
 from unittest.mock import patch
 
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import Sandbox
 from agentkit import config, gate, history, host, record, run, waiter, worker
 
@@ -493,4 +494,5 @@ class CapacityCpuWake(Sandbox):
 
 
 if __name__ == "__main__":
+    CapacityCpuWake.fixture_parent = rerun_on_tmpfs(Sandbox.fixture_parent)
     unittest.main()
