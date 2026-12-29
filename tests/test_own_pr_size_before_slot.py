@@ -9,6 +9,7 @@ whatever their size.  A new launch takes its seat's turn, as a task's does.
 Offline, on the `fixtures.own_pr` stage.
 """
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -28,11 +29,51 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.assertIn("Write it as a task", why)
         self.assertEqual(spawned, 0)
         self.assertEqual(state["state"], "error")
+        self.assertNotIn("repo", state)
         self.assertIn("Write it as a task", state["error"])
 
     def test_a_pr_within_the_ceiling_is_launched(self):
         why, spawned, _ = self.launch()                 # one changed line
         self.assertEqual((why, spawned), (None, 1))
+
+    def test_review_uses_the_checked_checkout_price(self):
+        os.environ.pop("AK_MAX_RUNS")
+        os.environ["AK_HOST_READINGS"] = "{}"
+        for name in (".slots.lock", ".slots.queue"):
+            (config.RUNS / name).touch()
+        why, spawned, state = self.launch()
+        self.assertEqual((why, spawned, state["state"]), (None, 1, "queued"))
+        self.assertNotIn("own_pr", state)
+
+        prior = str(self.root / "other" / self.repo.name)
+        prices = {prior: 2200, str(self.repo): 350}
+
+        def measured(forecasts):
+            forecasts.update(prices)
+            return 1000
+
+        def admits(candidate, room, first=False, holders=()):
+            readings = {"slice_memory_used_mb": 4096 - room, "slice_memory_high_mb": 4096}
+            return gate._gates_admit(candidate.copy(), readings, first, holders)
+
+        with patch.object(gate.history, "recent_peak_rss_mb", measured):
+            self.assertTrue(admits(state, 350))
+            self.assertFalse(admits(state, 349))
+            self.assertTrue(admits({"run_id": "next"}, 1350, holders=[state]))
+            self.assertFalse(admits({"run_id": "next"}, 1349, holders=[state]))
+            del prices[str(self.repo)]
+            self.assertFalse(admits(state, 999))
+            self.assertTrue(admits(state, 1000))
+            prices[str(self.repo)] = 2200
+            self.assertFalse(admits(state, 2199))
+            self.assertFalse(admits(state, 2199, first=True))
+            self.assertTrue(admits(state, 2200))
+
+        directory = config.RUNS / state["run_id"]
+        with record.record(directory) as saved:
+            saved["repo"] = prior
+        run.preflight(directory, {"--review-pr": URL}, lambda _: None, validate=self.assertIsNotNone)
+        self.assertEqual(record.read_state(directory)["repo"], prior)
 
     def test_a_new_launch_takes_its_seats_turn(self):
         task = {"run_id": "task", "queued_at": 1}       # launched before both, not started yet
@@ -61,7 +102,10 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.assertEqual(self.launch()[:2], (None, 1))
         record.save_state(earlier, {"run_id": earlier.name, "state": "stopped"})
         self.pr.update(author="stranger")
-        self.assertEqual(self.launch()[:2], (None, 1))
+        with patch.object(run, "checkout_for", side_effect=AssertionError("external checkout")):
+            why, spawned, state = self.launch()
+        self.assertEqual((why, spawned), (None, 1))
+        self.assertNotIn("repo", state)
 
 
 if __name__ == "__main__":

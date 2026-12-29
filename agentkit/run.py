@@ -2026,6 +2026,8 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
     log(f"result: {run_dir / 'result.md'} | log: {run_dir / 'log.txt'}")
     with _own_receipt(run_dir, validate) as done:
         done["judged_on"] = version
+        if url and is_own:
+            done.setdefault("repo", str(checkout))
         if not url and checked:
             done["contract"] = "checked"
         run_record.save_state(run_dir, done)
