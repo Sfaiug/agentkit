@@ -14,7 +14,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-REPO = Path(__file__).resolve().parents[2]
 OLDER, YOUNGER = "20260101-0900-older", "20260101-1000-younger"
 from agentkit import config, orch  # noqa: E402  - the suite puts the checkout on the path
 from agentkit import record  # noqa: E402
@@ -22,7 +21,7 @@ from agentkit import record  # noqa: E402
 
 class LiveRuns(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-live-runs-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-live-runs-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
