@@ -9,6 +9,7 @@ WORKER_USAGE = ("usage: ak worker MODEL TASK [--workspace DIR] [--out DIR] [--se
                 "fixer-scratch|reviewer-scratch]")
 NOTIFY_NEEDS = 'ak notify needs "QUESTION" [--session NAME] [--dry-run]'
 NOTIFY_USAGE = f"usage: {NOTIFY_NEEDS}\n       ak notify --check"
+RUN_GC = "ak run gc [--dry-run [--automatic]]"
 HAND_IN_FINDING = 'ak hand-in finding PATH:LINE "WHAT" "WHY IT MATTERS" (--run COMMAND | --quote LINES)'
 HAND_IN_FOLLOWUP = 'ak hand-in follow-up PATH:LINE "WHAT" "WHY IT MATTERS" (--run COMMAND | --quote LINES) [--before PROOF]'
 HAND_IN_DISPUTE = 'ak hand-in dispute PATH:LINE "WHY IT IS WRONG" (--run COMMAND | --quote LINES)'
@@ -75,14 +76,14 @@ COMMANDS = {
     "hand-in not-needed": ('usage: ak hand-in not-needed "WHY"',
                            "End a fix run on its first turn if its defect is gone or already being fixed.",
                            'ak hand-in not-needed "The target already fixes empty input"'),
-    "run": ("""usage: ak run TASK [TASK ...] [--rounds N] [--exec MODEL] [--review MODEL]
+    "run": (f"""usage: ak run TASK [TASK ...] [--rounds N] [--exec MODEL] [--review MODEL]
               [--anyway] [--first] [--no-worktree] [--no-merge] [--bg] [--parallel N]
               [--in-order]
        ak run --review-pr URL [--review MODEL] [--first] [--no-merge] [--bg]
        ak run status [ID] [--history] [--why] [--plain] [--json] [--tests]
        ak run resume ID [--rounds N] [--bg]
        ak run stop ID [--keep]
-       ak run merge ID | ak run clean ID | ak run gc [--dry-run]""",
+       ak run merge ID | ak run clean ID | {RUN_GC}""",
             """Execute, verify, review, push, open a PR and merge.
 $run_budget
 --anyway starts even when a run in the same repository looks already under way;
@@ -114,9 +115,11 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                  "Stop a run or a whole job deliberately; --keep keeps its worktree and branch for a from: relaunch.",
                  "ak run stop RUN_ID"),
     "run clean": ("usage: ak run clean ID", "Remove a run's worktree.", "ak run clean RUN_ID"),
-    "run gc": ("usage: ak run gc [--dry-run]",
-               "Collect inactive temporary state and old merged checkouts; --dry-run only plans.",
-               "ak run gc --dry-run"),
+    "run gc": (f"usage: {RUN_GC}",
+               "Collect inactive temporary state and merged checkouts.\n"
+               "--dry-run previews the full sweep. Add --automatic to see only what the background\n"
+               "collector would plan if due now, before final checks.",
+               "ak run gc --dry-run --automatic"),
     "orch": ("""usage: ak orch [NAME] [--model MODEL] [--workers A,B] [--dry-run]
        ak orch list [--why] | ak orch why NAME | ak orch check SEAT | ak orch look FILE
        ak orch stop NAME | ak orch rename [--auto] [OLD] NEW

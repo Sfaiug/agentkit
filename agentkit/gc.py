@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
+from . import (command_help, config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
                notify, orch, owner, proc_snapshot, readings, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
@@ -1755,12 +1755,15 @@ def gc_why(item):
 
 
 def cmd_gc(argv):
-    if argv not in ([], ["--dry-run"]):
-        raise config.Error("usage: ak run gc [--dry-run]")
     if argv:
-        plan = sweep_plan()
-        listed = {item["path"] for item in plan}
-        plan += [item for item in gc_plan() if item["path"] not in listed]
+        if argv == ["--dry-run"]:
+            plan = sweep_plan()
+            listed = {item["path"] for item in plan}
+            plan += [item for item in gc_plan() if item["path"] not in listed]
+        elif sorted(argv) == ["--automatic", "--dry-run"]:
+            plan = gc_plan()
+        else:
+            raise config.Error(command_help.COMMANDS["run gc"][0])
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
         for item in plan:
             gitcall.tell(f"gc: would {item['action']} {item['kind']} {item['path']}{gc_why(item)}")

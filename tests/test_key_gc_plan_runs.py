@@ -95,7 +95,7 @@ class Usage(unittest.TestCase):
         with Home() as home:
             done = home.ak("run", "gc", "--bogus")
             self.assertEqual((done.code, done.out, done.err),
-                             (2, "", "ak run: usage: ak run gc [--dry-run]\n"))
+                             (2, "", "ak run: usage: ak run gc [--dry-run [--automatic]]\n"))
 
 
 if __name__ == "__main__":
