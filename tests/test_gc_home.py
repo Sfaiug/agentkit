@@ -7,6 +7,7 @@ inode's change time.
 """
 
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, job as jobs, macbridge, orch, retention
+from agentkit import config, gc, job as jobs, macbridge, notify, orch, retention
 
 DAY = 86400
 REPO = Path(__file__).resolve().parent.parent
@@ -153,6 +154,23 @@ class GcHome(Sandbox):
                 self.assertFalse(gc.gc_due())
                 self.now += 2
                 self.assertTrue(gc.gc_due())
+
+    def test_a_disk_a_pass_leaves_short_pages_the_owner_once_a_day(self):
+        self.now = (self.now // DAY + 2) * DAY + DAY / 2
+
+        def pages(free, hours):
+            self.now += hours * 3600 + 1
+            with patch.object(gc.host, "disk_use", return_value=((100 - free) * 1024, 100 * 1024)):
+                gc.gc(lambda _: None, automatic=True)
+            return [path.read_text() for path in notify.outbox().glob("*.json")]
+        with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}):
+            self.assertEqual(pages(10, 0), [])
+            [page] = pages(4, 1)
+            self.assertIn("nearly full · 4 G free, no run starts below 5 G", json.loads(page)["text"])
+            self.assertEqual((len(pages(3, 1)), len(pages(3, 24))), (1, 2))
+            with patch.object(notify, "page", side_effect=OSError(errno.ENOSPC, "full")) as page:
+                pages(3, 2)
+            page.assert_called_once()
 
     def test_without_an_openable_state_dir_no_pass_runs_or_is_scheduled(self):
         stray = self.made(config.HOME / "handover.md")

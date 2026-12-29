@@ -4,8 +4,8 @@ Retention supplies the ownership proofs and deletion primitives; harness plugins
 supply their temporary-folder rules.
 """
 
-from contextlib import ExitStack, nullcontext
-from datetime import datetime
+from contextlib import ExitStack, nullcontext, suppress
+from datetime import date, datetime
 import errno
 import fcntl
 import functools
@@ -19,7 +19,7 @@ import sys
 import time
 
 from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
-               notify, orch, owner, proc_snapshot, readings, record, retention, run, stop,
+               machines, notify, orch, owner, proc_snapshot, readings, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
@@ -74,6 +74,20 @@ def disk_short():
         return None
     free, needs = disk[1] - disk[0], max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
     return (free, needs) if free < needs else None
+
+
+def page_disk_short():
+    """Page the owner, once a local calendar day, of a disk still short (`disk_short`) once a pass
+    has cleared all it may.  What fails here, as the outbox's write on a full disk may, costs the
+    pass nothing."""
+    with suppress(Exception):
+        if short := disk_short():
+            free, needs = map(host._g, short)
+            here = machines.label(machines.HERE)
+            line = (f"\U0001f534 the disk of {here if here != machines.HERE else 'this machine'} is "
+                    f"nearly full · {free} G free, no run starts below {needs} G · ak cleared all it "
+                    "may: ask a session what else can go")
+            notify.page(f"disk:{date.fromtimestamp(time.time())}", "disk", line, line=line)
 
 
 def collectible_worktree(directory, state):
@@ -1390,7 +1404,7 @@ def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
     balked = set()     # a harness whose own way of ending a conversation failed this pass
-    pack_due = False
+    pack_due = swept = False
     caller = report
     # Serialize passes on STATE without creating a lock file (dry-run never takes this lock),
     # leaving HOME's directory lock free for config writes (`config._config_lock`).
@@ -1628,10 +1642,13 @@ def gc(report, automatic=False):
                     report(f"gc: kept {path}: {exc}")
             if automatic and not stamped and _write_gc_stamp(stamp, stamp_data):
                 pack_due = due
+            swept = automatic
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
     if pack_due:
         pack_repositories(lambda message: _record_unlocked(message, caller))
+    if swept:
+        page_disk_short()
     return removed
 
 
