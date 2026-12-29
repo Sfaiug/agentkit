@@ -512,6 +512,28 @@ class SuiteHelper(unittest.TestCase):
                 self.assertEqual([line[:46] for line in warned],
                                  ["WARN the suite helper cannot build suite_image"])
 
+    def test_recipe_matches_the_parcel_when_replacements_select_another_commit(self):
+        def git(*args):
+            return gitcall.git(self.repo, *args, env=gitcall.STAMP, decode=bytes)
+
+        os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+        git("tag", "-am", "release", "release")
+        (self.repo / helper.RECIPE).write_text("FROM acme/new\n")
+        git("commit", "-qam", "new")
+        git("tag", "-am", "updated", "updated")
+        git("replace", "release", "updated")
+        git("commit", "--allow-empty", "-qm", "tip")
+        git("replace", "--graft", "HEAD", "HEAD~2")
+        for ref in ("refs/tags/release", "HEAD^"):
+            with self.subTest(ref=ref):
+                away, why = helper.start(1, 512, self.repo, lambda _: None, "true", commit=ref)
+                self.assertIsNotNone(away, why)
+                helper.finish(away)
+                with tarfile.open(self.fake / "parcel.tar") as tar:
+                    tip = tar.extractfile("heads").read().decode().split()[0]
+                    sent = tar.extractfile("image/Containerfile").read()
+                self.assertEqual(sent, git("--no-replace-objects", "show", f"{tip}:{helper.RECIPE}"))
+
     def test_a_line_one_argument_cannot_hold_keeps_the_suite_here(self):
         # the command alone fits in one argument the second time; with the rest of the line, not
         for size, there in ((4096, True), (helper.MAX_ARG_STRLEN * 15 // 16, False)):

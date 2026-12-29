@@ -98,8 +98,7 @@ def _recipe(cwd, repo, ref="HEAD"):
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
     replaces goes. ValueError: ak cannot read the recipe or send what it copies."""
-    # Local replacement refs do not travel in the bundle.
-    env = {**gitcall.base_env(cwd), **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
+    env = gitcall.base_env(cwd)
 
     def git(*args, decode=None):
         try:
@@ -107,7 +106,9 @@ def _recipe(cwd, repo, ref="HEAD"):
         except config.Error as exc:
             raise ValueError(str(exc)) from exc
 
+    # Resolve tags and parents as _parcel does, then ignore replacement refs the bundle omits.
     commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    env.update(gitcall.EXACT_PATHS, GIT_NO_REPLACE_OBJECTS="1")
 
     def tracked(path, optional=False):
         entry = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path,
