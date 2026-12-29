@@ -19,6 +19,9 @@ import bootstrap
 import runtime
 
 
+ENABLED = SimpleNamespace(returncode=0, stdout='enabled ' * len(bootstrap.UNITS), stderr='')
+
+
 class Bootstrap(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -39,6 +42,8 @@ class Bootstrap(unittest.TestCase):
         self.stack.enter_context(patch.object(bootstrap.platform, 'system', return_value='Linux'))
         self.stack.enter_context(patch.object(bootstrap.socket, 'gethostname', return_value='new-host'))
         self.stack.enter_context(patch.object(sys, 'argv', ['bootstrap.py']))
+        # No test reaches this machine's own units: a stack reads as enabled unless a test says not.
+        self.stack.enter_context(patch.object(bootstrap, 'capture', return_value=ENABLED))
         self.ports = {'cdp_port': 9333, 'vnc_port': 5999, 'novnc_port': 6099}
 
     def rendered(self, address='100.80.90.10'):
@@ -265,6 +270,8 @@ class Bootstrap(unittest.TestCase):
                 present = command[-1] in packages
                 return SimpleNamespace(returncode=0 if present else 1,
                                        stdout='install ok installed' if present else '', stderr='')
+            if command[1] == 'is-enabled':
+                return ENABLED
             self.assertEqual(command[:2], ['systemctl', 'is-active'])
             active = command[-1] != bootstrap.UNITS[3]
             return SimpleNamespace(returncode=0 if active else 3,
@@ -303,6 +310,8 @@ class Bootstrap(unittest.TestCase):
         def capture(command):
             if command[0] == 'dpkg-query':
                 return SimpleNamespace(returncode=0, stdout='install ok installed', stderr='')
+            if command[1] == 'is-enabled':
+                return ENABLED
             self.assertEqual(command[:2], ['systemctl', 'is-active'])
             checked.append(command[-1])
             return SimpleNamespace(returncode=0, stdout='active\n', stderr='')
@@ -317,6 +326,24 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(checked, list(bootstrap.UNITS))
         self.assertIn('all 5 active', output.getvalue())
         self.assertFalse(self.root.exists())
+
+    def test_the_browser_runs_on_the_home_and_stops_on_its_client(self):
+        on = {*bootstrap.UNITS, 'browser-bridge-mcp.service'}
+
+        def capture(command):
+            return SimpleNamespace(returncode=0, stdout=' '.join(
+                'enabled' if unit in on else 'disabled' for unit in command[2:]))
+
+        def run(command, **_kw):
+            self.assertEqual([*command[:3], command[4]], ['sudo', '-n', 'systemctl', '--now'])
+            {'enable': on.update, 'disable': on.difference_update}[command[3]](command[5:])
+
+        with patch.object(bootstrap, 'capture', capture), patch.object(bootstrap.subprocess, 'run', run):
+            with patch.object(sys, 'argv', ['bootstrap.py', '--client']):
+                self.run_main(self.rendered())
+            self.assertEqual(on, set())
+            self.run_main(self.rendered())
+        self.assertEqual(on, set(bootstrap.UNITS))
 
     def test_package_repair_verifies_apt_result(self):
         with patch.object(bootstrap, 'missing_packages', return_value=['imagemagick']), \
@@ -367,7 +394,8 @@ with patch.object(bootstrap.pwd, 'getpwuid', return_value=account), \\
      patch.object(bootstrap, 'installed_units', return_value=units), \\
      patch.object(bootstrap, 'tailscale_ipv4', return_value='100.80.90.10'), \\
      patch.object(bootstrap, 'ensure_packages'), \\
-     patch.object(bootstrap, 'capture', return_value=SimpleNamespace(returncode=3, stdout='inactive', stderr='')):
+     patch.object(bootstrap, 'capture', side_effect=lambda command: SimpleNamespace(
+         returncode=3, stdout='enabled ' * 5 if 'is-enabled' in command else 'inactive', stderr='')):
     bootstrap.main()
 ''')
         script('ak', f'''exec {real_python} "$HOME/register-driver.py" "$@"

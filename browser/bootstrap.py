@@ -26,6 +26,7 @@ else:
 SOURCE = Path(__file__).resolve().parent
 UNITS = tuple(f'browser-bridge-{part}.service'
               for part in ('xvfb', 'openbox', 'chromium', 'x11vnc', 'novnc'))
+TOOL = 'browser-bridge-mcp.service'     # `ak browser`'s own, which starts Chromium with the machine
 STACK = ('chromium', 'xvfb', 'x11vnc', 'novnc', 'websockify', 'openbox')
 DESKTOP = ('xdotool', 'imagemagick')
 PACKAGES = (*STACK, 'fonts-dejavu', 'fonts-noto-core', 'fonts-noto-color-emoji', *DESKTOP)
@@ -235,6 +236,12 @@ def ensure_packages():
     print(f'Browser packages: all {len(PACKAGES)} present')
 
 
+def switch(state, verb, units):
+    """Have `units` start with the machine and run now, or neither; ones in `state` stay as they are."""
+    if capture(['systemctl', 'is-enabled', *units]).stdout.split() != [state] * len(units):
+        subprocess.run(['sudo', '-n', 'systemctl', verb, '--now', *units], check=True)
+
+
 def check_running():
     down = []
     for unit in UNITS:
@@ -331,8 +338,9 @@ def install(rendered, ports):
 
 
 def main():
-    if len(sys.argv) != 1:
-        raise ValueError('browser/install.sh takes no arguments')
+    client = sys.argv[1:] == ['--client']
+    if len(sys.argv) != 1 and not client:
+        raise ValueError('browser/install.sh takes no argument but --client')
     if platform.system() != 'Linux' or shutil.which('systemctl') is None:
         warn('the shared stack requires Linux with systemd')
         return
@@ -353,6 +361,12 @@ def main():
             warn(f'{unit}: Host expected {socket.gethostname()!r}, found {host[1]!r}; '
                  'the shared browser belongs to another host and was left untouched')
             return
+    if client:
+        # Sessions run on ak's home alone: a browser here would hold memory and logins for none.
+        if installed:
+            tool = [TOOL] * (capture(['systemctl', 'cat', TOOL]).returncode == 0)
+            switch('disabled', 'disable', [*installed, *tool])
+        return
     try:
         if installed and missing_plaintext():
             print(f'warning: {SECRETS / "browser-bridge-vnc.rfbauth"} exists but its plaintext password is missing; '
@@ -378,6 +392,7 @@ def main():
         # mismatches and partial stacks must not trigger an install or restart.
         if matching:
             ensure_packages()
+            switch('enabled', 'enable', UNITS)  # stopped as a client, or its install was cut off
             check_running()
         return
     install(rendered, ports)
