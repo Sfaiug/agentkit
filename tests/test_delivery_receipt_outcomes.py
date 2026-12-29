@@ -178,15 +178,99 @@ class DeliveryReceipts(Sandbox):
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]] if evidence else [0, 0]
 
-    def sealed_tip(self, *, evidence=([], [], [[0], [0]]), outcome="pass"):
+    def tip_decision(self):
         self.pieces("1/3")
         tree = "b" * 40
-        with landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
-                                   {"tree_sha": tree, "head_sha": "c" * 40}, "behind",
-                                   (["older", "land"], 2), shadow=(tree, tree, (SUITE,))) as result:
+        return landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
+                                     {"tree_sha": tree, "head_sha": "c" * 40}, "behind",
+                                     (["older", "land"], 2), shadow=(tree, tree, (SUITE,)))
+
+    def sealed_tip(self, *, evidence=([], [], [[0], [0]]), outcome="pass"):
+        with self.tip_decision() as result:
             self.record_pieces(("2/2", "1/2"), kind="tip")
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]]
+
+    def repeated_tip(self):
+        checked = "land", None, "tip", "c" * 40, "b" * 24
+        with patch.object(history.time, "time", return_value=10000) as clock, self.tip_decision() as result:
+            for share, narrow, start, end in (
+                    (1, False, 1, 5), (2, False, 2, 8), (3, False, 3, 10), (4, False, 4, 20),
+                    (2, True, 10, 130), (3, True, 12, 13.25), (3, True, 16, 18), (2, True, 132, 253)):
+                clock.return_value = 10000 + start
+                with history.check(checked, f"AK_SHARD={share}/4 {SUITE}", 9999 + start,
+                                   place="desk" if narrow else "helper", narrow=narrow) as ended:
+                    clock.return_value = 10000 + end
+                    ended.update(exit=0 if share == 1 else 1, repository_id="a" * 12)
+            # The alert counts have no share order. One failed sibling had no retries.
+            result.evidence = ([{"tests": ["api.t::bad", "job.t"]}], [], [[1, 1, 1], [0], [1], [1, 1, 1]])
+            result.outcome, result.marks = "fail", [1]
+
+    def test_tip_repeats_time_only_the_two_narrow_failures_in_the_original_snapshot(self):
+        self.repeated_tip()
+        self.record_pieces(("2/4",), kind="tip")
+        expected = {"2/4": (120, 121), "3/4": (1.25, 2)}
+        prior = verification_result.tip_reference(1)
+        with closing(sqlite3.connect(history.path())) as writer:
+            with writer:
+                writer.execute("UPDATE checks SET kind='tip' WHERE rowid=1")
+
+            def change_before_pieces(sql):
+                if "FROM checks" in sql:
+                    with writer:
+                        writer.execute("UPDATE checks SET exit=0 WHERE rowid=9")
+
+            reader = history._connect(readonly=True)
+            reader.set_trace_callback(change_before_pieces)
+            with patch.object(history, "_connect", return_value=reader) as connect:
+                self.assertEqual(verification_result.tip_repeats(1), expected)
+            connect.assert_called_once_with(readonly=True)
+            self.assertIsNone(verification_result.tip_repeats(1))
+            self.assertEqual(verification_result.tip_reference(1), prior)
+
+    def test_tip_repeats_refuse_a_gap_or_mixed_attempts_anywhere_in_the_split(self):
+        self.repeated_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            for row, field, value in (
+                    (2, "exit", gate.SUITE_BUSY), (3, "exit", 0), (3, "rerun", 1), (4, "narrow", 1),
+                    (5, "kind", "landing"), (5, "repository_id", "c" * 12), (5, "requested_at", 9999),
+                    (6, "exit", None), (6, "requested_at", 10007), (6, "split_id", "d" * 24),
+                    (7, "rerun", 0), (7, "narrow", 0), (7, "exit", 124), (7, "exit", 1.5),
+                    (7, "command", f"AK_SHARD=03/4 {SUITE}"), (7, "place", "other"), (7, "place", " "),
+                    (8, "place", None), (8, "started_at", 10018), (8, "finished_at", float("inf")),
+                    (8, "requested_at", 10012), (7, "finished_at", 10017), (9, "finished_at", 10254),
+                    (9, "command", f"AK_SHARD=2/4 {SUITE} -x"), (9, "run_id", "older")):
+                with self.subTest(row=row, field=field, value=value):
+                    original, = db.execute(f"SELECT {field} FROM checks WHERE rowid=?", (row,)).fetchone()
+                    update = f"UPDATE checks SET {field}=? WHERE rowid=?"
+                    with db:
+                        db.execute(update, (value, row))
+                    self.assertIsNone(verification_result.tip_repeats(1))
+                    with db:
+                        db.execute(update, (original, row))
+
+    def test_tip_repeats_need_a_named_failure_and_matching_counts_for_at_least_two_pairs(self):
+        self.repeated_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            def read(through=9, **changes):
+                alert = dict(v=1, attempts=[3, 1, 3, 1], labels=["a" * 64], flaky=[])
+                with db:
+                    db.execute("UPDATE landing_decisions SET through_check=?, verification_alert=?",
+                               (through, json.dumps({**alert, **changes})))
+                return verification_result.tip_repeats(1)
+
+            self.assertEqual(read(), {"2/4": (120, 121), "3/4": (1.25, 2)})
+            for changes in (dict(labels=[]), dict(flaky=["b" * 64]), dict(attempts=[3, 3, 3, 1]),
+                            dict(attempts=[3, 2, 2, 1])):
+                self.assertIsNone(read(**changes), changes)
+            # Matching counts cannot rescue a single retry beside two pairs, or a lone pair.
+            with db:
+                db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=9")
+                db.execute("UPDATE checks SET command=? WHERE rowid=10", (f"AK_SHARD=4/4 {SUITE}",))
+            self.assertIsNone(read(10, attempts=[1, 3, 3, 2]))
+            with db:
+                db.execute("DELETE FROM checks WHERE rowid=6")
+            self.assertIsNone(read(8, attempts=[1, 1, 3, 1]))
 
     def test_a_tip_and_a_landing_check_are_each_read_only_from_their_own_rows(self):
         self.sealed_tip()
