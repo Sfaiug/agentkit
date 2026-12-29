@@ -103,6 +103,16 @@ class FreshServer(unittest.TestCase):
         profile = (self.home.path / ".profile").read_text()
         self.assertEqual(profile.count("$HOME/.local/bin"), 1, profile)
 
+    def test_an_install_from_a_named_account_s_seat_sets_up_the_usual_logins(self):
+        with Home() as home:
+            installer.prepare(home)
+            done = home.run("bash", str(installer.INSTALL), "--server",
+                            env={"AGENTKIT_ACCOUNT": "work"})
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertTrue((home.path / ".grok/hooks/agentkit.json").is_file())
+            self.assertIn("auto_update = false", (home.path / ".grok/config.toml").read_text())
+            self.assertEqual(list(home.path.glob(".*-work")), [])
+
     def test_a_server_records_when_it_was_installed(self):
         self.assertRegex(self.stamped, r"^\d+\n$")
         self.assertLessEqual(self.before, int(self.stamped))
