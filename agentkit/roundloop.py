@@ -28,7 +28,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
 
-from . import (beside_review, change_rules, config, gitcall, hand_in, handback, history, notify,
+from . import (beside_review, change_rules, config, gitcall, hand_in, handback, harness, history, notify,
                prompts, record as run_record, round_tests, staffing, suite_times, task as taskfile,
                transitions, turns, worker)
 
@@ -1599,13 +1599,13 @@ def target_fails(lp, upstream, dw_log):
 
 def page_cannot_run(lp, model, detail):
     with suppress(Exception):     # A failed page must never cost the run its handover.
-        if (lp.state.get("notify_sink") or history.sandbox(lp.state.get("repo"))
-                or model not in config.marked_models(lp.cfg)):
-            return
-        name = config.model_name(lp.cfg, model)
-        line = (f"{name} {detail}\nak goes on with your other models when available. "
-                "Press c and open Models to switch.")
-        notify.page(f"cannot-run:{model}:{detail}", name, line, line=line, happened=True)
+        if (not lp.state.get("notify_sink") and not history.sandbox(lp.state.get("repo"))
+                and model in config.marked_models(lp.cfg)):
+            name = config.model_name(lp.cfg, model)
+            _, cause = harness.load(config.model(lp.cfg, model)["harness"]).failure(detail, ran=False)
+            line = (f"{name} {detail}\nak goes on with your other models when available. "
+                    "Press c and open Models to switch.")
+            notify.page(f"cannot-run:{model}:{cause or detail}", name, line, line=line, happened=True)
 
 
 def execute(lp, role, text, name):

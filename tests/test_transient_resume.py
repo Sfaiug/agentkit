@@ -294,9 +294,9 @@ class TransientResume(unittest.TestCase):
         def post(payload, place, message, receipt):
             receipt.update(status="delivered")
 
-        first, second = "Error: model not found: acme", "error: unknown option '--effort'"
+        first, second = "401 Unauthorized, request id: req_1", "error: unknown option '--effort'"
         outage = [(1, "API Error: 500", "s1"), (1, "Usage limit reached", "s1")]
-        cases = ((None, 0), (first, 1), (first, 1), (second, 2))
+        cases = ((None, 0), (first, 1), (first, 1), ("401 Unauthorized, request id: req_2", 1), (second, 2))
         with patch.object(notify, "post", side_effect=post) as sent, \
                 patch.object(turns, "transient_wait", side_effect=[None]), \
                 patch.object(staffing, "hand_executor", return_value=None):
