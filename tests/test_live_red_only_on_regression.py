@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox, REPO
-from agentkit import config, contract, update, watch, worker
+from agentkit import back, config, contract, update, watch, worker
 
 HEAD, TIP = "a" * 40, "b" * 40
 LABELS = ("3 acme", "3", "4")   # 3 acme printed first shares check 3's first token
@@ -66,8 +66,9 @@ class LiveRedOnlyOnRegression(Sandbox):
         return check
 
     def finish(self, check, ended, code=1):
-        (check / "exit").write_text(f"{code}\n")
-        os.utime(check / "exit", (ended, ended))
+        if code is not None:    # None: stopped before it wrote one
+            (check / "exit").write_text(f"{code}\n")
+            os.utime(check / "exit", (ended, ended))
         self.running.discard(str(check))
 
     def tick(self):
@@ -137,6 +138,30 @@ class LiveRedOnlyOnRegression(Sandbox):
         (config.STATE / update.SWAPS).write_text(json.dumps([["acme", 9955, 9956]]))
         self.tick()
         self.assertEqual(self.moves, [])
+
+    def test_a_harness_swap_between_checks_undoes_nothing_until_both_are_made_again(self):
+        self.head, self.tip = TIP, HEAD     # installed, and the last to pass
+        def git(*args, **kw):
+            return (int(args[2:] == (TIP, HEAD)), "") if args[0] == "merge-base" else self.git(*args, **kw)
+        for code, undone in ((1, 0), (0, 1), (None, 1)):
+            with self.subTest(baseline=code), patch.object(update, "_git", side_effect=git), \
+                    patch.object(update, "may_push", return_value=True), \
+                    patch.object(back, "regression", return_value=False) as undo:
+                (config.STATE / update.SWAPS).write_text(json.dumps([["acme", 9955, 9956]]))
+                for commit, started in ((TIP, 9800), (TIP, 9900), (HEAD, 9960)):
+                    self.check(commit, started=started, ended=started + 20, code=1 if commit == TIP else code)
+                self.now = 9920.5 + watch.RETRY_BACKOFF[1]     # a stop keeps the fraction, a start does not
+                for commit in (TIP, HEAD):
+                    self.tick()
+                    undo.assert_not_called()
+                    self.assertEqual(self.start.call_args.args[0][5], commit)
+                    again = config.STATE / update.LIVE / f"{commit}-{int(self.now)}"
+                    (again / "failed").write_text("3\n")
+                    self.now += 60
+                    self.finish(again, self.now, 1 if commit == TIP else code)
+                self.tick()
+                self.assertEqual(undo.call_count, undone)
+                shutil.rmtree(config.STATE / update.LIVE)
 
     def test_standing_fault_delivery_is_retried_after_the_move(self):
         self.check(TIP)
