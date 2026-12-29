@@ -20,7 +20,7 @@ from unittest.mock import patch
 import warnings
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, orch, owner, proc_snapshot, retention, run
+from agentkit import config, gc, machines, orch, owner, proc_snapshot, readings, retention, run
 from agentkit.harness import claude
 
 DAY = 86400
@@ -156,6 +156,57 @@ class GcTmp(Sandbox):
         self.assertEqual(logged.count(f"gc: remove tmp-entry {old}:"), 1)
         self.assertEqual(logged.count("gc: automatic sweep finished"), 1)
         self.assertIn("gc: automatic sweep finished · 456 MiB free before, 123 MiB free after", logged)
+
+    def test_only_a_completed_automatic_sweep_simulates_short_peaks_without_changing_admission(self):
+        old = self.scratch()
+        self.now += 3 * DAY
+        started = self.now
+        for day, (guest, host) in enumerate(((0, 7000), (5000, 0), (0, 4200)), 1):
+            for i, fraction in enumerate((0, 0, 0.5, 1, 0, 0)):
+                row = dict(load=1, cores=2, memory_mb=2048, free_mb=1000, disk_free_mb=100000 - guest * fraction)
+                if 1 <= i <= 4:
+                    row["host_free_mb"] = 32000 - host * fraction
+                readings.keep(started - day * DAY + i * 120, {machines.HERE: row})
+
+        def report(message):
+            if "automatic sweep finished" in message:
+                self.now += 1
+
+        with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}), \
+                patch.object(gc.host, "disk_use", return_value=(80000, 88000)), \
+                patch.object(gc, "pack_repositories"), \
+                patch.object(readings, "simulated_reserve", wraps=readings.simulated_reserve) as measure:
+            self.gc_out("--automatic", "--dry-run")
+            gc.gc(report, automatic=True)
+            gc.gc(report, automatic=True)
+            gc.gc(report)
+            self.assertEqual(readings.disk_hour(started), 0)
+            self.assertIsNone(gc.disk_short())
+            measure.assert_called_once_with(started, gc.DISK_FLOOR_MB)
+        logged = (config.STATE / "gc.log").read_text()
+        self.assertFalse(old.exists())
+        self.assertEqual(logged.count("simulated reserve 10000 MiB · comparable samples on 3 of 7 days"), 1)
+        self.assertLess(logged.index("automatic sweep finished"), logged.index("simulated reserve"))
+
+    def test_simulation_and_log_errors_leave_the_sweep_report_and_packing_intact(self):
+        record = gc.record_gc
+        def write(message):
+            if "simulated reserve" in message:
+                raise RuntimeError("log failed")
+            record(message)
+
+        for failure in (MemoryError(), None):
+            old = self.scratch()
+            self.now += 3 * DAY
+            with self.subTest(failure=failure), patch.object(gc, "pack_repositories") as pack, \
+                    patch.object(gc, "record_gc", side_effect=write) as log, \
+                    patch.object(readings, "simulated_reserve", side_effect=failure, return_value=(9000, 2)) as measure:
+                gc.gc(lambda _: None, automatic=True)
+                self.assertFalse(old.exists())
+                pack.assert_called_once()
+                measure.assert_called_once()
+                self.assertEqual("simulated reserve" in log.call_args.args[0], failure is None)
+                self.assertIn("automatic sweep finished", (config.STATE / "gc.log").read_text().splitlines()[-1])
 
     def test_unavailable_disk_readings_do_not_stop_the_sweep(self):
         old = self.scratch()
