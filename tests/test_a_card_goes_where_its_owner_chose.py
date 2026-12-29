@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from fixtures.sink import Sink
-from agentkit import alive, channels, config, gitcall, notify, watch
+from agentkit import alive, channels, config, gitcall, notify, orch, watch
 
 TOKEN = "123456:acme-token"
 OK = (200, {}, {"ok": True, "result": True})
@@ -209,6 +209,64 @@ class Chosen(Cards):
         with patch.object(notify.time, "time", return_value=10240):
             notify.retry_pending()
         self.assertEqual(len(self.api.requests), 2)
+
+    def test_a_repeating_timeout_does_not_starve_other_overdue_events(self):
+        now = [10000]
+        sent = []
+
+        def send(request, timeout):
+            if now[0] < 10180 or b"acme-api" in request.data:
+                now[0] += timeout
+                raise TimeoutError
+            sent.append(request.data)
+            return io.BytesIO(b'{"ok": true, "result": true}')
+
+        clock = lambda: now[0]
+        with patch.object(notify.time, "time", clock), \
+                patch.object(notify.time, "monotonic", clock), \
+                patch("urllib.request.urlopen", side_effect=send):
+            for seat in ("acme-api", "acme-web"):
+                notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+            notify.page("reboot", "server", "rebooted", happened=True)
+            for i in range(1, 5):
+                now[0] = 10000 + 180 * i
+                notify.retry_pending()
+        self.assertEqual(notify._read_event(notify._card_key("acme-web"))["status"], "delivered")
+        self.assertEqual(notify._read_event(notify._page_id("reboot"))["status"], "delivered")
+        self.assertEqual(notify._read_event(notify._card_key("acme-api"))["status"], "pending")
+        self.assertTrue(any(b"acme-web" in body for body in sent))
+        self.assertTrue(any(b"server" in body for body in sent))
+
+    def test_a_pass_past_its_posting_budget_still_retires_ineligible_cards(self):
+        now = [10000]
+        sent = []
+
+        def send(request, timeout):
+            if now[0] < 10360:
+                now[0] += timeout
+                raise TimeoutError
+            sent.append(request.data)
+            return io.BytesIO(b'{"ok": true, "result": true}')
+
+        clock = lambda: now[0]
+        with patch.object(notify.time, "time", clock), \
+                patch.object(notify.time, "monotonic", clock), \
+                patch("urllib.request.urlopen", side_effect=send):
+            for seat in ("acme-api", "acme-web"):
+                notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+            now[0] = 10090
+            orch.mark_owner_closed("acme-web")
+            watch.forget("acme-web")
+            notify.forget_card("acme-web")
+            now[0] = 10180
+            notify.retry_pending()
+            self.assertEqual(notify._read_event(notify._card_key("acme-web"))["status"], "disabled")
+            now[0] = 10300
+            watch.seat_write("acme-web", stopped_at=None, closed_by_owner=None)
+            now[0] = 10540
+            notify.retry_pending()
+        self.assertTrue(any(b"acme-api" in body for body in sent))
+        self.assertFalse(any(b"acme-web" in body for body in sent))
 
     def test_a_broken_choice_keeps_the_card_until_repaired(self):
         self.choose(chat=True)

@@ -59,7 +59,7 @@ SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
 ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, *channels.ENV_NAMES)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
-RETRY_PASS = 15    # seconds of posting after which a pass ends, as long as one post nobody answers
+RETRY_PASS = 15    # seconds of posting after which a pass stops posting, as long as one post nobody answers
 WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
 
@@ -998,10 +998,10 @@ def _read_event(event_id):
         return None
 
 
-def _attempt(event, *, session=None, after=None):
-    """Return success only for a delivered, disabled, or durably retryable event."""
+def _retire_disabled(event):
+    """Drop an event queued under another sink or for a turned-off kind; return True if handled."""
     if event["status"] in ("delivered", "disabled"):
-        return 0
+        return True
     testing = sink() is not None
     if bool(event.get("sink")) != testing:
         # A queued event outlives the environment that made it, so the destination it was
@@ -1017,11 +1017,18 @@ def _attempt(event, *, session=None, after=None):
         else:
             print(f"notify: event {event['id']} was queued for the configured webhook; "
                   f"{SINK_ENV} is set, so it waits", file=sys.stderr)
-        return 0
+        return True
+    if not channels.settings().get(event["kind"], True):
+        event.update(status="disabled", next_attempt=None)
+        _write_event(event)
+        return True
+    return False
+
+
+def _attempt(event, *, session=None, after=None):
+    """Return success only for a delivered, disabled, or durably retryable event."""
     try:
-        if not channels.settings().get(event["kind"], True):
-            event.update(status="disabled", next_attempt=None)
-            _write_event(event)
+        if _retire_disabled(event):
             return 0
         place = webhook() or ""
     except config.Error as exc:
@@ -1140,15 +1147,29 @@ def _retryable(event):
                 and (event["session"] or event.get("happened")))
 
 
-def retry_pending(dry_run=False, log=print):
-    """The existing watcher drains the outbox even when GitHub or the original seat is gone."""
-    from . import watch
-    spent = 0
+def _retry_due(log):
+    """Retryable outbox entries ordered by when they became due, oldest first."""
+    due = []
     for path in sorted(outbox().glob("*.json")):
         try:
             event = _read_event(path.stem)
             if not _retryable(event):
                 continue
+            when = event.get("next_attempt") or event.get("created_at") or 0
+            due.append((when if isinstance(when, (int, float)) and math.isfinite(when) else 0,
+                        path.stem, event))
+        except (OSError, ValueError, config.Error) as exc:
+            log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
+    due.sort(key=lambda item: (item[0], item[1]))
+    return due
+
+
+def retry_pending(dry_run=False, log=print):
+    """The existing watcher drains the outbox even when GitHub or the original seat is gone."""
+    from . import watch
+    spent = 0
+    for _, event_id, event in _retry_due(log):
+        try:
             if dry_run:
                 log(f"would retry notification {event['id']} ({event['status']})")
                 continue
@@ -1159,12 +1180,18 @@ def retry_pending(dry_run=False, log=print):
                 # Whatever it raises is no decision: only this card waits, and only once the
                 # rules dropping a late card have kept it.
                 try:
-                    answer = watch.session_state(session, card=True) if _sole_question(event) else None
+                    answer = (watch.session_state(session, card=True)
+                              if spent < RETRY_PASS and _sole_question(event) else None)
                 except Exception:
                     answer = None
                 with outbox_lock():
-                    event = _read_event(path.stem)
+                    event = _read_event(event_id)
                     if not _retryable(event) or _dropped(event, session, log):
+                        continue
+                    if spent >= RETRY_PASS:
+                        # Out of posting time, still retire events whose sink or kind forbids them.
+                        with suppress(config.Error):
+                            _retire_disabled(event)
                         continue
                     asked = _asked(session, event, answer)
                     if asked is False or asked is None and (
@@ -1175,10 +1202,8 @@ def retry_pending(dry_run=False, log=print):
                     _attempt(event, session=session, after=after.callback)
                     _remember_retry(event, session)
                     spent += time.monotonic() - began
-                    if spent >= RETRY_PASS:
-                        return
         except (OSError, ValueError, config.Error) as exc:
-            log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
+            log(f"WARN notification {event_id} could not be retried ({type(exc).__name__})")
 
 
 def _card_read(session):
