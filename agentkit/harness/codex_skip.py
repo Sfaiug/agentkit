@@ -126,18 +126,16 @@ def _numbered_pair(unasked, all_kept, kept, title, card, state, record):
     if not data or ((raw := data.get(KEY)) is not None and not isinstance(raw, list)):
         return None
     done = {x for x in (raw or ()) if isinstance(x, str) and x in pair}
-    qq, group = state.get("queued_questions"), state.get("queued_group")
+    qq, left = state.get("queued_questions"), [x for x in pair if x not in done]
     if not done:
         k = shown[p]
         m = POS.fullmatch(watch.strip_sgr(lines[k - 1]).rstrip(" ")) if qq == pair and k > 0 and watch.dim_rows(lines)[k - 1] else None
         if m and m.group(2) == "2" and m.group(1) == "1" and back.startswith(" main") and has_fwd and fwd.startswith(" next"):
             return pair[0]
         return pair[1] if m and m.group(2) == "2" and m.group(1) == "2" and back.startswith(" prev") and no_next else None
-    if len(done) == 1 and back.startswith(" main") and no_next:
-        shrunk = (qq in (None, []) and isinstance(group, dict) and group.get("question_ids") == pair
-                  and type(group.get("drawn")) is int and group.get("drawn") == 1)
-        if (qq == pair or shrunk) and not (p > 0 and POS.fullmatch(watch.strip_sgr(lines[shown[p - 1]]).rstrip(" "))):
-            return pair[1] if pair[0] in done else pair[0]
+    if len(left) == 1 and back.startswith(" main") and no_next:
+        if qq in (pair, left) and not (p > 0 and POS.fullmatch(watch.strip_sgr(lines[shown[p - 1]]).rstrip(" "))):
+            return left[0]
     return None
 
 

@@ -1443,11 +1443,7 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
             answer["terminal_queue"] = identity
         return ids, ids
     queue = _launch_queue(session, answer, recheck=recheck)
-    left = queue and _pending_question_ids(session, skipped=False)
-    if left and not queue[0] and len(left) == queue[2] and set(left) <= set(queue[1]):
-        answer["terminal_queue"] = left.identity()      # one skipped is not drawn, so these are
-        return left, left
-    return queue and queue[:2]
+    return queue and (queue[0], queue[0] or queue[1])
 
 
 def _launch_queue(session, answer, *, before_capture=None, recheck=False):
@@ -1474,7 +1470,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
-    single = before.single_from(session) if recheck and len(before) > 1 else None
+    single = before.single_from(session) if len(before) > 1 else None
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1494,16 +1490,20 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
-    if recheck and visible < len(before):
+    ids = list(before)
+    if visible < len(before):
         # A skip during capture could put the next question's receipt on the old draw.
         if not single or single != after.single_from(session):
-            return None
-        answer["single_from"] = single
-    elif recheck and visible == len(before) and (identity := before.identity()) and identity == after.identity():
+            return None if recheck else ([], ids, visible)
+        if recheck:
+            answer["single_from"] = single
+        # One skipped is drawn no more, so as many as are left are those left. Any other smaller
+        # queue could be any subset. Never bind its delivery to a particular id.
+        left = [qid for qid in before if qid not in (single["skipped"] or ())]
+        ids = left if visible == len(left) else []
+    if recheck and (identity := before.identity(ids)) and identity == after.identity(ids):
         answer["terminal_queue"] = identity
-    # A smaller queue could be any subset. Never bind its delivery to a particular id.
-    before = list(before)
-    return (before if visible == len(before) else []), before, visible
+    return ids, list(before), visible
 
 
 def _form_ids(answer):

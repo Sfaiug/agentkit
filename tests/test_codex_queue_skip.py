@@ -371,7 +371,7 @@ class CodexQueueSkip(Sandbox):
         first, second, one = card("  \x1b[2m1 of 2\x1b[0m   ", f_first), card("  \x1b[2m2 of 2\x1b[0m   ", f_second), card(None, f_one)
         for order, start, rem, after in (
                 ([q0, q1], first, one, {"queued_questions": ids}),
-                ([q1, q0], second, card(None, f_one, other="Orange"), {"queued_questions": [], "queued_group": {"question_ids": ids, "drawn": 1}})):
+                ([q1, q0], second, card(None, f_one, other="Orange"), {"queued_questions": [q0]})):
             self.receipt = codex.prepare(SEAT, self.root, None)
             self.seat(unasked=pair, queued_questions=ids)
             rec = config.session_record(SEAT)

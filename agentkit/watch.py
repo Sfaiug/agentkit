@@ -3254,9 +3254,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # Fewer drawn than pending: keep that count for `_clipped_queue` to restore once replies
     # or explicit skips leave that many, only while the very ids the last look confirmed or
     # kept stand, drawn no more.  An id more or less, or one more drawn, leaves which were drawn
-    # unknown.
+    # unknown.  Past a skip the look confirms those left alone, so the kept count goes first.
     confirmed = _question_ids(previous.get("queued_questions"))
-    prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
+    prior = previous.get("queued_group") or {"question_ids": confirmed, "drawn": len(confirmed)}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
     found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
