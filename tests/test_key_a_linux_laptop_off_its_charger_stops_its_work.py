@@ -47,6 +47,7 @@ class ALinuxLaptopOffItsChargerStopsItsWork(unittest.TestCase):
         for name, text in MACHINE.items():
             (path := self.root / "bin" / name).write_text(text); path.chmod(0o755)
         self.script = "".join((REPO / p).read_text() for p in ("tools/machine.sh", "tools/helper/linux.sh", "tools/helper/mac.sh"))
+        self.script = self.script.replace("/proc/stat", "/dev/null")
         self.env = {"HOME": str(self.root / "home"), "PATH": f"{self.root / 'bin'}:/usr/bin:/bin"}
 
     def put(self, supplies):

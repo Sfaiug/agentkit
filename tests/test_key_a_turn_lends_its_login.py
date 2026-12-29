@@ -44,8 +44,8 @@ case "$1 $5" in "run "*-turn) [ -e "{refused}" ] || {{ : >"{refused}"; exit 125;
 if [ "$1 $2" = "image inspect" ] && [ ! -e "{asked}" ] &&
     ls "{tree}"/*/harness >/dev/null 2>&1; then
   for key in first second; do
-    bash -c "$(cat "{tools}/linux.sh" "{tools}/mac.sh")" mac.sh prepare "$key" ak-helper-suite:0 \
-      suite </dev/null >/dev/null 2>&1
+    bash -c "$(sed 's|/proc/stat|/dev/null|g' "{tools}/linux.sh" "{tools}/mac.sh")" \
+      mac.sh prepare "$key" ak-helper-suite:0 suite </dev/null >/dev/null 2>&1
     echo "$?" >>"{asked}"
   done
   rm -rf "{tree}/first" "{tree}/second"

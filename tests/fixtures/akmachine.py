@@ -19,9 +19,11 @@ import sys
 CROWDED = json.dumps({"cpus": 4, "load": 4, "free_mb": 16000, "mem_total_mb": 32000})
 
 # ssh ALIAS COMMAND: COMMAND as the machine's shell runs it, in nothing of this host's environment.
-# Helper verbs (`' mac.sh `) read no battery from the host; a tick's probe keeps any box bind.
+# Helper verbs (`' mac.sh `) read no battery or CPU ticks from the host; a tick keeps any box bind.
 SSH = ('#!/bin/bash\ncmd=${{@: -1}}\n'
-       'case $cmd in *"\' mac.sh "*) cmd=${{cmd//\\/sys\\/class\\/power_supply/{home}/power_supply}} ;; esac\n'
+       'case $cmd in *"\' mac.sh "*)\n'
+       '  cmd=${{cmd//\\/sys\\/class\\/power_supply/{home}/power_supply}}\n'
+       '  cmd=${{cmd//\\/proc\\/stat/{home}/stat}} ;; esac\n'
        'exec env -i HOME={home} PATH={bin}:/usr/bin:/bin bash -c "$cmd"\n')
 
 # docker, as tools/helper/linux.sh asks it: images and containers are files beside this program,
