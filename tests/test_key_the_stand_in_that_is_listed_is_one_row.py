@@ -11,6 +11,7 @@ while drawing.
 """
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -23,6 +24,8 @@ TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
 COPY = "stand-in · copy 3m old"
+DISK = "used · 100 GB disk free"
+LISTED = f"{DISK} · {COPY}"
 
 
 def reading(name, system="Linux"):
@@ -63,6 +66,8 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         # A new title can still have the preceding config body beneath it.
         screen = self.term.wait(lambda screen: "config · machines" in screen
                                 and "+ add a machine" in screen and "esc back" in screen)
+        # A wrapped value continues indented past the two cells before a label.
+        screen = re.sub(r"\n {3,}", " ", screen)
         lines = [" ".join(line.replace("›", "").split()) for line in screen.splitlines()]
         first = next(at for at, line in enumerate(lines) if line.startswith("this one "))
         last = next(at for at, line in enumerate(lines) if line.startswith("+ add a machine"))
@@ -81,7 +86,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.assertEqual(len(rows), 4, rows)
         self.assertTrue(rows[0].startswith("this one ● runs ● tests home"), rows)
         self.assertTrue(rows[1].startswith("acme-box ● runs ● tests new"), rows)
-        self.assertTrue(rows[1].endswith(f"used · {COPY}"), rows)
+        self.assertTrue(rows[1].endswith(LISTED), rows)
         self.assertTrue(rows[2].startswith("acme-laptop ○ runs ● tests sometimes on"), rows)
         self.assertEqual(rows[3], "+ add a machine", rows)
         self.assertNotIn("stand-in", " ".join(rows[:1] + rows[2:]))
@@ -100,7 +105,7 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(len(rows), 3, rows)
         self.assertTrue(rows[1].startswith("acme-box ● runs ● tests new")
-                        and rows[1].endswith(f"used · {COPY}"), rows)
+                        and rows[1].endswith(LISTED), rows)
         self.leave()
 
     def test_of_two_listed_machines_that_print_its_name_the_first_takes_it(self):
@@ -108,9 +113,9 @@ class TheStandInThatIsListedIsOneRow(unittest.TestCase):
         self.told()
         rows = self.rows()
         self.assertEqual(len(rows), 4, rows)
-        self.assertTrue(rows[1].startswith("acme-box ● runs ● tests ") and rows[1].endswith(COPY), rows)
+        self.assertTrue(rows[1].startswith("acme-box ● runs ● tests ") and rows[1].endswith(LISTED), rows)
         self.assertTrue(rows[2].startswith("acme-twin ● runs ● tests ")
-                        and rows[2].endswith("used"), rows)
+                        and rows[2].endswith(DISK), rows)
         self.leave()
 
     def test_a_stand_in_no_listed_machine_is_keeps_its_own_row_whatever_the_home_prints(self):

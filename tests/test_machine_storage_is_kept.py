@@ -29,17 +29,20 @@ class MachineStorageIsKept(unittest.TestCase):
     def test_a_guest_has_no_more_room_than_its_host(self):
         with tempfile.TemporaryDirectory() as tmp:
             (df := Path(tmp, "df")).write_text(
-                '#!/bin/sh\ncase $* in *--output=avail*)\n'
-                '  echo Avail; for room in $ROOMS; do echo $((room << 20)); done; exit ;; esac\n'
+                '#!/bin/sh\ncase $* in *--output*) exit 1 ;; esac\n'  # BusyBox df
                 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
-                'case $* in *virtiofs*) for room in $ROOMS; do\n'
-                '  echo "Acme Data $((room << 20)) 0 $((room << 20)) 0% /mnt/$room"; done ;;\n'
+                'case " $* " in *" -t virtiofs "*) [ -n "$ROOMS" ] || exit 1\n'
+                '  for room in $ROOMS; do\n'
+                '    echo "Acme Data $((500 << 20)) 0 $((room << 20)) 0% /mnt/Acme Data $room"; done ;;\n'
                 '*) echo "/dev/vda1 $((400 << 20)) $((250 << 20)) $((100 << 20)) 72% /" ;; esac\n')
             df.chmod(0o755)
-            for rooms, shown in (("", 100), ("500 30", 30), ("500", 100), ("0", 0)):
+            for rooms, shown in (("", 100), ("100 37", 37), ("500", 100), ("0 100", 0)):
                 said = machines._said(subprocess.run(
                     ["bash", str(REPO / "tools/machine.sh")], capture_output=True, text=True, check=True,
-                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "ROOMS": rooms}).stdout)
+                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "ROOMS": rooms,
+                         "SHELLOPTS": "errexit:nounset:pipefail"}).stdout)
+                shares = [int(room) * 1024 for room in rooms.split()]
+                self.assertEqual(said.get("host_free_mb"), min(shares, default=None))
                 self.assertIn(f" {shown} GB disk free", str(machines.Machine("acme", [], {**said, "at": 0})))
                 # what an hour of work takes is read off the disk's own room (`readings.disk_hour`)
                 self.assertEqual(said["disk_free_mb"], 100 * 1024)
