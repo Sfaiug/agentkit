@@ -1,5 +1,6 @@
 """Run admission, check commands and the host-wide heavy-suite turn."""
 
+import copy
 import errno
 import fcntl
 import functools
@@ -22,8 +23,10 @@ import time
 from collections import Counter, deque
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import NamedTuple
 
 from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import machine_setup, suite_times, terminal, transitions, turns
@@ -100,14 +103,92 @@ def slot_lock(run_dir=None):
             return
 
 
+class StartingHolder(NamedTuple):
+    """One starting slot holder captured from `_starting`'s existing reads."""
+    state: dict
+    launched_ns: int | None
+    measured_mb: float
+    remaining_mb: float
+
+
+class _LaunchTime(float):
+    """`st_mtime` float carrying the exact `st_mtime_ns` from the same stat read."""
+    def __new__(cls, st):
+        value = super().__new__(cls, st.st_mtime)
+        value.ns = st.st_mtime_ns
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionDecision:
+    """Isolated snapshot of one ordinary head-of-queue admission decision.
+
+    Captured under `admission()` from the live check's existing reads and delivered to
+    `observe_admission` after the slot lock is released, so alternate memory prices can be
+    replayed against the exact same readings and non-memory gates without rereads or side effects.
+    """
+    prices: history.PeakPrices
+    global_peak: float
+    state: dict
+    run_id: str
+    queue_since: float
+    at: float
+    admitted: bool
+    peak: float
+    starting: tuple[float, int]
+    free_mb: float | None
+    min_free_mb: float
+    starters: tuple[StartingHolder, ...]
+    _gate: tuple
+
+    def admits(self, peak, starting):
+        """Whether the same readings and non-memory gates admit replacement `(peak, starting)`."""
+        readings, load_max, frozen, cpu_exempt, starting_flags = self._gate
+        reason, _ = _wait_reason(readings, self.min_free_mb, load_max, peak, frozen, starting)
+        if not (reason or cpu_exempt):
+            reason, _ = _starved_reason(readings)
+        if not reason:
+            reason, _ = _overlap_reason(readings, self.min_free_mb, peak, starting)
+        if not reason:
+            reason, _ = _task_room_reason(readings, starting_flags, is_starting=bool)
+        return reason is None
+
+
+_OBSERVE = threading.local()    # per-thread admission observation frame, capture and callback guard
+_REENTRANT = object()
+observe_admission = None        # optional best-effort callback(AdmissionDecision) after unlock
+
+
+def _active_capture():
+    capture = getattr(_OBSERVE, "capture", None)
+    return capture if isinstance(capture, dict) else None
+
+
 @contextmanager
 def admission(run_dir=None):
     """`slot_lock` for a check (`claim_slot`), the records it counts read first with the lock free,
     so under it only those changed since are parsed again (`run_record.unended`): a host keeps
     a run's folder 30 days, and parsing 6,373 records held the lock 4.75 s (13 Nov 2026)."""
     run_record.prewarm_unended()
-    with slot_lock(run_dir):
-        yield
+    observer = observe_admission
+    prev_frame, prev_capture = getattr(_OBSERVE, "frame", None), getattr(_OBSERVE, "capture", None)
+    frame = ([] if observer is not None and prev_frame is None
+             and prev_capture is None and not getattr(_OBSERVE, "in_callback", False) else None)
+    _OBSERVE.frame, _OBSERVE.capture, completed = frame, None, False
+    try:
+        with slot_lock(run_dir):
+            yield
+            completed = True
+    finally:
+        _OBSERVE.frame, _OBSERVE.capture = prev_frame, prev_capture
+    if completed and frame:
+        _OBSERVE.in_callback = True
+        try:
+            for decision in frame:
+                with suppress(Exception):
+                    observer(decision)
+        finally:
+            _OBSERVE.in_callback = False
 
 
 def slot_order(state):
@@ -282,6 +363,8 @@ def _slot_census(state, *, green=False):
         elif place == "waiting":
             waiting.append(other)
     sessions, first, paused = _slot_sessions(waiting)
+    if (capture := _active_capture()) is not None:
+        capture["seat_first"] = sessions.get(transitions.launched_name(state)) in first
     # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then
     # not continue".  A run yet to hold its first slot is in no line until play, ahead of nobody.
     waiting = [other for other in waiting if not _paused_out(other, sessions, paused)]
@@ -380,6 +463,7 @@ def _save_queue(running, queue, let_in=None, turns=None):
                                 "took": took, "last_in": now if let_in else saved[6],
                                 "turns": batches}))
     temp.replace(path)
+    return now, since
 
 
 def slot_queue():
@@ -440,12 +524,12 @@ def _shows_nothing_yet(run):
     what it holds.  A turn on another machine holds 43 MiB here: counted to a median of 763 for
     life, 9 such held 22 runs in line."""
     try:
-        at = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat().st_mtime
+        st = (config.RUNS / str(run.get("run_id")) / worker.LAUNCHED).stat()
     except OSError:
         return math.inf
-    if at < (run.get("slot_started_at") or 0):
+    if st.st_mtime < (run.get("slot_started_at") or 0):
         return math.inf
-    return time.time() - at < STARTING and at
+    return time.time() - st.st_mtime < STARTING and _LaunchTime(st)
 
 
 def _run_peak(run, default, forecasts=None):
@@ -454,16 +538,25 @@ def _run_peak(run, default, forecasts=None):
     return forecasts.get(repo, default) if type(repo) is str else default
 
 
-def _starting(state, peak, holders=None, forecasts=None, growing=None):
+def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=None):
     """(MB, runs): what the runs holding a slot that show nothing yet may still grow by, each
     run's projected peak less its own peak so far, never below 0, and how many may still.
-    `growing`, when given, gains the (MB, `_shows_nothing_yet`) of each that may."""
+    `growing`, when given, gains the (MB, `_shows_nothing_yet`) of each that may.
+    `observed`, when given, gains `(holder_index, StartingHolder)` for every starting holder."""
     if holders is None:
         holders = _holders(state)
-    starters = [(other, at) for other in holders if (at := _shows_nothing_yet(other))]
-    so_far = history.peaks_so_far([other.get("run_id") for other, _ in starters])
-    growth = [(mb, at) for other, at in starters if (
-        mb := _run_peak(other, peak, forecasts) - (so_far.get(other.get("run_id")) or 0)) > 0]
+    starters = [(index, other, at) for index, other in enumerate(holders)
+                if (at := _shows_nothing_yet(other))]
+    so_far = history.peaks_so_far([other.get("run_id") for _, other, _ in starters])
+    growth = []
+    for index, other, at in starters:
+        measured = so_far.get(other.get("run_id")) or 0
+        mb = _run_peak(other, peak, forecasts) - measured
+        if mb > 0:
+            growth.append((mb, at))
+        if observed is not None:
+            observed.append((index, StartingHolder(
+                copy.deepcopy(other), getattr(at, "ns", None), measured, max(0, mb))))
     if growing is not None:
         growing.extend(growth)
     return sum(mb for mb, _ in growth), len(growth)
@@ -625,7 +718,7 @@ def _relief(readings, minimum, peak, growing):
     return None
 
 
-def _task_room_reason(readings, holders):
+def _task_room_reason(readings, holders, is_starting=_shows_nothing_yet):
     """(reason, kind) while the runs slice or an ancestor lacks the threads a new run takes beside
     its live siblings (`host._task_room`, each unit once), else (None, None): past a task ceiling
     the kernel refuses a fork with CPU and RAM to spare.  A run grows from what its controller holds
@@ -650,7 +743,7 @@ def _task_room_reason(readings, holders):
         return None, None
     settled, starting = [], []
     for tasks, runs in units:
-        (starting if any(map(_shows_nothing_yet, runs)) else settled).append(tasks)
+        (starting if any(map(is_starting, runs)) else settled).append(tasks)
     sample = sorted(t for t in settled if t > own) or sorted(t for t in starting if t > own)
     if not sample:
         return None, None
@@ -683,6 +776,7 @@ def _host_admits(state, readings, is_first, holders):
     # is no gap in its polling, and judged later it read as one.
     if stuck.slot_stall(slot_queue()[0]) != state.get("run_id"):
         return _gates_admit(state, readings, is_first, holders)
+    _OBSERVE.capture = None    # stall overrides are not ordinary gate decisions
     reason, kind = _strain(readings, resource_limits(readings)[0])
     if reason:
         return _held(state, reason, kind)
@@ -705,15 +799,17 @@ def _gates_admit(state, readings, is_first, holders):
     minimum, maximum = resource_limits(readings)
     if is_first:
         maximum = 0
-    forecasts = {}
+    forecasts = history.PeakPrices()
     global_peak = history.recent_peak_rss_mb(forecasts)
     peak = None if global_peak is None else _run_peak(state, global_peak, forecasts)
+    capture = _active_capture()
+    observed = [] if capture is not None and peak is not None else None
     growing = []
     starting = (0, 0) if global_peak is None else _starting(
-        state, global_peak, holders, forecasts, growing)
+        state, global_peak, holders, forecasts, growing, observed)
     pinned = config.max_load_is_set()
+    load_max, frozen = (maximum, 0) if pinned else (0, 0)
     if pinned:
-        frozen = 0
         load = host._reading(readings, "load", "load1", "load_1m")
         if maximum and load is not None and load <= maximum:
             # A frozen run adds no load, so the gate reads low behind it; each one
@@ -726,10 +822,13 @@ def _gates_admit(state, readings, is_first, holders):
             _REFUSAL.bound = maximum
     else:
         reason, kind = _wait_reason(readings, minimum, 0, peak, starting=starting)
+    cpu_exempt = None
     if not (reason or is_first):
         reason, kind = _starved_reason(readings)
-        if reason and transitions.launched_first(state):
-            reason = None    # it outweighs the runs that stand still (`run.weigh`)
+        if reason:
+            cpu_exempt = bool(transitions.launched_first(state))
+            if cpu_exempt:
+                reason = None    # it outweighs the runs that stand still (`run.weigh`)
         if reason:
             _REFUSAL.bound = host._reading(readings, "cpus", "nproc")
     if not reason:
@@ -737,11 +836,10 @@ def _gates_admit(state, readings, is_first, holders):
     if reason:
         if kind in MEMORY_KINDS:
             _REFUSAL.bound = _relief(readings, minimum, peak, growing)
-        return _held(state, reason, kind)
-    reason, kind = _task_room_reason(readings, holders)
-    if reason:
-        return _held(state, reason, kind)
-    if peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
+        admitted = _held(state, reason, kind)
+    elif (task_reason := _task_room_reason(readings, holders))[0]:
+        admitted = _held(state, *task_reason)
+    elif peak is None and 0 <= time.time() - slot_queue()[6] < SLOT_POLL:
         # Named with the readings behind it, rather than the count sentence nothing waits on.
         # The kind stays whatever gate (if any) actually delayed this wait.
         free = host._g(_free_mb(readings))
@@ -750,17 +848,43 @@ def _gates_admit(state, readings, is_first, holders):
             load = host._reading(readings, "load", "load1", "load_1m")
             state["slot_wait_reason"] += f", load {_load(load)}"
         return False
-    return True
+    else:
+        admitted = True
+    if observed is not None:
+        starting_indices = {index for index, _ in observed}
+        exempt = bool(is_first or (capture.get("seat_first") if cpu_exempt is None else cpu_exempt))
+        capture["decision"] = AdmissionDecision(
+            forecasts, global_peak, capture["state"], capture["state"].get("run_id") or "",
+            capture["queue_since"], capture["at"], admitted, peak, starting, _free_mb(readings),
+            minimum, tuple(holder for _, holder in observed),
+            (copy.deepcopy(readings), load_max, frozen, exempt,
+             tuple(i in starting_indices for i in range(len(holders)))))
+    return admitted
 
 
 def claim_slot(state, readings=None, launch=False):
     """Called under slot_lock: queue order, seat turns and the host gates decide admission.  A
     gated `launch` only records why it waits: its waiter owns the start."""
+    frame, previous = getattr(_OBSERVE, "frame", None), getattr(_OBSERVE, "capture", None)
+    capture = {} if frame is not None and previous is None and not launch else None
+    _OBSERVE.capture = capture if capture is not None else (_REENTRANT if previous is not None else None)
+    try:
+        admitted = _claim_slot(state, readings, launch)
+    finally:
+        _OBSERVE.capture = previous
+    if capture is not None and "decision" in capture:
+        frame.append(capture["decision"])
+    return admitted
+
+
+def _claim_slot(state, readings=None, launch=False):
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
+    if (capture := _active_capture()) is not None:
+        capture["state"] = copy.deepcopy(state)
     green = landing.green_delivery(state.get("waiting_on") or {})
     # Asked before the line is read: a run held for it is in none, and polls by itself.
     if setup := not green and machine_setup.pending(state.get("repo")):
@@ -772,8 +896,7 @@ def claim_slot(state, readings=None, launch=False):
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
-    if not green or ahead != 0 or launch:
-        _save_queue(running, queue, turns=turns)
+    saved = _save_queue(running, queue, turns=turns) if (not green or ahead != 0 or launch) else None
     if setup:
         return False
     is_first = not slot_order(state)[0]
@@ -792,6 +915,8 @@ def claim_slot(state, readings=None, launch=False):
         _REFUSAL.ahead = ahead    # a thread limit is also a "count" wait, even at the front
         return _held(state, slot_line(ahead), "count")
     state.pop("slot_stall", None)
+    if capture is not None and not green:
+        capture["at"], capture["queue_since"] = saved if isinstance(saved, tuple) else (time.time(), 0.0)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
         return False
     _save_queue(running + 1, _other_waiters(queue, state), let_in=state, turns=turns)
