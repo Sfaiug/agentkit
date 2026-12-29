@@ -361,9 +361,9 @@ class CleanupExclusive(unittest.TestCase):
     def test_cleanup_can_ask_for_its_status_after_release(self):
         lock = record.recovery_lock
 
-        def claim(directory, *, wait=True):
+        def claim(directory, *, wait=True, **kw):
             self.assertTrue(wait)   # a merged drop can wait for a reader finishing its status
-            return lock(directory, wait=wait)
+            return lock(directory, wait=wait, **kw)
 
         with patch.object(record, "recovery_lock", claim):
             self.held_drop()

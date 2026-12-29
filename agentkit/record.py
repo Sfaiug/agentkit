@@ -801,21 +801,24 @@ def held_locks():
 
 
 @contextmanager
-def recovery_lock(run_dir, *, wait=True):
+def recovery_lock(run_dir, *, wait=True, create_only=False):
     """Serialize reaping, acknowledgment and launch handoff; never hold across model work.
 
     Reentrant within a thread, and counted here because flock is not: `save_state`
     takes it for every write it makes, and `reap`, `cmd_stop` and the launch handoff
     hold it across the read-decide-write the save is the end of.  What `after_release` was
-    given runs once the outermost hold lets go, however it left.
+    given runs once the outermost hold lets go, however it left. With `create_only`,
+    fail if another caller already created the lock file.
     """
     held, mine = held_locks(), str(run_dir)
     if mine in held:
+        if create_only:
+            raise FileExistsError(Path(run_dir) / RECOVERY_LOCK)
         yield
         return
     held[mine] = None
     try:
-        with (Path(run_dir) / RECOVERY_LOCK).open("a") as lock:
+        with (Path(run_dir) / RECOVERY_LOCK).open("x" if create_only else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
     finally:

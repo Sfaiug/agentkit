@@ -3,7 +3,7 @@
 Real Git repositories; workers, GitHub, seats and process readings are fixtures.
 """
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -530,6 +530,37 @@ class CheckoutRemoval(unittest.TestCase):
         with patch.object(gc, "gc_candidates", return_value=iter(plan)):
             self.assertEqual(gc.gc(lambda _: None), [str(old)])
         self.assertEqual((changed / "result.md").read_text(), "new result")
+
+    def test_undated_run_survives_publication_while_gc_takes_the_first_recovery_lock(self):
+        lock = record.recovery_lock
+        for automatic in (False, True):
+            for result in ("new", "replacement", "delivery-only"):
+                with self.subTest(automatic=automatic, result=result):
+                    directory, wt, state = self.checkout(
+                        f"{result}-{automatic}", started_at=None, finished_at=None,
+                        handed_back=False, launched_session=None)
+                    if result != "new":
+                        gc.handback.save_result(directory, "old result")
+                    self._age_dir(directory, 32 * DAY)
+                    plan = [item for item in gc.gc_plan(automatic=automatic)
+                            if item.get("run") == str(directory)]
+                    self.assertEqual([item["kind"] for item in plan], ["old-run"])
+
+                    def publish_first(path, **kw):
+                        if path == directory and not (path / record.RECOVERY_LOCK).exists():
+                            with (nullcontext() if result == "delivery-only" else lock(path)):
+                                gc.handback.save_result(path, "new result")
+                        return lock(path, **kw)
+
+                    with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                            patch.object(gc, "gc_due", return_value=True), \
+                            patch.object(record, "recovery_lock", publish_first):
+                        removed = self._auto_gc() if automatic else gc.gc(lambda _: None)
+                    self.assertEqual(removed, [])
+                    self.assertEqual((directory / "result.md").read_text(), "new result")
+                    self.assertEqual(record.read_state(directory)["run_id"], directory.name)
+                    self.assertTrue(wt.is_dir())
+                    self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
 
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
