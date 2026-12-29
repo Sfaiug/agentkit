@@ -1,4 +1,7 @@
-"""Indirect test candidates from filename patterns, file names and changed identifiers in Git trees."""
+"""Indirect test candidates from filename patterns, file names and changed identifiers in Git trees.
+
+`removed_references` is for offline replay only. Its matches do not affect test selection.
+"""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
@@ -144,6 +147,16 @@ class _GitPath(str):
         return super().encode(encoding, errors)
 
 
+def _change_blobs(git, oids):
+    # Read each object once, but charge for every path that will scan it.
+    sizes = _blob_sizes(git, dict.fromkeys(oids))
+    if sizes is None:
+        raise ValueError("unavailable change")
+    if sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
+        return None
+    return dict(_contents(git, sizes, {}))
+
+
 def _query(git, empty, base_tree, tree, changed, allow_change_limit=False):
     changed = list(map(_GitPath, changed))
     if any(len(path.encode()) > 4096 for path in changed):
@@ -152,15 +165,10 @@ def _query(git, empty, base_tree, tree, changed, allow_change_limit=False):
     after = _lookup(git, empty, tree, changed)
     if before.keys() | after.keys() != set(changed):
         raise ValueError("missing changed files")
-    oids = [*before.values(), *after.values()]
-    sizes = _blob_sizes(git, dict.fromkeys(oids))
-    if sizes is None:
-        raise ValueError("unavailable change")
-    if sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
+    if (blobs := _change_blobs(git, [*before.values(), *after.values()])) is None:
         if allow_change_limit:
             return None, None, "change-bytes"
         raise ValueError("excessive change")
-    blobs = dict(_contents(git, sizes, {}))
     query = Counter()
     for path in changed:
         # A move between files must not cancel out.
@@ -298,10 +306,67 @@ def _scan(checkout, tree, times, changed_paths, excluded, base_tree,
 
 
 def _stems(changed):
-    """The identifiers that each name one changed file: its basename without the final extension."""
-    stems = Counter(posixpath.splitext(posixpath.basename(path))[0] for path in changed)
-    names = (stem.encode("ascii", "replace") for stem, count in stems.items() if count == 1)
-    return filter(alike_tests.WORD.fullmatch, names)
+    """Map each unique identifier (basename without the final extension) to its changed path."""
+    stems = defaultdict(list)
+    for path in changed:
+        stem = posixpath.splitext(posixpath.basename(path))[0].encode("ascii", "replace")
+        stems[stem].append(path)
+    return {stem: paths[0] for stem, paths in stems.items() if len(paths) == 1 and alike_tests.WORD.fullmatch(stem)}
+
+
+def removed_references(checkout, before, after, edited, readers):
+    """Unchanged readers naming an edited stem and one of its lost identifiers on one line.
+    Return paths in proposal order, or None for unavailable or excessive inputs."""
+    if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
+        return None
+    for paths, limit in ((edited, MAX_CHANGED), (readers, MAX_OUTPUT)):
+        if not isinstance(paths, list) or len(paths) > limit:
+            return None
+        if not all(isinstance(p, str) and len(p) <= 4096 and suite_maintenance._file(p)
+                   and len(p.encode()) <= 4096 for p in paths):
+            return None
+    edited = set(edited)
+    readers = [p for p in dict.fromkeys(readers) if p not in edited]
+    paths = [*edited, *readers]
+    digest = _empty_tree(before)
+    try:
+        with local_objects.reader(checkout, digest.name) as (git, matches_format):
+            if not matches_format():
+                return None
+            old = _lookup(git, digest.hexdigest(), before, paths)
+            new = _lookup(git, digest.hexdigest(), after, paths)
+            pairs = {stem: (old[p], new[p]) for stem, p in _stems(edited).items() if p in old and p in new}
+            same = {p: old[p] for p in readers if p in old and old[p] == new.get(p)}
+            oids = [oid for pair in pairs.values() for oid in pair]
+            blobs = _change_blobs(git, oids + list(same.values()))
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except (config.Error, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+    if blobs is None:
+        return None
+    lost = {}
+    for stem, (left, right) in pairs.items():
+        if b"\0" in blobs[left] or b"\0" in blobs[right]:
+            continue
+        names = set(_NAME.findall(blobs[left])) - set(_NAME.findall(blobs[right])) - {stem}
+        if names:
+            lost[stem] = names
+    found, remaining = [], MAX_COMBINATIONS
+    for path, oid in same.items():
+        if b"\0" in blobs[oid]:
+            continue
+        for line in blobs[oid].split(b"\n"):
+            words = set(_NAME.findall(line))
+            stems = lost.keys() & words
+            # isdisjoint walks the smaller set. Charge before checking any stem on this line.
+            remaining -= sum(min(len(words), len(lost[stem])) for stem in stems)
+            if remaining < 0:
+                return None
+            if any(not words.isdisjoint(lost[stem]) for stem in stems):
+                found.append(path)
+                break
+    return found
 
 
 def _elsewhere(mentions, changed, matched):
