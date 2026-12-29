@@ -1561,20 +1561,26 @@ def parkable_conflict(state, run_dir=None, now=None):
 def upstream_sha(wt, ref):
     """What `ref` points at on origin now, or None when that cannot be read.
 
-    A fetch first, so a merge to main since the last one moves the answer: the
-    tick waits on the next merge, not the last fetch.  A fetch that fails, or a
-    ref that will not parse, is not a move -- the waiter keeps waiting, silently,
-    exactly as a window that has not refilled.  Reads the remote-tracking ref
-    directly (`upstream_tip`), so a same-named tag cannot hide a moved branch,
-    and accepts only a full oid: sha1 oids are 40 hex chars, sha256 ones 64.
+    Reads origin's advertised `refs/heads/<branch>` directly (`deliver.remote_tip`), scoped to
+    `wt` (`gitcall.base_env`) so an inherited `GIT_DIR` cannot redirect it while URL rewrites
+    still apply.  A missing, unreadable or non-`origin/` branch, a failed read, or anything
+    other than a full commit ID (40 or 64 hex digits) returns None: tags, stale tracking refs
+    and longer branches sharing the suffix never match, and no fetch is needed to compare tips.
     """
+    from . import deliver  # here, not at the top: deliver imports transitions
+    if not isinstance(wt, (str, os.PathLike)) or not str(wt):
+        return None
+    if not isinstance(ref, str) or not ref.startswith("origin/"):
+        return None
+    branch = ref.removeprefix("origin/")
+    if not deliver._head_ref(branch):
+        return None
     try:
-        if gitcall.fetch(wt, "origin")[0] != 0:
-            return None
-        sha = gitcall.upstream_tip(wt, ref, check=False)
+        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
+                                        env=gitcall.base_env(wt))
     except (config.Error, OSError):
         return None
-    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha or ""):
+    if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         return None
     return sha
 

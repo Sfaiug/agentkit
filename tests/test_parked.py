@@ -18,7 +18,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -470,28 +470,32 @@ class Parked(unittest.TestCase):
 
     def test_parked_upstream_sha_accepts_only_a_full_sha(self):
         sha = "ab" * 20
-        with patch.object(gitcall, "git_out", return_value=(1, "fatal: no such repo")), \
-                patch.object(gitcall, "git", side_effect=AssertionError("no fetch, no rev")):
-            self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-        with patch.object(gitcall, "git_out", return_value=(0, "")), \
-                patch.object(gitcall, "git", return_value="origin/main;^{commit}"):
-            # what `rev-parse` echoes for a ref it cannot resolve: not a move
-            self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main;"))
-        with patch.object(gitcall, "git_out", return_value=(0, "")), \
-                patch.object(gitcall, "git", return_value=""):
-            self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-        with patch.object(gitcall, "git_out", return_value=(0, "")), \
-                patch.object(gitcall, "git", return_value=sha) as rev:
-            self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), sha)
-            self.assertEqual(rev.call_args_list, [
-                call("/nowhere", "show-ref", "--verify", "--hash", "refs/remotes/origin/main",
-                     check=False),
-                call("/nowhere", "rev-parse", "--verify", f"{sha}^{{commit}}", check=False),
-            ])
-        with patch.object(gitcall, "git_out", return_value=(0, "")), \
-                patch.object(gitcall, "git", return_value="ef" * 32):
-            # a sha256 repository's 64-char oids count as an answer too
-            self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
+        with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")), \
+                patch.object(gitcall, "git", side_effect=AssertionError("no local rev")):
+            with patch.object(deliver, "remote_tip", side_effect=AssertionError("invalid ref")):
+                for bad in ("", None, "main", "upstream/main", "origin/", "origin/a..b", "origin/main*"):
+                    self.assertIsNone(transitions.upstream_sha("/nowhere", bad))
+                self.assertIsNone(transitions.upstream_sha("", "origin/main"))
+            with patch.object(deliver, "remote_tip", return_value=(1, sha, "fatal: no such repo")):
+                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
+            with patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped("timed out")):
+                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
+            with patch.object(deliver, "remote_tip", return_value=(0, "origin/main;^{commit}", "")):
+                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main;"))
+            for bad_oid in (None, "", "0" * 40, "0" * 64, "ab" * 19, "AB" * 20):
+                with patch.object(deliver, "remote_tip", return_value=(0, bad_oid, "")):
+                    self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
+            with patch.object(deliver, "remote_tip", return_value=(0, sha, "")) as read:
+                self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), sha)
+                read.assert_called_once()
+                self.assertEqual(read.call_args.args, ("/nowhere", "origin", "refs/heads/main"))
+                env = read.call_args.kwargs["env"]
+                self.assertEqual(env["GIT_DIR"], "/nowhere/.git")
+                self.assertNotIn("GIT_CONFIG_COUNT", env)
+                self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+            with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
+                # a sha256 repository's 64-char oids count as an answer too
+                self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,

@@ -912,6 +912,49 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         newest = advance()
         self.assertEqual(transitions.upstream_sha(wt, ref), newest)
 
+    def test_upstream_sha_reads_exact_origin_advertisement_in_narrow_clone(self):
+        origin, owner, _ = make_repos(self.root)
+        run.git(owner, "push", "origin", "HEAD:refs/heads/dev")
+        narrow = self.root / "narrow"
+        run.git(self.root, "clone", "--single-branch", "-b", "dev", str(origin), str(narrow))
+        self.assertEqual(run.fetch_branches(narrow)[0], 0)
+        stale_main = run.git(narrow, "rev-parse", "refs/remotes/origin/main")
+
+        run.git(owner, "commit", "--allow-empty", "-m", "advance main")
+        run.git(owner, "push", "origin", "main", "main:refs/heads/release/api")
+        run.git(owner, "branch", "refs/heads/release")
+        run.git(owner, "push", "origin", "refs/heads/refs/heads/release")
+        run.git(owner, "tag", "only-tag")
+        run.git(owner, "push", "origin", "refs/tags/only-tag")
+        moved = run.git(owner, "rev-parse", "HEAD")
+        self.assertNotEqual(stale_main, moved)
+
+        run.git(narrow, "tag", "origin/main", stale_main)
+        sibling = self.root / "sibling"
+        run.git(self.root, "clone", str(origin), str(sibling))
+        run.git(sibling, "remote", "set-url", "origin", str(self.root / "missing"))
+
+        with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")):
+            with patch.dict(os.environ, GIT_DIR=str(sibling / ".git")):
+                self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+                self.assertEqual(transitions.upstream_sha(narrow, "origin/release/api"), moved)
+                self.assertIsNone(transitions.upstream_sha(narrow, "origin/release"))
+                self.assertIsNone(transitions.upstream_sha(narrow, "origin/only-tag"))
+            self.assertEqual(run.git(narrow, "rev-parse", "refs/remotes/origin/main"), stale_main)
+
+            run.git(narrow, "remote", "set-url", "origin", f"shortcut:{origin.name}")
+            with patch.dict(os.environ, GIT_DIR=str(sibling / ".git"), GIT_CONFIG_COUNT="1",
+                            GIT_CONFIG_KEY_0=f"url.{self.root}/.insteadOf",
+                            GIT_CONFIG_VALUE_0="shortcut:"):
+                self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+
+        run.git(narrow, "remote", "set-url", "origin", str(origin))
+        run.git(narrow, "update-ref", "refs/remotes/origin/release/api", stale_main)
+        run.git(owner, "push", "origin", ":refs/heads/release/api")
+        self.assertIsNone(transitions.upstream_sha(narrow, "origin/release/api"))
+        run.git(narrow, "remote", "set-url", "origin", str(self.root / "missing"))
+        self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)
