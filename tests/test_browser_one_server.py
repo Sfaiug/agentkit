@@ -45,7 +45,7 @@ class OneServer(unittest.TestCase):
             return_value=SimpleNamespace(pw_name=self.me, pw_dir=str(self.home))))
         self.stack.enter_context(patch.object(browser.Path, "home", return_value=self.home))
         self.commands, self.systemd = [], []
-        self.active, self.enabled = False, False
+        self.active, self.enabled, self.failing = False, False, None
         self.cat_overrides, self.loaded = {}, set()
         self.stack.enter_context(patch.object(browser.subprocess, "run",
                                               side_effect=self.fake_run))
@@ -70,7 +70,7 @@ class OneServer(unittest.TestCase):
             staged, target = Path(cmd[-2]), Path(cmd[-1])
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(staged.read_bytes())
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=int(cmd[0] == self.failing), stdout="", stderr="")
 
     def fake_systemctl(self, args, sudo=False, cap=120):
         self.systemd.append((list(args), sudo))
@@ -83,7 +83,7 @@ class OneServer(unittest.TestCase):
                 else (1, "")
         if args[0] == "show":
             return (0, "loaded\n") if args[-1] in self.loaded else (0, "not-found\n")
-        return 0, ""
+        return int(args[0] == self.failing), ""
 
     def test_url_harnesses_register_the_shared_server(self):
         agy = self.home / ".gemini/config/mcp_config.json"
@@ -153,6 +153,17 @@ class OneServer(unittest.TestCase):
         verbs = [args[0] for args, _ in self.systemd]
         for verb in ("start", "restart", "enable", "daemon-reload"):
             self.assertNotIn(verb, verbs)
+
+    def test_an_update_that_failed_on_its_way_is_made_at_the_next_call(self):
+        browser.ensure_mcp_service()
+        self.active = self.enabled = True
+        package = browser.mcp_dir() / "node_modules/@playwright/mcp/package.json"
+        for self.failing in ("npm", "daemon-reload", "restart"):
+            package.write_text('{"version": "0.0.1"}')
+            self.assertRaisesRegex(browser.config.Error, self.failing, browser.ensure_mcp_service)
+            self.failing = None
+            self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+            self.assertEqual(browser.ensure_mcp_service(), "already active")
 
     def test_foreign_stack_is_left_untouched(self):
         units = self.home / "units"

@@ -645,10 +645,10 @@ def mcp_package_version():
     return version if isinstance(version, str) else None
 
 
-def ensure_mcp_package():
-    """Put the pinned package into the bridge directory, once.  Returns what happened."""
-    if mcp_package_version() == PLAYWRIGHT_MCP_VERSION:
-        return "already installed"
+def ensure_mcp_package(again):
+    """Put the pinned package into the bridge directory, once, or `again` after one that was cut off."""
+    if mcp_package_version() == PLAYWRIGHT_MCP_VERSION and not again:
+        return
     if shutil.which("npm") is None:
         raise config.Error("npm is not installed here, so the browser MCP server cannot be "
                            "installed; install node first")
@@ -666,7 +666,6 @@ def ensure_mcp_package():
     if mcp_package_version() != PLAYWRIGHT_MCP_VERSION:
         raise config.Error("npm reported success but the pinned Playwright MCP package "
                            "is still missing")
-    return "installed"
 
 
 def render_mcp_unit():
@@ -794,21 +793,23 @@ def ensure_mcp_service():
     refused = setup_refusal()
     if refused is not None:
         return refused
-    package = ensure_mcp_package()
     rendered = render_mcp_unit()
     try:
         installed = (UNIT_DIR / MCP_UNIT).read_text(encoding="utf-8")
     except OSError:
         installed = None
-    changed = installed != rendered
+    # It is there until the server runs what it holds: an update cut off on its way is made again.
+    staged = BRIDGE / "rendered-units" / f"{MCP_UNIT}.new"
+    cut = staged.exists()
+    changed = cut or installed != rendered or mcp_package_version() != PLAYWRIGHT_MCP_VERSION
     if changed:
-        staged = BRIDGE / "rendered-units" / MCP_UNIT
         staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             staged.write_text(rendered, encoding="utf-8")
             staged.chmod(0o600)
         except OSError as exc:
             raise config.Error(f"cannot stage {MCP_UNIT}: {exc}") from None
+        ensure_mcp_package(cut)
         sudo_run(["sudo", "-n", "install", "-m", "644", str(staged),
                   str(UNIT_DIR / MCP_UNIT)], f"install {MCP_UNIT}")
         code, _ = systemctl(["daemon-reload"], sudo=True)
@@ -820,16 +821,18 @@ def ensure_mcp_service():
         if code != 0:
             raise config.Error(f"systemctl enable {MCP_UNIT} exited {code}")
     if mcp_active():
-        if changed or package == "installed":
+        if changed:
             code, _ = systemctl(["restart", MCP_UNIT], sudo=True)
             if code != 0:
                 raise config.Error(f"systemctl restart {MCP_UNIT} exited {code}")
+            staged.unlink(missing_ok=True)
             return "updated and restarted"
         return "already active"
     code, _ = systemctl(["start", MCP_UNIT], sudo=True)
     if code != 0:
         raise config.Error(f"systemctl start {MCP_UNIT} exited {code}")
-    return "installed and started" if changed or package == "installed" else "started"
+    staged.unlink(missing_ok=True)
+    return "installed and started" if changed else "started"
 
 
 def install(argv):
