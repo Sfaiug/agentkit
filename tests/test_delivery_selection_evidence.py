@@ -459,6 +459,34 @@ class SelectionEvidence(Selection):
         self.assertEqual(saved["removed_reference_matches"], ["full.t"])
         self.assertNotIn("call_matches", saved)
 
+    def test_call_matches_classify_reviewed_edits_by_timed_file_even_after_reverts(self):
+        common = "fixture\nclock.start()\n"
+        self._commit({"fixture.t": "old", "clock.lib": "old", "timer.lib": "old", "tests/clock.t": "old",
+                      "small.t": common + "timer.reset()", "full.t": common + "clock.stop()"}, "base")
+        self.base = self.head()
+        self._commit({"fixture.t": "new", "clock.lib": "new"}, "one module")
+        cover = self.head()
+        self._commit({"timer.lib": "new"}, "disjoint calls")
+        split = self.head()
+        self._commit({"timer.lib": "old", "tests/clock.t": "new"}, "ambiguous clock")
+        clash = self.head()
+        self._commit({"tests/clock.t": "old"}, "revert second clock")
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+
+        def check(head, fixture, clock, expected):
+            self.times = {fixture: 2, clock: 3, "small.t": 301, "full.t": 302, "limit.py": 300}
+            _, saved = self._receipt(head)
+            self.assertEqual(saved["reference_matches"], ["small.t", "full.t"])
+            self.assertEqual(saved.get("call_matches", []), expected)
+            (self.round_dir / f"selection-{head}.json").unlink()
+
+        check(split, "fixture.t", "tests/clock.t", [])
+        for label in ("./{}", "{}::case"):
+            check(cover, label.format("fixture.t"), "tests/clock.t", ["full.t"])
+            check(clash, "fixture.t", label.format("tests/clock.t"), [])
+        self._commit({"fixture.t": "old"}, "revert fixture too")
+        check(cover, "fixture.t", "tests/clock.t", ["full.t"])
+
     def test_call_references_need_a_unique_cover_of_distinct_qualified_pairs(self):
         first = "fixture\nclock.start()\n"
         second = "fixture\ntimer::start \t()\n"
@@ -468,24 +496,23 @@ class SelectionEvidence(Selection):
                    "invalid": "fixture\n1clock.other() clock .other() clock. other() clock.other\n("
                               " clock.go() clock.value clock.1other() fixture.other()",
                    "binary": both + "\0", "changed": both}
-        modules = ["src/clock.lib", "timer.rs"]
-        edits = ["fixture.t", *modules]
+        edits = ["fixture.t", "src/clock.lib", "timer.rs"]
         self._commit({**readers, **dict.fromkeys(edits, "old")}, "before")
         before = self.git(self.wt, "write-tree")
         self._commit({"changed": "new", "added": both, **dict.fromkeys(edits, "new")}, "after")
         after = self.git(self.wt, "write-tree")
         v = verification_patterns
 
-        def probe(*paths, sources=modules):
-            return v.call_references(self.wt, before, after, ["fixture.t"], sources, list(paths))
+        def probe(*paths, changed=edits):
+            return v.call_references(self.wt, before, after, changed, {"fixture.t"}, list(paths))
 
         noise = ["partial", "invalid", "binary", "changed", "added"]
         self.assertEqual(probe("one", "two", "all", *noise), ["all"])
         self.assertEqual(probe("all", "all", *noise), [])
         self.assertEqual(probe("one", "two"), [])
         self.assertEqual(probe("one", "all", "tie"), [])
-        self.assertEqual(probe("one", "all", sources=[*modules, "src/timer.py"]), [])
-        self.assertEqual(probe("one", "all", sources=[*modules, "fixture.py"]), [])
+        self.assertEqual(probe("one", "all", changed=[*edits, "src/timer.py"]), [])
+        self.assertEqual(probe("one", "all", changed=[*edits, "fixture.py"]), [])
         for limit in ("MAX_COMBINATIONS", "MAX_CHANGED", "MAX_OUTPUT", "MAX_CHANGE_BYTES"):
             with patch.object(v, limit, 1):
                 self.assertIsNone(probe("one", "all"))

@@ -377,12 +377,13 @@ def removed_references(checkout, before, after, edited, readers):
     return found
 
 
-def call_references(checkout, before, after, edited, modules, readers):
+def call_references(checkout, before, after, edited, timed, readers):
     """The sole reader of an edited test covering every distinct module call its peers make."""
-    if (files := _reference_blobs(checkout, before, after, edited + modules, readers)) is None:
+    if timed.isdisjoint(edited) or timed.issuperset(edited):
+        return []
+    if (files := _reference_blobs(checkout, before, after, edited, readers)) is None:
         return None
     edits, same = files
-    timed = set(edited)
     tests = {stem for stem, (path, _, _) in edits.items() if path in timed}
     qualifiers = edits.keys() - tests
     if not tests or not qualifiers:

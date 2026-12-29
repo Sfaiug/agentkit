@@ -103,6 +103,28 @@ def _raw_entries(raw, width):
     return found
 
 
+def _changes(git, base, head, cap):
+    raw = verification_delta._git(*git._context, "diff-tree", "-r", *_RAW_FLAGS, base, head, "--", cap=cap)
+    if (raw is None or (entries := _raw_entries(raw, len(base))) is None
+            or len(entries) > verification_patterns.MAX_CHANGED):
+        return None
+    return entries
+
+
+def _edited(entry):
+    old, new, left, right, status = entry
+    return status == b"M" and old in _REGULAR and new in _REGULAR and left != right
+
+
+def edits(checkout, before, after):
+    """Regular files a proposal can name that were edited in place between two stored trees."""
+    if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
+        return None
+    with local_objects.reader(checkout, verification_patterns._empty_tree(before).name) as (git, _):
+        if (changes := _changes(git, before, after, SECONDS)) is not None:
+            return [p for p, entry in changes.items() if _edited(entry) and landing_history._label(p)]
+
+
 def _raw_history(raw, base, width):
     if (not isinstance(raw, bytes) or len(raw) < 2 or not (raw.startswith(b"\0") and raw.endswith(b"\0"))
             or len(rows := raw[1:-1].split(b"\0\0")) > COMMITS):
@@ -148,7 +170,6 @@ def reintroduced(checkout, base, head, times, excluded=()):
             if _whole_file(name) and name not in skip and record.finite_number(raw) and raw > 0:
                 eligible.add(name)
 
-    edited = lambda e: e[4] == b"M" and e[0] in _REGULAR and e[1] in _REGULAR and e[2] != e[3]
     width, digest = len(base), verification_patterns._empty_tree(base)
     empty, deadline = digest.hexdigest(), time.monotonic() + SECONDS
     try:
@@ -164,12 +185,10 @@ def reintroduced(checkout, base, head, times, excluded=()):
             if (len(lines) != 4 or lines[:2] != [f"{base} commit", f"{head} commit"]
                     or not all(len(r) == 2 and r[1] == "tree" and local_objects._oid(r[0], width) for r in trees)):
                 return None
-            diff_raw = run("diff-tree", "-r", *_RAW_FLAGS, base, head, "--")
-            if (diff_raw is None or (current := _raw_entries(diff_raw, width)) is None
-                    or len(current) > verification_patterns.MAX_CHANGED):
+            if (current := _changes(git, base, head, deadline - time.monotonic())) is None:
                 return None
             sources = {p: (e[2], e[3]) for p, e in current.items()
-                       if edited(e) and p not in timed and _whole_file(p)}
+                       if _edited(e) and p not in timed and _whole_file(p)}
             candidate_tests = eligible - current.keys()
             if not sources or not candidate_tests:
                 return []
@@ -178,7 +197,7 @@ def reintroduced(checkout, base, head, times, excluded=()):
             if (history := _raw_history(log_raw, base, width)) is None:
                 return None
             candidates = [(src, test, *entries[src][2:4]) for entries in history if len(entries) == 2
-                          for src in entries.keys() & sources.keys() if edited(entries[src])
+                          for src in entries.keys() & sources.keys() if _edited(entries[src])
                           for test, (old, new, _, _, status) in entries.items() if test in candidate_tests
                           if new in _REGULAR and (status == b"A" or (status == b"M" and old in _REGULAR))]
             tests = {test for _, test, _, _ in candidates}

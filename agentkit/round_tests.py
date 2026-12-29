@@ -505,7 +505,7 @@ def chosen(lp):
             excluded.add(name)
 
         def calls(references):
-            if not edited or not references:
+            if not references:
                 return
             readers = {}
             for name in references:
@@ -514,16 +514,13 @@ def chosen(lp):
                     readers.setdefault(path, name)
             if len(readers) < 2:
                 return
-            priced = set(map(verification_coedit._target, times))
-            modules = [path for path, old in origins.items()
-                       if path == old and path not in priced and landing_history._label(path)]
-            if not modules:
-                return
             before, after = trees()
-            if not after:
+            # HEAD may already have reverted a reviewed edit.
+            if not after or not (paths := verification_coedit.edits(lp.wt, before, after)):
                 return
+            priced = set(map(verification_coedit._target, times))
             # Already chosen readers still contribute calls and can tie the winner.
-            found = verification_patterns.call_references(lp.wt, before, after, edited, modules, list(readers))
+            found = verification_patterns.call_references(lp.wt, before, after, paths, priced, list(readers))
             if found and found[0] not in map(verification_coedit._target, excluded):
                 return [readers[found[0]]]
 
