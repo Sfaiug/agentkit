@@ -279,7 +279,26 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                          "rounds: `bash tests/smoke.sh` — FAIL 4 ak run: no delete_repo scope")
         self.assertNotIn("round budget", self.log_text(run_dir))
 
-    def test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(self):
+    def test_a_member_of_the_landing_line_gets_the_rounds_it_has_left(self):
+        self.test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(in_line=True)
+
+    def test_a_line_members_round_goes_on_after_its_fixer_was_cut_off(self):
+        self.test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(in_line=True, cut="fixer")
+
+    def test_a_line_members_round_goes_on_after_its_review_was_cut_off(self):
+        self.test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(in_line=True, cut="review")
+
+    def test_a_line_member_resumed_without_a_round_left_leaves_the_line(self):
+        _, _, wt = make_repos(self.root)
+        lp, run_dir, _ = make_loop(self.root, wt, rounds=1, spent=1)
+        lp.state.update(policy={**config.policy(), "extra_rounds": 0}, verdict="FAIL",
+                        waiting_on={"line": ".merge-acme.lock", "joined": 7, "fix": {}})
+        run.rounds(lp)
+        self.assertFalse(delivery.land_from_line(lp, "origin/main", self.fail))
+        state = record.read_state(run_dir)
+        self.assertEqual((state["verdict"], "waiting_on" in state), ("FAIL", False))
+
+    def test_a_final_check_re_review_fail_with_rounds_left_runs_a_fixer(self, in_line=False, cut=None):
         # the re-review after a final-check fix FAILs with rounds left: a fixer round on its
         # findings spends a task round, the final-check fixer round before it none
         _, owner, wt = make_repos(self.root)
@@ -297,10 +316,16 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         def fixer(lp2, role, text, name):
             turns.append((name, lp2.rnd, text))
             lp2.state.update(verdict=None, review=None)     # as execute() clears before a fixer
+            if name == "rebase-fixer":
+                return resolve(wt)
+            if cut == "fixer" and len(turns) == 2:
+                raise model_turns.QuotaDry("out of usage")
             (wt / f"fix{len(turns)}.txt").write_text("fixed\n")
             (wt / "fix1.txt").write_text(f"fixed {len(turns)}\n")   # the cited file changes too
             run.git(wt, "add", ".")
             run.git(wt, "commit", "-m", "fix")
+            if in_line and name == "executor" and cut != "review":
+                conflict(owner, wt)     # the target moves against the round it now gets
             return "## Summary\nFixed."
 
         verdicts = iter(["FAIL", "PASS"])
@@ -308,6 +333,9 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
 
         def fake_review(cfg, name, body, workspace, out, role, session, log, limit=None, **kwargs):
             bodies.append(body)
+            if cut == "review" and len(bodies) == 2:
+                conflict(owner, wt)     # the target moves before the resume
+                raise model_turns.Killed("killed")
             verdict = next(verdicts)
             answer = (f"VERDICT: {verdict}\n\n## Findings\n"
                       + ("- fix1.txt:1 - the fix skips the gate\n" if verdict == "FAIL"
@@ -319,17 +347,37 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.object(gate, "run_done_when", side_effect=checks), \
                 patch.object(roundloop, "execute", side_effect=fixer), \
                 patch.object(model_turns, "call_retrying", side_effect=submitting(fake_review)):
-            self.assertTrue(run.final_check(lp, "origin/main"))
+            if in_line:     # the lander's own check of it failed
+                red = run_dir / "lander.log"
+                red.write_text("$ bash tests/smoke.sh\n[exit 1]\nFAIL  2 the gate")
+                lp.state["waiting_on"] = {"line": ".merge-acme.lock", "joined": 7,
+                                          "fix": {"line": "FAIL  2 the gate", "log": str(red)}}
+                if cut:
+                    with self.assertRaises((model_turns.QuotaDry, model_turns.Killed)):
+                        delivery.land_from_line(lp, "origin/main", self.fail)
+                    lp = run.Loop(lp.cfg, run_dir, record.read_state(run_dir), {}, lp.log, wt,
+                                  "body", ["true"], "context")
+                    run.rounds(lp)
+                self.assertFalse(delivery.land_from_line(lp, "origin/main", self.fail))
+            else:
+                self.assertTrue(run.final_check(lp, "origin/main"))
         self.assertEqual([(name, rnd) for name, rnd, _ in turns],
-                         [("final-fixer", 1), ("executor", 2)])
-        self.assertIn("## Reviewer findings to fix", turns[1][2])
-        self.assertIn("fix1.txt:1 - the fix skips the gate", turns[1][2])
-        # the round after the landing re-review stands on the commit it judged
-        self.assertIn("## Fix delta", bodies[1])
-        self.assertIn("fix1.txt:1 - the fix skips the gate - fixed (the proof passes now)", bodies[1])
+                         [("final-fixer", 1), *[("executor", 2)] * (1 + (cut == "fixer")),
+                          *[("rebase-fixer", 2)] * in_line])
+        for _, _, text in turns[1:2 + (cut == "fixer")]:
+            self.assertIn("## Reviewer findings to fix", text)
+            self.assertIn("fix1.txt:1 - the fix skips the gate", text)
+        # the round after the landing re-review stands on the commit it judged, or on the whole
+        # change where the target conflicted meanwhile
+        self.assertIn("## Diff" if in_line else "## Fix delta", bodies[-1])
+        self.assertIn("fix1.txt:1 - the fix skips the gate - fixed (the proof passes now)", bodies[-1])
         state = record.read_state(run_dir)
         self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
-        self.assertEqual(state["final_check"]["outcome"], "passed")
+        if in_line:
+            self.assertEqual((state["state"], state["verdict"], state["waiting_on"]["joined"], "fix" in
+                              state["waiting_on"]), ("waiting", "PASS", 7, False))
+        else:
+            self.assertEqual(state["final_check"]["outcome"], "passed")
         self.assertTrue(roundloop.current_review(lp))
 
     def test_a_final_check_re_review_fail_at_the_budget_is_a_review_fail(self):
