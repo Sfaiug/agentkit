@@ -76,7 +76,8 @@ def _batch_blobs(wt, base, files):
     return blobs
 
 
-def _file_words(wt, base, files):
+def _file_words(wt, base, files, *, changed=None):
+    """Reduce each file to a length and its matches unless `nearest` needs the full sets."""
     blobs = _batch_blobs(wt, base, files)
     req = b"".join(blobs.get(p) or os.fsencode(f"{base}:{p}\0") for p in files)
     out = _run(wt, "cat-file", "--batch", "-z", data=req)
@@ -101,8 +102,12 @@ def _file_words(wt, base, files):
                 body.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            found[path] = set(WORD.findall(body))
+            found[path] = _match(set(WORD.findall(body)), changed)
     return found
+
+
+def _match(words, changed):
+    return words if changed is None else (len(words), tuple(words & changed))
 
 
 def rarity(n, counts):
@@ -114,15 +119,13 @@ def scores(wt, base, times, files, renamed):
     keep = sorted(files - set(entries.values()) - renamed)
     if not entries or not (changed := _changed_words(wt, base, keep)):
         return {}
-    # Keep only each test's length and its words in the change between batches.
     paths = list(dict.fromkeys(entries.values()))
     matches = {}
     for i in range(0, len(paths), _BATCH):
-        words = _file_words(wt, base, paths[i:i + _BATCH])
-        if words is None:
+        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed)
+        if batch is None:
             return {}
-        matches.update(_matches(words, changed))
-        del words
+        matches.update(batch)
     score = _scores(matches)
     return {name: score[p] for name, p in entries.items() if p in score}
 
@@ -130,15 +133,12 @@ def scores(wt, base, times, files, renamed):
 def nearest(wt, base, head, existing, added, most=2):
     """The `most` closest files on the base for each new test that share a word with it, breaking
     ties by path."""
-    words = _file_words(wt, base, existing)
+    words = _file_words(wt, base, existing) or {}
     new = _file_words(wt, head, added) or {}
     for path in added:
-        score = _scores(_matches(words or {}, new.get(path, set())))
+        changed = new.get(path, set())
+        score = _scores({p: _match(ws, changed) for p, ws in words.items()})
         yield path, sorted(score, key=lambda p: (-score[p], p))[:most]
-
-
-def _matches(words, changed):
-    return {p: (len(ws), tuple(ws & changed)) for p, ws in words.items()}
 
 
 def _scores(matches):
