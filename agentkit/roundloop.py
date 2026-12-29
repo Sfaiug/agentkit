@@ -664,10 +664,12 @@ def _deal_chosen(tests, times, room):
     # could leave every zero in a group just a tenth lighter.
     zero_cost = max(Fraction(1, 10), min(s for _, s in durations if s > 0))
     loads, groups = [Fraction(0)] * count, [[] for _ in range(count)]
+    zeros = [0] * count
     for test, seconds in sorted(durations, key=lambda item: -item[1]):
-        slot = min(range(count), key=lambda i: (loads[i], len(groups[i]), i))
+        slot = min(range(count), key=lambda i: (loads[i], zeros[i], len(groups[i]), i))
         groups[slot].append(test)
         loads[slot] += seconds or zero_cost
+        zeros[slot] += seconds == 0
     return groups
 
 
