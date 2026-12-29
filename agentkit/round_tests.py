@@ -487,7 +487,7 @@ def chosen(lp):
             # A selected case can reach the same file under another spelling.
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
-            covered = _files(tests) | red_files | _files(excused)
+            covered = {land._file(test) for test in (*tests, *red, *excused)}
             root = Path(lp.wt).resolve(strict=True)
             if all((root / other).resolve() != root / name for other in covered):
                 return name

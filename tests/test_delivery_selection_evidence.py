@@ -340,11 +340,12 @@ class SelectionEvidence(Selection):
             self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
         with patch.object(gitcall, "declared_suite", return_value=LINE):
             self.assertEqual(round_tests.chosen(self.loop()), (LINE, ordinary))
-        with patch.object(land, "red_tests", return_value=["reader.py::case"]):
-            self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ordinary))
-        lp = self.loop()
-        lp.state["waiting_on"] = dict(fixed=True, fix=dict(command=SHARDED, excused=["reader.py::case"]))
-        self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
+        for case in ("reader.py::case", "reader.py#beta"):
+            with patch.object(land, "red_tests", return_value=[case]):
+                self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ordinary))
+            lp = self.loop()
+            lp.state["waiting_on"] = dict(fixed=True, fix=dict(command=SHARDED, excused=[case]))
+            self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
         self.keep_times({"limit.py": round_tests.LONGEST - 2})
         _, got = round_tests.chosen(self.loop())
         self.assertEqual((list(got), got.fill), ([*ordinary, "reader.py"], {"reader.py"}))
