@@ -17,11 +17,42 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import traceback
 import unittest
 import urllib.request
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+MODULE_NAMES = {"attach": "menu", "fetch": "macbridge", "doctor": "watch",
+                "wait": "watch", "hand-in": "hand_in", "models": "matrix"}
+PROBE_TIMEOUT = 15
+BATCH_WORKERS = 8
+
+
+def _writable(path, *, executable=False):
+    if not path or not os.access(path, os.W_OK | os.X_OK):
+        return False
+    if not executable:
+        return True
+    try:
+        return not (os.statvfs(path).f_flag & getattr(os, "ST_NOEXEC", 0))
+    except OSError:
+        return False
+
+
+# Keep fixture data and compiled bytecode off the busy checkout disk.
+SHM = "/dev/shm" if _writable("/dev/shm") else None
+
+
+def _exec_root(candidates=None):
+    """First writable, executable directory for spy binaries and fake adapters."""
+    for candidate in (candidates if candidates is not None
+                      else (SHM, tempfile.gettempdir(), str(REPO))):
+        if _writable(candidate, executable=True):
+            return candidate
+    return str(REPO)
+
+
 sys.path.insert(0, str(REPO))
 
 # Independent expectations: command, first usage line, incomplete/extra arguments,
@@ -84,56 +115,105 @@ MATRIX = [
 ]
 
 
+def _run_forked_batch(fns, timeout=PROBE_TIMEOUT, concurrency=BATCH_WORKERS):
+    """Run each `fn()` in a fresh child process with a `timeout`-second alarm and full Python
+    shutdown, keeping at most `concurrency` children active at once."""
+    results = [None] * len(fns)
+    todo = iter(enumerate(fns))
+    active = {}
+    with selectors.DefaultSelector() as pending:
+        def launch():
+            while len(active) < concurrency:
+                item = next(todo, None)
+                if item is None:
+                    return
+                index, fn = item
+                (out, out_w), (err, err_w) = os.pipe(), os.pipe()
+                pid = os.fork()
+                if not pid:
+                    null = os.open(os.devnull, os.O_RDONLY)
+                    for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
+                        os.dup2(fd, target)
+                    for fd in (null, out, out_w, err, err_w, *pending.get_map()):
+                        os.close(fd)
+                    pending.close()
+                    signal.alarm(timeout)
+                    try:
+                        code = fn()
+                    except SystemExit:
+                        raise
+                    except BaseException:
+                        traceback.print_exc()
+                        sys.exit(1)
+                    sys.exit(0 if code is None else code)
+                os.close(out_w)
+                os.close(err_w)
+                bufs = {out: bytearray(), err: bytearray()}
+                active[pid] = (index, out, err, bufs, {out, err})
+                pending.register(out, selectors.EVENT_READ, pid)
+                pending.register(err, selectors.EVENT_READ, pid)
+
+        launch()
+        while active:
+            for key, _ in pending.select():
+                pid = key.data
+                index, out, err, bufs, open_fds = active[pid]
+                chunk = os.read(key.fd, 65536)
+                if chunk:
+                    bufs[key.fd].extend(chunk)
+                else:
+                    pending.unregister(key.fd)
+                    os.close(key.fd)
+                    open_fds.discard(key.fd)
+                    if not open_fds:
+                        active.pop(pid)
+                        results[index] = {
+                            "returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
+                            "stdout": bufs[out].decode(),
+                            "stderr": bufs[err].decode(),
+                        }
+            launch()
+    return results
+
+
+def _run_forked(fn, timeout=PROBE_TIMEOUT):
+    return _run_forked_batch([fn], timeout=timeout, concurrency=1)[0]
+
+
 def serve():
     """Forks one probe per request line and answers with its exit and output. This parent
     imports only the standard library, so each probe still imports agentkit fresh and
     alone, without paying an interpreter start-up of its own."""
-    # Probes may not write bytecode, so without this each one compiles agentkit again.
-    compileall.compile_dir(REPO / "agentkit", quiet=2)
     # Collections in a probe then skip this parent's objects, leaving their pages shared.
     gc.freeze()
     for line in sys.stdin:
         request = json.loads(line)
-        (out, out_w), (err, err_w) = os.pipe(), os.pipe()
-        pid = os.fork()
-        if not pid:
-            null = os.open(os.devnull, os.O_RDONLY)
-            for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
-                os.dup2(fd, target)
-            for fd in (null, out, out_w, err, err_w):
-                os.close(fd)
-            os.environ.update(request.pop("env"))
-            signal.alarm(15)
-            return request
-        os.close(out_w)
-        os.close(err_w)
-        output = {out: b"", err: b""}
-        with selectors.DefaultSelector() as pending:
-            for fd in output:
-                pending.register(fd, selectors.EVENT_READ)
-            while pending.get_map():
-                for key, _ in pending.select():
-                    chunk = os.read(key.fd, 65536)
-                    output[key.fd] += chunk
-                    if not chunk:
-                        pending.unregister(key.fd)
-                        os.close(key.fd)
-        print(json.dumps({"returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
-                          "stdout": output[out].decode(), "stderr": output[err].decode()}),
+        env = request.pop("env")
+
+        def run():
+            os.environ.update(env)
+            os.chdir(os.environ["HELP_FIXTURE"])
+            return probe(request)
+
+        print(json.dumps(_run_forked(run, timeout=request.get("timeout", PROBE_TIMEOUT))),
               flush=True)
     sys.exit()
 
 
 def probe(request):
     """Fresh imports against a private HOME, including guards inside the CLI process."""
-    args, mode = request["args"], request["mode"]
+    cases = request.get("cases")
+    batch = cases is not None
+    if not batch:
+        cases = [request["args"]]
+    mode = request["mode"]
     root = Path(os.environ["HELP_FIXTURE"])
+    adapters = Path(os.environ["AGENTKIT_ADAPTER_DIR"])
     from agentkit import config
     assert config.HOME == root / ".agentkit"
     module = None
     if mode == "module":
-        name = {"attach": "menu", "fetch": "macbridge", "doctor": "watch",
-                "wait": "watch", "hand-in": "hand_in", "models": "matrix"}.get(args[0], args[0])
+        name = MODULE_NAMES.get(cases[0][0], cases[0][0])
         module = importlib.import_module(f"agentkit.{name}")
     elif mode == "notify":
         from agentkit import channels, notify
@@ -141,7 +221,7 @@ def probe(request):
     calls = []
 
     def blocked(name):
-        def fail(*args, **kwargs):
+        def fail(*_args, **_kwargs):
             calls.append(name)
             raise AssertionError(f"operational work: {name}")
         return fail
@@ -150,7 +230,7 @@ def probe(request):
         if event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.exec", "os.fork",
                      "os.kill", "os.killpg", "socket.connect", "socket.bind", "socket.getaddrinfo"):
             if (mode == "worker" and event in ("subprocess.Popen", "os.posix_spawn") and
-                    Path(values[0]).parent == root / "adapters"):
+                    Path(values[0]).resolve().parent == adapters):
                 return
             blocked(event)()
         if event == "open" and isinstance(values[0], (str, bytes, os.PathLike)):
@@ -167,78 +247,101 @@ def probe(request):
             if mode in ("help", "module"):
                 blocked(event)()
 
-    sys.addaudithook(audit)
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
-        if mode == "worker":
-            from agentkit import worker
-            # Replace only the box boundary: its probe and wrapper belong to the turn.
-            def unboxed(argv, env, *_args, **_kw):
-                return nullcontext((argv, env, {}))
-            stack.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
-            # Fake adapters leave no children; keep the process guard on for worker turns too.
-            stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
-            if request.get("extra_command"):
-                limited = worker.limited
+    def run_isolated(args):
+        sys.addaudithook(audit)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
+            if mode == "worker":
+                from agentkit import worker
+                # Replace only the box boundary: its probe and wrapper belong to the turn.
+                def unboxed(argv, env, *_args, **_kw):
+                    return nullcontext((argv, env, {}))
+                stack.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
+                # Fake adapters leave no children; keep the process guard on for worker turns too.
+                stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
+                if request.get("extra_command"):
+                    limited = worker.limited
 
-                def extra_work(*args, **kwargs):
-                    subprocess.run(request["extra_command"], check=True)
-                    return limited(*args, **kwargs)
-                stack.enter_context(patch.object(worker, "limited", side_effect=extra_work))
-        if mode in ("help", "module"):
-            for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
-                stack.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
-        if mode == "notify":
-            def parsed(name):
-                def record(*args, **kwargs):
-                    print(json.dumps({"call": name, "args": args, "kwargs": kwargs}))
-                    return 0
-                return record
-            for target, name in ((notify, "shaped"), (channels, "check")):
-                stack.enter_context(patch.object(target, name, side_effect=parsed(name)))
-        if mode == "check":
-            response = io.BytesIO(b'{}')
-            response.status = request["status"]
-            stack.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
-        try:
-            if mode == "read":
-                Path(request["path"]).read_bytes()
-                code = 0
-            elif module:
-                # the same entry points bin/ak's ENTRY names, under the same names
-                entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
-                                         "wait": "wait_main"}.get(args[0], "main"))
-                try:
-                    code = entry(args[1:])
-                except config.Error as exc:
-                    print(str(exc), file=sys.stderr)
-                    code = 2
-            else:
-                sys.argv = [str(REPO / "bin/ak"), *args]
-                try:
-                    runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
-                except SystemExit as exc:
-                    code = exc.code
-            if mode == "help":
-                # Public help must return before command imports.
-                loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
-                                            "update", "watch", "browser", "macbridge", "plan")
-                          if f"agentkit.{name}" in sys.modules]
-                assert not loaded, f"help imported operational modules: {loaded}"
-        finally:
-            assert not calls, f"command/network spies fired: {calls}"
-    return code
+                    def extra_work(*_args, **_kwargs):
+                        subprocess.run(request["extra_command"], check=True)
+                        return limited(*_args, **_kwargs)
+                    stack.enter_context(patch.object(worker, "limited", side_effect=extra_work))
+            if mode in ("help", "module"):
+                for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
+                    stack.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
+            if mode == "notify":
+                def parsed(name):
+                    def record(*_args, **_kwargs):
+                        print(json.dumps({"call": name, "args": _args, "kwargs": _kwargs}))
+                        return 0
+                    return record
+                for target, name in ((notify, "shaped"), (channels, "check")):
+                    stack.enter_context(patch.object(target, name, side_effect=parsed(name)))
+            if mode == "check":
+                response = io.BytesIO(b'{}')
+                response.status = request["status"]
+                stack.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
+            try:
+                if mode == "read":
+                    Path(request["path"]).read_bytes()
+                    code = 0
+                elif module:
+                    # the same entry points bin/ak's ENTRY names, under the same names
+                    entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
+                                             "wait": "wait_main"}.get(args[0], "main"))
+                    try:
+                        code = entry(args[1:])
+                    except config.Error as exc:
+                        print(str(exc), file=sys.stderr)
+                        code = 2
+                else:
+                    sys.argv = [str(REPO / "bin/ak"), *args]
+                    try:
+                        runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
+                    except SystemExit as exc:
+                        code = exc.code
+                if mode == "help":
+                    # Public help must return before command imports.
+                    loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
+                                                "update", "watch", "browser", "macbridge", "plan")
+                              if f"agentkit.{name}" in sys.modules]
+                    assert not loaded, f"help imported operational modules: {loaded}"
+            finally:
+                assert not calls, f"command/network spies fired: {calls}"
+        return 0 if code is None else code
+
+    if not batch:
+        return run_isolated(cases[0])
+    # Shared import phase finished within the outer alarm; each case now runs in its own
+    # forked process with its own alarm, fresh globals/streams and full Python shutdown.
+    signal.alarm(0)
+    gc.freeze()
+    results = _run_forked_batch([lambda a=args: run_isolated(a) for args in cases])
+    # Guard process-owned shutdown (atexit/multiprocessing finalizers) in this importing parent.
+    sys.addaudithook(audit)
+    patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")).start()
+    if mode in ("help", "module"):
+        for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
+            patch.object(config, name, side_effect=blocked(f"config.{name}")).start()
+    signal.alarm(PROBE_TIMEOUT)
+    print(json.dumps(results))
+    return 0
 
 
 class CommandHelp(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-command-help-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        binaries = self.root / "bin"
-        binaries.mkdir()
+    @classmethod
+    def setUpClass(cls):
+        base = cls.enterClassContext(tempfile.TemporaryDirectory(
+            prefix=".ak-test-command-help-", dir=SHM))
+        cls.base = Path(base).resolve()
+        exec_root = _exec_root()
+        if exec_root == SHM and SHM is not None:
+            cls.exec_base = cls.base
+        else:
+            cls.exec_base = Path(cls.enterClassContext(tempfile.TemporaryDirectory(
+                prefix=".ak-test-command-help-exec-", dir=exec_root))).resolve()
+        cls.binaries = cls.exec_base / "bin"
+        cls.binaries.mkdir()
         # Defense in depth: no tool name can reach a real service, model, or tmux server.
         spy = f'''#!{sys.executable}
 import os, pathlib, sys
@@ -251,12 +354,12 @@ sys.exit(91)
 '''
         for name in ("tmux", "gh", "git", "bwrap", "ssh", "scp", "curl", "wget", "systemctl", "sudo",
                      "ps", "pgrep", "npx", "npm", "claude", "codex", "muse", "launchctl"):
-            path = binaries / name
+            path = cls.binaries / name
             path.write_text(spy)
             path.chmod(0o755)
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.cfg = tomllib.loads((REPO / "config.default.toml").read_text())
+        cls.adapters = cls.exec_base / "adapters"
+        cls.adapters.mkdir()
+        cls.cfg = tomllib.loads((REPO / "config.default.toml").read_text())
         adapter = f'''#!{sys.executable}
 import json, os, pathlib, sys
 assert sys.argv[1] == "run"
@@ -267,32 +370,62 @@ assert out.is_relative_to(pathlib.Path(os.environ["HELP_FIXTURE"]))
 (out / "session_id").write_text("fixture-session")
 sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
 '''
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            path = adapters / f"{harness}.sh"
+        for harness in {entry["harness"] for entry in cls.cfg["models"].values()}:
+            path = cls.adapters / f"{harness}.sh"
             path.write_text(adapter)
             path.chmod(0o755)
+        cls.pycache = cls.base / "pycache"
+        cls.pycache.mkdir()
+        # Probes may not write bytecode, so pre-compile once into SHM (and in the main
+        # process so idle-priority CPU wait here counts toward the watchdog credit).
+        previous = sys.pycache_prefix
+        sys.pycache_prefix = str(cls.pycache)
+        try:
+            compileall.compile_dir(REPO / "agentkit", quiet=2)
+        finally:
+            sys.pycache_prefix = previous
+        cls.server = cls.enterClassContext(subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--probe"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, cwd=cls.base, env={
+                "HOME": str(cls.base), "TMPDIR": str(cls.base),
+                "PATH": f"{cls.binaries}:/usr/bin:/bin",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPYCACHEPREFIX": str(cls.pycache),
+            }, text=True))
+
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="case-", dir=self.base))
+        self.root = Path(tmp).resolve()
+        sockets = self.root / "sockets"
+        sockets.mkdir(mode=0o700)
         self.env = {
             "HOME": str(self.root), "TMPDIR": str(self.root), "HELP_FIXTURE": str(self.root),
-            "PATH": f"{binaries}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
+            "PATH": f"{self.binaries}:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": str(self.pycache),
             "XDG_CONFIG_HOME": str(self.root / ".config"),
             "AGENTKIT_TMUX_SOCKET": "agentkit-test", "TMUX_TMPDIR": str(sockets),
-            "AGENTKIT_ADAPTER_DIR": str(adapters), "AGENTKIT_DISCORD_WEBHOOK": "off",
+            "AGENTKIT_ADAPTER_DIR": str(self.adapters), "AGENTKIT_DISCORD_WEBHOOK": "off",
         }
-        self.server = self.enterContext(subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--probe"], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, cwd=self.root, env=self.env, text=True))
 
     def cli(self, args, mode="help", env=None, **kwargs):
-        print(json.dumps({"args": args, "mode": mode, "env": env or {}, **kwargs}),
+        print(json.dumps({"args": args, "mode": mode, "env": {**self.env, **(env or {})}, **kwargs}),
               file=self.server.stdin, flush=True)
         result = subprocess.CompletedProcess(args, **json.loads(self.server.stdout.readline()))
         self.assertFalse((self.root / "command-spy").exists(), result.stderr)
         return result
 
-    def check_help(self, args, usage, flags, mode="help"):
-        before = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
-        self.assertFalse((self.root / ".agentkit").exists())
-        result = self.cli(args, mode)
+    def cli_batch(self, cases, mode="help", env=None, **kwargs):
+        print(json.dumps({"cases": cases, "mode": mode, "env": {**self.env, **(env or {})}, **kwargs}),
+              file=self.server.stdin, flush=True)
+        reply = json.loads(self.server.stdout.readline())
+        self.assertFalse((self.root / "command-spy").exists(), reply["stderr"])
+        if reply["returncode"] != 0 or reply["stderr"]:
+            return [subprocess.CompletedProcess(args, reply["returncode"] or 1, "", reply["stderr"])
+                    for args in cases]
+        return [subprocess.CompletedProcess(args, **item)
+                for args, item in zip(cases, json.loads(reply["stdout"]), strict=True)]
+
+    def assert_help(self, result, usage, flags):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         if usage == "usage: ak [":
@@ -310,23 +443,63 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
             parts = result.stdout.split("\n\n")
             syntax = parts[1] if usage != "usage: ak [" and len(parts) > 1 else parts[0]
             self.assertEqual(set(re.findall(r"--[a-z-]+", syntax)), flags)
-        self.assertEqual(sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*")), before)
         return result.stdout
 
+    def test_fixture_and_bytecode_stay_off_checkout(self):
+        if SHM is not None:
+            memory = Path(SHM).stat().st_dev
+            self.assertEqual(self.root.stat().st_dev, memory)
+            self.assertEqual(self.pycache.stat().st_dev, memory)
+            self.assertFalse(self.root.is_relative_to(REPO))
+            self.assertFalse(self.pycache.is_relative_to(REPO))
+        elif not Path(tempfile.gettempdir()).resolve().is_relative_to(REPO):
+            self.assertFalse(self.root.is_relative_to(REPO))
+            self.assertFalse(self.pycache.is_relative_to(REPO))
+        for path in self.adapters.iterdir():
+            self.assertTrue(os.access(path, os.X_OK), f"{path} must be executable")
+        if hasattr(os, "ST_NOEXEC"):
+            real_statvfs = os.statvfs
+
+            def noexec_shm(path):
+                res = real_statvfs(path)
+                if path == "/dev/shm":
+                    return type("VFS", (), {"f_flag": res.f_flag | os.ST_NOEXEC})()
+                return res
+
+            with patch.object(os, "statvfs", side_effect=noexec_shm):
+                self.assertNotEqual(_exec_root(["/dev/shm", tempfile.gettempdir(), str(REPO)]),
+                                    "/dev/shm")
+
     def test_public_help_matrix_before_any_operational_work(self):
-        for command, usage, extra, flags in MATRIX:
-            for flag in ("-h", "--help"):
-                for tail in ([flag], [*extra, flag], [flag, *extra]):
-                    with self.subTest(command=command, tail=tail):
-                        self.check_help([*command.split(), *tail], usage, flags)
+        items = [(command, tail, usage, flags)
+                 for command, usage, extra, flags in MATRIX
+                 for flag in ("-h", "--help")
+                 for tail in ([flag], [*extra, flag], [flag, *extra])]
+        before = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+        self.assertFalse((self.root / ".agentkit").exists())
+        results = self.cli_batch([[*command.split(), *tail] for command, tail, *_ in items])
+        self.assertEqual(sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*")), before)
+        for (command, tail, usage, flags), result in zip(items, results, strict=True):
+            with self.subTest(command=command, tail=tail):
+                self.assert_help(result, usage, flags)
 
     def test_module_entries_share_the_same_early_help(self):
+        groups = {}
         for command, usage, extra, flags in MATRIX:
             if not command:
                 continue
+            name = MODULE_NAMES.get(command.split()[0], command.split()[0])
             for flag in ("-h", "--help"):
+                groups.setdefault(name, []).append((command, flag, [*command.split(), *extra, flag],
+                                                    usage, flags))
+        for items in groups.values():
+            before = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+            self.assertFalse((self.root / ".agentkit").exists())
+            results = self.cli_batch([args for _, _, args, *_ in items], mode="module")
+            self.assertEqual(sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*")), before)
+            for (command, flag, _, usage, flags), result in zip(items, results, strict=True):
                 with self.subTest(command=command, flag=flag):
-                    self.check_help([*command.split(), *extra, flag], usage, flags, mode="module")
+                    self.assert_help(result, usage, flags)
 
     def test_all_public_commands_are_in_the_matrix(self):
         entry = runpy.run_path(str(REPO / "bin/ak"))
@@ -441,9 +614,9 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
         ]
         cases += [(["browser", command, "extra"], "takes no arguments")
                   for command in ("status", "login", "mcp-register", "install")]
-        for args, message in cases:
+        results = self.cli_batch([args for args, _ in cases], mode="error")
+        for (args, message), result in zip(cases, results, strict=True):
             with self.subTest(args=args):
-                result = self.cli(args, mode="error")
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(message, result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
@@ -476,5 +649,5 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--probe"]:
-        sys.exit(probe(serve()))
+        serve()
     unittest.main()
