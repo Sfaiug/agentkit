@@ -37,14 +37,18 @@ def _path(project):
 def snapshot(cwd, *, limit=None):
     """The repository ID and its test times, shared by every piece of a split."""
     _, project = gitcall.repository_ids(cwd)
+    return project, _kept(project, limit)
+
+
+def _kept(project, limit=None):
     try:
         path = _path(project)
         if limit is None:
-            return project, path.read_text()
+            return path.read_text()
         raw = config.read_regular(path, limit + 1)
-        return project, raw.decode() if len(raw) <= limit else ""
+        return raw.decode() if len(raw) <= limit else ""
     except (OSError, UnicodeError):
-        return project, ""
+        return ""
 
 
 def handed(cwd, *, limit=None):
@@ -92,15 +96,19 @@ def unreported(repo):
     none of its tests.  A plain row of a suite run in pieces ran one piece or some tests.  The
     suite is its default branch's as last fetched, which landings ran: a checkout left behind it,
     or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
-    suites landed whole and reported nothing read as declaring no suite)."""
+    suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
+    times are this checkout's alone, whatever others share its name or git's environment names;
+    one git cannot identify is not named."""
     from . import gate
-    # At every done seat's Stop, skip Git (`handed`) until a landing and the full history
-    # once a test has a time. Check again below in case a landing just wrote its times.
+    # At every done seat's Stop, skip Git until a landing and the full history once a test
+    # has a time. Check again below in case a landing just wrote its times.
     name = Path(repo).name
-    if not history.has_landing_check(name) or read(handed(repo)):
+    project = history.suite_repository(repo) if history.has_landing_check(name) else None
+    if project is None or read(_kept(project)):
         return False
-    checks = history.landing_checks(name)
-    suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF)
+    checks = history.landing_checks(name, project)
+    suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
+                                              env=gitcall.base_env(repo))
     if not suite:
         return False
     shares, whole = {}, False
@@ -116,7 +124,7 @@ def unreported(repo):
             shares.setdefault((run, tree, count), set()).add(index)
     whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
                          if count.isdigit())
-    return whole and not read(handed(repo))
+    return whole and not read(_kept(project))
 
 
 def read(text):

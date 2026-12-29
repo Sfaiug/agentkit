@@ -373,7 +373,7 @@ _SCHEMA_TABLES = frozenset((
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id",
-    "checks_split_times", "checks_split_runs", "sharded_runs",
+    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo",
 ))
 
 
@@ -423,6 +423,8 @@ def _connect(*, readonly=False):
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
                        "WHERE finished_at IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
+                       "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
@@ -635,7 +637,7 @@ def _repo_name(repo):
         return None
 
 
-def _suite_repository(repo):
+def suite_repository(repo):
     """The suite_times key of the recorded checkout, unknown until a strict read succeeds."""
     checkout = _checkout_path(os.fspath(repo) if isinstance(repo, os.PathLike) else repo)
     if checkout is None:
@@ -671,7 +673,7 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
         _write(forget, log)
         return
     started_at = time.time() if started_at is None else started_at
-    suite = _suite_repository(repo)    # Git may wait, so read before taking the history lock
+    suite = suite_repository(repo)    # Git may wait, so read before taking the history lock
     # Ordinary reports and learning still group repositories by folder name.
     repo = _repo_name(repo) if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
@@ -1235,29 +1237,37 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
-def _landings(db):
+def _landings(db, scope=""):
     by_run, _, _ = _check_tables(db)
     return (f"FROM {by_run} WHERE kind IN ('landing','tip') AND run_id IN "
-            "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
+            f"(SELECT run_id FROM runs WHERE repo=:repo AND finished_at IS NOT NULL{scope})")
 
 
 def has_landing_check(repo):
     """Whether a finished run of `repo` has even one landing check, before its merge or behind it."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
+            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", {"repo": repo}).fetchone())
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         return False
 
 
-def landing_checks(repo):
+def landing_checks(repo, suite=None):
     """`(run, tree, command, exit)` of each landing check under a finished run of the repository
     named `repo`: a run going may be between a red and its re-run, and its suite's times are kept
-    only as its whole list ends (`gate.run_done_when`)."""
+    only as its whole list ends (`gate.run_done_when`).  `suite`, a checkout's key
+    (`suite_repository`), leaves out the runs of every other checkout of that name: a run keeping
+    no key is this one's only while no run of the name, finished or going, keeps another."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            return db.execute(
-                f"SELECT run_id, tree, command, exit {_landings(db)}", (repo,)).fetchall()
+            # a history no run was written to since runs keep the key knows no other
+            keyed = suite is not None and "suite_repository_id" in {
+                row[1] for row in db.execute("PRAGMA table_info(runs)")}
+            scope = (" AND (suite_repository_id=:suite OR suite_repository_id IS NULL AND NOT EXISTS "
+                     "(SELECT 1 FROM runs WHERE repo=:repo AND suite_repository_id<>:suite))"
+                     if keyed else "")
+            return db.execute(f"SELECT run_id, tree, command, exit {_landings(db, scope)}",
+                              {"repo": repo, "suite": suite}).fetchall()
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         return []
 
