@@ -2930,6 +2930,26 @@ def names_shard(command):
     return re.search(r"\bAK_SHARD\b", command) is not None
 
 
+EXPORTS = "export AK_ONLY="
+
+
+def exporting(only, command):
+    """`command` running just the tests the file `only` names, wherever a shell runs the line."""
+    return f"{EXPORTS}{shlex.quote(str(only))}; {command}"
+
+
+def exported(cmds):
+    """The names in the files the `exporting` lines among `cmds` hand their commands."""
+    asked = set()
+    for cmd in cmds:
+        if cmd.startswith(EXPORTS):
+            words = shlex.shlex(cmd.removeprefix(EXPORTS), posix=True, punctuation_chars=";")
+            words.whitespace_split = True
+            with suppress(ValueError):      # a quote left open: no line of `exporting`'s
+                asked.update(worker.names(Path(next(words, ""))))
+    return asked
+
+
 def ran_to_end(code):
     """Whether a suite command's recorded `exit` is its runner's own ending, red or green: none
     from a check stopped (None), a busy suite (`SUITE_BUSY`), `timeout(1)` (`worker.TIMEOUT` or
@@ -4860,7 +4880,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False
-    requested = None if chosen else set()    # all commands and their retries share one log
+    # all commands and their retries share one log
+    requested = None if chosen else exported(cmds)
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -5181,7 +5202,7 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             finally:
                 helper.finish(away)
             run_record.stop_check(run_dir)
-            suite_times.keep(cwd, log_path)
+            suite_times.keep(cwd, log_path, exported(cmds))
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
             there = (f"On the suite helper {who}, as one piece: "
