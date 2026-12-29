@@ -151,11 +151,34 @@ renew() {
 # is replaced, and what only it held goes with it: carrying that over means rewriting the shared
 # file, and a session saving it in that instant loses its save, as Claude Code takes no lock.
 # The new link starts under a random name: every worker has the same $$, in its own PID namespace.
+# Link $2 -> $1 atomically via symlink(2) so a directory or link appearing concurrently is never
+# traversed, accepting an existing link to the same target.
+share_link() {
+  [ -e "$2" ] && return 0
+  python3 -I -c 'import errno, os, sys
+target, link = sys.argv[1], sys.argv[2]
+try:
+    os.symlink(target, link)
+except FileExistsError:
+    try:
+        if os.path.islink(link) and (
+            os.readlink(link) == target
+            or (os.path.exists(target) and os.path.exists(link) and os.path.samefile(link, target))
+        ):
+            raise SystemExit(0)
+    except OSError:
+        pass
+    print(f"share_link: {link}: {os.strerror(errno.EEXIST)}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError as exc:
+    print(f"share_link: {link}: {exc.strerror or exc}", file=sys.stderr)
+    raise SystemExit(1)
+' "$1" "$2"
+}
 share() {
   local usual="$HOME/.claude/settings.json" own="$CLAUDE_CONFIG_DIR/settings.json" tmp
   mkdir -p -- "$HOME/.claude/projects" "$CLAUDE_CONFIG_DIR" || exit 2
-  [ -e "$CLAUDE_CONFIG_DIR/projects" ] ||
-    ln -s -- "$HOME/.claude/projects" "$CLAUDE_CONFIG_DIR/projects" || exit 2
+  share_link "$HOME/.claude/projects" "$CLAUDE_CONFIG_DIR/projects" || exit 2
   [ "$own" -ef "$usual" ] ||
     python3 -c 'import os, sys; sys.exit(os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]))' \
       "$own" "$usual" ||

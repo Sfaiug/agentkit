@@ -222,15 +222,39 @@ expired() { case $1 in 401|403) printf "; token may be expired, run 'codex login
 # An account's home shares the usual one's conversations and config.toml, so a thread begun on
 # one subscription resumes on the other; auth.json alone is its own.  The shared config.toml
 # may keep logins in the Keychain, so a codex started on an account is told to use the file.
+# Link $2 -> $1 atomically via symlink(2) so a directory or link appearing concurrently is never
+# traversed, accepting an existing link to the same target.
+share_link() {
+  [ -e "$2" ] && return 0
+  python3 -I -c 'import errno, os, sys
+target, link = sys.argv[1], sys.argv[2]
+try:
+    os.symlink(target, link)
+except FileExistsError:
+    try:
+        if os.path.islink(link) and (
+            os.readlink(link) == target
+            or (os.path.exists(target) and os.path.exists(link) and os.path.samefile(link, target))
+        ):
+            raise SystemExit(0)
+    except OSError:
+        pass
+    print(f"share_link: {link}: {os.strerror(errno.EEXIST)}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError as exc:
+    print(f"share_link: {link}: {exc.strerror or exc}", file=sys.stderr)
+    raise SystemExit(1)
+' "$1" "$2"
+}
 STORE='cli_auth_credentials_store="file"'
 home() {
   mkdir -p -- "$CODEX_HOME" || return 1
   for store in sessions archived_sessions; do
     mkdir -p -- "$HOME/.codex/$store" || return 1
-    [ -e "$CODEX_HOME/$store" ] || ln -s -- "$HOME/.codex/$store" "$CODEX_HOME/$store" || return 1
+    share_link "$HOME/.codex/$store" "$CODEX_HOME/$store" || return 1
   done
-  if [ -f "$HOME/.codex/config.toml" ] && [ ! -e "$CODEX_HOME/config.toml" ]; then
-    ln -s -- "$HOME/.codex/config.toml" "$CODEX_HOME/config.toml" || return 1
+  if [ -f "$HOME/.codex/config.toml" ]; then
+    share_link "$HOME/.codex/config.toml" "$CODEX_HOME/config.toml" || return 1
   fi
 }
 

@@ -11,9 +11,11 @@ import json
 import os
 from pathlib import Path
 import pty
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -304,6 +306,97 @@ class CodexAccounts(unittest.TestCase):
                 self.assertEqual((own / "sessions").resolve(), self.usual / "sessions")
                 self.assertEqual((own / "config.toml").resolve(), self.usual / "config.toml")
         self.each(interactive)
+
+    def test_simultaneous_first_launches_share_links_without_failing_or_looping(self):
+        rulebook = self.root / "rulebook.md"
+        rulebook.write_text("rules\n")
+        wrap_bin = self.root / "wrap-bin"
+        wrap_bin.mkdir()
+        (wrap_bin / "python3").write_text(
+            "#!/bin/bash\n"
+            'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
+            '  : >"$WAITING"\n'
+            '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
+            "fi\n"
+            f'exec "{sys.executable}" "$@"\n')
+        (wrap_bin / "python3").chmod(0o755)
+        cmd = ["bash", str(ADAPTER), "interactive", "default", "high"]
+        for item in ("config.toml", "sessions", "archived_sessions"):
+            with self.subTest(item=item):
+                for name in ("config.toml", "sessions", "archived_sessions"):
+                    (self.second / name).unlink(missing_ok=True)
+                waiting, release = self.root / f"wait-{item}", self.root / f"rel-{item}"
+                env = {**self.env, "PATH": f"{wrap_bin}:{self.env['PATH']}",
+                       "AGENTKIT_ACCOUNT": "second", "AGENTKIT_RULEBOOK": str(rulebook),
+                       "WATCH": str(self.second / item),
+                       "WAITING": str(waiting), "RELEASE": str(release)}
+                first = subprocess.Popen(cmd, cwd=self.root, env={**env, "SIDE": "acme"},
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 15
+                    while not waiting.exists() and first.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(waiting.exists(), f"first launch did not pause at {item}")
+                    second = subprocess.Popen(cmd, cwd=self.root, env={**env, "SIDE": "quay"},
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True)
+                    out2, err2 = second.communicate(timeout=30)
+                finally:
+                    release.touch()
+                out1, err1 = first.communicate(timeout=30)
+                self.assertEqual((first.returncode, second.returncode), (0, 0), err1 + err2)
+                self.assertTrue(out1.strip() and out2.strip())
+                self.assertEqual((err1, err2), ("", ""))
+                self.assertTrue((self.second / item).is_symlink())
+                self.assertTrue((self.second / item).samefile(self.usual / item))
+                if item != "config.toml":
+                    self.assertFalse((self.usual / item / item).is_symlink())
+
+    def test_first_launch_refuses_unexpected_directory_or_wrong_link_without_descending(self):
+        rulebook = self.root / "rulebook.md"
+        rulebook.write_text("rules\n")
+        wrap_bin = self.root / "wrap-bin-conflict"
+        wrap_bin.mkdir()
+        (wrap_bin / "python3").write_text(
+            "#!/bin/bash\n"
+            'if [ "${@: -1}" = "$WATCH" ]; then\n'
+            '  : >"$WAITING"\n'
+            '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
+            "fi\n"
+            f'exec "{sys.executable}" "$@"\n')
+        (wrap_bin / "python3").chmod(0o755)
+        other = self.root / "other-sessions"
+        other.mkdir()
+        cases = [("wrong-link", lambda p: p.symlink_to(other)),
+                 ("real-dir", lambda p: p.mkdir())]
+        for label, create in cases:
+            with self.subTest(case=label):
+                target = self.second / "sessions"
+                if target.is_symlink():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                waiting, release = self.root / f"w-{label}", self.root / f"r-{label}"
+                env = {**self.env, "PATH": f"{wrap_bin}:{self.env['PATH']}",
+                       "AGENTKIT_ACCOUNT": "second", "AGENTKIT_RULEBOOK": str(rulebook),
+                       "WATCH": str(target), "WAITING": str(waiting), "RELEASE": str(release)}
+                proc = subprocess.Popen(["bash", str(ADAPTER), "interactive", "default", "high"],
+                                        cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 15
+                    while not waiting.exists() and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(waiting.exists(), f"launch did not pause for {label}")
+                    create(target)
+                finally:
+                    release.touch()
+                _, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 2, err)
+                self.assertTrue(err.strip())
+                self.assertFalse((other / "sessions").is_symlink())
+                self.assertFalse((target / "sessions").is_symlink())
 
 
 if __name__ == "__main__":

@@ -67,8 +67,11 @@ if [ -n "$ACCOUNT" ]; then
   unset GEMINI_API_KEY GOOGLE_API_KEY AGY_ADC_AUTH
   export DBUS_SESSION_BUS_ADDRESS=disabled:
   for store in conversations brain; do
-    mkdir -p -- "$HOME/.gemini/antigravity-cli/$store" "${TOKEN%/*}" 2>/dev/null
-    [ -e "${TOKEN%/*}/$store" ] || ln -s -- "../antigravity-cli/$store" "${TOKEN%/*}/$store" 2>/dev/null
+    mkdir -p -- "$HOME/.gemini/antigravity-cli/$store" "${TOKEN%/*}" 2>/dev/null || true
+    # symlink(2) atomically refuses any directory or link that appeared concurrently.
+    [ -e "${TOKEN%/*}/$store" ] || python3 -I -c 'import os, sys
+try: os.symlink(sys.argv[1], sys.argv[2])
+except OSError: pass' "../antigravity-cli/$store" "${TOKEN%/*}/$store" 2>/dev/null || true
   done
 fi
 # The plan `usage` last read off `loadCodeAssist`, kept beside the login with whose login it
