@@ -6833,8 +6833,8 @@ def config_page(name, page, move=True):
     (motion.fading), the highlight on the first choice marked; or a field, Enter or a click
     calling it with `draw` -- `(field, word)` naming `word` on the key line instead of `open` --
     which draws the page with lines under the row and returns the screen row of the first, as
-    terminal.field takes it.  `choices()` gives (value, pick, mark) each, asked as the list
-    opens and again after each pick, so a reading that moves underneath never moves the
+    terminal.field takes it.  `choices()` gives (value, pick, mark, what it is) each, asked as the
+    list opens and again after each pick, so a reading that moves underneath never moves the
     highlight onto another choice.
     `mark` is a mark's state, Space or a click calling `pick()` and the list staying open,
     Enter closing it, first picking the highlighted choice unless `several`, the choice's line
@@ -6927,10 +6927,9 @@ def _config_page(name, page, move, hub):
         names = {("row", number): row for number, row in enumerate(now)}
         if opened:
             drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
-                                                  for number, (value, _, _) in enumerate(listed)]
-            names |= {("row", opened[0], number): choice for number, choice in enumerate(who(
-                [next(part for part in value if part[0] not in MARKS) for value, _, _ in listed]))}
-        terminal.rows_are(names)
+                                                  for number, (value, *_) in enumerate(listed)]
+            names |= {("row", opened[0], number): what for number, (*_, what) in enumerate(listed)}
+        terminal.rows_are({**names, None: names[here]})     # the key line's act on the one lit
         # with a list open its choices are what the keys move through, else the rows
         ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
         moves = []
@@ -7017,7 +7016,7 @@ def _config_page(name, page, move, hub):
             clock.forget()            # what it asks may draw a screen: the page back is up
             listed = opened[1]()
             clock.touch(("opened",))  # news: the list comes up
-            here = (*here, next((number for number, (_, _, mark) in enumerate(listed)
+            here = (*here, next((number for number, (_, _, mark, _) in enumerate(listed)
                                  if mark is True), 0))
         else:
             # typed in, the arrows move nothing: Enter saves what was typed
@@ -7198,7 +7197,7 @@ def model_lists(cfg, keyboard):
             for model, row in rows:
                 if model is None:
                     shown.append(([(row[1], None), (_logs_in(row[3]), "dim")],
-                                  lambda row=row: log_in(harness, row, got), "log in"))
+                                  lambda row=row: log_in(harness, row, got), "log in", row[0]))
                     continue
                 marked = bool(on(harness, model["id"]))
                 if marked or not model.get("older"):
@@ -7206,10 +7205,10 @@ def model_lists(cfg, keyboard):
                     if release := newer.get(model["id"]):
                         parts.append((f"newer: {release[1]}", "muted"))
                     shown.append((parts, lambda model=model, row=row: tick(harness, model, row),
-                                  marked))
+                                  marked, model["id"]))
             note = said or ("" if shown else
                             "no model to offer" if catalog else "its catalog lists no model")
-            return shown + ([([(note, "dim")], lambda: "", "")] if note else [])
+            return shown + ([([(note, "dim")], lambda: "", "", None)] if note else [])
         return choices, True
 
     def page():
@@ -7368,7 +7367,7 @@ def config_audit(cfg):
                      lambda name=name: write(key, name if one else [
                          other for other in held if other != name] if name in held
                          else [*held, name]),
-                     name in held)
+                     name in held, name)
                     for name in config.offered(cfg)]
         return choices, not one
 

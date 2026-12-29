@@ -1654,7 +1654,8 @@ def _rest(key=None):
 
 def rows_are(names):
     """What each row of the screen up is, {its place: what it is}, on a page that knows its rows by
-    their place alone: so one come in where another was is another (`_rest`)."""
+    their place alone: so one come in where another was is another (`_rest`).  Under None, what
+    the key line's keys act on, where a press may put another there."""
     global _ROWS
     _ROWS = names
 

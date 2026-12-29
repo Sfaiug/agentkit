@@ -147,22 +147,23 @@ class ModelsPage(unittest.TestCase):
         screen.press(ESC + ESC, lambda lines: lines[0].startswith("agentkit · config  "))
         screen.leave()
 
-    def test_a_double_click_on_an_older_release_takes_out_that_one_alone(self):
+    def test_a_double_click_takes_out_one_of_two_older_releases_of_one_label(self):
+        """On its line, where the other comes up, or on `␣ mark`, which the other is lit for."""
         clock = Path(self.enterContext(tempfile.TemporaryDirectory())) / "clock"
         clock.write_text("1000")        # held: no time passes between the two presses
-        older = 'older = {harness = "claude", model = "claude-opus-5-4", provider = "acme"}\n'
-        screen = Screen(self, child=CHILD, session=None, env={"AK_MOTION_CLOCK": str(clock)},
-                        text=TWO.replace("[models.flash]", older + older.replace("older", "oldest")
-                                         .replace("5-4", "5-3") + "[models.flash]"))
-        models_page(screen)
-        shown = lambda lines: [line for line in lines if "■" in line]
-        lines = screen.press(ENTER, lambda lines: len(shown(lines)) == 3)
-        row = lines.index(shown(lines)[1]) + 1
-        left = screen.click(6, row, lambda lines: len(shown(lines)) == 2)
-        self.assertEqual(left.index(shown(left)[1]) + 1, row)      # the next has come up there
-        screen.click(6, row)
-        screen.press(ESC, lambda lines: "■" not in "".join(lines))
-        self.assertEqual(len(screen.saved()["models"]), 3)
+        older = "".join(f'{name} = {{harness = "claude", model = "claude-opus-5-4{dated}", '
+                        'provider = "acme"}\n' for name, dated in (("a", ""), ("b", "-20260115")))
+        for rows, on in (30, "■ Opus 5.4"), (10, "␣ mark"):     # so few that the key line stays
+            screen = Screen(self, child=CHILD, session=None, rows=rows, text=TWO.replace(
+                "[models.flash]", older + "[models.flash]"), env={"AK_MOTION_CLOCK": str(clock)})
+            models_page(screen)
+            screen.press(ENTER, lambda lines: "␣ mark" in lines[-1])
+            lines = [screen.through(DOWN) for _ in range(3)][-1]
+            row = next(number for number, line in enumerate(lines, 1) if on in line)
+            for _ in range(2):
+                again = screen.click(lines[row - 1].index(on) + 1, row)
+                self.assertIn(on, again[row - 1])
+            self.assertEqual(len(screen.saved()["models"]), 3)
 
     def test_the_last_model_stays(self):
         screen = Screen(self, child=CHILD, text=ONE, session=None)
