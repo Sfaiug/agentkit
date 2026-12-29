@@ -143,10 +143,13 @@ class FromRunTakesTheTarget(unittest.TestCase):
         self.git(self.repo, "checkout", "-qb", "release")
         fresh = self.commit(self.repo, "fixed.txt", "local release fix\n")
         self.git(self.repo, "checkout", "-q", "main")
+        self.git(self.repo, "tag", "refs/remotes/origin/release", self.base)
+        self.git(self.repo, "tag", "ak/previous", self.base)
         for target in ("release", "origin/release", "refs/heads/release",
                        "refs/remotes/origin/release"):
-            with self.subTest(target=target):
+            with self.subTest(target=target), patch.dict(os.environ, GIT_DIR=str(self.origin / ".git")):
                 lp = self.start(target)
+                self.assertEqual((lp.wt / "carried.txt").read_text(), "saved work\n")
                 self.assertEqual((lp.wt / "fixed.txt").read_text(), "local release fix\n")
                 self.assertEqual(lp.base_sha, fresh)
                 self.assertTrue(any("merged local release" in line for line in self.logs),

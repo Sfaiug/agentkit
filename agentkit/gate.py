@@ -3543,9 +3543,13 @@ def check_cheaper(argv):
     seconds are at most two thirds of the target's."""
     from . import prompts, roundloop
     here, given = Path.cwd(), argv[:1] == ["--target"]
-    upstream = f"origin/{argv[1]}" if given else gitcall.default_base(here, print)
+    # This command and its runners work in two checkouts. Let each find its own .git.
+    for key in gitcall.base_env(here):
+        os.environ.pop(key, None)
+    ref = f"origin/{argv[1]}" if given else gitcall.default_branch(here, print)[1]
+    target = gitcall.branch_name(ref)
+    tip = gitcall.base_tip(here, ref)
     argv = argv[2 * given:]
-    tip = gitcall.git(here, "rev-parse", "--verify", f"{upstream}^{{commit}}")
     changed = gitcall.git_bytes(here, "diff", "--name-only", "--no-renames", "-z", f"{tip}...HEAD")
     files = sorted({*argv, *filter(prompts.test_named, changed.split("\0"))})
     config.ensure_dirs()
@@ -3594,7 +3598,7 @@ def check_cheaper(argv):
                                  f"missing: {', '.join(missing) or 'none'}")
             took.append(round(math.fsum(times.get(file, 0) for file in asked), 6))
     before, after = took
-    print(f"{before:g} s on {upstream.removeprefix('origin/')}, {after:g} s here")
+    print(f"{before:g} s on {target}, {after:g} s here")
     if not before or round(3 * after, 6) > round(2 * before, 6):
         raise SystemExit("These tests must take at most two thirds of their time on the target")
     return 0

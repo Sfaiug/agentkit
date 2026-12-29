@@ -106,7 +106,48 @@ class RunBaseIsFetched(unittest.TestCase):
         self.assertEqual(self.cut("dev"), self.fresh)
 
     def test_the_default_base_is_fetched_before_it_is_read(self):
-        self.assertEqual(self.cut(), self.fresh)
+        self.git(self.repo, "remote", "set-head", "origin", "main")
+        self.git(self.repo, "tag", "origin/main", self.seed)
+        self.git(self.origin, "update-ref", "refs/heads/remotes/origin/main", self.stale)
+        with patch.object(run, "fetch", wraps=run.fetch) as fetch:
+            state = self.start()
+        fetch.assert_called_once()
+        self.assertEqual((state["base"], state["target"]), ("origin/main", "origin/main"))
+        self.assertEqual(state["base_sha"], self.fresh)
+        self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.fresh)
+
+    def test_offline_the_default_is_the_cached_branch_even_with_both_tags(self):
+        ref = "refs/remotes/origin/team/dev"
+        self.git(self.repo, "update-ref", ref, self.stale)
+        self.git(self.repo, "remote", "set-head", "origin", "team/dev")
+        self.git(self.repo, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        for tag in ("origin/team/dev", ref):
+            self.git(self.repo, "tag", tag, self.seed)
+        with patch.dict(os.environ, GIT_DIR=str(self.other / ".git")):
+            state = self.start()
+        self.assertEqual((state["base"], state["target"]), ("origin/team/dev", "origin/team/dev"))
+        self.assertEqual(state["base_sha"], self.stale)
+        self.git(self.repo, "update-ref", "-d", ref)
+        for spelling in ("origin/team/dev", ref):
+            with self.assertRaises(config.Error):
+                self.cut(spelling)
+
+    def test_without_origin_the_current_branch_keeps_its_whole_name(self):
+        self.git(self.repo, "remote", "remove", "origin")
+        self.git(self.repo, "switch", "-qc", "origin/main", self.seed)
+        for tag in ("HEAD", "origin/main"):
+            self.git(self.repo, "tag", tag, self.stale)
+        state = self.start(direct=True)
+        self.assertEqual((state["base"], state["target"], state["branch"]), ("origin/main",) * 3)
+        self.assertEqual(state["base_sha"], self.seed)
+
+    def test_git_resolves_revision_expressions_after_the_fetch(self):
+        self.git(self.repo, "remote", "set-head", "origin", "main")
+        for rev in ("origin/HEAD@{0}", "origin/main~1", "refs/remotes/origin/main^"):
+            with self.subTest(rev):
+                state = self.start(rev, "main")
+                expected = self.git(self.repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
+                self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), expected)
 
     def test_the_default_base_is_origin_s_though_no_tracking_ref_names_it(self):
         self.git(self.repo, "checkout", "-q", "-b", "dev")
