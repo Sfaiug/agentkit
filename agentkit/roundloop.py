@@ -318,8 +318,8 @@ def _check_checkout(source, checkout, head):
 
 def check_fix_on_tip(lp):
     """A given command passing on the target needs no model turn to fix it.  A failed night's
-    sharded suite goes as one piece handed its tests, and passes only by naming each as run: every
-    share would run the whole list again, and none says whether it ran."""
+    sharded suite goes as one piece handed its tests, and passes only by naming each as run and
+    nothing against it: every share would run the whole list again, and none says whether it ran."""
     from . import gate, nightly  # here, not at the top: they reach run
     if (lp.scratch or not lp.fix_run or not lp.every or lp.state.get("split_suite")
             or lp.state.get("tidy_suite")

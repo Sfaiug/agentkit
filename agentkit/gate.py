@@ -3643,11 +3643,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
     as run, and those it named as failed (`AK_FAILED`), whatever its exit.  `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
-    showed ran failing (`_shown_run`): a test it names as not there that it or they named so, or a
-    part of one so named, was there, and a failure it does not name as not there and not as run,
-    nor as a part of one so named, or shows ran with them, is one (a handed group run failing a
-    part named as not there may have run it), so that go tells nothing its tree lacks and is red
-    where it exited 0.
+    showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
+    there that it or they named so, or a part of one so named, was there, and a failure it does not
+    name as not there and not as run, nor as a part of one so named, or shows ran with them, is one
+    (a handed group run failing a part named as not there may have run it), so that go tells nothing
+    its tree lacks and is red where it exited 0.
     Every piece gets `times`, the file times recorded as the suite starts (`_record`), in the
     file AK_TIMES names: a record another suite changes meanwhile would cut a later piece's share
     differently.
@@ -4892,8 +4892,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     and so is `helper_free`, for the first run of the first command alone.
     With `night`, a failed night's tests on the target (`roundloop.check_fix_on_tip`, a `shard`
     and `only`), the whole of `silence` holds: a pace the suite's small pieces set would stop a
-    list only slow.  A go exiting 0 without naming each test as run is red with no re-run, as its
-    runner would leave out the same ones again.
+    list only slow.  Each go is held to what it reported by `run_suite`'s `replayed`, none
+    before it.  One exiting 0 that leaves a test unnamed as run, or names a failure or a test it
+    ran as not there, is red with no re-run, as its runner would report the same again.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -5010,7 +5011,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=failures, replayed=replayed, used=ended,
+                        failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, helper_free=helper_free)
                     helper_free = None

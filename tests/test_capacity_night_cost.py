@@ -1,7 +1,8 @@
 """A nightly fix seeds its `AK_ONLY` command's CPU and memory from the suite under the same
 resolved launch checkout before launch, leaving other fields, stores and differing `# once`
 main checkouts alone, and hands that command's names to every piece a suite helper runs. On the
-target a sharded one goes once, as one piece, and clears the fix only by naming each test as run."""
+target a sharded one goes once, as one piece, and clears the fix only by naming each test as run,
+none of them as failed or not there too."""
 
 from contextlib import ExitStack, closing
 import json
@@ -358,6 +359,42 @@ class NightlyFixCost(Sandbox):
                                  [(0, "done-when", tip, tests, code) for code in exits])
                 self.assertEqual(self.rows("SELECT test, flaky FROM test_reds WHERE run_id=?", loop),
                                  reds)
+
+    def test_a_green_exit_that_contradicts_itself_clears_nothing_and_goes_once(self):
+        work = self.root / "replies"
+        work.mkdir()
+        self.stack.enter_context(account_home(self.root, places=(work,)))
+        self.stack.enter_context(patch.dict(os.environ, {"AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=3))
+        names = ["tests/a.py::with spaces", "tests/b.py"]
+        failed, absent = 'echo "{}" >"$AK_FAILED"', 'echo "{}" >"$AK_NOT_THERE"'
+        both = f"{failed}; {absent}"
+        once = f"test -e {work}/seen || {{ touch {work}/seen; {failed.format(names[1])}; exit 1; }}; "
+        for name, reply, exits, said, reds in (
+                ("other order", "true", [0], None, []),
+                ("failed", failed.format(names[1]), [1], "as failed (AK_FAILED)", [(names[1], 0)]),
+                ("failed case", failed.format("tests/b.py::case"), [1], "as failed (AK_FAILED)", []),
+                ("failed part", failed.format("tests/a.py::with spaces#2"), [1],
+                 "as failed (AK_FAILED)", []),
+                ("absent", absent.format(names[1]), [1], "as not there (AK_NOT_THERE)", []),
+                ("failed and absent", both.format(names[1], names[1]), [1],
+                 "as not there (AK_NOT_THERE)", [(names[1], 0)]),
+                ("failed and absent case", both.format(*["tests/b.py::case"] * 2), [1],
+                 "as failed (AK_FAILED)", []),
+                ("contradicting re-run", once + failed.format("tests/b.py::case"), [1, 1],
+                 "as failed (AK_FAILED)", [])):
+            with self.subTest(name):
+                trace = work / name
+                loop = self.fix(f'echo "$AK_SHARD" >>{shlex.quote(str(trace))}; '
+                                f'tac "$AK_ONLY" >"$AK_RAN"; {reply}', name, names)
+                self.assertEqual(self.cleared(loop), exits == [0])
+                self.assertEqual(trace.read_text(), "1/1\n" * len(exits))
+                self.assertEqual(self.rows("SELECT exit FROM checks WHERE run_id=? ORDER BY rowid",
+                                           loop), [(code,) for code in exits])
+                self.assertEqual(self.rows("SELECT test, flaky FROM test_reds WHERE run_id=?", loop),
+                                 reds)
+                if said:
+                    self.assertIn(f"[named {said}", (loop.run_dir / "tip.log").read_text())
 
     def test_a_quiet_list_on_the_target_has_the_whole_silence_and_ceiling(self):
         gate.write_suite_cost(self.cost_path(SHARDED, self.repo), {"quiet": [100] * gate.QUIET_RUNS})
