@@ -277,6 +277,8 @@ def refusal(cwd, base, command, timings):
         if not times:
             continue
         if changed is None:
+            if callable(base):
+                base = base()
             changed = origins(cwd, base)
         # Many pieces must not turn an ordinary file of less than a minute into a refusal.
         target = max(60, sum(times.values()) / pieces)

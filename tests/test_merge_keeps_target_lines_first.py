@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_step as fixture
-from agentkit import config, gitcall, land, roundloop, run
+from agentkit import config, deliver, gitcall, land, roundloop, run
+
+REAL_TARGET_FAILS = roundloop.target_fails
 
 
 def commit(cwd, message, **files):
@@ -104,6 +106,110 @@ class TargetLinesFirst(unittest.TestCase):
         self.assertNotEqual(gitcall.merge(self.wt, tip)[0], 0)
         self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.head)
         self.assertEqual(run.git(self.wt, "show", ":work.txt"), "staged")
+
+
+class ExactTargetLanding(unittest.TestCase):
+    review_call = fixture.MergeStep.review_call
+
+    def setUp(self):
+        fixture.MergeStep.setUp(self)
+        _, self.owner, self.wt = fixture.make_repos(self.root)
+        self.lp, _, _ = fixture.make_loop(self.root, self.wt)
+        self.stack.enter_context(patch.object(deliver, "prioritize"))
+
+    def advance(self, **files):
+        for name, text in files.items():
+            (self.owner / name).write_text(text)
+        run.git(self.owner, "add", ".")
+        run.git(self.owner, "commit", "--allow-empty", "-m", "advance")
+        run.git(self.owner, "push", "origin", "main")
+        return run.git(self.owner, "rev-parse", "HEAD")
+
+    def test_exact_tracking_ref_governs_final_check_integrate_and_land(self):
+        older = self.lp.base_sha
+        run.git(self.wt, "tag", "origin/main", older)
+        run.git(self.wt, "tag", "refs/remotes/origin/main", older)
+        branch = self.advance(**{"AGENTS.md": "---\ntests: test -f required.txt\n---\n"})
+        run.git(self.wt, "fetch", "origin")
+
+        self.assertTrue(roundloop.final_check(self.lp, "origin/main"))
+        self.assertEqual(self.lp.state["target_sha"], branch)
+        self.assertEqual(self.lp.state["final_check"]["suite"], "test -f required.txt")
+
+        self.assertTrue(roundloop.integrate(self.lp, "origin/main"))
+        self.assertEqual(self.lp.state["target_sha"], branch)
+        self.assertEqual(self.lp.base_sha, branch)
+
+        # Verified target still current proceeds even with an ancestor tag.
+        delivered = []
+        self.assertTrue(deliver.land(self.lp, "origin/main", lambda: True,
+                                     lambda: delivered.append("ok") or True))
+        self.assertEqual(delivered, ["ok"])
+        self.assertEqual(self.lp.state["step"], "merge")
+
+        # An advance during verification parks even when a tag points at the verified base.
+        run.git(self.wt, "tag", "-f", "origin/main", branch)
+        run.git(self.wt, "tag", "-f", "refs/remotes/origin/main", branch)
+        delivered.clear()
+
+        def verify_while_target_moves():
+            self.advance()
+            return True
+
+        self.lp.state["step"] = "review"
+        self.assertFalse(deliver.land(self.lp, "origin/main", verify_while_target_moves,
+                                      lambda: delivered.append("bad") or True))
+        self.assertEqual(delivered, [])
+        self.assertEqual(self.lp.state["step"], "merge")
+        self.assertEqual(self.lp.state["state"], "waiting")
+        self.assertEqual(self.lp.state["waiting_on"], {"ref": "origin/main", "sha": branch})
+
+    def test_missing_branch_cannot_use_tags_while_explicit_tip_and_stops_hold(self):
+        base = self.lp.base_sha
+        missing = "origin/missing"
+        run.git(self.wt, "tag", missing, base)
+        run.git(self.wt, "tag", f"refs/remotes/{missing}", base)
+
+        self.assertTrue(roundloop.final_check(self.lp, missing))
+        self.assertIsNone(self.lp.state["target_sha"])
+
+        # A failing final_check on a missing branch reaches its fixer, never probing a tag.
+        self.lp.once = ["test -f required.txt"]
+        with patch.object(roundloop, "target_fails", side_effect=REAL_TARGET_FAILS), \
+                patch.object(fixture.gate, "run_done_when",
+                             return_value=(False, "$ test -f required.txt\n[exit 1]\n")), \
+                patch.object(roundloop.handback, "start_followups", return_value="repair") as repair, \
+                patch.object(roundloop, "fix_final_check", return_value=False) as fix:
+            self.assertFalse(roundloop.final_check(self.lp, missing))
+        repair.assert_not_called()
+        fix.assert_called_once()
+        self.assertIsNone(self.lp.state.get("waiting_on"))
+        self.lp.once = []
+
+        self.assertFalse(roundloop.integrate(self.lp, missing))
+        self.assertTrue(self.lp.state["merge_failed"])
+        self.assertEqual(self.lp.state["merge_note"],
+                         f"{missing} does not exist on origin; nothing to merge into")
+
+        branch = self.advance(**{"other.txt": "other\n"})
+        run.git(self.wt, "fetch", "origin")
+        self.assertTrue(roundloop.integrate(self.lp, missing, tip=branch))
+        self.assertEqual(self.lp.state["target_sha"], branch)
+
+        delivered = []
+        with self.assertRaises(config.Error):
+            deliver.land(self.lp, missing, lambda: True, lambda: delivered.append("bad") or True)
+        self.assertEqual(delivered, [])
+
+        self.lp.state["target_sha"] = None
+        with patch.object(gitcall, "fetch", return_value=(0, "")), \
+                patch.object(gitcall, "git", side_effect=gitcall.Stopped("git timed out")):
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.integrate(self.lp, "origin/main")
+            with self.assertRaises(gitcall.Stopped):
+                roundloop.final_check(self.lp, "origin/main")
+            with self.assertRaises(gitcall.Stopped):
+                deliver.land(self.lp, "origin/main", lambda: True, lambda: True)
 
 
 if __name__ == "__main__":

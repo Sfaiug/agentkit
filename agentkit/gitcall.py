@@ -631,6 +631,14 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
+def upstream_tip(repo, upstream, *, check=True):
+    """Exact commit at `upstream`'s remote-tracking ref, never a same-named tag."""
+    oid = git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}", check=check)
+    if not oid:
+        return ""
+    return git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}", check=check)
+
+
 def _listing(wt, *args, check=False, env=None):
     """A `-z` path listing, every byte kept. Under `check`, a non-zero exit or stderr diagnostic
     fails so a partial listing (such as an unreadable directory or failing filter on exit 0)

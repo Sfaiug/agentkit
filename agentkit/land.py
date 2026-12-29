@@ -589,7 +589,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
         if not branch:
             return None
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-        newer = _upstream_tip(repo, upstream)
+        newer = gitcall.upstream_tip(repo, upstream)
         new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}")
         if (newer == tip or new_tree == tree
                 or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
@@ -1003,7 +1003,7 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
             held = max((repair for repair in repairs if repair["file"] == file),
                        key=lambda repair: repair["at"], default=None)
             if held:
-                tip = tip or _upstream_tip(scratch, upstream)
+                tip = tip or gitcall.upstream_tip(scratch, upstream)
                 if not run.git_out(scratch, "diff", "--quiet", held["sha"], tip, "--", file)[0]:
                     seen = [sight for sight in seen if _file(sight["test"]) != file]    # the repair's
                     continue
@@ -1013,7 +1013,7 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
             sights = [sight for sight in seen if _file(sight["test"]) == file]
             trees = {sight["tree"] for sight in sights}
             if len(trees) > 1:
-                tip = tip or _upstream_tip(scratch, upstream)
+                tip = tip or gitcall.upstream_tip(scratch, upstream)
                 suite = gitcall.declared_suite(scratch, ref=tip)
                 # its first sight keys the repair: no run of an earlier hold answers for it
                 name = _start_repair(state, directory, {
@@ -1298,7 +1298,7 @@ def _fetch_target(state, *, merged=False):
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
     else:
         run.fetch(repo, "origin", "--prune", check=True)
-    tip = _upstream_tip(repo, upstream)
+    tip = gitcall.upstream_tip(repo, upstream)
     return repo, upstream, tip, run.git(repo, "rev-parse", "--verify", f"{tip}^{{tree}}")
 
 
@@ -1536,7 +1536,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             **({"failed": failed} if failed is not None else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
-        if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
+        base = (checked_target[2] if checked_target and checked_target[2]
+                else lambda: gitcall.upstream_tip(scratch, _upstream(state)))
+        if failure := suite_times.refusal(scratch, base, suite, timings):
             ok = False
             text += "\n\n" + failure
     moved = (not clean or gitcall.commit_identity(scratch) != identity
@@ -1587,13 +1589,6 @@ def _upstream(state):
     """The remote branch `state`'s run lands on."""
     upstream = state.get("target") or state["base"]
     return upstream if upstream.startswith("origin/") else f"origin/{upstream}"
-
-
-def _upstream_tip(repo, upstream):
-    """Exact commit at `upstream`'s remote-tracking ref, never a same-named tag."""
-    from . import run
-    oid = run.git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}")
-    return run.git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}")
 
 
 def _put_back(scratch, commit):

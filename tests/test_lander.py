@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
-from agentkit import config, deliver, gate, gc, land, record, roundloop, run, turns, watch, worker
+from agentkit import config, deliver, gate, gc, land, record, roundloop, run, suite_times, turns, watch, worker
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
 ONCE = "test -f tip.txt && test -f work.txt"
@@ -695,6 +695,87 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(planned[0]["kind"], "orphan-worktree")
         gc.clear_tree(scratch, lambda _: None)
         self.assert_cleaned()
+
+    def test_timing_refusal_uses_checked_target_or_exact_tracking_ref(self):
+        older = self.base
+        run.git(self.repo, "tag", "origin/main", older)
+        run.git(self.repo, "tag", "refs/remotes/origin/main", older)
+        self.advance(**{"test_slow.py": "10\n"})
+        self.base = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "fetch", "origin")
+
+        docs = self.member("docs", **{"docs.md": "notes\n"})
+        docs_state = record.read_state(docs)
+        run.git(self.repo, "checkout", "--detach", docs_state["review"]["head_sha"])
+
+        def timed_pass(move=None, reported=None):
+            def run_gate(*_args, marks, timings, **_kw):
+                if move is not None:
+                    run.git(self.repo, "update-ref", "refs/remotes/origin/main", move)
+                marks.append(0)
+                if reported is not None:
+                    timings[SUITE] = (reported, 2)
+                return True, "ok"
+            return run_gate
+
+        # Unpinned: reads exact remote-tracking ref, ignoring the ancestor tags.
+        with patch.object(gate, "run_done_when", side_effect=timed_pass(reported={"test_slow.py": 120})):
+            ok, _ = land._check(docs, docs_state, self.repo, [SUITE], docs / "out.log",
+                                lambda _: None, suite=SUITE)[:2]
+        self.assertTrue(ok)
+
+        # Pinned: keeps checked_target even if the tracking ref moves during the suite.
+        with patch.object(gate, "run_done_when",
+                          side_effect=timed_pass(move=older, reported={"test_slow.py": 120})):
+            ok, _ = land._check(docs, docs_state, self.repo, [SUITE], docs / "out.log",
+                                lambda _: None, suite=SUITE,
+                                checked_target=(self.repo, "origin/main", self.base))[:2]
+        self.assertTrue(ok)
+
+        # Edited slow file still fails and times against the pinned base commit.
+        edited = self.member("edited", **{"test_slow.py": "120\n"})
+        edited_state = record.read_state(edited)
+        run.git(self.repo, "checkout", "--detach", edited_state["review"]["head_sha"])
+        seen = []
+
+        def fake_timed(_cwd, versions, _cmd):
+            seen.append(versions[0][0])
+            return {"test_slow.py": 10.0}, {"test_slow.py": 120.0}
+
+        with patch.object(gate, "run_done_when",
+                          side_effect=timed_pass(move=older, reported={"test_slow.py": 120})), \
+                patch.object(suite_times, "timed", side_effect=fake_timed):
+            ok, text = land._check(edited, edited_state, self.repo, [SUITE], edited / "out.log",
+                                   lambda _: None, suite=SUITE,
+                                   checked_target=(self.repo, "origin/main", self.base))[:2]
+        self.assertFalse(ok)
+        self.assertEqual(seen, [self.base])
+        self.assertIn(f"120s, up from 10s on {self.base}", text)
+
+        # Genuinely new slow file still fails against the exact remote-tracking ref.
+        run.git(self.repo, "update-ref", "refs/remotes/origin/main", self.base)
+        added = self.member("added", **{"test_new_slow.py": "120\n"})
+        added_state = record.read_state(added)
+        run.git(self.repo, "checkout", "--detach", added_state["review"]["head_sha"])
+        with patch.object(gate, "run_done_when",
+                          side_effect=timed_pass(reported={"test_new_slow.py": 120})):
+            ok, text = land._check(added, added_state, self.repo, [SUITE], added / "out.log",
+                                   lambda _: None, suite=SUITE)[:2]
+        self.assertFalse(ok)
+        self.assertIn("FAIL  test_new_slow.py: 120s exceeds the piece target", text)
+
+        # Missing tracking ref: no timing evidence does no lookup; timing evidence ignores tags.
+        run.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        run.git(self.repo, "checkout", "--detach", docs_state["review"]["head_sha"])
+        with patch.object(gate, "run_done_when", side_effect=timed_pass(reported=None)):
+            ok, _ = land._check(docs, docs_state, self.repo, [SUITE], docs / "out.log",
+                                lambda _: None, suite=SUITE)[:2]
+        self.assertTrue(ok)
+        with patch.object(gate, "run_done_when",
+                          side_effect=timed_pass(reported={"test_slow.py": 120})):
+            with self.assertRaises(config.Error):
+                land._check(docs, docs_state, self.repo, [SUITE], docs / "out.log",
+                            lambda _: None, suite=SUITE)
 
 
 if __name__ == "__main__":
