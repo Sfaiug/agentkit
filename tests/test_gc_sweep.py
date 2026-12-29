@@ -132,7 +132,8 @@ class GcSweep(Sandbox):
 
     def test_automatic_estimate_walks_overlapping_removals_once_without_touching_them(self):
         tree = self.root / "tree"
-        sub = tree / "sub"
+        depth = 510  # Two recursive calls per level used to lose the whole subtotal.
+        sub = tree.joinpath(*(["d"] * depth))
         sub.mkdir(parents=True)
         sparse, direct = sub / "sparse", self.root / "direct"
         with sparse.open("wb") as stream:
@@ -149,7 +150,7 @@ class GcSweep(Sandbox):
             line = self.estimate(sparse, sub, tree, tree, direct, direct)
         self.assertIn(f"estimate of {size} bytes of file data", line)
         self.assertNotIn("incomplete", line)
-        self.assertEqual(scan.call_count, 2)
+        self.assertEqual(scan.call_count, depth + 1)
         for path in watched:
             self.assertEqual(path.lstat().st_atime_ns, 1000 * 10**9)
 
@@ -179,9 +180,8 @@ class GcSweep(Sandbox):
         size = good.stat().st_blocks * 512
         self.assertGreater(size, 0)
         expected = f"incomplete estimate of {size} bytes of file data"
-        for lost in (self.root / "missing", unsafe / "good"):
-            self.assertIn(expected, self.estimate(good, lost))
         for lost in (tree / "missing", unsafe / "good"):
+            self.assertIn(expected, self.estimate(good, lost))
             self.assertIn(expected, self.estimate(tree, lost))
         self.assertEqual(unsafe.lstat().st_atime, 1000)
         (bad / "other").write_bytes(b"x" * 8192)
@@ -209,17 +209,15 @@ class GcSweep(Sandbox):
 
     def test_swapping_a_parent_for_a_symlink_cannot_redirect_a_directory_read(self):
         parent = self.root / "parent"
-        tree = parent / "tree"
+        tree = parent / self.other.name
         tree.mkdir(parents=True)
         (tree / "data").write_bytes(b"x" * 8192)
-        (self.other / "tree").mkdir()
-        (self.other / "tree" / "outside").write_bytes(b"x" * 4096)
         opening = os.open
 
         def swap(name, flags, **kwargs):
-            if name == "tree":
+            if name == tree.name:
                 parent.rename(self.root / "saved")
-                parent.symlink_to(self.other)
+                parent.symlink_to(self.root)
                 os.utime(parent, (1000, 1000), follow_symlinks=False)
             return opening(name, flags, **kwargs)
 

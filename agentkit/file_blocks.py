@@ -67,29 +67,31 @@ def estimate(plan):
     libc = ctypes.CDLL(None)
     if not hasattr(libc, "inotify_init1") or not hasattr(os, "O_PATH"):
         return 0, True
-    queue = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    queue = libc.inotify_init1(os.O_CLOEXEC)
     if queue < 0:
         return 0, True
-    watched, file_parents = set(), {}
+    watched, file_parents, sizes = set(), {}, {}
 
-    def scan(fd, info, planned, children, mount):
+    def entries(fd, info, planned, mount, watch):
         nonlocal incomplete
-        size = 0
-        try:
-            with _opened(fd, ".", retention.read_flags(directory=True)) as (read, opened):
-                _verify(info, opened)
-                if _mount(read) != mount:
-                    raise OSError("directory mount changed")
-                with os.scandir(read) as entries:
-                    for entry in entries:
-                        branch = planned.pop(entry.name, {})
-                        branch["."] = True
-                        size += visit(read, entry.name, branch, children, mount, parent_watched=True)
-        except OSError:
-            incomplete = True
-        return size
+        if watch is not None:
+            try:
+                with _opened(fd, ".", retention.read_flags(directory=True)) as (read, opened):
+                    _verify(info, opened)
+                    if _mount(read) != mount:
+                        raise OSError("directory mount changed")
+                    with os.scandir(read) as listing:
+                        for entry in listing:
+                            # Stream files now and close the listing before descending.
+                            planned.setdefault(entry.name, {})["."] = True
+                            if not retention.maybe_dir(entry):
+                                yield entry.name, planned.pop(entry.name)
+            except OSError:
+                incomplete = True
+        # A failed listing can still allow lookup of explicitly planned names.
+        yield from planned.items()
 
-    def visit(parent, name, planned, tree, mount=None, parent_watched=False):
+    def visit(parent, name, planned, tree, mount=None, parent_watch=None):
         nonlocal incomplete
         take = planned.pop(".", False)
         children = {}
@@ -101,19 +103,14 @@ def estimate(plan):
                 if planned:
                     incomplete = True
                 if not take or not stat.S_ISREG(before.st_mode):
-                    return 0
+                    return
             with _opened(parent, name, os.O_PATH) as (fd, info):
                 _verify(info, before)
-                if take and mount is None:
-                    mount = _mount(parent)
-                    if mount is None:
-                        raise OSError("unknown mount")
-                if mount is not None and _mount(fd) != mount:
-                    raise OSError("nested mount")
-                size = 0 if directory else info.st_blocks * 512
-                if not directory and parent_watched:
-                    return size
-                if take:
+                if take or mount is not None:
+                    mount = mount or _mount(parent)
+                    if mount is None or _mount(fd) != mount:
+                        raise OSError("unknown or nested mount")
+                if take and (directory or parent_watch is None):
                     key = info.st_dev, info.st_ino
                     if key in watched:
                         raise OSError("duplicate entry")
@@ -124,35 +121,40 @@ def estimate(plan):
                         watch = None
                     else:
                         watched.add(key)
-                        if directory:
-                            size = scan(fd, info, planned, children, mount)
-                        else:
-                            # A bind alias can name a file under a directory we also list.
-                            folder = os.fstat(parent)
-                            file_parents[watch] = folder.st_dev, folder.st_ino
-                # A failed listing can still allow lookup of explicitly planned names.
-                for child, branch in planned.items():
-                    size += visit(fd, child, branch, children, mount, parent_watched=watch is not None)
+                        sizes[watch] = 0
+                if directory:
+                    for child, branch in entries(fd, info, planned, mount, watch):
+                        yield visit(fd, child, branch, children, mount, watch)
+                elif watch is not None:
+                    # A bind alias can name a file under a directory we also list.
+                    folder = os.fstat(parent)
+                    file_parents[watch] = folder.st_dev, folder.st_ino
+            if not directory and (watch or parent_watch):
+                sizes[watch or parent_watch] += info.st_blocks * 512
             if watch is None:
                 tree.update(children)
             else:
-                tree[watch] = size, children
-        except (OSError, ValueError, RecursionError):
+                tree[watch] = children
+        except (OSError, ValueError):
             incomplete = True
-        return 0
 
     try:
         tree = {}
-        visit(None, "/", roots, tree)
+        stack = [visit(None, "/", roots, tree)]
+        while stack:
+            if child := next(stack[-1], None):
+                stack.append(child)
+            else:
+                stack.pop()
         total = 0
         pending = [tree]
         while pending:
-            for watch, (size, children) in pending.pop().items():
+            for watch, children in pending.pop().items():
                 # Test the watch itself so a full event queue cannot lose unrelated totals.
                 if libc.inotify_rm_watch(queue, watch):
                     incomplete = True
                 elif file_parents.get(watch) not in watched:
-                    total += size
+                    total += sizes[watch]
                     pending.append(children)
         return total, incomplete
     finally:

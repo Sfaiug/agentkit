@@ -65,7 +65,7 @@ def reading(path, directory=False):
         os.close(fd)
 
 
-def _maybe_dir(entry):
+def maybe_dir(entry):
     try:
         return entry.is_dir(follow_symlinks=False)
     except OSError:
@@ -79,7 +79,7 @@ def children(path, *, directories=False):
             if directories:
                 try:
                     with os.scandir(fd) as entries:
-                        names = [entry.name for entry in entries if _maybe_dir(entry)]
+                        names = [entry.name for entry in entries if maybe_dir(entry)]
                 except (OSError, NotImplementedError, TypeError):
                     names = os.listdir(fd)
             else:
