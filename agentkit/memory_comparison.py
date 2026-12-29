@@ -87,6 +87,10 @@ def _episode(row):
 
 
 def _startup(row, grants, first_by_slot):
+    fallback = row["startup_mb"] is None
+    price = row["trial_peak_mb"]
+    if price != (row["peak_mb"] if fallback else row["startup_mb"]):
+        return None
     if row["admitted"] == 1:
         grant = row
     elif row["admitted"] == 0:
@@ -98,8 +102,8 @@ def _startup(row, grants, first_by_slot):
     slot = grant["slot_started_at"]
     if record.finite_number(slot) and slot >= grant["at"]:
         launch = first_by_slot.get((row["run_id"], grant["slot_boot"], slot))
-        if launch and (score := _score(launch, row["startup_mb"])):
-            return dict(score, delayed=not row["admitted"], grant_at=grant["at"])
+        if launch and (score := _score(launch, price)):
+            return dict(score, fallback=fallback, delayed=not row["admitted"], grant_at=grant["at"])
 
 
 def _starter(item, by_key, row, lower, upper):
@@ -191,7 +195,7 @@ def _decode(raw):
     try:
         return raw.decode()
     except UnicodeDecodeError:
-        return None
+        return ""  # Only SQL NULL in startup_mb denotes a live fallback.
 
 
 def evaluate(since):

@@ -232,17 +232,20 @@ class CapacityProjectGrowth(Sandbox):
             self.add_launch(name, "executor", 1, (NOW - 200 + i) * 10**9, NOW - 300, 256)
             self.add_launch(name, "reviewer", 0, (NOW - 100 + i) * 10**9, NOW - 300, 100)
 
+    def add_starting_worker(self, name, role, first, measured, stamp, observed=0):
+        holder = self.add_holder(name, SMALL_REPO, measured=measured)
+        directory = config.RUNS / name
+        record.save_state(directory, dict(holder, step=role, prompt="private"))
+        (directory / worker.LAUNCHED).touch()
+        os.utime(directory / worker.LAUNCHED, ns=(stamp, stamp))
+        self.add_launch(name, role, first, stamp, holder["slot_started_at"], measured, observed)
+
     def test_forecast_comparison_leaves_real_admission_unchanged(self):
         self.enterContext(patch.object(gate, "SLOT_POLL", 30))
         self.seed_launch_history()
         stamp, observed = (NOW - 10) * 10**9 + 1, 2**58 + 1
-        for name, role, measured in (("first", "executor", 100), ("retry", "reviewer", 150)):
-            holder = self.add_holder(name, SMALL_REPO, measured=measured)
-            directory = config.RUNS / name
-            record.save_state(directory, dict(holder, step=role, prompt="private"))
-            (directory / worker.LAUNCHED).touch()
-            os.utime(directory / worker.LAUNCHED, ns=(stamp, stamp))
-            self.add_launch(name, role, name == "first", stamp, holder["slot_started_at"], measured, observed)
+        self.add_starting_worker("first", "executor", True, 100, stamp, observed)
+        self.add_starting_worker("retry", "reviewer", False, 150, stamp, observed)
         (config.RUNS / "latest").symlink_to("first")
         self.add_holder("missing", SMALL_REPO)
 
@@ -336,6 +339,47 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual((missing["queue_since"], invalid["queue_since"]), (None, None))
         for poll in (previous, missing, invalid):
             self.assertIsNone(poll["startup"])
+
+    def test_trial_reports_a_delayed_fallback_shortfall(self):
+        self.seed_launch_history()
+        for _ in range(4):
+            self.add_history(500, OTHER_REPO)
+        self.add_starting_worker("peer", "executor", True, 192, (NOW - 10) * 10**9)
+        clock = self.enterContext(patch.object(gate.time, "time", return_value=NOW))
+        caller = dict(pid=10, process_identity=BIRTH, queued_at=NOW)
+        ok, waiting = self.probe(OTHER_REPO, self.unit_readings(650), extra=caller)
+        self.assertFalse(ok)
+        clock.return_value += 1
+        with gate.admission():
+            self.assertTrue(gate.claim_slot(waiting, self.unit_readings(900)))
+
+        clock.return_value += 3
+        slot = waiting["slot_started_at"]
+        self._sql("INSERT INTO runs (run_id, started_at, final_state, finished_at) VALUES ('caller', ?, 'pass', ?)",
+                  (NOW, NOW + 4))
+        self.add_launch("caller", "reviewer", 0, (NOW + 3) * 10**9, slot, 1000)
+        held, grant = memory_comparison.evaluate(NOW)
+        self.assertEqual((held["admitted"], held["trial_admitted"], held["starting_mb"],
+                          held["trial_starting_mb"]), (0, 1, 320, 145))
+        self.assertIsNone(held["startup"])
+        self.assertIsNone(grant["startup"])
+
+        self.add_launch("caller", "executor", 1, (NOW + 2) * 10**9, slot, 700)
+        held, grant = memory_comparison.evaluate(NOW)
+        for poll, delayed in ((held, True), (grant, False)):
+            self.assertEqual((poll["startup_mb"], poll["peak_mb"], poll["trial_peak_mb"]), (None, 500, 500))
+            score = poll["startup"]
+            self.assertEqual((score["fallback"], score["delayed"], score["grant_at"]), (True, delayed, NOW + 1))
+            self.assertEqual((score["estimate_mb"], score["observed_mb"], score["shortfall_mb"]), (500, 700, 200))
+
+        for change in ("startup_mb=0", "startup_mb=499", "startup_mb=CAST(X'FF' AS TEXT)",
+                       "startup_mb=NULL, peak_mb=499"):
+            self._sql(f"UPDATE memory_comparisons SET {change} WHERE admitted=0")
+            self.assertIsNone(memory_comparison.evaluate(NOW)[0]["startup"])
+        self._sql("UPDATE memory_comparisons SET peak_mb=500, startup_mb=500 WHERE admitted=0")
+        held, grant = memory_comparison.evaluate(NOW)
+        self.assertFalse(held["startup"]["fallback"])
+        self.assertTrue(grant["startup"]["fallback"])
 
     def test_recorded_decisions_are_compared_with_later_memory(self):
         at = NOW - 300
