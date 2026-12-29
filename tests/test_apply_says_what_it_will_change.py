@@ -132,6 +132,21 @@ class ApplySaysWhatItWillChange(Sessions):
             self.term.keys("Escape")
             self.term.wait("a apply to current sessions")
 
+    def test_a_role_put_back_is_not_ticked_for_a_session_that_had_it_already(self):
+        self.up({"acme-a": seat("opus", workers=["astra"])})      # new seats orchestrate with Fable
+        self.opus("□", 0, 1)
+        self.opus("□", 0, 2)            # Opus orchestrates and builds
+        self.term.keys("a")
+        self.term.wait("■ orchestrates › ■ builds   □ reviews")
+        self.term.keys("Enter")         # changes its builders alone
+        self.term.wait("1 session updated")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        self.opus("■", 0, 1)            # orchestrates put back
+        self.opus("□", 1, 2)            # and Opus reviews
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+
 
 class TheWords(unittest.TestCase):
     def test_several_marks_and_what_only_a_count_can_say(self):

@@ -8324,6 +8324,8 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
             return ("choose",) if here in sheet.targets else here
         if act == "enter" and not lists and here[0] != "usage":     # a meter opens
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
+                seats = dict(previous[1])       # as `ask` just read them
+                lacked = {role: [(n, seats[n]) for n in lacking(role, seats)] for role in included & changed()}
                 first, room = matrix_page(body, places, here, top, status, keys, over)
                 page, spots = page_shown(body, places, here, first, room, len(over))
                 outcome = (*apply_once([*over, *page, *status], spots),
@@ -8331,8 +8333,9 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
                 if outcome[0]:
                     original = current_roles.either(cfg, original, draft, included)
                     guess.clear()
-                seats = dict(selection.selected(read_live()[0]))
-                for role in included & changed():
+                live = read_live()[0]
+                for role, had in lacked.items():    # only whom this Enter changed: the rest had it already
+                    seats = dict(selection.same(had, live))
                     gave.setdefault(role, {}).update((n, seats[n]) for n in seats.keys() - lacking(role, seats))
             return here
         if act == "back" or here not in sheet.targets:
