@@ -12085,12 +12085,13 @@ def doctor(argv):
                     if config.model_id(entry)}:
         config.catalog_now(harness, cfg)
     now = time.time()
-    recent, remember = closed_runs.pending(now - 86400)
+    receipts = {}
+    recent, remember = closed_runs.pending(now - 86400, receipts)
     runs, stuck = runs_health(recent, now)
     print(f"runs  {runs}", flush=True)
     print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review
-    print(night_review.doctor_line(), flush=True)
+    print(night_review.doctor_line(receipts), flush=True)
     from . import machines
     print("\n".join(f"machine  {machine}" for machine in machines.known(cfg)), flush=True)
     wrong, catalogs = [], {}
