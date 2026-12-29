@@ -3,6 +3,7 @@ They share one immutable observation. A fork inherits the memory, but owns no la
 """
 
 from contextlib import suppress
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,23 @@ import time
 from typing import NamedTuple
 
 from . import config, host, record
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS launch_memory (
+    run_id TEXT,
+    boot TEXT,
+    slot_started_at REAL,
+    launched_ns INTEGER,
+    observed_ns INTEGER,
+    role TEXT,
+    first INTEGER,
+    baseline_mb REAL,
+    peak_mb REAL,
+    growth_mb REAL AS (MAX(0, peak_mb - baseline_mb)),
+    PRIMARY KEY (launched_ns, run_id, boot, observed_ns)
+) WITHOUT ROWID
+"""
 
 
 class Identity(NamedTuple):
@@ -36,11 +54,28 @@ class Identity(NamedTuple):
             return launched.st_ino, launched.st_mtime_ns
 
 
-class Observation(NamedTuple):
+@dataclass(frozen=True, slots=True)
+class Observation:
     identity: Identity
     stamp: tuple[int, int]
     mb: float
     first: bool
+    # Two touches of the same stamp may have the same filesystem timestamp.
+    observed_ns: int = field(default_factory=time.monotonic_ns)
+
+    def matches(self, owner, stamp):
+        # A retry clears _current before touching the stamp, even if its mtime won't change.
+        return self is _current and self.identity == owner and self.stamp == stamp
+
+    def keep(self, db, peak_mb, since):
+        owner = self.identity
+        db.execute(SCHEMA)
+        db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                   "ON CONFLICT(launched_ns, run_id, boot, observed_ns) "
+                   "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
+                   (owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns,
+                    owner.step, self.first, self.mb, peak_mb))
+        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * 1_000_000_000),))
 
 
 _current = None

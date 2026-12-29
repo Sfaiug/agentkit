@@ -1,4 +1,4 @@
-"""A run's row keeps the most its own unit held while each kind of worker was starting."""
+"""Worker startup peaks by role and growth from each local launch's own baseline."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
@@ -23,6 +23,7 @@ class WorkerCharge(Sandbox):
         super().setUp()
         self.slice = self.root / "cgroup/runs.slice"
         self.boot = "boot-a"
+        self.getpid = self.enterContext(patch.object(os, "getpid", return_value=PID + 1))
         for ctx in (patch.object(host, "PROC", self.root / "proc"),
                     patch.object(host, "CGROUP_ROOT", self.root / "cgroup"),
                     patch.object(orch, "run_slice_cgroup", lambda: self.slice),
@@ -102,9 +103,9 @@ class WorkerCharge(Sandbox):
                 worker.call(self.cfg, "opus", "fix it", self.root, self.root / "out", role)
             return launch_memory.snapshot()
 
+        self.getpid.return_value = PID
         env = {worker.RUN_MARKER: str(self.run_dir)}
-        for ctx in (patch.object(os, "getpid", return_value=PID),
-                    patch.object(worker.gitcall, "run_child_env", return_value=env),
+        for ctx in (patch.object(worker.gitcall, "run_child_env", return_value=env),
                     patch.object(worker, "auth_ok", return_value=(True, "")),
                     patch.object(worker.box, "command", return_value=nullcontext(([], {}, {}))),
                     patch.object(worker, "limited", side_effect=Started)):
@@ -186,6 +187,97 @@ class WorkerCharge(Sandbox):
         self.assertIsNone(launch_memory.snapshot())
         connect.assert_not_called()
 
+    def start_worker(self, mb, age=10, role="executor"):
+        touch = Path.touch
+
+        def stamp(path):
+            touch(path)
+            os.utime(path, (NOW - age, NOW - age))
+
+        self.getpid.return_value = PID
+        self.holds(mb)
+        with patch.object(Path, "touch", stamp):
+            launch_memory.launch(self.run_dir, role)
+
+    def launches(self):
+        with closing(sqlite3.connect(history.path())) as db:
+            return db.execute("SELECT run_id, boot, slot_started_at, launched_ns, role, first, "
+                              "baseline_mb, peak_mb, growth_mb FROM launch_memory "
+                              "ORDER BY launched_ns, observed_ns").fetchall()
+
+    def test_each_launch_measures_growth_from_its_own_baseline(self):
+        self.stamp.unlink()
+        self.start_worker(80)
+        with patch.object(host, "held_mb", wraps=host.held_mb) as held:
+            for mb in (300, 200):
+                self.holds(mb)
+                self.assertEqual(self.sample(), (300, None, self.boot))
+            self.assertEqual(held.call_count, 2)
+        self.start_worker(120, age=5)
+        self.holds(310)
+        self.assertEqual(self.sample(), (310, None, self.boot))
+        self.assertEqual(self.launches(), [
+            (RUN, self.boot, NOW - 100, (NOW - 10) * 10**9, "executor", 1, 80, 300, 220),
+            (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 120, 310, 190)])
+
+    def test_only_the_launch_still_current_across_the_read_gets_the_peak(self):
+        self.start_worker(80)
+        self.scope.rename(self.scope.with_name("gone"))
+        self.unit(self.scope.name)
+        self.holds(900)
+        self.assertEqual(self.sample(), (900, None, self.boot))
+
+        self.start_worker(120, age=5)
+        self.holds(100)
+        self.sample()
+        measured = [(RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 120, 100, 0)]
+        self.assertEqual(self.launches(), measured)
+
+        def retry(_unit, *, swap):
+            self.start_worker(100, age=5, role=None)    # remote, even the same stamp
+            return 950
+
+        with patch.object(host, "held_mb", retry):
+            self.assertEqual(self.sample(), (950, None, self.boot))
+        self.holds(1000)
+        self.assertEqual(self.sample(), (1000, None, self.boot))
+        self.assertEqual(self.launches(), measured)
+
+        self.start_worker(150, age=5)    # another local launch with the very same stamp
+        self.sample()
+        self.holds(180)
+        self.sample()
+        self.assertEqual(self.launches(), measured + [
+            (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 150, 180, 30)])
+
+    def test_missing_evidence_and_failed_recording_keep_the_ordinary_peaks(self):
+        self.start_worker(60)
+        self.launch(5)    # a valid stamp, but not the baseline's
+        self.assertEqual(self.sample(), (60, None, self.boot))
+        self.start_worker(80)
+        with patch.object(host, "held_mb", return_value=None):
+            self.assertEqual(self.sample(), (60, None, self.boot))
+        with patch.object(launch_memory, "snapshot", side_effect=RuntimeError):
+            self.assertEqual(self.sample(), (80, None, self.boot))
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute(launch_memory.SCHEMA)
+            db.execute("CREATE TRIGGER full BEFORE INSERT ON launch_memory "
+                       "BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        self.holds(300)
+        self.assertEqual(self.sample(), (300, None, self.boot))
+        self.assertEqual(self.launches(), [])
+
+    def test_launch_history_expires_by_launch_time(self):
+        self.start_worker(80)
+        self.sample()
+        self.ready("reviewer")
+        self.start_worker(100, age=5, role="reviewer")
+        self.holds(200)
+        with patch.object(history, "READINGS_KEPT_FOR", 5):
+            self.assertEqual(self.sample(), (80, 200, self.boot))
+        self.assertEqual(self.launches(), [
+            (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "reviewer", 0, 100, 200, 100)])
+
     def test_each_step_keeps_its_own_maximum_until_another_boot(self):
         self.assertEqual(self.sample(), (100, None, "boot-a"))
         self.holds(250)
@@ -213,6 +305,11 @@ class WorkerCharge(Sandbox):
                 db.execute(f"ALTER TABLE runs DROP COLUMN {column}")
         self.stamp.unlink()
         self.assertEqual(self.sample(), (None, None, None))
+        self.start_worker(80)
+        self.holds(200)
+        self.assertEqual(self.sample(), (200, None, self.boot))
+        self.assertEqual(self.launches(), [
+            (RUN, self.boot, NOW - 100, (NOW - 10) * 10**9, "executor", 1, 80, 200, 120)])
 
     def test_only_a_launch_of_this_slot_and_step_still_starting_counts(self):
         for age, slot in ((gate.STARTING, 1000), (-1, 1000), (101, 100)):
