@@ -737,6 +737,11 @@ def process_owner(pid=None):
     return {"pid": pid, "process_identity": host.process_identity(pid)}
 
 
+def process_boot(state):
+    owner = state.get("process_identity")
+    return text(owner, "boot") if isinstance(owner, dict) else None
+
+
 def containing_run(path):
     """The run folder containing a resolved path, if any."""
     runs = config.RUNS.resolve()

@@ -48,8 +48,7 @@ def _measured(baseline, peak):
 def current(db, state, launched, since, until):
     """The first-worker flag and exact observation key for a sampled local launch, if unique."""
     run_id = record.text(state, "run_id")
-    owner = state.get("process_identity")
-    boot = record.text(owner, "boot") if isinstance(owner, dict) else None
+    boot = record.process_boot(state)
     slot, role = state.get("slot_started_at"), state.get("step")
     step_at = state.get("step_at", slot)
     if not (run_id and boot and role in ("executor", "reviewer")

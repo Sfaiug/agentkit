@@ -27,7 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
-from . import machine_setup, suite_times, terminal, transitions, turns
+from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
 from . import waiter
@@ -107,7 +107,8 @@ def slot_lock(run_dir=None):
 StartingHolder = namedtuple("StartingHolder", "state launched_ns measured_mb remaining_mb")
 AdmissionDecision = namedtuple(
     "AdmissionDecision",
-    "prices global_peak state run_id queue_since at admitted peak starting free_mb min_free_mb starters admits")
+    "prices global_peak state run_id queue_since at admitted peak starting free_mb min_free_mb starters admits "
+    "slot_started_at slot_boot", defaults=(None, None))
 
 
 class _LaunchTime(float):
@@ -131,7 +132,7 @@ def _replayer(readings, minimum, load_max, frozen, cpu_exempt, task_blocked):
 
 _OBSERVE = threading.local()    # per-thread admission observation frame, capture and callback guard
 _REENTRANT, _FAILED = object(), object()
-observe_admission = None        # optional best-effort callback(AdmissionDecision) after unlock
+observe_admission = memory_comparison.observe
 
 
 def _active_capture():
@@ -535,8 +536,8 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
     so_far = history.peaks_so_far([other.get("run_id") for _, other, _ in starters])
     growth = []
     for index, other, at in starters:
-        measured = so_far.get(other.get("run_id")) or 0
-        mb = _run_peak(other, peak, forecasts) - measured
+        measured = so_far.get(other.get("run_id"))
+        mb = _run_peak(other, peak, forecasts) - (measured or 0)
         if mb > 0:
             growth.append((mb, at))
         if observed is not None and (copied := _copy_for_observe(other)) is not _FAILED:
@@ -862,7 +863,12 @@ def claim_slot(state, readings=None, launch=False):
     finally:
         _OBSERVE.capture = previous
     if capture is not None and "decision" in capture:
-        frame.append(capture["decision"])
+        decision = capture["decision"]
+        if admitted:
+            # Only the state _let_in just wrote identifies this slot. A retry may have an old one.
+            decision = decision._replace(slot_started_at=state["slot_started_at"],
+                                         slot_boot=run_record.process_boot(state))
+        frame.append(decision)
     return admitted
 
 
