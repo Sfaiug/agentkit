@@ -110,6 +110,18 @@ class NamedTransfer(unittest.TestCase):
             if stamp[2] == stamp[3]:
                 self.assertIs(stamp[2], stamp[3])
 
+    def test_followups_share_the_parent_name_and_device(self):
+        self.put("original")
+        for name in ("before", "after"):
+            self.put(name, followup={"run": "original"})
+        self.seed(1)
+        entries = record._read_named_hints(self.hint, os.path.realpath(config.RUNS))
+        stamp, parent = entries["original"]
+        for name in ("before", "after"):
+            child, value = entries[name]
+            self.assertIs(value["followup"]["run"], parent["run_id"])
+            self.assertIs(child[0], stamp[0])
+
     def test_deep_non_ascii_archive_under_tight_memory(self):
         for repo in ("acme/" + "component/" * 75 + "widgets-🌱",
                      "acme/" + "コンポーネント/" * 40 + "widgets-🌱"):

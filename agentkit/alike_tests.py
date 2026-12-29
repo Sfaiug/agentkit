@@ -7,7 +7,6 @@ Words (`[A-Za-z_][A-Za-z0-9_]{2,}`) count once per file. Rare words weigh more, 
 
 from collections import Counter
 import math
-import os
 import re
 
 from . import gitcall
@@ -26,26 +25,28 @@ def _git_path(name):
     return None if bad or any(p in ("", ".", "..") for p in file.split("/")) else file
 
 
-def _run(wt, *args, data=None):
+def _run(wt, *args, data=None, env=None):
     try:
-        code, out, _ = gitcall.tool_run(["git", "-C", str(wt), *args], decode=bytes, data=data)
+        code, out, _ = gitcall.tool_run(["git", "-C", str(wt), *args], decode=bytes, data=data, env=env)
     except OSError:
         return None
     return out if code == 0 else None
 
 
-def changed_files(wt, base):
+def changed_files(wt, base, *, env=None):
     """Both sides of a rename and deletions too, as in runs.task_files."""
-    names = _run(wt, "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")
-    return {os.fsdecode(raw) for raw in (names or b"").split(b"\0") if raw}
+    names = _run(wt, "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD", "--", env=env)
+    if names is not None:
+        return {raw.decode("utf-8", "surrogateescape") for raw in names.split(b"\0") if raw}
 
 
-def _changed_words(wt, base, keep):
+def _changed_words(wt, base, keep, env):
     changed = set()
     for i in range(0, len(keep), _BATCH):
         diff = _run(wt, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff",
                     "--no-textconv", f"{base}...HEAD", "--",
-                    *(f":(top,literal){p}" for p in keep[i:i + _BATCH]))
+                    *(f":(top,literal){p}".encode("utf-8", "surrogateescape")
+                      for p in keep[i:i + _BATCH]), env=env)
         if diff is None:
             return None
         in_hunk = False
@@ -59,30 +60,31 @@ def _changed_words(wt, base, keep):
     return changed
 
 
-def _batch_blobs(wt, base, files):
+def _batch_blobs(wt, base, files, env):
     if not isinstance(base, str) or len(base) not in (40, 64):
         return {}
     if not re.fullmatch(r"[0-9a-f]+", base):
         return {}
-    out = _run(wt, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", base, "--", *files)
+    out = _run(wt, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", base, "--",
+               *(p.encode("utf-8", "surrogateescape") for p in files), env=env)
     blobs = {}
     for entry in (out or b"").split(b"\0")[:-1]:
         meta, tab, name = entry.partition(b"\t")
         fields = meta.split()
         if (tab and len(fields) == 3 and fields[1] == b"blob"
                 and len(fields[2]) == len(base) and re.fullmatch(rb"[0-9a-f]+", fields[2])):
-            blobs[os.fsdecode(name)] = fields[2] + b"\0"
+            blobs[name.decode("utf-8", "surrogateescape")] = fields[2] + b"\0"
     return blobs
 
 
-def _file_words(wt, base, files, *, changed=None, subsequent=False):
+def _file_words(wt, base, files, *, changed=None, subsequent=False, env=None):
     """Reduce each file to a length and its matches unless `nearest` needs the full sets."""
     # Even the last batch can walk the same large tree hundreds of times. A single
     # remaining path or a small suite needn't start another Git process.
     listed = len(files) == _BATCH or (subsequent and len(files) > 1)
-    blobs = _batch_blobs(wt, base, files) if listed else {}
-    req = b"".join(blobs.get(p) or os.fsencode(f"{base}:{p}\0") for p in files)
-    out = _run(wt, "cat-file", "--batch", "-z", data=req)
+    blobs = _batch_blobs(wt, base, files, env) if listed else {}
+    req = b"".join(blobs.get(p) or f"{base}:{p}\0".encode("utf-8", "surrogateescape") for p in files)
+    out = _run(wt, "cat-file", "--batch", "-z", data=req, env=env)
     if out is None:
         return None
     at, found = 0, {}
@@ -116,15 +118,15 @@ def rarity(n, counts):
     return {w: math.log(1 + (n - k + 0.5) / (k + 0.5)) for w, k in counts.items()}
 
 
-def scores(wt, base, times, files, renamed):
+def scores(wt, base, times, files, renamed, *, env=None):
     entries = {name: p for name in times if (p := _git_path(name))}
     keep = sorted(files - set(entries.values()) - renamed)
-    if not entries or not (changed := _changed_words(wt, base, keep)):
+    if not entries or not (changed := _changed_words(wt, base, keep, env)):
         return {}
     paths = list(dict.fromkeys(entries.values()))
     matches = {}
     for i in range(0, len(paths), _BATCH):
-        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0)
+        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0, env=env)
         if batch is None:
             return {}
         matches.update(batch)

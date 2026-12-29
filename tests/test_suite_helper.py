@@ -4,6 +4,7 @@ or fails runs again here, and decides. Offline: a fake `ssh` plays the helper, f
 
 from contextlib import ExitStack
 import io
+import json
 import os
 import shutil
 from pathlib import Path
@@ -658,6 +659,103 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(self.prepare("unknown")[0], 0)
         self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\n")
 
+    def parcel_tips(self, parcel, heads):
+        parcel.seek(0)
+        with tarfile.open(fileobj=parcel) as tar:
+            self.assertEqual(tar.extractfile("heads").read().decode().split(), heads)
+            if "repo.bundle" not in tar.getnames():
+                return None
+            bundle = self.fake / "repo.bundle"
+            bundle.write_bytes(tar.extractfile("repo.bundle").read())
+        self.git("-C", str(self.repo), "bundle", "verify", str(bundle))
+        return self.git("-C", str(self.repo), "bundle", "list-heads", str(bundle)).split()
+
+    def test_a_parcel_keeps_both_tips_when_the_checkout_and_origin_move(self):
+        repo = ("-C", str(self.repo))
+        default = "refs/remotes/origin/main"
+        base = self.git(*repo, "rev-parse", default)
+        self.git(*repo, "commit", "-q", "--allow-empty", "-m", "tested")
+        tested = self.git(*repo, "rev-parse", "HEAD")
+        self.git(*repo, "commit", "-q", "--allow-empty", "-m", "newer")
+        newer = self.git(*repo, "rev-parse", "HEAD")
+
+        def advance(tar):
+            self.git(*repo, "update-ref", default, newer)
+            self.git(*repo, "checkout", "-q", "--detach", newer)
+
+        for known in ([], [tested]):
+            self.git(*repo, "checkout", "-q", "--detach", tested)
+            self.git(*repo, "update-ref", default, base)
+            parcel = io.BytesIO()
+            with patch.dict(os.environ, GIT_CONFIG_PARAMETERS="'safe.bareRepository=explicit'"):
+                helper._parcel(self.repo, "main", known, {}, parcel, turn=advance)
+            self.assertEqual(self.parcel_tips(parcel, [tested, base]),
+                             None if known else [tested, "HEAD", base, default])
+            self.assertEqual(self.git(*repo, "rev-parse", "HEAD", default).split(), [newer, newer])
+
+    def test_a_shared_clone_without_a_default_sends_only_head(self):
+        repo = self.repo
+        head = self.git("-C", str(repo), "rev-parse", "HEAD")
+        for n in range(6):   # Git follows this many alternates but no more
+            clone = self.fake / str(n)
+            self.git("clone", "-q", "--shared", str(repo), str(clone))
+            repo = clone
+        parcel = io.BytesIO()
+        with patch.dict(os.environ, {"GIT_DEFAULT_REF_FORMAT": "reftable"}):
+            helper._parcel(repo, "", [], {}, parcel)
+        self.assertEqual(self.parcel_tips(parcel, [head]), [head, "HEAD"])
+
+    def test_a_blobless_clone_bundles_missing_history(self):
+        repo = ("-C", str(self.repo))
+        self.git(*repo, "config", "uploadpack.allowFilter", "true")
+        (self.repo / ".gitattributes").write_text("file -delta\n")
+        (self.repo / "file").write_text("base")
+        self.git(*repo, "add", ".gitattributes", "file")
+        self.git(*repo, "commit", "-qm", "base")
+        base = self.git(*repo, "rev-parse", "HEAD")
+        self.git(*repo, "rm", "-q", ".gitattributes")
+        for text in ("first", "second", "new"):
+            (self.repo / "file").write_text(text)
+            self.git(*repo, "add", "file")
+            self.git(*repo, "commit", "-qm", text)
+        head = self.git(*repo, "rev-parse", "HEAD")
+        stale = "1" * len(head)
+        for name, known, fetches in (("cold", [], 1), ("incremental", [base], 1), ("inherited", [base], 1),
+                                     ("known", [head], 0), ("warm", [stale], 0), ("full", [], 0)):
+            clone, trace = self.fake / name, self.fake / f"{name}.json"
+            options = [] if name == "full" else ["--filter=blob:none"]
+            self.git("clone", "-q", *options, self.repo.as_uri(), str(clone))
+            self.git("-C", str(clone), "config", "attr.tree", base)
+            self.git("-C", str(clone), "replace", "--graft", head)   # locally hides the old file
+            parcel = io.BytesIO()
+            env = {"GIT_TRACE2_EVENT": str(trace)}
+            if name == "inherited":
+                env["GIT_CONFIG_PARAMETERS"] = ("'remote.origin.promisor=true' "
+                                                f"'remote.origin.url={self.repo.as_uri()}'")
+            with patch.dict(os.environ, env):
+                helper._parcel(clone, "main", known, {}, parcel, warm=name == "warm")
+            events = map(json.loads, trace.read_text().splitlines())
+            self.assertEqual(sum(e["event"] == "child_start" and "fetch" in e["argv"]
+                                 for e in events), fetches, name)
+            self.assertEqual(self.parcel_tips(parcel, [head, head]),
+                             None if name in ("known", "warm") else
+                             [head, "HEAD", head, "refs/remotes/origin/main"])
+            if name == "cold":
+                mirror = self.fake / "mirror"
+                self.git("init", "--bare", "-q", str(mirror))
+                self.git("-C", str(mirror), "bundle", "unbundle", str(self.fake / "repo.bundle"))
+                self.assertEqual(self.git("-C", str(mirror), "show", f"{head}~2:file"), "first")
+
+    def test_a_cold_parcel_fails_if_git_cannot_pack_its_history(self):
+        repo = ("-C", str(self.repo))
+        (self.repo / "file").write_text("missing")
+        self.git(*repo, "add", "file")
+        self.git(*repo, "commit", "-qm", "file")
+        blob = self.git(*repo, "rev-parse", "HEAD:file")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            helper._parcel(self.repo, "main", [], {}, io.BytesIO())
+
     def test_a_suite_sends_only_the_history_the_mac_lacks(self):
         (self.fake / f"has-{NEW}").touch()
         mirror, other = self.root / "mirrors" / "acme", self.root / "mirrors" / "other"
@@ -763,15 +861,9 @@ class HelperMac(unittest.TestCase):
             with patch.dict(os.environ, inherited):
                 helper._parcel(self.repo, "main", known, {}, parcel, commit=commit)
                 self.assertEqual({k: os.environ[k] for k in inherited}, inherited)
-            parcel.seek(0)
-            with tarfile.open(fileobj=parcel) as tar:
-                self.assertEqual(tar.extractfile("heads").read().decode().split(), [commit or head, base])
-                bundle = self.fake / "repo.bundle"
-                bundle.write_bytes(tar.extractfile("repo.bundle").read())
-            tips = self.git(*repo, "bundle", "list-heads", str(bundle)).split()
+            tips = self.parcel_tips(parcel, [commit or head, base])
             self.assertEqual(tips, [chosen, "HEAD"] if known else
                              [head, "HEAD", base, "refs/remotes/origin/main"])
-            self.git(*repo, "bundle", "verify", str(bundle))
 
         def send(commit, warm=False):
             return helper.start(1, 512, self.repo, lambda _: None, "true", one=True,

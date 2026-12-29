@@ -3,6 +3,7 @@ heavy suites: 2 at once (derived)
 id                                 title                     state        worker      round      age
 20260101-0900-ship-the-tally       Ship the tally so every   ● working    opus/astra  round 2/3  7m
                                    seat row says what the …
+  preparing
   3 processes · 1.2 GB
 20260101-0830-fix-the-parser       Fix the parser            ! needs you  opus/astra  round 0/2  30m
   0 processes · 0 KB

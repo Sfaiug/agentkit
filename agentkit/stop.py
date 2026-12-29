@@ -403,8 +403,9 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
     on it), then its loop and everything it started, then its checkout unless `keep`.  The
     state as recorded; a run already stopped as it stands; None where the run had ended
     already, or where `only_if` no longer holds of the record read under the lock, so there
-    was nothing to stop.  `owner_check` is the command's: only the seat a run belongs to stops
-    it by hand, while ak's own stops are anybody's."""
+    was nothing to stop.  A callable `keep` sees that same record, including any save failure
+    since the job listed its runs.  `owner_check` is the command's: only the seat a run belongs
+    to stops it by hand, while ak's own stops are anybody's."""
     run_id = run_dir.name
     log = log or run.note_in(run_dir / "log.txt")
     with run_record.recovery_lock(run_dir):
@@ -415,6 +416,8 @@ def end(run_dir, *, keep, why, log=None, extra=None, owner_check=False, only_if=
             return current
         if not stoppable(current) or (only_if and not only_if(current)):
             return None
+        if callable(keep):
+            keep = keep(current)
         kept = bool(keep or not worktrees.checkout_removable(current))
         current.update(state="stopped", verdict="STOPPED", finished_at=time.time(),
                        error=why, reported=True, stop_kept=kept)

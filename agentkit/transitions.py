@@ -12,6 +12,7 @@ from collections import Counter
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 from itertools import accumulate
@@ -20,7 +21,7 @@ from pathlib import Path
 from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
 
 
-RESUME_VISIBLE = 3600           # ak run status names a mid-turn resume in the age column for this long
+RESUME_VISIBLE = 3600           # ak run status shows a mid-turn resume notice for this long
 
 
 TURN_ROLES = ("executor", "fixer", "reviewer")   # the steps that are a model's turn to continue
@@ -1558,12 +1559,225 @@ def parkable_conflict(state, run_dir=None, now=None):
     return _integration_fail_guards(state, run_dir)
 
 
+_SYMREF_MAXDEPTH = 5    # matches Git's SYMREF_MAXDEPTH in refs.h
+_SYMLINK_MAX = 40       # POSIX SYMLOOP_MAX / Linux MAXSYMLINKS bound
+
+
+def _ref_base(own, common, ref):
+    """Map a Git ref name to `(store_dir, relative_ref)`, failing on unsafe paths."""
+    if (not ref or any(ch in ref for ch in "\0\r\n")
+            or ref.startswith("/") or ref.endswith("/") or "//" in ref
+            or any(part in ("", ".", "..") for part in ref.split("/"))):
+        raise config.Error("invalid Git ref name")
+    store, rel = own, ref
+    if ref.startswith("main-worktree/"):
+        store, rel = common, ref.removeprefix("main-worktree/")
+    elif ref.startswith("worktrees/"):
+        parts = ref.split("/", 2)
+        if len(parts) != 3:
+            raise config.Error("invalid Git ref name")
+        store, rel = common / "worktrees" / parts[1], parts[2]
+    if "/" not in rel or rel.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")):
+        return store, rel
+    if rel.startswith("refs/"):
+        return common, rel
+    raise config.Error("invalid Git ref name")
+
+
+def _path_pointer(path, *, optional=False):
+    """Identity of a Git layout pointer without watching a Git directory's ctime."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    # A directory's ctime moves on index.lock from a background status.
+    return ("dir", info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else ("entry", gitcall._stat_id(info))
+
+
+def _symbolic_ref(wt, env, ref, *, recurse=True):
+    """Resolve `ref` as a symbolic ref, None if direct/unborn, raising on corrupt or stopped Git."""
+    cmd = ["git", "-C", str(wt), "symbolic-ref", "--quiet",
+           *([] if recurse else ["--no-recurse"]), "--", ref]
+    code, out, err = gitcall.tool_run(cmd, env=env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git symbolic-ref stopped in {wt}")
+    if code == 1 and not out:
+        return None
+    if code == 0 and out.endswith(b"\n") and len(out) > 1:
+        return os.fsdecode(out.removesuffix(b"\n"))
+    raise config.Error(f"cannot read symbolic ref in {wt}")
+
+
+def _resolve_dir(path, root_dir):
+    """Resolve `path`, recording every symlink hop and each dir stat at or under `root_dir`."""
+    root_parts = Path(os.path.abspath(root_dir)).parts
+    rel_parts = path.relative_to(root_dir).parts
+    cur = Path(root_parts[0])
+    pending = ([(p, False) for p in root_parts[1:-1]]
+               + [(root_parts[-1], True)]
+               + [(p, True) for p in rel_parts])
+    hops, dirs, count = [], [], 0
+    while pending:
+        part, watch = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        nxt = cur / part
+        linfo = os.lstat(nxt)
+        if stat.S_ISLNK(linfo.st_mode):
+            count += 1
+            if count > _SYMLINK_MAX:
+                raise config.Error("symlink chain too deep in Git refs")
+            raw = os.readlink(os.fsencode(nxt))
+            hops.append((nxt, gitcall._stat_id(linfo), raw))
+            target = Path(os.fsdecode(raw))
+            tparts = target.parts[1:] if target.is_absolute() else target.parts
+            if target.is_absolute():
+                cur = Path(target.parts[0])
+            if tparts:
+                # Watch the resolved target dir itself, never /tmp or .git parents above it.
+                pending = [(p, False) for p in tparts[:-1]] + [(tparts[-1], watch)] + pending
+            continue
+        if not stat.S_ISDIR(linfo.st_mode):
+            raise config.Error("unexpected non-directory in Git refs")
+        cur = nxt
+        if watch:
+            dirs.append((cur, gitcall._stat_id(linfo)))
+    info = os.lstat(cur)
+    if not stat.S_ISDIR(info.st_mode):
+        raise config.Error("unexpected non-directory in Git refs")
+    return tuple(hops), tuple(dirs), (cur, gitcall._stat_id(info))
+
+
+def _absent_ref_parent(path, refs_root):
+    """Nearest existing directory under `refs_root`, so a transient loose symref still trips."""
+    cur = path.parent
+    while True:
+        try:
+            os.lstat(cur)
+        except FileNotFoundError:
+            if cur in (refs_root, cur.parent):
+                return None
+            cur = cur.parent
+            continue
+        return _resolve_dir(cur, refs_root)
+
+
+def _read_regular_ref(path, linfo=None):
+    """Read a regular ref file without following symlinks or blocking on a FIFO."""
+    linfo = os.lstat(path) if linfo is None else linfo
+    if not stat.S_ISREG(linfo.st_mode):
+        raise config.Error("unsupported Git ref entry")
+    with open(path, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as fh:
+        finfo = os.fstat(fh.fileno())
+        if not stat.S_ISREG(finfo.st_mode) or (linfo.st_dev, linfo.st_ino) != (finfo.st_dev, finfo.st_ino):
+            raise config.Error("Git ref changed while reading")
+        data = fh.read(gitcall.METADATA_CAP + 1)
+        if len(data) > gitcall.METADATA_CAP:
+            raise config.Error("Git ref exceeds size bound")
+        return gitcall._stat_id(linfo), gitcall._stat_id(finfo, fh.fileno()), data
+
+
+def _files_head_chain(own, common):
+    """Bounded identity snapshot of `HEAD` and its symbolic ref chain in a files backend."""
+    ref, seen, chain = "HEAD", set(), []
+    for _ in range(_SYMREF_MAXDEPTH):
+        if ref in seen:
+            raise config.Error("HEAD symbolic ref chain is cyclic")
+        seen.add(ref)
+        store, rel = _ref_base(own, common, ref)
+        path = store / rel
+        try:
+            linfo = os.lstat(path)
+        except FileNotFoundError:
+            if not rel.startswith("refs/"):
+                raise config.Error("missing Git HEAD")
+            return ref, (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
+        links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
+        if stat.S_ISLNK(linfo.st_mode):
+            # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
+            target = os.readlink(os.fsencode(path))
+            if not target.startswith(b"refs/"):
+                raise config.Error("unsupported symbolic ref link")
+            chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
+            ref = os.fsdecode(target)
+            continue
+        entry = _read_regular_ref(path, linfo)
+        chain.append((ref, "file", links, *entry))
+        if not entry[2].startswith(b"ref:"):
+            return (None if len(chain) == 1 else ref), tuple(chain)
+        target = entry[2][4:].lstrip(b" \t").rstrip(b" \t\r\n")
+        if not target or any(b in target for b in (b"\n", b"\r", b"\0")):
+            raise config.Error("malformed symbolic ref")
+        ref = os.fsdecode(target)
+    raise config.Error("HEAD symbolic ref chain is too deep")
+
+
+def _reftable_head_state(wt, env, own, common):
+    """Bounded snapshot of the reftable stacks and HEAD chain that feed `onbranch`."""
+    ref, seen, chain, stores = "HEAD", set(), [], {own}
+    for _ in range(_SYMREF_MAXDEPTH):
+        if ref in seen:
+            raise config.Error("HEAD symbolic ref chain is cyclic")
+        seen.add(ref)
+        stores.add(_ref_base(own, common, ref)[0])
+        target = _symbolic_ref(wt, env, ref, recurse=False)
+        if target is None:
+            terminal = None if not chain else ref
+            chain.append((ref, None))
+            break
+        chain.append((ref, target))
+        ref = target
+    else:
+        raise config.Error("HEAD symbolic ref chain is too deep")
+    tables = tuple((s, _resolve_dir(s / "reftable", s / "reftable"),
+                    _read_regular_ref(s / "reftable" / "tables.list"))
+                   for s in sorted(stores))
+    return terminal, (_path_pointer(own / "HEAD"), tuple(chain), tables)
+
+
+def _onbranch_inputs(wt, env):
+    """Snapshot the ref inputs Git reads for `includeIf.onbranch:`."""
+    try:
+        own, common = gitcall.git_dir(wt, env=env), gitcall.common_dir(wt, env=env)
+    except gitcall.Stopped:
+        raise
+    except config.Error:
+        raise config.Error(f"cannot read Git directory in {wt}") from None
+    code, out, err = gitcall.tool_run(["git", "-C", str(wt), "rev-parse", "--show-ref-format"], env=env)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git rev-parse stopped in {wt}")
+    if code != 0:
+        raise config.Error(f"cannot read ref storage in {wt}")
+    fmt = out.strip()
+    if fmt == "--show-ref-format":
+        if (own / "reftable").exists() or (common / "reftable").exists():
+            raise config.Error(f"unsupported ref storage in {wt}")
+        fmt = "files"
+    elif fmt not in ("files", "reftable"):
+        raise config.Error(f"unsupported ref storage in {wt}")
+    # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
+    resolved = _symbolic_ref(wt, env, "HEAD")
+    terminal, head = (_files_head_chain(own, common) if fmt == "files"
+                      else _reftable_head_state(wt, env, own, common))
+    if terminal != resolved:
+        raise config.Error(f"HEAD changed while reading in {wt}")
+    return (own, common, fmt, resolved, _path_pointer(Path(wt) / ".git"),
+            _path_pointer(own / "commondir", optional=True), head)
+
+
 def _origin_settings(wt, env):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-    entries = gitcall.git(wt, "config", "--null", "--show-origin", "--list",
-                          env=env, decode=bytes).split(b"\0")[:-1]
+    raw = gitcall.git(wt, "config", "--null", "--show-origin", "--list",
+                      env=env, decode=bytes)
+    if (raw and not raw.endswith(b"\0")) or len(entries := raw.split(b"\0")[:-1]) % 2:
+        raise config.Error(f"incomplete git config listing in {wt}")
     configured = [entry.partition(b"\n")[2] for entry in entries[1::2]
                   if entry.startswith(b"remote.origin.url\n")]
     if not configured or not configured[-1].strip() or not url.strip():
@@ -1575,7 +1789,13 @@ def _origin_settings(wt, env):
         if source.startswith(b"file:"):
             path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
             files[path] = gitcall._stat_id(path.stat())
-    return url, configured, files
+    onbranch = (
+        _onbranch_inputs(wt, env)
+        if any((key := entry.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
+               and key.endswith(b".path") for entry in entries[1::2])
+        else None
+    )
+    return url, configured, files, onbranch
 
 
 def origin_branch_sha(wt, ref):
