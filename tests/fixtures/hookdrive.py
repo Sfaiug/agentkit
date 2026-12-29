@@ -52,6 +52,10 @@ ROOT = Path(os.environ.get("AK_ROOT") or Path(AK).resolve().parents[1])
 # Where each harness keeps the hooks its adapter registers, under HOME.
 FILES = {"claude": ".claude/settings.json", "grokbuild": ".grok/hooks/agentkit.json"}
 
+AGAIN = ("Any message the owner types counts as the answer to every open question: "
+         "ask again at once any it leaves open.")
+ALLOWED = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": AGAIN}}
+
 # What the handlers of one event did together: the first failing exit code (0 when none
 # failed), their stdout and stderr one after another, and each JSON object one printed, which
 # is what the harness reads back as its answer.

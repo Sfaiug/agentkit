@@ -2214,7 +2214,7 @@ def ask(event):
                 "reason": f"ak did not ask the owner this: {str(exc).rstrip('.')}. Ask again"}
     if failed:
         return {"decision": "block", "reason": "ak could not record this question. Ask again"}
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notify.AGAIN}}
+    return notify.QUESTION_CONTEXT
 
 
 def answered(event):
