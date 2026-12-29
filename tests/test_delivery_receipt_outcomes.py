@@ -323,6 +323,12 @@ class DeliveryReceipts(Sandbox):
         self.propose([a, b])
         with closing(sqlite3.connect(history.path())) as db:
             with db:
+                db.execute("INSERT INTO checks SELECT * FROM checks WHERE kind='chosen' AND run_id='land'")
+            self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+            with db:
+                db.execute("DELETE FROM checks WHERE rowid=last_insert_rowid()")
+            self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 1)
+            with db:
                 db.execute("ALTER TABLE checks DROP COLUMN selected_times")
             self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
             self.assertEqual(verification_selection.compare(1)["observed"], 2)

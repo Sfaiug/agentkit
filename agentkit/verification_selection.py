@@ -134,33 +134,42 @@ def _measured(rows, tests, matches, written, merged):
     for command, split, rerun, code, narrow, requested, started, finished, blob in rows:
         if (len(splits) == CHECKS or split in splits or not matches(command)
                 or any(type(value) is not int or value != 0 for value in (code, narrow))
-                or type(rerun) is not int or rerun not in (0, 1) or rerun and split is None
+                or type(rerun) is not int or rerun not in (0, 1) or (rerun and split is None)
                 or not batch_replay._in_order(written, requested, started, finished, merged)
                 or type(blob) is not bytes or len(blob) > packed):
             return False
         splits.add(split)
         packed -= len(blob)
-        stream = zlib.decompressobj()
-        raw = stream.decompress(blob, expanded + 1)
-        if len(raw) > expanded or not stream.eof or stream.unused_data:
+        times, size = _group_times(blob, expanded)
+        expanded -= size
+        if not missing.issuperset(times):
             return False
-        expanded -= len(raw)
-        times = json.loads(raw.decode(), object_pairs_hook=landing_history._unique, parse_constant=int)
-        if type(times) is not dict or not missing.issuperset(times):
-            return False
-        for name, seconds in times.items():
-            if (not re.fullmatch(r"[^\s\0\ufffd]+", name)
-                    or type(seconds) not in (int, float) or seconds < 0):
-                return False
-        suite_times._positive_total(times.values())
         missing.difference_update(times)
     if missing:
         return False
-    if len(splits) == 1:
+    count = len(splits)
+    if count == 1 or None in splits:
         return splits == {None}
     token = next(iter(splits)).partition(":")[0]
     return (re.fullmatch("[0-9a-f]{24}", token)
-            and splits == {f"{token}:{k}/{len(splits)}" for k in range(1, len(splits) + 1)})
+            and splits == {f"{token}:{k}/{count}" for k in range(1, count + 1)})
+
+
+def _group_times(blob, remaining):
+    """Read one complete stream as written by history._selected_times, within the member's budget."""
+    stream = zlib.decompressobj()
+    raw = stream.decompress(blob, remaining + 1)
+    if len(raw) > remaining or not stream.eof or stream.unused_data:
+        raise ValueError("invalid or oversized stream")
+    times = json.loads(raw.decode(), object_pairs_hook=landing_history._unique, parse_constant=int)
+    if type(times) is not dict:
+        raise ValueError("expected test times")
+    for name, seconds in times.items():
+        if (not re.fullmatch(r"[^\s\0\ufffd]+", name)
+                or type(seconds) not in (int, float) or seconds < 0):
+            raise ValueError("invalid test time")
+    suite_times._positive_total(times.values())
+    return times, len(raw)
 
 
 def _files(items, objects):
