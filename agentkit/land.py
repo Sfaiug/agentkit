@@ -1556,16 +1556,22 @@ def _check_tests(directory, state, scratch, tree, command, piece, tests, log, ov
         return {"land": tree}
     identity = gitcall.commit_identity(scratch)
     log_path = directory / f"lander-{tree}-tests.log"
-    absent = []
+    absent, exits = [], []
     with landing_history.check(directory, state, identity, "narrow", batch) as attempt:
         ok, text, red = _check(directory, state, scratch, [command], log_path, log, suite=command,
-                               shard=piece or None, only=tests, absent=absent, over=over,
+                               shard=piece or None, only=tests, absent=absent, exits=exits, over=over,
                                attempt=attempt)
         _put_back(scratch, identity["head_sha"])
         if ok or absent:
             attempt.outcome = "pass"
             return {"land": tree}
         if not red.get("tests"):
+            # gate.unnamed turns a zero into a 1. Only the original exits distinguish silence.
+            if (attempt.marks == [1] and type(attempt.marks[0]) is int
+                    and not red.get("interrupted") and not red.get("short")
+                    and len(exits) == 1 and type(exits[0]) is list and len(exits[0]) > 1
+                    and all(type(code) is int and code == 0 for code in exits[0])):
+                attempt.outcome = "unanswered"
             return {}
         attempt.outcome = "fail"
         return {"fix": {"line": prompts.first_failure(text), "log": str(log_path), **red}}

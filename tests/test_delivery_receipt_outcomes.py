@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
+import zlib
 
 from fixtures.sandbox import Sandbox
 from agentkit import (batch_replay, config, gate, history, landing_history, verification_patterns,
@@ -268,13 +269,14 @@ class DeliveryReceipts(Sandbox):
             "tests": [{"name": name, "reason": "edited", "estimated_seconds": 3} for name in names], **fields}))
         os.utime(path, (written, written))
 
-    def approve(self, run="land", number=1, head="d" * 40, at=21, verdict="PASS"):
+    def approve(self, run="land", number=1, head="d" * 40, at=21, verdict="PASS", groups=((None, None),)):
         """A review approved at `at` whose chosen tests ran from 22 to 25, of a change merged at 26."""
         history.start_run(run, repo="acme", started_at=2)
         history.record_review(run, f"review-{number}-{at}", harness="acme", model="model", blocking=0, followup=0,
                               note=0, round=number, verdict=verdict, approved_at=at, reviewed_head_sha=head)
-        with history.check((run, number, "chosen", head), SUITE, 20) as ended:
-            ended["exit"] = 0
+        for split, times in groups:
+            with history.check((run, number, "chosen", head, split), SUITE, 20) as ended:
+                ended.update(exit=0, selected=times)
         history.observed_merge(run, 26)
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("UPDATE checks SET started_at=22, finished_at=25 WHERE kind='chosen'")
@@ -302,6 +304,103 @@ class DeliveryReceipts(Sandbox):
         with patch.object(verification_selection, "MEMBERS", 1):
             self.assertEqual(verification_selection.compare(1),
                              dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1}))
+
+    def test_measured_requires_each_exact_case_once_before_counting_files_and_panels(self):
+        self.failed_tip()
+        a, b = "fee.t::tax", "fee.t#α"
+        self.approve(groups=[(None, {b: 0, a: 2.5})])
+        self.propose([a, b], reference_matches=["worker.t"])
+        expected = verification_selection.compare(1)
+        self.assertEqual((expected["choices"], expected["selected"], expected["extra"]["reference_matches"]),
+                         (1, 1, 1))
+        self.approve("older")
+        self.propose(["bad.t"], "older", coedit_matches=["worker.t"])
+        self.assertEqual(verification_selection.compare(1, measured=True), expected)
+        for names in ([], [a], [a, b, b], [a, "fee.t"], [a, "fee.t#β"], [a, b, "more.t"]):
+            with self.subTest(names=names):
+                self.propose(names)
+                self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+        self.propose([a, b])
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("INSERT INTO checks SELECT * FROM checks WHERE kind='chosen' AND run_id='land'")
+            self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+            with db:
+                db.execute("DELETE FROM checks WHERE rowid=last_insert_rowid()")
+            self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 1)
+            with db:
+                db.execute("ALTER TABLE checks DROP COLUMN selected_times")
+            self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+            self.assertEqual(verification_selection.compare(1)["observed"], 2)
+            self.assertNotIn("selected_times", {row[1] for row in db.execute("PRAGMA table_info(checks)")})
+
+    def test_measured_needs_one_complete_chosen_split_in_any_order(self):
+        self.failed_tip()
+        token = "a" * 24
+        first, second = token + ":1/2", token + ":2/2"
+        self.approve(groups=[(second, {"worker.t": 1}), (first, {"fee.t": 3})])
+        self.propose(["fee.t", "worker.t"])
+        observed = lambda: verification_selection.compare(1, measured=True)["observed"]
+        with closing(sqlite3.connect(history.path())) as db, patch.object(verification_selection, "CHECKS", 2):
+            row, rerun = db.execute("SELECT rowid, rerun FROM checks WHERE split_id=?", (first,)).fetchone()
+            self.assertEqual((rerun, observed()), (1, 1))
+            for field, value in (
+                    *(("split_id", split) for split in (None, second, token + ":01/2", token + ":1/3",
+                                                        token + ":3/2", "b" * 24 + ":1/2")),
+                    ("command", "other"), ("exit", None), ("exit", 1), ("narrow", 1), ("narrow", None),
+                    ("requested_at", 19), ("requested_at", 23), ("started_at", 26), ("finished_at", 27),
+                    ("selected_times", None), ("selected_times", zlib.compress(b'{"fee.t":1,"worker.t":2}')),
+                    ("selected_times", zlib.compress(b'{"fee.t":0}'))):
+                with self.subTest(field=field, value=value):
+                    old, = db.execute(f"SELECT {field} FROM checks WHERE rowid=?", (row,)).fetchone()
+                    with db:
+                        db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (value, row))
+                    self.assertEqual(observed(), 0)
+                    with db:
+                        db.execute(f"UPDATE checks SET {field}=? WHERE rowid=?", (old, row))
+            self.assertEqual(observed(), 1)
+            # Even an unfinished attempt past the row limit contradicts the complete split.
+            with history.check(("land", 1, "chosen", "d" * 40), SUITE, 30):
+                pass
+            self.assertEqual(observed(), 0)
+            self.assertEqual(verification_selection.compare(1)["observed"], 1)
+
+    def test_measured_requires_one_bounded_stream_of_valid_times_per_group(self):
+        self.failed_tip()
+        self.approve()
+        self.propose(["a", "b"])
+        raw = b'{"a":1,"b":2}'
+        good = zlib.compress(raw)
+        with closing(sqlite3.connect(history.path())) as db:
+            def observe(blob):
+                with db:
+                    db.execute("UPDATE checks SET selected_times=? WHERE kind='chosen'", (blob,))
+                return verification_selection.compare(1, measured=True)["observed"]
+
+            self.assertEqual(observe(good), 1)
+            for blob in (good[:-1], good + b"x", good + good, raw, raw.decode(),
+                         zlib.compress(raw.decode().encode("utf-16")), zlib.compress(b'{"a":0,"a":1,"b":2}'),
+                         zlib.compress(b'["a","b"]'), zlib.compress(b'{"a":1e308,"b":1e308}'),
+                         *(zlib.compress(raw.replace(b"1", bad)) for bad in
+                           (b"true", b"null", b'"1"', b"-1", b"NaN", b"Infinity", b"1e999"))):
+                with self.subTest(blob=blob):
+                    self.assertEqual(observe(blob), 0)
+            self.propose(["a b"])
+            self.assertEqual(observe(zlib.compress(b'{"a b":1}')), 0)
+
+    def test_the_byte_limits_cover_all_groups_together(self):
+        self.failed_tip()
+        token = "b" * 24
+        self.approve(groups=[(token + ":1/2", None), (token + ":2/2", None)])
+        self.propose(["a", "b"])
+        with closing(sqlite3.connect(history.path())) as db, patch.object(verification_selection, "RECEIPT", 1024):
+            # Exactly full expanded, over expanded, then over compressed alone.
+            for size, level, expected in ((512, 6, 1), (513, 6, 0), (512, 0, 0)):
+                with db:
+                    for k, name in enumerate(("a", "b"), 1):
+                        blob = zlib.compress(json.dumps({name: 1}).encode().ljust(size), level)
+                        db.execute("UPDATE checks SET selected_times=? WHERE split_id=?", (blob, f"{token}:{k}/2"))
+                self.assertEqual(verification_selection.compare(1, measured=True)["observed"], expected)
 
     def test_a_damaged_case_suffix_cannot_turn_into_a_file_match(self):
         self.failed_tip()
