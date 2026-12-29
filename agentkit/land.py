@@ -1159,9 +1159,8 @@ def _fetch_target(state, *, merged=False):
 
 def _unproven(turn, owed, repo, tip, log):
     """The merges `owed` that no commit of the target proves.  One whose tree passed the whole
-    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands.
-    They are settled only once none is left: till then a proven one's run may still have to carry
-    the tip's check or its repair (`_prove_tip`)."""
+    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands."""
+    owed = [merge for merge in owed if not merge.get("proven")]
     since = next((merge["commit"] for merge in owed if merge["commit"]), None)
     # not `git log`, which prints signatures among its lines where `log.showSignature` is on
     words = (since and gitcall.git(repo, "rev-list", "--first-parent", "--format=%T",
@@ -1171,11 +1170,9 @@ def _unproven(turn, owed, repo, tip, log):
         kept = trees.get(tree, {})
         if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
             held = {older for older, _ in rows[index:]}
-            left = [merge for merge in owed if merge["commit"] not in held]
-            if not left:
-                behind.settle(turn, owed)
-                log(f"{commit[:12]} passed the whole suite and settles the {len(owed)} merges it holds")
-            return left
+            behind.prove(turn, proven := [merge["run"] for merge in owed if merge["commit"] in held])
+            log(f"{commit[:12]} passed the whole suite and proves the {len(proven)} merges it holds")
+            return [merge for merge in owed if merge["run"] not in proven]
     return owed
 
 
@@ -1229,7 +1226,7 @@ def _prove_tip(turn, held, log):
                 return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
                                 red["piece"] if again else "", text, again, log)
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
-    behind.settle(turn, owed)
+    behind.settle(turn, [merge["run"] for merge in owed])
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 

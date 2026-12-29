@@ -131,7 +131,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.late()
         self.merge("fix-b")
         self.member("later", joined=4, **{"later.txt": "x\n"})
-        self.assertEqual((self.led(), self.unproven()), ("later", ["fix-b"]))
+        self.assertEqual(self.led(), "later")
+        with patch.object(land, "_code", return_value="d" * 40):    # ak updates: no evidence answers
+            self.assertEqual(self.unproven(), ["fix-b"])
 
     def test_the_oldest_merges_own_commit_that_passed_proves_it(self):
         self.merge("fix-a")
