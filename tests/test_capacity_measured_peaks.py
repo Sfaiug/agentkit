@@ -168,9 +168,9 @@ class CapacityMeasuredPeaks(unittest.TestCase):
             db.execute(launch_memory.SCHEMA)
             db.execute("UPDATE runs SET executor_start_mb=800, reviewer_start_mb=900")
 
-            def launch(run, at, first, peak, baseline=100, role="executor", observed=1):
-                db.execute("INSERT INTO launch_memory VALUES (?, 'boot', ?, ?, ?, ?, ?, ?, ?)",
-                           (run, at - 1, at * 10**9, observed, role, first, baseline, peak))
+            def launch(run, at, first, peak, baseline=100, role="executor", observed=1, boot="boot"):
+                db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (run, boot, at - 1, at * 10**9, observed, role, first, baseline, peak))
 
             # Launch order reverses finish order. The oldest finish still supplies launches.
             for i in range(6):
@@ -191,6 +191,7 @@ class CapacityMeasuredPeaks(unittest.TestCase):
                 launch("b", NOW - 90 + i, 0, bad)
             launch("b", NOW - 80, 2, 999)
             launch("b", NOW - 79, 1, 999, role="merge")
+            launch("b", NOW - 78, 1, 999, boot=" \t ")
 
         queries = []
         connect = history._connect
@@ -235,6 +236,41 @@ class CapacityMeasuredPeaks(unittest.TestCase):
         self.assertEqual(prices, {})
         self.assertEqual(prices.runs, {})
         self.assertFalse(history.path().exists())
+
+    def test_forecast_inputs_skip_damaged_text_without_losing_other_launches(self):
+        repo = "/home/fixture/code/acme"
+        self.add_run("good", receipt_repo=repo)
+        prices = history.PeakPrices()
+        history.recent_peak_rss_mb(prices)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+            for i, column in enumerate(("run_id", "boot", "slot_started_at", "baseline_mb", "peak_mb")):
+                db.execute("INSERT INTO launch_memory VALUES ('good', 'boot', ?, ?, ?, 'executor', 1, 50, 999)",
+                           (NOW - 120, (NOW - 100) * 10**9, i))
+                db.execute(f"UPDATE launch_memory SET {column}=CAST(X'FF' AS TEXT) WHERE observed_ns=?", (i,))
+            db.execute("INSERT INTO launch_memory VALUES ('good', 'boot', ?, ?, 9, 'executor', 1, 50, 200)",
+                       (NOW - 120, (NOW - 90) * 10**9))
+        self.assertEqual(history.forecast_inputs(prices, {repo}), {repo: ([200], [])})
+
+    def test_forecast_inputs_compare_nanosecond_stamps_to_exact_seconds(self):
+        repo = "/home/fixture/code/acme"
+        start = 1_800_000_000
+        # Both fractions are exact in seconds but round in opposite directions at nanosecond scale.
+        self.add_run("first", finished=start + 2.125, receipt_repo=repo)
+        self.add_run("last", finished=start + 3.375, receipt_repo=repo)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+            for run, slot, offset, peak in (
+                    ("first", 0, 375_000_000, 200),
+                    ("first", 1.375, 1_375_000_000, 210),
+                    ("first", 2, 2_125_000_000, 220),
+                    ("last", 3, 3_375_000_001, 999)):
+                db.execute("INSERT INTO launch_memory VALUES (?, 'boot', ?, ?, 1, 'executor', 1, 50, ?)",
+                           (run, start + slot, start * 10**9 + offset, peak))
+        prices = history.PeakPrices()
+        with patch.object(history.time, "time", return_value=start + 7 * 86400 + .375):
+            history.recent_peak_rss_mb(prices)
+        self.assertEqual(history.forecast_inputs(prices, {repo}), {repo: ([200, 210, 220], [])})
 
     def test_corrected_recent_receipt_counts_immediately(self):
         self.add_run("real-1", peak=200.0, receipt_repo="/home/fixture/code/acme")

@@ -2861,11 +2861,19 @@ def forecast_inputs(prices, wanted):
 
     A checkout can have enough launches even when it has too few runs for a lifetime price.
     """
+    def text(raw):
+        # A decoding error would otherwise end the entire cursor before we can skip the row.
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            return None
+
     if not prices.runs or not wanted:
         return {}
     streams = {repo: (deque(maxlen=prices.k), deque(maxlen=prices.k)) for repo in wanted}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
+            db.text_factory = text
             for repo, first, mb in launch_memory.readings(db, prices.since, prices.until, prices.runs):
                 if repo in streams:
                     starts, growth = streams[repo]

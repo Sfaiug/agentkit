@@ -33,20 +33,27 @@ CREATE TABLE IF NOT EXISTS launch_memory (
 """
 
 
+def _ns(seconds, *, round_up=False):
+    # Scaling epoch seconds as a float loses low bits of the launch stamp. Round inward
+    # only after exact scaling so both ends of the interval stay inclusive.
+    num, den = seconds.as_integer_ratio()
+    return (num * NS_PER_SECOND + (den - 1 if round_up else 0)) // den
+
+
 def readings(db, since, until, runs):
     """Yield measured starts and increases in primary key order, including tied launch stamps."""
     rows = db.execute(
-        "SELECT run_id, launched_ns, slot_started_at, first, baseline_mb, peak_mb, growth_mb "
+        "SELECT run_id, boot, launched_ns, slot_started_at, first, baseline_mb, peak_mb, growth_mb "
         "FROM launch_memory WHERE launched_ns BETWEEN ? AND ? "
         "AND typeof(launched_ns)='integer' AND typeof(observed_ns)='integer' AND observed_ns >= 0 "
-        "AND typeof(boot)='text' AND boot != '' AND role IN ('executor', 'reviewer') "
+        "AND role IN ('executor', 'reviewer') "
         "AND first IN (0, 1) ORDER BY launched_ns, run_id, boot, observed_ns",
-        (since * NS_PER_SECOND, until * NS_PER_SECOND))
-    for run_id, launched, slot, first, baseline, peak, growth in rows:
-        if run_id not in runs:
+        (_ns(since, round_up=True), _ns(until)))
+    for run_id, boot, launched, slot, first, baseline, peak, growth in rows:
+        if run_id not in runs or not isinstance(boot, str) or not boot.strip():
             continue
         repo, finished = runs[run_id]
-        if not (record.finite_number(slot) and slot * NS_PER_SECOND <= launched <= finished * NS_PER_SECOND):
+        if not (record.finite_number(slot) and _ns(slot, round_up=True) <= launched <= _ns(finished)):
             continue
         # SQLite arithmetic can turn a malformed baseline into a plausible increase.
         if not (record.finite_number(baseline) and baseline > 0 and record.finite_number(peak) and peak > 0):
