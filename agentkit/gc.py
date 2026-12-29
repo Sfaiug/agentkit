@@ -627,13 +627,13 @@ def drop_remote_branch(state, report):
     report(f"gc: remove remote-branch {branch}")
 
 
-def stale_worktree(wt, now, paths, left):
+def stale_worktree(wt, now, paths, left, *, automatic=False):
     """The collector's item for a checkout under ~/.agentkit/wt nothing comes back for, or None.
 
     One whose run left no record, a day after its last use (`last_used`): the line's
     scratch, a seat's own checkout, or one whose run never wrote its `run.json` -- unless one
     is being written, somebody is in the run's directory, or it holds work not yet committed
-    (`holds_work`).  A record that
+    (`orphan_removal`).  A record that
     cannot be read is still a record.
     And a run that passed and whose delivery
     ended without a merge -- the merge failed, or none was asked for -- a week after it
@@ -649,9 +649,9 @@ def stale_worktree(wt, now, paths, left):
     if not retention.present(directory / "run.json"):
         if (not record.writing(directory) and not retention.busy(directory, paths)
                 and retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
-                and not holds_work(wt)):
+                and (how := orphan_removal(wt, automatic=automatic))):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
-                    "why": "no run record"}
+                    "why": "no run record", **({"empty": True} if how == "empty" else {})}
         return None
     state = retention.read_json(directory / "run.json")
     finished = (state or {}).get("finished_at")
@@ -694,13 +694,36 @@ def last_used(wt):
     return max(times)
 
 
+def orphan_removal(wt, *, automatic=False):
+    """How an orphan folder under ~/.agentkit/wt may go, or None to keep it: `'empty'` for an
+    empty folder with no `.git` under automatic collection, `'tree'` for a disposable Git
+    worktree (or a manual pass taking a folder whose `.git` went first).
+
+    Under automatic collection, lacking `.git` never authorizes recursion: a plain folder may
+    hold drafts, links or nested repositories, so only a readable, genuinely empty directory
+    is eligible, removed with `rmdir`.
+    """
+    if not automatic:
+        if not os.path.lexists(os.path.join(wt, ".git")):
+            return "tree"
+        return None if holds_work(wt) else "tree"
+    try:
+        with retention.reading(wt, directory=True) as fd:
+            try:
+                os.lstat(".git", dir_fd=fd)
+            except FileNotFoundError:
+                with os.scandir(fd) as entries:
+                    return "empty" if next(entries, None) is None else None
+    except OSError:
+        return None
+    return None if holds_work(wt) else "tree"
+
+
 def holds_work(wt):
-    """Whether removing a checkout no run owns could lose work not yet committed, as git
+    """Whether removing a Git checkout no run owns could lose work not yet committed, as git
     sees it.
 
-    A folder with no `.git` is no checkout and holds none: an empty one a lander or a run
-    killed while making its checkout leaves, or what a removal cut short left once `.git`
-    went first.  Nor does a checkout ak never finished making, still locked as `gitcall.MAKING`.
+    A checkout ak never finished making, still locked as `gitcall.MAKING`, holds none.
     The line's scratch -- detached, its own git directory holding the lander's mark
     (`land.SCRATCH_MARK`) -- is a killed lander's: its output is nobody's.  A seat builds on
     a branch in a worktree, whose branches and commits stay in its repository when the
@@ -709,8 +732,6 @@ def holds_work(wt):
     a clone, a repository inside it (`inner_repository`), a checkout locked, one detached,
     and one git cannot read.  What else `git status` does not show, gc does not see.
     """
-    if not os.path.lexists(os.path.join(wt, ".git")):
-        return False
     dirs = orch.git_dirs(wt)
     known, private = orch.git_in(wt, "rev-parse", "--absolute-git-dir")
     if dirs is None or not dirs[1] or known != 0:
@@ -840,12 +861,12 @@ def _opened(name, parent):
         os.close(held)
 
 
-def stale_worktrees(now, paths):
+def stale_worktrees(now, paths, *, automatic=False):
     if not retention.safe(config.WT):
         return []
     left = leftovers()
     return [item for wt in retention.children(config.WT)
-            if (item := stale_worktree(wt, now, paths, left))]
+            if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
 
 def clear_tree(tree, report):
@@ -1076,7 +1097,7 @@ def gc_candidates(now=None, *, automatic=False):
                    "state_identity": jobs.job_fingerprint(directory)}
     yield from retention.ephemeral_plan(now, pressure, paths)
     yield from left_scratch()
-    yield from stale_worktrees(now, paths)
+    yield from stale_worktrees(now, paths, automatic=automatic)
     yield from stale_seat_files(now)
     yield from stale_model_reports()
     yield from retention.harness_plan()
@@ -1485,13 +1506,21 @@ def gc(report, automatic=False):
                         paths = retention.process_paths()   # before our own lock is open
                         with (record.recovery_lock(directory) if retention.present(directory)
                               else nullcontext()):
-                            if not stale_worktree(path, time.time(), paths, leftovers()):
+                            rechecked = stale_worktree(path, time.time(), paths, leftovers(),
+                                                       automatic=automatic)
+                            if not rechecked or rechecked["kind"] != item["kind"]:
                                 continue
                             if item["kind"] == "unmerged-worktree":
                                 state = retention.read_json(directory / "run.json") or {}
                                 done = drop_tree(state, path, report)
                                 if done and not retention.present(path):
                                     remote_branch_state = state
+                            elif rechecked.get("empty"):
+                                # Atomic empty-directory removal: never recurse or fall back
+                                # to clear_tree/left_behind if contents arrive after recheck.
+                                with retention.reading(path.parent, directory=True) as parent:
+                                    os.rmdir(path.name, dir_fd=parent)
+                                done = True
                             else:
                                 clear_tree(path, report)
                                 done = not left_behind(path, report)
