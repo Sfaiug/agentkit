@@ -212,6 +212,39 @@ class SideChat(MainResult):
             watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
             self.assertEqual(self.queued, ["main"] * 3 * sent)
 
+    def test_a_side_chat_does_not_restart_the_retry_or_the_hour_before_asking(self):
+        self.goal = None
+        top, rest = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n", 1)
+        errors = iter(("unexpected status 503", "unexpected status 502", "Could not process your request"))
+
+        def refused(at):
+            config.record_hook_fact("acme", {"event": "Stop", "at": at})
+            turn = failed("codex", "other", None, f"{next(errors)}, request id: req_{at}")
+            with self.path.open("a") as out:
+                out.writelines(json.dumps(entry | {"timestamp": at}) + "\n" for entry in turn)
+
+        def answering(_session):
+            # It moves even between the tick's first look and its check just before sending.
+            return f"{top}\n• Part {watch.pane_text.call_count} of my answer.\n\n{rest}"
+
+        refused(9960)
+        watch.pane_text.side_effect = answering
+        asked = self.enterContext(patch.object(notify, "shaped", return_value=0))
+        with patch.multiple(watch, follow_title=QUIET, sync_title=QUIET, seat_account=QUIET, follow_model=QUIET,
+                            poll_worker_token=QUIET, _announce_health=QUIET, _health_records=lambda _: []):
+            for elapsed, retries in ((0, 0), (179, 0), (180, 1), (360, 1), (3540, 2), (3600, 2), (3780, 2)):
+                watch.time.time.return_value = 10000 + elapsed
+                state = watch.load_state()
+                before = len(self.queued)
+                watch.health(self.cfg, state, False, QUIET)
+                watch._write_state(state)
+                self.assertEqual(self.queued, ["main"] * retries, elapsed)
+                self.assertEqual(asked.call_count, int(elapsed >= 3600), elapsed)
+                if retries > before:
+                    refused(10000 + elapsed + 5)
+        self.assertEqual(self.turns[0]["items"][0]["content"][0]["text"], "continue")
+        self.assertEqual(asked.call_args.args[0], "needs")
+
     def test_a_stop_is_answered_once_whatever_a_side_chat_shows(self):
         covered, alone = ((REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text() for name in ("covered", "prompt"))
         beside, other = (covered.split("\n")[0] + words + alone for words in ("\n", "\n• That chat's own words.\n\n"))

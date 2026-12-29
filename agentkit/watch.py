@@ -2533,8 +2533,10 @@ def stall_mark(harness, pane, name, log, *, recorded=...):
     """The stall the tick types that seat back past (`health`), or None.  An error that may be
     a login is none: it takes the quiet path, and nothing types past it."""
     said = recorded_error(harness, name) if recorded is ... else recorded
+    if said is None and side_chat(harness, pane):
+        return None     # no record of main's error, and the words on screen may be another chat's
     text = output_line(content_lines(harness, pane_tail(pane))) if said is None else said
-    return None if LOGIN_HINT.search(text) else stalled_on(harness, pane, name, log, recorded=recorded)
+    return None if LOGIN_HINT.search(text) else stalled_on(harness, pane, name, log, recorded=said)
 
 
 def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
@@ -5283,17 +5285,27 @@ def stuck_notice(name, harness):
             "open the host, press this session's number, and check this session.")
 
 
-def observe(entry, pane, harness, now):
-    """Age the last error line and the last conversation change separately."""
-    lines = content_lines(harness, pane)
-    said = "\n".join(lines)
-    if entry.get("pane") != said:
-        entry.update(pane=said, changed_at=now, since=now)
-    line = next((line for line in reversed(lines)
-                 if any(says(line, mark) for mark in stalls(harness))), "")
-    if entry.get("stall_line") != line:
-        entry.update(stall_line=line, stall_at=now, since=now)
+def observe(entry, pane, harness, now, name=None):
+    """Age the last error and conversation change separately. Did either change?"""
+    side = name and side_chat(harness, pane)
+    if side:
+        line, ended = recorded_error_at(harness, name)
+        said = {"hooked_at": hook_facts(name).get("at"), "ended": ended}
+    else:
+        lines = content_lines(harness, pane)
+        said = "\n".join(lines)
+        line = next((line for line in reversed(lines)
+                     if any(says(line, mark) for mark in stalls(harness))), "")
+    changed = entry.get("pane") != said
+    if changed:
+        entry.update(pane=said, changed_at=now)
+        if not side:
+            entry["since"] = now
+    if "stall_line" not in entry or entry["stall_line"] != line:
+        entry.update(stall_line=line, stall_at=now)
         entry.pop("reset_nudged_at", None)
+        return True
+    return changed
 
 
 def keystroke(harness, tail):
@@ -8988,15 +9000,14 @@ def health(cfg, state, dry_run, log, names=None):
             if entry.get("kind"):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
-            observe(entry, pane, harness, now)
+            observe(entry, pane, harness, now, name)
             entry["signature"] = mark
-            stood = now - entry["since"]
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
             if not quota:
                 for key in ("resets_at", "status", "reset_nudged_at"):
                     entry.pop(key, None)
-            if quiet < STALL_WAIT:
+            if quiet < STALL_WAIT and now - entry["since"] < GIVE_UP:
                 log(f"{name}: {mark} for {orch.span(quiet)}; nothing is typed until it has stood "
                     f"for {STALL_WAIT // 60} minutes")
                 continue
@@ -9028,8 +9039,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if holds_typing(name) and continued is None:
                     continue    # a question may have arrived during slow meter I/O
                 current = pane_text(session)
-                if content_lines(harness, current) != content_lines(harness, pane):
-                    observe(entry, current, harness, time.time())
+                if observe(entry, current, harness, time.time(), name):
                     continue
                 now = time.time()
                 stood = now - entry["since"]
@@ -9051,7 +9061,7 @@ def health(cfg, state, dry_run, log, names=None):
                         _write_state(state)     # its row is drawn before this pass has ended, too
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
-                if (continued or (entry.get("reset_nudged_at") and not after_reset) or
+                if (quiet < STALL_WAIT or continued or (entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
                 if dry_run:
