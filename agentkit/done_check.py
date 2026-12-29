@@ -100,8 +100,9 @@ RECORD = """\
 {code}
   Read there what was built and run what the owner would use, on test data, start to finish
   where several runs built it. `git show MERGE_SHA` is what one run changed. Never run a project's
-  whole suite: ak does, before a merge, or after one whose message says `Suite-Follows-Tree`. What
-  it fails in that checkout is named beside it, and is a gap where the seat's work broke it.
+  whole suite: ak does, before a merge, or after one whose message says `Suite-Follows-Tree`. Where
+  ak saw it fail in that checkout, that is said beside it, and is a gap where the seat's work
+  broke it. Nothing said is no pass: ak may not have run it there yet.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -506,7 +507,7 @@ def finished_code(merged, checkouts, turns):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
             own = [checkouts.enter_context(checkout()) for _ in given]
-            red = failing(own[0]) or ""
+            red = failing(own[0])
         except (config.Error, OSError, ValueError) as exc:
             for shown, _ in given:
                 shown.append(f"  - {run_field(f'{project}: {exc}')}")
@@ -519,12 +520,16 @@ def finished_code(merged, checkouts, turns):
 
 
 def failing(tree):
-    """The tests the landing line knows the whole suite to fail at the default branch's commit in `tree`."""
+    """That the landing line holds the default branch's commit in `tree` red, and on which tests where
+    it knows them by name: a suite run whole names none, and silence would read as a pass."""
     from . import deliver, gitcall, land    # here, not at the top: they reach run
     base = gitcall.git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     line = deliver.merge_lock_path(gitcall.git(tree, "remote", "get-url", "origin"), base)
-    red = land.red_tests(line, gitcall.git(tree, "rev-parse", "HEAD^{tree}"))
-    return red and "; its whole suite fails there: " + run_field(", ".join(red))
+    red = land.target_red(line, gitcall.git(tree, "rev-parse", "HEAD^{tree}"))
+    if red is None:
+        return ""
+    return "; its whole suite failed there: " + run_field(
+        ", ".join(red.get("tests", ())) or "ak has no test's name")
 
 
 def at_once(turns, stop):

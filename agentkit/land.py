@@ -79,9 +79,14 @@ def _red(turn, tree):
     return root, None if red is None or "as" in red else red
 
 
+def target_red(turn, tree):
+    """The red the line holds its target at `tree` on (`_red`), or None."""
+    return _red(turn, tree)[1]
+
+
 def red_tests(turn, tree):
     """The tests the line holds its target at `tree` red on by name (`_red`)."""
-    return (_red(turn, tree)[1] or {}).get("tests", [])
+    return (target_red(turn, tree) or {}).get("tests", [])
 
 
 @functools.cache

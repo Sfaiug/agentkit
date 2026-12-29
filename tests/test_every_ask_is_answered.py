@@ -200,17 +200,19 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.home.write(f".agentkit/runs/{rig.name}/run.json", {
                 "run_id": rig.name, "launched_session": "acme", "merged": True,
                 "merge_sha": rig.head(), "project": str(rig.path)})
-        first, line = app.head(), hashlib.sha256(f"{app.bare}\norigin/main".encode()).hexdigest()
-        self.home.write(f".agentkit/runs/.merge-{line}.green", {"red": {
-            app.git("rev-parse", "HEAD^{tree}"): {"tests": ["test_a.py", "test_b.py"]}}})
+        first = app.head()
+        for rig, red in (app, {"tests": ["test_a.py", "test_b.py"]}), (mail, {}):
+            line = hashlib.sha256(f"{rig.bare}\norigin/main".encode()).hexdigest()
+            self.home.write(f".agentkit/runs/.merge-{line}.green", {"red": {
+                rig.git("rev-parse", "HEAD^{tree}"): red}})
         gap = f"{HAND_IN} finding asks.md:2 'no email' 'asked for'"
         done = self.check("Retry. Email me.", [("Retry.", "a button"), ("Email me.", "an email")],
                           f"""cp $1 {self.dir}/told
                               echo '1 | pressed it' > "$holds"; {gap}; {HAND_IN} done""")
         self.assertEqual(done.code, 1, done.out + done.err)
         told = (self.dir / "told").read_text()
-        self.assertIn(f"{app.path} at {first[:12]} init; its whole suite fails there: test_a.py, test_b.py\n", told)
-        self.assertIn(f"{mail.path} at {mail.head()[:12]} init\n", told)
+        self.assertIn(f"{app.path} at {first[:12]} init; its whole suite failed there: test_a.py, test_b.py\n", told)
+        self.assertIn(f"{mail.path} at {mail.head()[:12]} init; its whole suite failed there: ak has no test's name\n", told)
 
         app.git("remote", "set-url", "origin", str(app.bare) + "-away")
         second = mail.commit({"mail.txt": "changed\n"})
@@ -228,6 +230,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertIn(f"{app.path} at {first[:12]}", told)
         self.assertIn(f"{mail.path} at {second[:12]}", told)
+        self.assertNotIn("its whole suite failed there", told)      # ak has no red of either's new commit
         self.assertIn("line by line, 2,", told)
 
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
