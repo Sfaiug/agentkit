@@ -3,7 +3,7 @@
 import unittest
 
 import test_proof_weighed as proof
-from agentkit import hand_in, prompts, record, turns, worker
+from agentkit import hand_in, prompts, record, run, turns, worker
 
 
 class ReviewScope(unittest.TestCase):
@@ -133,6 +133,22 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression)), "FAIL")
         self.assertIn("api.py:1 - earlier defect", self.lp.findings)
         self.assertIn("both the reviewed commit and base at api.py:1.", self.lp.findings)
+
+    def test_a_replay_compares_the_corrected_test_with_base(self):
+        def expect(expected):
+            (self.wt / "tests/proof [1].py").write_text(f'import api\nassert api.mode == "{expected}"\n')
+            self.commit(f"Expect {expected}")
+            self.head = run.git(self.wt, "rev-parse", "HEAD")
+            self.lp.validation = run.commit_identity(self.wt)
+
+        expect("bsae")
+        self.assertEqual(self.review(proof.finding("tests/proof [1].py:2", "mode changed", self.regression)), "FAIL")
+        self.assertIn("## For the fixer", self.lp.findings)
+        expect("base")
+        self.assertEqual(self.review(), "FAIL")
+        self.assertIn(f"Base {self.base} (cited path restored from the reviewed commit):\n  [exit 0]",
+                      self.lp.findings)
+        self.assertNotIn("## For the fixer", self.lp.findings)
 
 
 if __name__ == "__main__":

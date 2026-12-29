@@ -135,6 +135,46 @@ class Weighed(unittest.TestCase):
         review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
         self.assertEqual(review.verdict, "FAIL")
 
+    def test_a_named_suite_can_add_the_proof_of_a_regression_at_an_unchanged_site(self):
+        (self.wt / "client.py").write_text("from api import mode\n")
+        smoke = self.wt / "smoke.py"
+        suite = ("import unittest, client\nclass Smoke(unittest.TestCase):\n"
+                 "    def test_present(self): self.assertTrue(client.mode)\n")
+        smoke.write_text(suite)
+        self.commit("Check the client")
+        since = run.git(self.wt, "rev-parse", "HEAD")
+        smoke.write_text(suite + '    def test_mode(self): self.assertEqual(client.mode, "branch")\n')
+        (self.wt / "api.py").write_text('mode = "offline"\n')
+        self.commit("Change the mode and extend the check")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        self.lp.cmds = ["python3 -m unittest smoke.py -k present", "python3 -m py_compile api.py"]
+        row = hand_in.checked(["finding", "client.py:1", "client is offline", "breaks callers",
+                               "--run", "python3 -m unittest smoke.Smoke.test_mode"], self.wt)
+        # Only the previous review's commit has the client. The proof must pass there.
+        review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
+        self.assertEqual(review.verdict, "FAIL", review.text())
+        self.lp.state["base_sha"] = since
+        review, row = self.weigh(row)
+        self.assertEqual((review.verdict, row["evidence"]["base"]["returncode"]), ("FAIL", 0))
+
+    def test_a_named_package_shadowing_a_module_and_a_published_spec_are_product_too(self):
+        spec = self.wt / "specs/api.json"
+        spec.parent.mkdir()
+        spec.write_text('{"paths": {"/jobs": {}}}\n')
+        self.commit("Publish the API")
+        self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "api.py").unlink()
+        (self.wt / "api").mkdir()
+        (self.wt / "api/__init__.py").write_text('mode = "offline"\n')
+        spec.write_text('{"paths": {}}\n')
+        self.commit("Package the API and drop jobs")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        self.lp.cmds = ["python3 -m py_compile api/__init__.py", "python3 -m json.tool specs/api.json"]
+        review, _ = self.weigh(
+            followup("api/__init__.py:1", "mode is wrong", probe('api.mode == "branch"')),
+            followup("specs/api.json:1", "jobs disappeared", "grep -q /jobs specs/api.json || exit 7"))
+        self.assertEqual(len(review.findings), 2, review.text())
+
     def test_a_follow_up_caused_by_this_change_is_a_finding_and_older_defects_stay_follow_ups(self):
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode != "branch"')))
         self.assertEqual(submitted.verdict, "FAIL")

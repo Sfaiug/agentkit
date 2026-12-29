@@ -457,7 +457,11 @@ def changed_test_paths(lp, head="HEAD", named=True, changed=None):
     # Include removed paths too: renaming a test out of discovery must remain visible.
     return [p for p in (changed_paths(lp, head) if changed is None else changed) if (
         any(part in TEST_DIRS for part in Path(p).parts[:-1]) or test_named(p)
-        or (named and any(p in cmd for cmd in getattr(lp, "cmds", []))))]
+        or (named and check_names(lp, p)))]
+
+
+def check_names(lp, path):
+    return any(path in cmd for cmd in getattr(lp, "cmds", []))
 
 
 def test_named(path):
@@ -564,17 +568,67 @@ def at_commit(commit, source=None, paths=()):
     return "\n".join(lines)
 
 
-def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None):
+def selects_test(command, path):
+    """A proof can select a case by file (pytest) or dotted module (unittest)."""
+    if path + "::" in command:
+        return True
+    if not path.endswith(".py") or "unittest" not in command:
+        return False
+    try:
+        words = shlex.split(command)
+        targets = words[words.index("unittest") + 1:]
+    except ValueError:
+        return False
+    module = path[:-3].replace("/", ".")
+    return any(word in (path, module) or word.startswith(module + ".") for word in targets)
+
+
+def compare_proof(lp, command, log_path, revision, head, cited=None):
+    """A check may name the product, even a new package shadowing an old module or a
+    published API under specs/. A proof passing without those files shows a regression.
+    Keep the tests it selects: an old suite may lack the very case proving the defect."""
+    changed = changed_paths(lp, head)
+    paths = changed_test_paths(lp, changed=changed)
+    tests = [p for p in paths if not check_names(lp, p) or selects_test(command, p)]
+    usual = proof_paths(lp, revision, paths, tests)
+    if usual == changed:  # laying the entire change over base would just test head again
+        usual = tests
+    original = proof_on(lp, command, log_path, revision, head, cited=cited, paths=usual)
+    if tests != usual and original["returncode"] and not original["killed"]:
+        log = log_path.with_suffix(".unnamed.log")
+        proof = proof_on(lp, command, log, revision, head, cited=cited, paths=tests)
+        if proof["returncode"] == 0 and not proof["killed"]:
+            log.replace(log_path)
+            return proof
+    return original
+
+
+def proof_paths(lp, revision, paths, selected=()):
+    """Keep the old copy of a file a check names unless it looks like a test."""
+    tests = changed_test_paths(lp, named=False, changed=paths)
+    if tests == paths:
+        return paths
+    own = set(gitcall.git_bytes(lp.wt, "ls-tree", "-r", "--name-only", "-z", revision).split("\0"))
+    own.difference_update(tests)
+    own.difference_update(selected)
+    return [p for p in paths if p not in own]
+
+
+def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None, paths=None):
     """Replay evidence at `revision` with the changed tests of `tests_from` laid over, in a throwaway
     copy of the run's checkout, leaving the round's `replay` row in history. `env` changes the
     command's environment, None dropping a variable. `cited` asks whether that exact path was
-    among those laid over."""
+    among those laid over. `paths` overrides the default choice of tests."""
     # The owner, 23 Dec 2026, in place of their 18 Nov "this stays as it is" about the clean-up
     # after a proof: it runs in a copy that goes with it, so there is nothing to undo.
     from . import gate  # here, not at the top: gate reaches run
     asked = time.time()
     run_record.stop_check(lp.run_dir)
-    paths, first = changed_test_paths(lp, tests_from) if tests_from and not lp.scratch else [], None
+    first = None
+    if not tests_from or lp.scratch:
+        paths = []
+    elif paths is None:
+        paths = proof_paths(lp, revision, changed_test_paths(lp, tests_from))
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
            if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}
@@ -587,11 +641,6 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
                 # other does (a folder there, git's pathspec settings) git alone says.
                 index = {"GIT_INDEX_FILE": str(Path(cache) / "index")}
                 gitcall.git(lp.wt, "read-tree", revision, env=index)
-                # What a check names may be the product itself (`python3 api.py`): laid over, its new
-                # fault passed for an old one. `revision` keeps its own copy of all that is no test.
-                own = set(gitcall.git_bytes(lp.wt, "ls-files", "-z", env=index).split("\0"))
-                own.difference_update(changed_test_paths(lp, named=False, changed=paths))
-                paths = [p for p in paths if p not in own]
                 listing = ("ls-files", "-z", f"--with-tree={tests_from}", "--")
                 listed = set(gitcall.git_bytes(lp.wt, *listing, *(f":(literal){p}" for p in paths),
                                                env=index).split("\0"))
@@ -739,8 +788,8 @@ def replay_findings(lp, rows, head):
     if rows:
         lp.round_dir.mkdir(parents=True, exist_ok=True)   # the replay logs come before the turn
     for index, row in enumerate(rows, 1):
-        command, base = row["evidence"]["run"], row["evidence"].get("base")
-        now = {"run": command, "commit": head, **({"base": base} if base else {}),
+        command = row["evidence"]["run"]
+        now = {"run": command, "commit": head,
                **proof_on(lp, command, lp.round_dir / f"replay-{index}.log", head)}
         replayed.append((row, now, hand_in.fails_as(now, row["evidence"])))
     return replayed
@@ -808,7 +857,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         if kind == "follow-up":
             if not lp.scratch and "run" in evidence:
                 command = evidence["run"]
-                base = proof_on(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
+                base = compare_proof(lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)
                 evidence = {"run": command, "commit": lp.base_sha, **base}
                 if deferred:
                     evidence = {"run": command, "commit": head, **proof_on(
@@ -826,7 +875,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             evidence = {"run": command, "commit": head or "workspace",
                         **proof_on(lp, command, lp.round_dir / f"proof-{index}-commit.log", head)}
             if not lp.scratch:
-                evidence["base"] = {"sha": lp.base_sha, **proof_on(
+                evidence["base"] = {"sha": lp.base_sha, **compare_proof(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head,
                     cited=row["path"])}
             if not hand_in.fails_as(evidence, row["evidence"]):
@@ -847,8 +896,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                    and not changed_line(lp, row, head, since))
         if outside:
             # a proof that cannot run or finish there shows no break, as on base above
-            on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                since, head)
+            on_since = compare_proof(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
+                                     since, head)
             outside = on_since["returncode"] != 0 or on_since["killed"]
         if outside:
             # too late to hold the change up, yet proven: a fix run of its own mends it once merged
@@ -876,7 +925,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
         extra = []
-        for row, now, failing in replayed:
+        for index, (row, now, failing) in enumerate(replayed, 1):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
@@ -894,6 +943,11 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
+            # The fix may have changed the tests that ran on base.
+            if not lp.scratch:
+                now["base"] = {"sha": lp.base_sha, **compare_proof(
+                    lp, now["run"], lp.round_dir / f"replay-{index}-base.log", lp.base_sha, head,
+                    cited=row["path"])}
             extra.append({**row, "kind": "finding", "evidence": now, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})

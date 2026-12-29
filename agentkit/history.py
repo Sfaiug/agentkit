@@ -1535,8 +1535,7 @@ def _finding(row):
     on a reviewed commit that is base's own.  A record whose kind weighing left alone was handed
     in as that kind."""
     evidence = row["evidence"]
-    on_base = ({} if row.get("replayed") else      # it keeps its first run's, for the fixer to read
-               evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {}))
+    on_base = evidence.get("base") or (evidence if "before" in row and "commit" in evidence else {})
     return (row["path"], row["line"], row.get("handed", row["kind"]), row["kind"],
             evidence.get("run", evidence.get("quote")),
             None if on_base is evidence else evidence.get("returncode"), on_base.get("returncode"),
