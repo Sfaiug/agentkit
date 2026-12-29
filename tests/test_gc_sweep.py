@@ -199,6 +199,8 @@ class GcSweep(Sandbox):
         for entry in (bad, bad / "other"):
             with patch.object(file_blocks, "_mount", bound):
                 self.assertIn(expected, self.estimate(tree))
+        with patch.object(file_blocks, "_mount", return_value=None):
+            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(tree))
 
     def test_swapping_a_parent_for_a_symlink_cannot_redirect_a_directory_read(self):
         parent = self.root / "parent"

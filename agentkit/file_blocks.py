@@ -54,6 +54,7 @@ def _opened(parent, name, flags):
 
 def _changes(queue):
     changed = set()
+    header = struct.Struct("iIII")  # inotify_event, followed by its padded name
     while True:
         try:
             events = os.read(queue, 65536)
@@ -61,18 +62,18 @@ def _changes(queue):
             return changed
         offset = 0
         while offset < len(events):
-            watch, _, _, length = struct.unpack_from("iIII", events, offset)
+            watch, _, _, length = header.unpack_from(events, offset)
             if watch < 0:
                 raise OSError("lost directory changes")
             changed.add(watch)
-            offset += 16 + length
+            offset += header.size + length
 
 
 def estimate(plan):
     roots = set()
     incomplete = False
     for item in plan:
-        if item["action"] != "remove" or "id" in item or item["kind"] in ("branch", "remote-branch"):
+        if item["action"] != "remove" or "id" in item or item.get("kind") in ("branch", "remote-branch"):
             continue
         path = Path(item["path"])
         if path.is_absolute():
@@ -89,7 +90,7 @@ def estimate(plan):
     queue = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
     if queue < 0:
         return Estimate(0, True)
-    watched = set()
+    watched, file_parents = set(), {}
 
     def visit(parent, name, mount, tree, root=False):
         nonlocal incomplete
@@ -108,9 +109,10 @@ def estimate(plan):
                     return size
                 # IN_ATTRIB, IN_MOVE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MOVE_SELF.
                 watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0xfc4)
-                if watch < 0 or watch in watched:
+                key = info.st_dev, info.st_ino
+                if watch < 0 or key in watched:
                     raise OSError("cannot verify a distinct entry")
-                watched.add(watch)
+                watched.add(key)
                 children = {}
                 if directory:
                     try:
@@ -119,6 +121,10 @@ def estimate(plan):
                                 size += visit(fd, entry.name, mount, children)
                     except OSError:
                         incomplete = True
+                else:
+                    # A bind alias can name a file directly under a directory we also list.
+                    folder = os.fstat(parent)
+                    file_parents[watch] = folder.st_dev, folder.st_ino
             tree[watch] = size, children
         except (OSError, ValueError, RecursionError):
             incomplete = True
@@ -148,7 +154,7 @@ def estimate(plan):
     total = 0
     while pending:
         for watch, (size, children) in pending.pop().items():
-            if watch not in changed:
+            if watch not in changed and file_parents.get(watch) not in watched:
                 total += size
                 pending.append(children)
     return Estimate(total, incomplete or bool(changed))
