@@ -123,7 +123,7 @@ class Weighed(unittest.TestCase):
         (self.wt / "tool.py").write_text('mode = "ready"\nprint(mode)\n')
         self.commit("A check of the mode, and a tool")
         since = run.git(self.wt, "rev-parse", "HEAD")
-        (self.wt / "tool.py").write_text('mode = "offline"\nprint(mode)\n')
+        (self.wt / "tool.py").write_text('mode = "offline"\nprint(mode)\ndef test_connection(): return mode\n')
         self.commit("The fix breaks the tool")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
         self.lp.cmds = ["python3 smoke.py api.py", "python3 tool.py"]
@@ -135,15 +135,25 @@ class Weighed(unittest.TestCase):
         review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
         self.assertEqual(review.verdict, "FAIL")
 
+    def test_a_test_selector_or_a_later_command_cannot_select_the_product(self):
+        pytest = "python3 -m pytest -q tests/test_api.py::Smoke::test_mode"
+        self.assertTrue(prompts.selects_test(pytest, "tests/test_api.py"))
+        self.assertFalse(prompts.selects_test(pytest, "api.py"))
+        self.lp.cmds = ["python3 -m py_compile api.py"]
+        cmd = "python3 -m unittest -h && grep -q base api.py || exit 7"
+        review, _ = self.weigh(followup("api.py:1", "mode changed", cmd))
+        self.assertEqual(review.verdict, "FAIL", review.text())
+
     def test_a_named_suite_can_add_the_proof_of_a_regression_at_an_unchanged_site(self):
         (self.wt / "client.py").write_text("from api import mode\n")
         smoke = self.wt / "smoke.py"
         suite = ("import unittest, client\nclass Smoke(unittest.TestCase):\n"
                  "    def test_present(self): self.assertTrue(client.mode)\n")
-        smoke.write_text(suite)
+        main = 'if __name__ == "__main__": unittest.main()\n'
+        smoke.write_text(suite + main)
         self.commit("Check the client")
         since = run.git(self.wt, "rev-parse", "HEAD")
-        smoke.write_text(suite + '    def test_mode(self): self.assertEqual(client.mode, "branch")\n')
+        smoke.write_text(suite + '    def test_mode(self): self.assertEqual(client.mode, "branch")\n' + main)
         (self.wt / "api.py").write_text('mode = "offline"\n')
         self.commit("Change the mode and extend the check")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
@@ -154,8 +164,27 @@ class Weighed(unittest.TestCase):
         review = prompts.weigh_review(self.lp, hand_in.Review([row, {"kind": "done"}]), self.head, since=since)
         self.assertEqual(review.verdict, "FAIL", review.text())
         self.lp.state["base_sha"] = since
+        self.lp.cmds = ["python3 smoke.py Smoke.test_present"]
+        row = hand_in.checked(["finding", "client.py:1", "client is offline", "breaks callers",
+                               "--run", "python3 smoke.py Smoke.test_mode"], self.wt)
         review, row = self.weigh(row)
         self.assertEqual((review.verdict, row["evidence"]["base"]["returncode"]), ("FAIL", 0))
+
+    def test_a_named_suite_keeps_its_new_assertion_on_an_old_defect(self):
+        (self.wt / "tests").mkdir()
+        suite = self.wt / "tests/test_api.py"
+        suite.write_text("import api\nassert api.mode\n")
+        self.commit("Check for a mode")
+        self.lp.state["base_sha"] = run.git(self.wt, "rev-parse", "HEAD")
+        suite.write_text(suite.read_text() + 'assert api.mode == "online"\n')
+        (self.wt / "README.md").write_text("Run the API checks.\n")
+        self.commit("Document the checks and expose an old defect")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        self.lp.cmds = ["python3 -m py_compile tests/test_api.py"]
+        cmd = "PYTHONPATH=. python3 tests/test_api.py || exit 7"
+        review, row = self.weigh(followup("api.py:1", "mode is wrong", cmd))
+        self.assertEqual((review.verdict, row["kind"]), ("PASS", "follow-up"), review.text())
+        self.assertIn("AssertionError", row["evidence"]["base"]["output"])
 
     def test_a_named_package_shadowing_a_module_and_a_published_spec_are_product_too(self):
         spec = self.wt / "specs/api.json"
@@ -167,12 +196,16 @@ class Weighed(unittest.TestCase):
         (self.wt / "api").mkdir()
         (self.wt / "api/__init__.py").write_text('mode = "offline"\n')
         spec.write_text('{"paths": {}}\n')
+        (self.wt / "tests").mkdir()
+        (self.wt / "tests/test_api.py").write_text(
+            'import json\nassert "/jobs" in json.load(open("specs/api.json"))["paths"]\n')
         self.commit("Package the API and drop jobs")
         self.head = run.git(self.wt, "rev-parse", "HEAD")
-        self.lp.cmds = ["python3 -m py_compile api/__init__.py", "python3 -m json.tool specs/api.json"]
+        self.lp.cmds = ["python3 -m py_compile api/__init__.py tests/test_api.py",
+                        "python3 -m json.tool specs/api.json"]
         review, _ = self.weigh(
             followup("api/__init__.py:1", "mode is wrong", probe('api.mode == "branch"')),
-            followup("specs/api.json:1", "jobs disappeared", "grep -q /jobs specs/api.json || exit 7"))
+            followup("specs/api.json:1", "jobs disappeared", "python3 tests/test_api.py || exit 7"))
         self.assertEqual(len(review.findings), 2, review.text())
 
     def test_a_follow_up_caused_by_this_change_is_a_finding_and_older_defects_stay_follow_ups(self):

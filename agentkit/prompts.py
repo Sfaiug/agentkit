@@ -569,49 +569,47 @@ def at_commit(commit, source=None, paths=()):
 
 
 def selects_test(command, path):
-    """A proof can select a case by file (pytest) or dotted module (unittest)."""
-    if path + "::" in command:
-        return True
-    if not path.endswith(".py") or "unittest" not in command:
-        return False
-    try:
-        words = shlex.split(command)
-        targets = words[words.index("unittest") + 1:]
-    except ValueError:
+    """Match the suite a case belongs to, within the command that runs it."""
+    if not path.endswith(".py"):
         return False
     module = path[:-3].replace("/", ".")
-    return any(word in (path, module) or word.startswith(module + ".") for word in targets)
+    for line in command.splitlines():
+        for _, words in hand_in.simple_commands(line):
+            if None in words:
+                words = words[:words.index(None)]  # before redirection
+            words = [word.removeprefix("./") for word in words]
+            for i, word in enumerate(words):
+                if word.startswith(path + "::"):  # pytest node
+                    return True
+                if word == "unittest" and i and words[i - 1] == "-m":
+                    if any(arg in (path, module) or arg.startswith(module + ".")
+                           for arg in words[i + 1:]):
+                        return True
+                # A suite with unittest.main() takes Class.test_method itself.
+                if word == path and any(re.fullmatch(r"(?:\w+\.)+test_\w+", arg)
+                                        for arg in words[i + 1:]):
+                    return True
+    return False
 
 
 def compare_proof(lp, command, log_path, revision, head, cited=None):
-    """A check may name the product, even a new package shadowing an old module or a
-    published API under specs/. A proof passing without those files shows a regression.
-    Keep the tests it selects: an old suite may lack the very case proving the defect."""
-    changed = changed_paths(lp, head)
-    paths = changed_test_paths(lp, changed=changed)
-    tests = [p for p in paths if not check_names(lp, p) or selects_test(command, p)]
-    usual = proof_paths(lp, revision, paths, tests)
-    if usual == changed:  # laying the entire change over base would just test head again
-        usual = tests
-    original = proof_on(lp, command, log_path, revision, head, cited=cited, paths=usual)
-    if tests != usual and original["returncode"] and not original["killed"]:
-        log = log_path.with_suffix(".unnamed.log")
-        proof = proof_on(lp, command, log, revision, head, cited=cited, paths=tests)
-        if proof["returncode"] == 0 and not proof["killed"]:
-            log.replace(log_path)
-            return proof
-    return original
-
-
-def proof_paths(lp, revision, paths, selected=()):
-    """Keep the old copy of a file a check names unless it looks like a test."""
-    tests = changed_test_paths(lp, named=False, changed=paths)
-    if tests == paths:
-        return paths
-    own = set(gitcall.git_bytes(lp.wt, "ls-tree", "-r", "--name-only", "-z", revision).split("\0"))
-    own.difference_update(tests)
-    own.difference_update(selected)
-    return [p for p in paths if p not in own]
+    """Run the same tests against the older product. Retrying with an older suite
+    can pass simply because it lacks the failing assertion."""
+    paths = changed_test_paths(lp, head)
+    tests = set(changed_test_paths(lp, named=False, changed=paths))
+    # A check may name a published contract in specs/ alongside the tests of it.
+    products = {p for p in paths if p not in tests or (
+        p.endswith((".json", ".yaml", ".yml")) and {"spec", "specs"}.intersection(Path(p).parts[:-1])
+        and not test_named(p) and check_names(lp, p))}
+    if products:
+        own = set(gitcall.git_bytes(lp.wt, "ls-tree", "-r", "--name-only", "-z", revision).split("\0"))
+        # A new check can run on the old commit. A package replacing an old module
+        # would shadow it on import, even though its filename is new.
+        for path in products:
+            if path.endswith("/__init__.py") and path.removesuffix("/__init__.py") + ".py" in own:
+                own.add(path)
+        paths = [p for p in paths if p not in products or p not in own or selects_test(command, p)]
+    return proof_on(lp, command, log_path, revision, head, cited=cited, paths=paths)
 
 
 def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, cited=None, paths=None):
@@ -628,7 +626,7 @@ def proof_on(lp, command, log_path, revision=None, tests_from=None, env=None, ci
     if not tests_from or lp.scratch:
         paths = []
     elif paths is None:
-        paths = proof_paths(lp, revision, changed_test_paths(lp, tests_from))
+        paths = changed_test_paths(lp, tests_from)
     lp.log(f"--- review proof: checking {revision or 'workspace'}")
     env = {key: value for key, value in {**gate.suite_env(), **(env or {})}.items()
            if value is not None and key not in (hand_in.ENV, hand_in.CONTINUE)}

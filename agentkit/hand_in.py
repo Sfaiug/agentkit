@@ -74,11 +74,9 @@ def unbounded(evidence):
     return evidence["run"][bound.end():] if bound and evidence["returncode"] != 124 else evidence["run"]
 
 
-def exit_guard(command):
-    """The exit-0 guard in `command`'s shell words, if any: `true` or `:` run right after `||`,
-    `exit 0` or `set +e`, each a path to success whatever the code does.  A command's word is
-    its first after any NAME=value words and redirections; quoted text, an operator's included,
-    is a word and holds none, and a command shlex cannot split is left to bash."""
+def simple_commands(command):
+    """Each shell command's preceding operator and words, skipping leading assignments
+    and redirections. Leave a command shlex cannot split to bash."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True    # `+e` is one word, as bash reads it
     # posix shlex drops quotes: note each word read inside one, so `'||'` stays an argument
@@ -89,7 +87,7 @@ def exit_guard(command):
         while (word := lexer.get_token()) is not None:
             words.append(word)
     except ValueError:
-        return None
+        return
     after, simple = ";", []
     for i, word in enumerate([*words, ";"]):
         if i in quoted or not re.fullmatch(r"[();<>|&]+", word):
@@ -108,11 +106,17 @@ def exit_guard(command):
                     del simple[0]    # NAME=value, or the descriptor of a redirection
                 else:
                     break
-            if after == "||" and simple[:1] in (["true"], [":"]):
-                return f"|| {simple[0]}"
-            if simple[:2] in (["exit", "0"], ["set", "+e"]):
-                return " ".join(simple[:2])
+            yield after, simple
             after, simple = operator, []
+
+
+def exit_guard(command):
+    """A path to success whatever the code does. Quoted text holds no guard."""
+    for after, simple in simple_commands(command):
+        if after == "||" and simple[:1] in (["true"], [":"]):
+            return f"|| {simple[0]}"
+        if simple[:2] in (["exit", "0"], ["set", "+e"]):
+            return " ".join(simple[:2])
     return None
 
 

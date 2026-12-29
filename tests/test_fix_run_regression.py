@@ -139,6 +139,25 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertEqual((self.directory / "regression-base.log").read_text(), base_output)
         self.assert_restored(head)
 
+    def test_regression_runs_the_updated_suite_named_by_the_project(self):
+        smoke = self.wt / "smoke.py"
+        smoke.write_text("import unittest, broken\nclass Cases(unittest.TestCase):\n"
+                         "    def test_first(self): self.assertEqual(broken.first([1]), 1)\n")
+        (self.wt / "AGENTS.md").write_text("---\ntests: python3 -m unittest smoke.py\n---\n")
+        self.commit("Check the first item")
+        self.base = run.git(self.wt, "rev-parse", "HEAD")
+        smoke.write_text(smoke.read_text() +
+                         "    def test_empty(self): self.assertIsNone(broken.first([]))\n"
+                         "    def test_pair(self): self.assertEqual(broken.first([2, 3]), 2)\n")
+        (self.wt / "broken.py").write_text("def first(items):\n    return items[0] if items else None\n")
+        self.commit("Handle empty input and check pairs")
+        lp = self.loop(run.with_suite([f"bash {shlex.quote(str(self.script))}"], self.wt))
+        self.script.write_text("python3 -m unittest smoke\n")
+        self.assertEqual(roundloop.regression_fails_before(lp), "")
+        self.assertIn("IndexError", (self.directory / "regression-base.log").read_text())
+        self.script.write_text("python3 -m unittest smoke.Cases.test_pair\n")
+        self.assertIn("passes on base", roundloop.regression_fails_before(lp))
+
     def test_base_bytecode_does_not_leak_into_done_when_on_head(self):
         module = self.wt / "same.py"
         module.write_text('value = "base"\n')
