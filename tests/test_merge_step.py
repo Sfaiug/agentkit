@@ -996,14 +996,14 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                     raise subprocess.TimeoutExpired(cmd, 60)
             return real_run(cmd, *args, **kwargs)
 
-        for change in (("config", "--unset-all", "remote.origin.url"),
-                       ("remote", "rename", "origin", "retired")):
-            run.git(narrow, "config", "remote.origin.url", "origin")
+        for url, change in (("origin", ("config", "--unset-all", "remote.origin.url")),
+                            (str(self.root / "missing"), ("remote", "rename", "origin", "retired"))):
+            run.git(narrow, "config", "remote.origin.url", url)
             attempts = []
             with patch.object(gitcall, "run_capped", side_effect=change_on_timeout), \
                     patch.object(gitcall.time, "sleep"):
                 self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
-            self.assertEqual(len(attempts), 1)
+            self.assertEqual(len(attempts), 1, change)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
