@@ -471,8 +471,11 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None, text=ticked("max", "high", "high"))
         number, line = row(screen.frame(), "opus")
         screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "low")
-        for keys in (b"", RIGHT * 2, UP, DOWN + RIGHT * 2, DOWN):  # each alone: a step drops the next
-            lines = screen.through(keys + SPACE)
+        # A save can discard a probe queued behind Space. Wait for the new effort itself.
+        for keys, word in ((b"", "medium"), (RIGHT * 2, "xhigh"), (UP, "max"), (DOWN + RIGHT * 2, "xhigh")):
+            screen.through(keys)
+            screen.press(SPACE, lambda lines: lines.lit and lines.lit[1] == word)
+        lines = screen.through(DOWN + SPACE)
         self.assertEqual((lit(lines, "haiku"), "step" in lines[-1]), ("none", False))
         screen.click(line.index("max") + 1, number + 1)   # nor a click: that is its one effort
         screen.leave()
@@ -569,7 +572,7 @@ class Matrix(unittest.TestCase):
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
         screen = Screen(self, rows=13, cols=20, metered=False)
         screen.frame()
-        lines = screen.through(DOWN * 12)
+        lines = screen.through(DOWN * 30)
         self.assertTrue(lines[4].startswith("    b…"), lines)       # the last model's
         col = lines[4].index("□") + 1
         # Move off first so moving onto its `□` visibly lights it, proving the pointer landed
@@ -616,17 +619,17 @@ class Matrix(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in lines[at:at + 3]], ["orchestrates", "builds", "reviews"])
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
-        screen.press(DOWN * 3 + RIGHT * 3 + SPACE,      # Astra is under the first page
+        screen.press(DOWN * 11 + SPACE,      # a line each: Astra is under the first page
                      lambda lines: "› 6 Astra" in "\n".join(lines)
                      and "□" in lines[row(lines, "astra")[0] + 2])
         self.assertEqual(screen.saved()["defaults"]["reviewers"], ["opus"])
         before = screen.path.read_bytes()
-        lines = screen.press(UP * 2 + LEFT * 2 + SPACE, lambda lines:
+        lines = screen.press(UP * 7 + SPACE, lambda lines:
                              "6 Astra cannot build: not logged in" in "\n".join(lines))
         self.assertEqual(screen.path.read_bytes(), before)
         self.assertLessEqual(len(lines), 23)
         self.assertTrue(highlighted(lines).startswith("› Opus 5.5"), lines)
-        lines = screen.press(DOWN * 15,
+        lines = screen.press(DOWN * 40,
                              lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
@@ -663,10 +666,10 @@ with closing(""", 1)
         for rows, cols, session, child, presses, lit in (
                 (14, 40, "fix-api", CHILD, 0, "› Fable"),       # its meters over the page
                 (16, 40, "fix-api", CHILD, 0, "› Fable"),
-                (12, 40, "fix-api", noted, 1, "› Opus"),
-                (15, 40, None, noted, 1, "› Opus"),
-                (12, 46, None, CHILD, 12, "› Limits"),          # a value taller than the page
-                (15, 44, None, CHILD, 12, "› Limits")):
+                (12, 40, "fix-api", noted, 3, "› Opus"),
+                (15, 40, None, noted, 3, "› Opus"),
+                (12, 46, None, CHILD, 28, "› Limits"),          # a value taller than the page
+                (15, 44, None, CHILD, 28, "› Limits")):
             with self.subTest(rows=rows, cols=cols, lit=lit):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
                                 child=child)
@@ -685,14 +688,15 @@ with closing(""", 1)
             with self.subTest(rows=rows, cols=cols):
                 screen = Screen(self, workers=["opus"], rows=rows, cols=cols)
                 screen.frame()
-                lines = screen.through(RIGHT)
+                lines = screen.through(DOWN if cols == 40 else RIGHT)
                 self.assertLess(len(lines), rows, lines)      # each ends in a newline
                 self.assertTrue(lines[1].startswith(said), lines)
                 screen.through(SPACE)
                 self.assertEqual(screen.record()["workers"], ["opus", "fable"])
                 screen.click(lines[2].index("□") + 1, 3, lambda lines: "■" not in lines[2])
+                screen.until(lambda _: screen.record()["workers"] == ["opus"], "the click saved")
+                screen.frame()      # an Esc sent while it saves is let go
                 screen.leave()
-                self.assertEqual(screen.record()["workers"], ["opus"])
 
     def test_a_card_over_a_short_page_is_clicked_where_the_terminal_shows_it(self):
         child = CHILD.replace("with closing(", """orch.switch_orchestrator = (
@@ -722,7 +726,7 @@ with closing(""", 1)
         haiku_none = HAIKU.replace('effort = "xhigh"', 'effort = "none"')
         folded = Screen(self, text=base.replace('orchestrator = "opus"', 'orchestrator = "haiku"')
                         + haiku_none, session=None, rows=12, cols=26)
-        folded.through(DOWN * 2)
+        folded.through(DOWN * 6)      # a line a press: Fable's three, Opus's, then Haiku's first
         after = folded.through(RIGHT)
         self.assertTrue(any(line.strip().startswith("orch") and "■ none" in line for line in after))
         self.assertEqual(after.lit[1], "none")
@@ -734,6 +738,21 @@ with closing(""", 1)
         self.assertEqual(screen.through(DOWN * 2 + RIGHT * 2).lit[1], "none")
         screen.through(SPACE)
         self.assertEqual(screen.saved()["models"]["haiku"].get("exec_effort"), "low")
+        screen.leave()
+
+    def test_arrows_reach_a_role_with_no_click_and_the_wheel_still_takes_a_model(self):
+        child = CHILD.replace("usage.collect =", """
+config.update_session(session, orchestrator="haiku", efforts={"haiku": {"effort": "none"}})
+usage.collect =""")
+        screen = Screen(self, cols=40, child=child)
+        screen.frame()
+        self.assertEqual(screen.through(DOWN * 6).lit[1], "●")
+        self.assertEqual(screen.through(RIGHT * 2).lit[1], "none")
+        self.assertEqual(screen.through(DOWN + UP).lit[1], "●")
+        for wheel, model in ((b"\x1b[<64;5;5M", "Opus 5.5"), (b"\x1b[<65;5;5M", "Haiku 4.5")):
+            lines = screen.through(wheel)
+            self.assertEqual(highlighted(lines), "› " + model)
+            self.assertEqual(lines[lines.lit[0]].split()[0], "orchestrates")
         screen.leave()
 
     def test_many_notches_page_a_tall_row_before_moving_to_the_next_row(self):

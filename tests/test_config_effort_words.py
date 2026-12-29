@@ -156,9 +156,9 @@ class ConfigEffortWords(ConfigBodyHelpers):
         wide = {"orchestrator": {"opus": ["xhigh"], "fable": EVERY}, "executor": {"fable": EVERY}}
         for cols, rows, workers, seq, paged, extra in (
                 (40, 11, ["opus"], RIGHT, False, {}),
-                (40, 12, ["opus"], RIGHT * 5, True, {"reviewer": {"fable": ["low", "high", "xhigh", "max"]}}),
-                (49, 11, ["opus", "fable"], RIGHT * 3, True, {}),
-                (49, 11, ["opus", "fable"], RIGHT * 3, True, wide)):
+                (40, 12, ["opus"], DOWN * 2 + RIGHT, True, {"reviewer": {"fable": ["low", "high", "xhigh", "max"]}}),
+                (49, 11, ["opus", "fable"], DOWN + RIGHT, True, {}),
+                (49, 11, ["opus", "fable"], DOWN + RIGHT, True, wide)):
             child = with_token_notice(orchestrator="fable", back_to="opus", reviewers=["fable"],
                                       role_choices={"reviewer": {"fable": TWO_PAIRS}, **extra})
             screen = Screen(self, workers=workers, child=child, cols=cols, rows=rows)
@@ -170,7 +170,7 @@ class ConfigEffortWords(ConfigBodyHelpers):
                 continue
             if cols == 49:
                 self.assertEqual(shown.lit[1], "max" if extra else "xhigh")
-            frame = screen.through(DOWN)
+            frame = screen.through(DOWN if cols == 40 else DOWN * 2)      # past its last role
             self.assertTrue(frame.lit is None and "step" not in frame[-1], frame)
             self.assertTrue(any("in use" in line for line in frame), frame)
             screen.through(SPACE + b"w")

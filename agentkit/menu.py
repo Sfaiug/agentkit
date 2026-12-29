@@ -4507,6 +4507,25 @@ def _model_folded(places, mine):
     return len(mine) >= 4 and not places[mine[0]][1]
 
 
+def _role_lined(places, shows, was, here, column, act, top, first, on_page):
+    """Take the next role before accepting matrix_key's page or row change. When the wheel
+    has hidden the current role, ↓ still takes the next one and ↑ turns back to it."""
+    if not (way := {"up": -1, "k": -1, "down": 1, "j": 1}.get(act)):
+        return here, column, top
+    for row in (was, here):
+        if row[0] != "model" or row == was and way < 0 and not on_page:
+            continue
+        mine = [line for line, (at, _) in places.items() if at == row]
+        if not _model_folded(places, mine):
+            break
+        # A mark can take the keys even when neither it nor its effort takes a click.
+        for role in shows[row[1]][::way]:
+            if role < 3 and (row != was or (role - column % 3) * way > 0):
+                # The name takes the top line, even on a page turned down to `in use`.
+                return row, role + (3 if column >= 3 else 0), min(first if row == was else top, mine[role])
+    return here, column, top
+
+
 def _model_keyed(places, here, column):
     """Line index(es) within `here` in `places` that `matrix_page` keeps visible for `column`."""
     if here[0] != "model":
@@ -5387,8 +5406,9 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     marks or unmarks what its role continues with (continue_mark).  With no `session` the marks
     are new seats', [defaults], what the next `n` starts from (defaults_mark), no open seat
     changing till Enter on `a` gives them to the seats ticked under the models (apply_defaults).
-    ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
-    marked one (config_columns).  Space on an effort steps that role's alone up,
+    ↑/↓, k/j and the wheel move between rows, the keys line by line where each role has one
+    (_role_lined), and ←/→ between each mark and the effort beside a marked one, on that line
+    alone there (config_columns).  Space on an effort steps that role's alone up,
     from its highest round to its lowest: each
     change is saved where it is new seats' (config_effort), a seat's page holding it till it
     closes or a model is picked on it, which apply it first (apply_held), and drawn at
@@ -5407,8 +5427,8 @@ def config_matrix(cfg, keyboard, session=None, selected=None, providers=None, bo
     ↑ past the first model, and the pointer, reach, and ←/→ go along,
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); `Notifications` opens
-    notifications_page.show.  agentkit's build is read under `c`'s rows, dim, on every page of
-    them: `Version` alone until git, asked once a visit off the drawing thread, has answered.
+    notifications_page.show.  agentkit's build is read under `c`'s rows, dim, where a page has
+    room for it: `Version` alone until git, asked once a visit off the drawing thread, has answered.
     On a screen too short for every row the part the highlight is on is shown under the column
     names, the rows out of view counted (page_said), and what the last key could not do -- a pair that cannot run, a switch, a save or a failed catalog -- has
     lines of its own under it, whatever the height, until the next key.  The worker token's date
@@ -5532,7 +5552,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                     lines[index] = after
                     return
 
-        # agentkit's build, read under the page so every page shows it, and what was said under it
+        # agentkit's build, read under every page with room for it, and what was said under it
         going = build.is_alive if build and build.is_alive() else None
         said = note or (standing if page_room(note_lines(standing), keys) > 1 else "")
         version_line = ("" if not build or page_room(note_lines(f"Version\n{said}"), keys)
@@ -5560,6 +5580,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
+        first = top
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
                                       over, keyed=keyed)
@@ -5577,6 +5598,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd, beside=listed and drop_list.BESIDE)
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
+        here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -5656,9 +5678,10 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             elif act == "enter" and on_page and words:
                 # the first ticked, as drawn
                 here, opened, worked = ("effort", None), (here[1], column), column % 3
-            elif act in ("left", "right"):
-                at = columns.index(column) + (1 if act == "right" else -1)
-                column = columns[min(max(at, 0), len(columns) - 1)]
+            elif act in ("left", "right"):      # along the line it is on
+                if boxes[here[1], 0][0]:       # the first role is under the name
+                    columns = [col for col in columns if col % 3 == column % 3]
+                column = terminal.moved(column, columns, (), 1 if act == "right" else -1)
             elif (can_act := on_page or clicked is not None) and (
                     act == "space" and column < 3 or act == "w" and continues):
                 # `w`: the owner, 1 Dec 2026, of the model selectors "in every role": "be an
@@ -6412,11 +6435,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
-        key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
-        elif (key and on is None) or (on and on[0] == "login"):
-            on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -6463,7 +6483,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     return 3 + lit - first, spots[lit][1][0][1] - size * empty
                 return price_field(cfg, provider, plan, draw, wide)
 
-            offers.append((was_plan, subscription_acts(
+            offers.append((was_plan, waits, subscription_acts(
                 cfg, keyboard, sub, ends, on_spent, key=waits,
                 price=(raw_plan, enter_price) if raw_plan else None)))
 
@@ -6474,19 +6494,21 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
         # words cover its bar, and the sum before the page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
-                                              for _, acts in offers], width)
+                                              for _, _, acts in offers], width)
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
         acts = {}
         if lit:
-            asked, acts = offers[lit - 1]
+            asked, key, acts = offers[lit - 1]
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            if whose != opened:
-                opened = whose
+            if not opened or whose != opened[0]:
                 on = min((act for act in acts if act[0] in ("login", "price")), default=None)
+            elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
+                on = ("login", key)     # a new key request lights sign-in only once
+            opened = whose, key
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there
@@ -6573,7 +6595,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             return ""
         if act in ("left", "right") and acts:
             step = 1 if act == "right" else -1
-            on = choices[min(max(choices.index(on) + step, 0), len(choices) - 1) if on in acts else 0]
+            on = terminal.moved(on, [None, *choices], (), step)     # None, the login itself, first
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
             before, seen = list(map(subscription, subs)), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
