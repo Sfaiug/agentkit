@@ -36,7 +36,7 @@ GC_AGE = 7 * 86400              # failed/blocked/stopped checkouts, finished job
 RUN_DIR_AGE = 30 * 86400        # a run directory whose session is gone is removed whole after this
 TMP_BASE = Path("/tmp")         # seats and hand-run tools leave RAM-disk files nobody removes
 VAR_TMP_BASE = Path("/var/tmp")  # a repository's TMPDIR is swept only directly under here
-TMP_AGE = 2 * 86400             # a /tmp entry nothing changed for two days goes
+TMP_AGE = 2 * 86400             # minimum idle time for a whole temporary entry
 DISK_LIMIT = 85                 # pressure shortens retention, never below one day
 DISK_FLOOR_MB = 5 * 1024        # room new work needs on a disk past it, however little an hour took
 TEST_UNIT_AGE = 86400           # no suite runs a day: a test-slice unit this old was left
@@ -318,22 +318,22 @@ def tmp_harness_rules(table):
     return [rule for name in names if (rule := harness_plugin(name).tmp_rule(table))]
 
 
-def tmp_top_stale(path, now, paths, rules):
-    """The reason a top-level entry goes and nested candidates, from its owner or the default."""
+def tmp_top_stale(path, now, paths, rules, *, automatic=False):
+    """Only a harness can claim shared /tmp entries for automatic collection."""
     for rule in rules:
         answer = rule(path, now, paths, top=True)
         if answer is not None:
             return answer
+    if automatic and path.parent == TMP_BASE:
+        return None, ()
     return tmp_entry_stale(path, now, paths), ()
 
 
-def stale_tmp_entries(now, base=None):
+def stale_tmp_entries(now, base=None, *, automatic=False):
     """Every stale top-level entry under that base and harness-owned session folder.
 
-    The base is /tmp unless a repository pass names its own TMPDIR; the rule is
-    the same either way. Tests replace TMP_BASE and retention.process_dirs with
-    temporary directories. A session folder under an entry going whole is not
-    planned twice.
+    The base is /tmp unless a repository pass names its own TMPDIR. A session
+    folder under an entry going whole is not planned twice.
     """
     base = TMP_BASE if base is None else base
     try:
@@ -351,7 +351,7 @@ def stale_tmp_entries(now, base=None):
         if tmp_protected(name):
             continue
         path = base / name
-        why, entries = tmp_top_stale(path, now, paths, rules)
+        why, entries = tmp_top_stale(path, now, paths, rules, automatic=automatic)
         if why:
             found.append({"action": "remove", "kind": "tmp-entry", "path": str(path),
                           "why": why})
@@ -382,7 +382,7 @@ def repo_tmp_base(value):
 
 
 def stale_repo_tmp_entries(now):
-    """The /tmp rule for every repository TMPDIR under /var/tmp; the rest is named once.
+    """Sweep every repository TMPDIR under /var/tmp as in a manual pass.
 
     A repository's env file under ~/.agentkit/env/ may set TMPDIR, and every run
     of that repository writes its temporary files there.  A canonical path
@@ -950,7 +950,7 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False):
     return not left_behind(tree, report)
 
 
-def gc_candidates(now=None):
+def gc_candidates(now=None, *, automatic=False):
     """Incremental read-only planner shared by dry-run and collection."""
     now = time.time() if now is None else now
     pressure = disk_pressure()
@@ -1080,14 +1080,14 @@ def gc_candidates(now=None):
     yield from stale_seat_files(now)
     yield from stale_model_reports()
     yield from retention.harness_plan()
-    yield from stale_tmp_entries(now)
+    yield from stale_tmp_entries(now, automatic=automatic)
     yield from stale_repo_tmp_entries(now)
     yield from stale_home_entries(now)
     yield from stale_conversations(now)
 
 
-def gc_plan(now=None):
-    return list(gc_candidates(now))
+def gc_plan(now=None, *, automatic=False):
+    return list(gc_candidates(now, automatic=automatic))
 
 
 def _stale(stamp, now, interval):
@@ -1438,7 +1438,7 @@ def gc(report, automatic=False):
                 stop_test_units(report)
             jobs.forget_owner_words(report)
             tmp_inventory = None
-            for item in gc_candidates():
+            for item in gc_candidates(automatic=automatic):
                 path = Path(item["path"])
                 if path in refused:
                     continue
@@ -1507,7 +1507,9 @@ def gc(report, automatic=False):
                             tmp_inventory = paths, tmp_harness_rules(table)
                         paths, rules = tmp_inventory
                         if item["kind"] == "tmp-entry":
-                            ok = tmp_top_stale(path, time.time(), paths, rules)[0] is not None
+                            why, _ = tmp_top_stale(path, time.time(), paths, rules,
+                                                   automatic=automatic)
+                            ok = why is not None
                         elif item["kind"] == "home-entry":
                             ok = paths is not None and untouched(path, time.time(),
                                 paths | job_task_files(), item["age"]) is not None
@@ -1761,7 +1763,7 @@ def cmd_gc(argv):
             listed = {item["path"] for item in plan}
             plan += [item for item in gc_plan() if item["path"] not in listed]
         elif sorted(argv) == ["--automatic", "--dry-run"]:
-            plan = gc_plan()
+            plan = gc_plan(automatic=True)
         else:
             raise config.Error(command_help.COMMANDS["run gc"][0])
         trees = {item["path"] for item in plan if item["kind"].endswith("-worktree")}
