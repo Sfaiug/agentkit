@@ -61,6 +61,12 @@ class Rig:
         finally:
             self.git("checkout", "-q", "main")
 
+    def review(self, head, verdict="PASS", provider="openai"):
+        """A run's review of this commit by astra after opus built it."""
+        return {"executor": "opus", "reviewer": "astra", "executor_provider": "anthropic",
+                "reviewer_provider": provider, "verdict": verdict, "returncode": 0,
+                "done_when": True, "head_sha": head, "tree_sha": self.git("rev-parse", f"{head}^{{tree}}")}
+
     def head(self, ref="main", *, remote=True):
         """The sha a ref names in the origin, or in the clone when not `remote`; else None."""
         done = self.home.run("git", "-C", str(self.bare if remote else self.path),

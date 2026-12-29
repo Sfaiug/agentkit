@@ -116,6 +116,12 @@ class SideChat(MainResult):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
+    def test_told_once_in_a_reopened_main_not_prompted_yet(self):
+        self.reopened("main", self.root)
+        self.pane = "Side chat\n\n› Ask Codex\n  Astra high · /acme"     # no draft holds a key back
+        self.told_once(*self.wait_end())
+        self.test_told_once_main_is_idle()
+
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)
         card = lambda: looker.record("acme", "PermissionRequest", "Bash", "")
@@ -209,13 +215,16 @@ class SideChat(MainResult):
             watch.live_state(self.seats[0], "codex", beside, self.cfg), config.record_hook_fact("acme", {"event": "Stop", "at": now})
             watch.stop_nudge(self.seats[0], "codex", beside, None, [], False, QUIET)
             self.assertEqual((asked.count("thread/goal/set"), len(self.queued)), (sets, lines), (stop, now))
-        for lines, self.goal in enumerate(("budgetLimited", "paused"), 2):      # no line resumes it: a plain one goes
+        paused = alone.rstrip() + "   Goal paused (/goal resume)\n"
+        stopped = ("budgetLimited", beside), ("paused", beside), ("paused", paused)
+        for lines, (self.goal, self.pane) in enumerate(stopped, 2):
             config.record_hook_fact("acme", {"event": "Stop", "at": 9985 + lines})
             for back in True, False:
-                live = watch.live_state(self.seats[0], "codex", beside, self.cfg)
+                live = watch.live_state(self.seats[0], "codex", self.pane, self.cfg)
                 self.assertIs(watch.goes_back("acme", "codex", live, self.seats[0], {}), back)
-                watch.stop_nudge(self.seats[0], "codex", beside, None, [], False, QUIET)
+                watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
                 self.assertEqual((asked.count("thread/goal/set"), len(self.queued)), (3, lines), self.goal)
+                self.assertEqual(self.turns[-1]["items"][0]["content"][0]["text"], "continue")
         for harness, told in (("claude", None), ("codex", 0)):      # no hook to tell stops apart: other words are another stop
             self.assertFalse(watch.stop_answered(harness, {"stop_nudged": "That.", "stop_nudged_at": told}, "This.", False))
 
@@ -397,6 +406,22 @@ class SideChat(MainResult):
             self.assertIn(expected_method, wire())
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
+
+    def test_a_safety_retry_waits_for_the_line_a_relaunch_marked(self):
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        self.reopened("main", self.root)
+        cfg = self.cfg | {"continue_safety_pause": True}
+        watch.seat_write("acme", midturn={"boot": watch.boot_id(), "at": 9990, "line": watch.ASKED_LINE})
+        with patch.object(config, "load", return_value=cfg):
+            for self.goal, heard in (None, False), ("blocked", False), (None, True):
+                if heard:
+                    config.stop_path("acme").write_text(json.dumps({"turn": 10000}))    # its prompt hook's stamp
+                self.assertTrue(watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET))
+                self.assertEqual(self.queued, ["main"] * heard)
+                self.assertNotIn("thread/goal/set", [unframe(sent).get("method") for sent in self.sent
+                                                     if not sent.startswith(b"GET ")])
+                self.assertEqual(watch.seat_read("acme").get("safety_pause") is not None, heard)
 
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []

@@ -12,7 +12,6 @@ harness of fakeadapter.py for the model.
 
 import json
 import re
-import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -26,10 +25,7 @@ LEFT = "5b8e2d14-7c3a-4f69-9e1d-2a6c8f0b4d37"
 FIRST = "Add a retry button to the upload page."
 SECOND = "Also email me a receipt after every upload."
 PLANNED = "The upload page has a retry button"
-GAP = {"sh": f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(SECOND)} . | "
-             f"head -n 1):1\" 'no receipt email' 'the owner asked for it' "
-             f"--quote {shlex.quote(SECOND)}",
-       "final": "Checked.", "hand_in": [["done"]]}
+GAP = fakeadapter.missing_receipt(AK, SECOND)
 
 
 class UnnamedConversationChecked(unittest.TestCase):

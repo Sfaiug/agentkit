@@ -129,7 +129,22 @@ class SelectionEvidence(Selection):
         self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"], [
             {"name": "renamed.py", "reason": "edited", "estimated_seconds": None},
             {"name": long_recent, "reason": "ranked", "estimated_seconds": 2.5},
-            {"name": "alias.py", "reason": "ranked", "estimated_seconds": 3.0},
+            {"name": "alias.py", "reason": "fill", "estimated_seconds": 3.0},
+        ])
+
+    def test_fill_is_what_the_scheduler_gets_as_fill_never_a_ranked_cases_whole_file(self):
+        self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
+        self.landed("r1", "recent.py", "part.py::c1", at=BEFORE)
+        self.keep_times({"whole_edit.py": 7.0, "recent.py": 2.5, "part.py::c1": 0.1,
+                         "part.py": 1.1, "linked.py": 1.5})
+        with patch.object(land, "red_tests", return_value=()):
+            _, got = round_tests.chosen(self.loop())
+        self.assertEqual(got.fill, {"linked.py"})
+        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"], [
+            {"name": "whole_edit.py", "reason": "edited", "estimated_seconds": 7.0},
+            {"name": "recent.py", "reason": "ranked", "estimated_seconds": 2.5},
+            {"name": "part.py", "reason": "ranked", "estimated_seconds": 1.1},
+            {"name": "linked.py", "reason": "fill", "estimated_seconds": 1.5},
         ])
 
     def test_missing_context_legacy_states_and_pre_selection_capture(self):

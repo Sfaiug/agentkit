@@ -7,13 +7,11 @@ reads.  Until 21 Nov 2026 the run parked with the fixer's step on it and a reaso
 worker's meter, and the tick waited for the fixer's model.  Black-box: the program `AK_BIN` names
 runs from outside through tests/fixtures/akbin.py, on the fixtures of
 tests/test_key_own_pr_review_resumes_its_fixer.py, its seat open so the tick reopens nothing,
-and meters the test sets, which ak reads again a second after its last read, not on the
-harness's own cadence.  The day astra's spent week has left passes where ak keeps its reading.
+and meters the test sets. The time to the next probe and astra's reset passes on disk.
 """
 
 import json
 from pathlib import Path
-import re
 import shlex
 import sys
 import time
@@ -37,12 +35,13 @@ def reading(used):
 
 
 def snapshot(home, change):
-    """ak's usage snapshot as `change` leaves it, a second past ak's last read (`probe_every`)."""
+    """ak's usage snapshot as `change` leaves it, past the next probe."""
     cache = home.path / ".agentkit" / "state" / "usage.json"
     blob = json.loads(cache.read_text())
     change(blob)
     cache.write_text(json.dumps(blob))
-    time.sleep(1.5)
+    for lock in cache.parent.glob("*-probe.lock"):
+        lock.write_text("0")
 
 
 def stale(blob):
@@ -80,8 +79,6 @@ class AReviewerIsWaitedFor(unittest.TestCase):
         fakes["claude"].behave({**FIX, "sh": f": >{shlex.quote(str(started))}; until "
                                              f"[ -e {shlex.quote(str(go))} ]; do sleep 0.1; done"})
         for fake in fakes.values():
-            text = re.sub(r"(?m)^probe_every = .*\n", "", fake.manifest.read_text())
-            fake.manifest.write_text(text.replace("[usage]\n", "[usage]\nprobe_every = 1\n", 1))
             fake.answer("usage", reading(10))
         Seat(home, "acme", cwd=rig.path,
              record={"workers": ["opus"], "reviewers": ["astra"]}, planned=True)

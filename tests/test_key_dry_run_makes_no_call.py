@@ -33,35 +33,39 @@ def back(stamps, key, seconds):
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
 class DryRunMakesNoCall(unittest.TestCase):
-    def setUp(self):
-        self.home = home = Home()
-        self.addCleanup(home.close)
+    @classmethod
+    def setUpClass(cls):
+        cls.home = home = cls.enterClassContext(Home())
         home.env.update(OFFLINE)
-        self.rig = rig = Rig(home, "widgets")
+        rig = Rig(home, "widgets")
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"])
-        self.fakes = fakeadapter.install(home, claude="work", codex="pass")
-        worker = self.fakes["claude"]
+        cls.fakes = fakeadapter.install(home, claude="work", codex="pass")
+        worker = cls.fakes["claude"]
         held, go = worker.dir / "held", worker.dir / "go"
         worker.behave("work", REFUSED, RESOLVE)
-        self.fakes["codex"].behave({**fakeadapter.PASS, "sh": f"touch {held}; "
+        cls.fakes["codex"].behave({**fakeadapter.PASS, "sh": f"touch {held}; "
                                     f"until test -f {go}; do sleep 0.1; done"})
         week = {"name": "weekly", "used": 10, "resets_at": int(time.time()) + 86400,
                 "window_secs": 604800}
-        for fake in self.fakes.values():
+        for fake in cls.fakes.values():
             fake.answer("usage", json.dumps({"meters": [week], "error": None}))
         running = home.spawn("run", str(taskfile.write(home, rig.path)))
         wait_for(held.exists, "reviewer waiting for main")
         rig.commit({"retry.txt": "main\n"}, "main moves")
         go.touch()
-        self.assertEqual(running.wait(timeout=120), 1, home.log("spawn-1.out").read_text())
-        self.directory = taskfile.only_run(home)
+        assert running.wait(timeout=120) == 1, home.log("spawn-1.out").read_text()
+        cls.directory = taskfile.only_run(home)
+        home.checkpoint(cls)
+
+    def setUp(self):
+        self.home.restore()
         state = record(self.directory)
         self.assertEqual(state["state"], "exhausted")
         self.assertTrue(state["review_pending"])
         self.assertIs(state["review_pending"]["record"], False)
         self.assertEqual(state["step"], "executor")
-        self.assertEqual(worker.n, 2)
+        self.assertEqual(self.fakes["claude"].n, 2)
 
     def snapshot(self):
         state = record(self.directory)

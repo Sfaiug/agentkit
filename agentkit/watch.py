@@ -2257,23 +2257,24 @@ def seat_fact(name, harness, record=None):
     """That seat's hook fact, or the question card its harness recorded since, as the fact that
     card's going up or settling writes: a card no hook of the seat's launch hears, in a
     conversation the harness opened after it, still blocks it, and its settling still ends that.
+    With either, the forms its launch lists open in tabs it left (`aside`).
     Read on `record` as `interrupted_at` reads it."""
     fact = hook_facts(name)
     record = (record or config.session_record(name)) if harness else None
     if not record:
         return fact
+    plugin, cwd = orch.harness_plugin(harness), record.get("cwd")
     try:
-        card = orch.harness_plugin(harness).card(record, record.get("cwd"))
+        card, every = plugin.card(record, cwd), plugin.forms(record, cwd, "every") or ()
     except OSError:
         return fact
-    if not card:
-        return fact
     standing = _stamp(fact.get("at"))
-    if (standing is None or card["at"] > standing
+    if card and (standing is None or card["at"] > standing
             or hook_state(harness, card)[1] in marked_events(harness, "current")
             and hook_state(harness, fact)[1] in marked_events(harness, "queued")):
-        return {"session": name, **card}
-    return fact
+        fact = {"session": name, **card}
+    left = [form for form in every if isinstance(form, dict) and form.get("id") not in _question_ids(card)]
+    return {**fact, "aside": {"question_ids": [form.get("id") for form in left], "forms": left}} if left else fact
 
 
 def follow_model(cfg, name, asked=None):
@@ -2716,10 +2717,13 @@ def screen_rule(harness, pane):
                 # its composer always has one.
                 # A draft a wrap or a newline took past its prompt row goes on in rows indented
                 # under it, a mark at the head of one its text, down to that chrome, as
-                # `_composer_rows` reads it.
+                # `_composer_rows` reads it, or to where the background it is drawn on ends.
+                shades = _shades(raws)
+
                 def under(index):
                     for row in range(index + 1, len(region)):
-                        if chrome_line(chrome, region[row]):
+                        if (chrome_line(chrome, region[row])
+                                or shades[index] is not None and shades[row] != shades[index]):
                             return row
                         if not strip_sgr(raws[row])[:1].isspace():
                             return None
@@ -2879,6 +2883,15 @@ def _hidden_question(name, harness, found):
         return _open_form(fact, confirmed, when)
     return ((" ".join(str(text or "").split()), when, _single_question(fact, when))
             if _question_ids(fact)[0] in confirmed else None)
+
+
+def _left_open(name, harness, found):
+    """(text, since, identity) of the forms `classify` saw in tabs that seat left, while `seat_fact` lists one."""
+    seen = _question_ids(found.get("hidden_questions"))
+    try:
+        return _open_form(seat_fact(name, harness).get("aside") or {}, seen, 0) if seen else None
+    except config.Error:
+        return None
 
 
 def _pane_frame(pane, server):
@@ -3064,6 +3077,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None, ma
     stopped = hooked in ("working", "asking") and interrupted is not None and interrupted >= when
     if stopped:
         hooked, spoken, hidden_questions = "at_prompt", "the owner interrupted its turn", []
+    hidden_questions = [*hidden_questions, *_question_ids((fact or {}).get("aside"))]     # no word of this tab ends those
     # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), whatever the
     # seat's hook fact still says; its wait (`TICK_HUNG`) begins when that rule is first read,
     # never from an earlier question or the seat's opening.  The owner, 19 Nov 2026: "seems like
@@ -3819,6 +3833,7 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     * a question on its screen is him even during a turn, and so is one it asked with `ak
       notify needs` that nothing has answered, whatever turn runs and paused or not; so is a
       move to another account that failed, whatever its runs do;
+    * a question it left open in another tab needs its owner where nothing else does, before any other word;
     * the owner paused it (`paused`), whatever of it still runs out;
     * a safety check refused its last turn and ak asked him to get it going (`safety_held`,
       `health`), whatever its runs and its usage do;
@@ -3895,6 +3910,15 @@ def session_state(name, now=None, session=None, cfg=None, records=None, number=N
     answer = _session_state(name, at, session, cfg, records, number, run_numbers, index,
                             silent, live, harness, auth_out, gh_out, token_out,
                             menu_mod, run_mod, terminal_mod, stalls, mine, card, paused, for_bar)
+    needs = answer["word"] == "needs you"
+    if (harness and (card or not needs) and not any(session.get(key) for key in orch.CLOSED)
+            and (left := _left_open(name, harness, live))):
+        text, since, form = left
+        if not needs:
+            answer = {"word": "needs you", "reason": text or "waiting for you", "since": since, "question": True,
+                      "in_turn": answer["word"] == "working",
+                      **({**form, "current_form": form["question_ids"]} if card else {})}
+        answer["aside"] = form["question_ids"]
     # `since` is the beginning of this run of this word, the way the classifier carries
     # `began`: unchanged, it keeps counting from where it started; changed, it starts now,
     # because a fact older than the change is not when the word began.  Only the first
@@ -7277,7 +7301,7 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
             or (load_state()["stalls"].get(name) or {}).get("told")):
         return
     began = _stamp(live.get("turn_began"))
-    said = live.get("stop_said") or "" if side else progress_output(harness, pane_tail(pane))
+    said = live.get("stop_said") or "" if side else progress_output(harness, tail)
     if not (side or said) or stop_answered(harness, live, said, side):
         return
     answers = {"stop_nudged": stop_episode(harness, began, said), "stop_nudged_at": live.get("hooked_at") or 0}
@@ -7313,11 +7337,12 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
             return
         nudged = {"notice": since,
                   "runs": {**nudged, **{run: nudged.get(run, 0) + 1 for run in parked}}}
-    tail = pane_tail(pane)
-    if side:        # no screen there names its goal, and its server resumes none that is stopped
-        stopped = orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {})
-        tail = "" if stopped else "/goal"
-    keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, tail)
+    keys = unseen or config.name_owed(name) or unrecorded
+    if not keys:
+        # A side chat hides the goal. Even in main, a resume hint can mean the owner paused it.
+        keys = keystroke(harness, "/goal" if side else tail)
+        if keys != CONTINUE_LINE and orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {}):
+            keys = CONTINUE_LINE
     why = ("left its question out of the chat" if unseen
            else "stopped with work open, no question and no run")
     if dry_run:
@@ -8605,6 +8630,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     # the seat and switch as they stand now: this pass read them earlier,
                                     # and the switch last, as the refusal can wait on the seat's server
                                     lambda: refusal(held) == found
+                                    and not relaunch_first(held, safety_line(held))
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":
@@ -12059,12 +12085,13 @@ def doctor(argv):
                     if config.model_id(entry)}:
         config.catalog_now(harness, cfg)
     now = time.time()
-    recent, remember = closed_runs.pending(now - 86400)
+    receipts = {}
+    recent, remember = closed_runs.pending(now - 86400, receipts)
     runs, stuck = runs_health(recent, now)
     print(f"runs  {runs}", flush=True)
     print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review
-    print(night_review.doctor_line(), flush=True)
+    print(night_review.doctor_line(receipts), flush=True)
     from . import machines
     print("\n".join(f"machine  {machine}" for machine in machines.known(cfg)), flush=True)
     wrong, catalogs = [], {}

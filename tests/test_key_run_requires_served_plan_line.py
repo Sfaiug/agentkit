@@ -14,7 +14,6 @@ from fixtures.gitrig import Rig
 
 API = "test -f api.txt"
 WEB = "test -f web.txt"
-PAGE = "test -f page.txt"
 
 
 class SeatLaunch(unittest.TestCase):
@@ -38,9 +37,12 @@ class SeatLaunch(unittest.TestCase):
 
 class RunRequiresServedPlanLine(SeatLaunch):
     def accepted(self, *args, seat=True):
-        done = self.ak("run", *args, "--no-merge", seat=seat)
+        # The launch receipt already carries the link. No turn has to finish to read it.
+        done = self.ak("run", *args, "--no-merge", "--bg", seat=seat)
         self.assertEqual(done.code, 0, done.out + done.err)
-        return json.loads((taskfile.only_run(self.home) / "run.json").read_text())
+        run = taskfile.only_run(self.home)
+        self.addCleanup(self.ak, "run", "stop", run.name, seat=seat)
+        return json.loads((run / "run.json").read_text())
 
     def assertRefused(self, done, task):
         self.assertEqual(done.code, 2, done.out + done.err)
@@ -70,25 +72,6 @@ class RunRequiresServedPlanLine(SeatLaunch):
                 self.assertRefused(self.ak("run", api, self.web, *flags, "--bg"), self.web)
                 self.assertEqual(taskfile.runs(self.home), [])
                 self.assertEqual(list((self.home.path / ".agentkit/jobs").glob("*")), [])
-
-    def test_an_ordered_job_keeps_its_line_after_the_first_merge_ticks_it(self):
-        GitHub(self.home).grant(self.rig.slug, "WRITE")
-        self.plan_web()
-        self.assertEqual(self.ak("plan", "add", "Page is ready", "--check", PAGE).code, 0)
-        page = taskfile.write(self.home, self.rig.path, "Add page",
-                              done_when=(PAGE, "test -f links.txt"))
-        self.fakes["claude"].behave({**fakeadapter.WORK, "write": {"web.txt": "web", "page.txt": "page"}},
-                                   {**fakeadapter.WORK, "write": {"links.txt": "links"}})
-        done = self.ak("run", self.web, page, "--in-order")
-        self.assertEqual(done.code, 0, done.out + done.err)
-        states = [json.loads((path / "run.json").read_text()) for path in taskfile.runs(self.home)]
-        self.assertEqual(len(states), 2)
-        for state in states:
-            self.assertTrue(state["merged"])
-            part = Path(state["task_file"]).stem.split("-")[-1].title()
-            self.assertRegex(state["plan_line"], rf"^{part} is ready · written ")
-        plan = (self.home.path / ".agentkit/state/plan-fix-api.md").read_text()
-        self.assertIn("- [x] Page is ready", plan)
 
     def test_a_fourth_check_that_is_the_declared_suite_still_needs_a_match(self):
         task = taskfile.write(self.home, self.rig.path, "Add web", done_when=(

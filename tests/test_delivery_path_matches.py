@@ -93,7 +93,7 @@ class PathMatches(evidence.Selection):
         def choose():
             got = self.choose({"part.py": 1}, line=fix["command"], audit=({}, []), lp=lp)
             self.assertEqual(got, (fix["command"], ["part.py"]))
-            self.assertEqual(self.receipt()["tests"][0]["reason"], "ranked")
+            self.assertEqual(self.receipt()["tests"][0]["reason"], "fill")
 
         with patch.object(verification_repair, "labels") as read:
             choose()

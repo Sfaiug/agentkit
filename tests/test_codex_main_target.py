@@ -91,7 +91,8 @@ class MainTarget(FreshStart):
         launch = json.loads(receipt.read_text())
         old = self.connection.read_text()
         self.connection.write_text(json.dumps({"socket": self.sock, "launch": launch["launch"]}))
-        self.assertIsNone(target("acme", "main"))
+        current = before._replace(launch=launch["launch"])
+        self.assertEqual(target("acme", "main"), current)   # reopened, not prompted yet
 
         # Older launches copied the last event. A later hook cannot vouch for it.
         receipt.write_text(json.dumps(launch | {"event": event}))
@@ -102,7 +103,6 @@ class MainTarget(FreshStart):
         codex.capture(receipt, event)
         resumed = json.loads(receipt.read_text())
         self.assertEqual(resumed["event"], self.event | {"source": "resume"})
-        current = before._replace(launch=launch["launch"])
         self.assertEqual(target("acme", "main"), current)
 
         other = self.path.with_name("copy.jsonl")
@@ -189,13 +189,23 @@ class MainTarget(FreshStart):
         self.receipt.write_text(launch)
         config.update_session("acme", codex_queues=None)
         self.assertIs(route(), False)
-        resumed = codex.prepare("acme", self.root, "main")
-        self.assertIs(route(), False)       # not prompted yet: only its keyboard takes a line
-        codex.capture(resumed, self.event | {"source": "resume"})
+        reopened, seat = codex.prepare("acme", self.root, "main"), config.session_record("acme")
+        launch = json.loads(reopened.read_text())
+        up = json.dumps({"socket": self.sock, "launch": launch["launch"]})
+        self.assertIs(route(), False)           # its server is not on record yet, or it has none
+        self.connection.write_text(up)
+        for doubt, thread in (({"expected": None}, "main"), ({"expected": "other"}, False),
+                              ({"conversation": "other"}, False), ({"transcript": None}, False), ({}, "main")):
+            reopened.write_text(json.dumps(launch | doubt))
+            config.update_session("acme", **{k: doubt.get(k, seat[k]) for k in ("conversation", "transcript")})
+            self.assertEqual(route(), thread, doubt)
+        codex.capture(reopened, self.event | {"source": "resume"})
         self.assertEqual(route(), "main")
         self.path.unlink()
         os.mkfifo(self.path)
         self.assertEqual(route(), "main")
+        codex.prepare("acme", self.root, None)
+        self.assertIs(route(), False)           # opened fresh, it has no thread yet
 
     def test_sessions_directory(self):
         other = codex.seat_conversations("other") / "sessions"

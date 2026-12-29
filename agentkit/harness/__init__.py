@@ -635,6 +635,12 @@ def conversation_stores():
             for module in _plugins("conversation_stores") for store in module.conversation_stores()]
 
 
+def seat_stores():
+    """The folders a harness keeps its seats' conversations in where its turns' are in others
+    (`[worker] sessions`), from every plugin that keeps any: what its seats carry on from."""
+    return [folder for module in _plugins("seat_stores") for folder in module.seat_stores()]
+
+
 def idle_conversations(before):
     """Each conversation a harness keeps as rows of its own database and never ends itself, as
     [{"harness": its name, "id": its id}]: a top-level one nobody updated since `before` (Unix
@@ -1241,7 +1247,7 @@ class Harness:
         return hook(record, cwd, self.conversation(record, cwd)) if hook else None
 
     def forms(self, record, cwd, conversation):
-        """The native question forms its launch lists open in that conversation, each with its
+        """The native question forms its launch lists open in that conversation, or `every` one, each with its
         `id`: [] for none, or None where it publishes no list, as by default.  OSError where
         its list exists and cannot be read."""
         hook = self._hook("forms")

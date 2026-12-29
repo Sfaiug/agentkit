@@ -1677,7 +1677,7 @@ def broke_at_landing(row):
     return type(breaks) is int and breaks > 0
 
 
-def merged(row):
+def merged(row, receipts=None):
     """Whether the run merged, including after its record is gone."""
     if row.get("changed_lines") is not None:
         return True
@@ -1686,6 +1686,8 @@ def merged(row):
     flakes = row.get("landing_flakes")
     if type(flakes) is int and flakes >= 0 and (flakes > 0 or broke_at_landing(row)):
         return True
+    if receipts is not None and row["run_id"] in receipts:
+        return receipts[row["run_id"]].merged
     return bool((record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
 
 
@@ -2162,17 +2164,16 @@ def _start_reading(run_id, pid):
 
 
 def _unit_mb(run_id, pid):
-    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in and by the groups that loop
-    runs checks in beside the runs' slice (`roundloop._QuickTests`), None without such a unit."""
+    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in, None without such a unit.
+
+    The groups that loop runs checks in beside the runs' slice (`roundloop._QuickTests`) are left
+    out: chosen tests wait for room of their own (`gate._piece_fits`), all but what an approved
+    change starts with, once its reviewer has ended.  Counted here, they were most of what a run
+    waited for: 1.7 and 6.3 GB in two projects, 0.4 and 2.9 without them (29 Dec 2026)."""
     unit = Path(host.process_cgroup(pid) or "/")
     if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
         return None
-    unit = host.cgroup_path(str(unit))
-    if (mb := host.held_mb(unit, swap=True)) is None:
-        return None
-    # A group can end between its listing and its reading: it holds nothing then.
-    return mb + sum(host.held_mb(group, swap=True) or 0
-                    for group in unit.parent.parent.glob(f"chosen-{pid}-*"))
+    return host.held_mb(host.cgroup_path(str(unit)), swap=True)
 
 
 def sample_rss(run_id, pid=None, *, log=None):
@@ -2568,14 +2569,21 @@ def machine_work(since, until):
     }
 
 
-def ended_runs(since, until):
+def ended_runs(since, until, receipts=None):
     """Real runs with a finish date in the inclusive range, read as plain mappings."""
+    def suite(run_id, repo):
+        if run_id in receipts:
+            return sandbox(repo) or receipts[run_id].sandbox
+        return suite_run(run_id, repo)
+
     _ensure_tokens_recounted()
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
+                if receipts is not None:
+                    connection.create_function("suite_run", 2, suite)
                 # CASE checks the dates first. With the repository index SQLite otherwise
                 # opened every finished run's record in suite_run on each doctor probe.
                 return [_run_fields(row) for row in connection.execute(

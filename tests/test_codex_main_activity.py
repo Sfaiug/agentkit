@@ -141,7 +141,7 @@ class CodexMainActivity(LocalPeer, FreshStart):
         self.assertEqual((live["state"], decision["word"]), ("working", "working"))
 
         # The same budget starts before local receipt lookup: a slow receipt read leaves no socket work.
-        original_read = codex.read
+        original_read = codex._with_receipt
         for delay, expect_state, expect_exchanges in ((0.6, "working", False), (0.3, "at_prompt", True)):
             with self.subTest(receipt_delay=delay):
                 self.serve_thread("idle")
@@ -154,7 +154,7 @@ class CodexMainActivity(LocalPeer, FreshStart):
                         delayed = True
                     return original_read(*args, **kwargs)
 
-                with patch.object(codex, "read", slow_read):
+                with patch.object(codex, "_with_receipt", slow_read):
                     live, _ = self.observe(pane)
                 self.assertEqual(live["state"], expect_state)
                 self.assertEqual(bool(self.exchanges), expect_exchanges)

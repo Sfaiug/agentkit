@@ -30,8 +30,7 @@ FOLLOW_UP = {"final": "One for later.", "hand_in": [
      "test ! -f retry.txt || { wc -l < retry.txt; false; }"], ["done"]]}
 # The fix run's done-when, the follow-up's command, never passes: retry.txt stays.  Changing its
 # failure's output avoids the stop for identical failures before its last round.
-ATTEMPT = {"sh": "printf 'attempt\\n' >> retry.txt", "commit": "try again", "final": "Tried.",
-           "hand_in": [["done"]]}
+ATTEMPT = {"sh": "printf 'attempt\\n' >> retry.txt", "final": "Tried."}
 
 
 def state(run_dir):

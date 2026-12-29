@@ -1103,7 +1103,8 @@ def spinner_lines(doing, began, above, keys):
     said = [*([""] if above else []), "  " + motion.spinning(began)(motion.moment()) + " "
             + terminal.styled(terminal.cut(doing, terminal.layout_width() - 4), "dim")
             ] if doing else []
-    return said if 3 + above + len(said) + keys < terminal.height() else []
+    below = keys + 1 if keys or not above else 0     # none in a key line's place (terminal.frame)
+    return said if 2 + above + len(said) + below < terminal.height() else []
 
 
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
@@ -1148,7 +1149,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                                          len(terminal.key_line(keys)))
                     lines = [*lines, *said]
                     clock = motion.Clock()
-                    spots = terminal.frame(title, lines, keys,
+                    spots = terminal.frame(title, lines, keys, waits=len(said),
                                            drawn=lambda: clock.drawn((), None, began=fetch.began))
                     if said:              # under the header and its rule
                         clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
@@ -4408,6 +4409,7 @@ def _your_runs(cfg, hub):
 
     top, past = 0, 0
     while True:
+        terminal.rows_are({row: model(mine, row) for row in rows if row})
         was = bool(past)
         # laid out with `␣ mark`'s room on a row offered it, named or not: laid out without it,
         # the row's mark could come onto the page and need the room back
@@ -4834,13 +4836,14 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, job, doing, after=None, back=False):
+def _wait_job(work, job, doing, after=None, back=False, body=list):
     """Run `work` under `waited`, no key leaving it unless `back`, the screen's name
-    (terminal.named) and `job` in the header and `doing` beside the spinner.  No key typed at it
-    goes on to what follows its answer, such as a login's own prompt."""
+    (terminal.named) and `job` in the header and `doing` beside the spinner, `body()` over it
+    where no key leaves it.  No key typed at it goes on to what follows its answer, such as a
+    login's own prompt."""
     title = " · ".join(filter(None, (terminal.named(), job)))
     if not back:
-        return waited(work, title, doing=doing, back=False, after=after)
+        return waited(work, title, body, doing=doing, back=False, after=after)
     with _uninterruptible(), terminal.esc_wait():
         return waited(work, title, doing=doing, after=after, handoff=True)
 
@@ -4849,12 +4852,14 @@ def _saving(work, doing):
     """What `work`, a save made on a page that stays up, answers: waited on as `doing`
     (_wait_job), drawn the moment it is past motion.WAIT, and before that no wait at all,
     nothing drawn and no key typed meanwhile let go, so a key typed after a mark acts on the
-    page as it always has.  A wait drawn hands the page back as the press found it
-    (terminal.put_back): what the press changed flashes there as after a save had at once."""
+    page as it always has.  A wait drawn leaves the page standing, `doing` in its key line's
+    place, and hands it back as the press found it (terminal.put_back): what the press changed
+    flashes there as after a save had at once."""
     with terminal.put_back():
-        fetch = Fetch(work)
+        page, fetch = terminal.page_up(), Fetch(work)
         fetch.join(motion.WAIT)
-        return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
+        return _wait_job(fetch, "saving", doing, after=0, body=page) if (
+            fetch.is_alive()) else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):
@@ -5920,6 +5925,7 @@ def config_add(cfg, keyboard, through):
                                     and choices[at][0][1].get("older"))
         keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
                              else "log in" if choices[at][0][1] is None else "open")
+        terminal.rows_are({number: choice for number, (choice, _) in enumerate(choices)})
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
         said = ["", *(terminal.styled("  " + part, "dim")
@@ -6482,6 +6488,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             mine = dict(enumerate(map(subscription, usage_rows(was)), 1)).get(here[1])
             here = ("sub", metered(mine, usage_rows(cfg)) or here[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
+        terminal.rows_are({("sub", number): subscription(sub) for number, sub in enumerate(subs, 1)})
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
@@ -6835,8 +6842,8 @@ def config_page(name, page, move=True):
     (motion.fading), the highlight on the first choice marked; or a field, Enter or a click
     calling it with `draw` -- `(field, word)` naming `word` on the key line instead of `open` --
     which draws the page with lines under the row and returns the screen row of the first, as
-    terminal.field takes it.  `choices()` gives (value, pick, mark) each, asked as the list
-    opens and again after each pick, so a reading that moves underneath never moves the
+    terminal.field takes it.  `choices()` gives (value, pick, mark, what it is) each, asked as the
+    list opens and again after each pick, so a reading that moves underneath never moves the
     highlight onto another choice.
     `mark` is a mark's state, Space or a click calling `pick()` and the list staying open,
     Enter closing it, first picking the highlighted choice unless `several`, the choice's line
@@ -6926,9 +6933,12 @@ def _config_page(name, page, move, hub):
         # the pointed row's own note and lines, while a row is lit
         note, under = ((*rows[here[1]][3:], ())[:2] if len(rows[here[1]]) > 3
                        and not terminal.away() else (note, ()))
+        names = {("row", number): row for number, row in enumerate(now)}
         if opened:
             drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
-                                                  for number, (value, _, _) in enumerate(listed)]
+                                                  for number, (value, *_) in enumerate(listed)]
+            names |= {("row", opened[0], number): what for number, (*_, what) in enumerate(listed)}
+        terminal.rows_are({**names, None: names[here]})     # the key line's act on the one lit
         # with a list open its choices are what the keys move through, else the rows
         ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
         moves = []
@@ -7015,7 +7025,7 @@ def _config_page(name, page, move, hub):
             clock.forget()            # what it asks may draw a screen: the page back is up
             listed = opened[1]()
             clock.touch(("opened",))  # news: the list comes up
-            here = (*here, next((number for number, (_, _, mark) in enumerate(listed)
+            here = (*here, next((number for number, (_, _, mark, _) in enumerate(listed)
                                  if mark is True), 0))
         else:
             # typed in, the arrows move nothing: Enter saves what was typed
@@ -7201,7 +7211,7 @@ def model_lists(cfg, keyboard):
             for model, row in rows:
                 if model is None:
                     shown.append(([(row[1], None), (_logs_in(row[3]), "dim")],
-                                  lambda row=row: log_in(harness, row, got), "log in"))
+                                  lambda row=row: log_in(harness, row, got), "log in", row[0]))
                     continue
                 marked = bool(on(harness, model["id"]))
                 if marked or not model.get("older"):
@@ -7209,10 +7219,10 @@ def model_lists(cfg, keyboard):
                     if release := newer.get(model["id"]):
                         parts.append((f"newer: {release[1]}", "muted"))
                     shown.append((parts, lambda model=model, row=row: tick(harness, model, row),
-                                  marked))
+                                  marked, model["id"]))
             note = said or ("" if shown else
                             "no model to offer" if catalog else "its catalog lists no model")
-            return shown + ([([(note, "dim")], lambda: "", "")] if note else [])
+            return shown + ([([(note, "dim")], lambda: "", "", None)] if note else [])
         return choices, True
 
     def page():
@@ -7371,7 +7381,7 @@ def config_audit(cfg):
                      lambda name=name: write(key, name if one else [
                          other for other in held if other != name] if name in held
                          else [*held, name]),
-                     name in held)
+                     name in held, name)
                     for name in config.offered(cfg)]
         return choices, not one
 
