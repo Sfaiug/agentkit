@@ -66,24 +66,38 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         growth = [20] * 3
         self.assertEqual(forecast(500, 4, [], []), (None, None))
         self.assertEqual(forecast(500, 4, starts, growth), (281.25, None))
-        self.assertEqual(forecast(500, 4, starts + [700], growth + [0]), (700, 171.875))
+        self.assertEqual(forecast(500, 4, starts + [700], growth + [0]), (700, 166.875))
 
         early = [700, 180, 180, 180]
         late = early[::-1]
         self.assertEqual(forecast(500, 4, early, late), (399.375, 700))
         self.assertEqual(forecast(500, 4, late, early), (700, 399.375))
 
-        # At k=5 the fourth value by rank (300) limits the release after the first sample.
-        self.assertEqual(forecast(1000, 5, [625, 100, 200, 250, 300], starts), (556, None))
+        # At k=5 the fourth value by rank (300) acts as a lower bound without repricing earlier steps.
+        self.assertEqual(forecast(400, 5, [350, 300, 200, 250, 100], starts), (300, None))
+        for seq_s, seq_g, next_k in (([180] * 14 + [185, 180, 183], [20] * 14 + [28, 20, 25], 5),
+                                     ([180] * 4 + [260, 250], [20] * 4 + [140, 130], 4)):
+            prev = forecast(500, 4, seq_s[:-1], seq_g[:-1])
+            curr = forecast(500, next_k, seq_s, seq_g)
+            for reading, now, old in zip((seq_s[-1], seq_g[-1]), curr, prev):
+                self.assertLessEqual(reading, now)
+                self.assertLess(now, old)
 
         invalid = [None, True, False, "700", -1, float("nan"), float("inf"), float("-inf")]
         for lifetime in [0, *invalid]:
             with self.subTest(lifetime=lifetime):
                 self.assertEqual(forecast(lifetime, 4, starts, late), (None, None))
+        for bad_k in (0, -1, True, 4.0):
+            with self.subTest(k=bad_k):
+                self.assertEqual(forecast(500, bad_k, starts, late), (None, None))
         self.assertEqual(forecast(500, 4, [0] + growth + invalid, growth + invalid), (None, None))
         noisy = [9000, 180, *invalid, 180, 180, 180]
-        self.assertEqual(forecast(500, 4, noisy + [0], noisy), (281.25, 281.25))
+        self.assertEqual(forecast(500, 4, noisy + [0], noisy), (2970.703125, 2970.703125))
         self.assertEqual(forecast(500, 4, [], [0] * 4), (None, 158.203125))
+        sixteen = forecast(500, 4, [180] * 16, [0] * 16)
+        seventeen = forecast(500, 5, [180] * 17, [0] * 17)
+        self.assertAlmostEqual(seventeen[0], sixteen[0] - (sixteen[0] - 180) / 5)
+        self.assertAlmostEqual(seventeen[1], sixteen[1] * 4 / 5)
 
         largest = sys.float_info.max
         self.assertEqual(forecast(largest, 4, [largest] * 4, [largest] * 4), (largest, largest))
