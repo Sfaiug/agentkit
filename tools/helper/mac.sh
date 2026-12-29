@@ -655,7 +655,7 @@ run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
 failed)    # KEY NAME [flaky|ran|not-there]: the tests piece NAME named as failed (or flaky, run,
            # or not there); never through a link it left there
   f="$ROOT/$2/$3.out/${4:-failed}"
-  [ ! -f "$f" ] || [ -L "$f" ] || cat "$f"; exit 0 ;;
+  [ ! -f "$f" ] || [ -L "$f" ] || cat "$f" ;;
 reports)   # KEY NAME BYTES: send one byte past the limit so a cut report cannot look complete
   out="$ROOT/$2/$3.out"
   [ ! -L "$ROOT/$2" ] && [ ! -L "$out" ] && cd "$out" || exit 253
