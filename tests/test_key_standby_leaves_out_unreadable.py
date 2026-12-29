@@ -107,6 +107,15 @@ class APassLeavesOutWhatTheHomeCannotRead(unittest.TestCase):
         self.assertFalse(os.path.lexists(here.path / WT))
         self.assertEqual(self.copied(WORK), self.written(*(f"{WORK}{name}" for name in FILES)))
 
+    def test_a_folder_shut_here_that_the_home_has_not_got_goes_with_the_pass_after(self):
+        shut = f"{WT}build/locked/"     # left by a test while this machine was the home
+        self.here.write(f"{shut}deep/entry", "this machine's")
+        for path in (f"{shut}deep", shut):
+            (self.here.path / path).chmod(0o000)
+        self.assertEqual(self.here.ak("standby", self.home.name).code, 1)
+        self.standby()
+        self.assertFalse(os.path.lexists(self.here.path / shut))
+
     def test_one_elsewhere_in_aks_folder_fails_the_pass_which_stamps_nothing(self):
         locked = ".agentkit/acme-notes/"
         self.make(locked, 0o000)

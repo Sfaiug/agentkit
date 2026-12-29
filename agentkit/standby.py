@@ -354,6 +354,16 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
             return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
+def _open():
+    """Give this machine's owner back each folder in ~/code and ak's folder it cannot list or enter.
+    rsync empties a folder to delete it: one shut here that the home has not got, as a test leaves
+    one on a machine that was the home itself, would fail every pass.  Only once rsync has failed,
+    as the walk takes long, so the pass after it ends well."""
+    subprocess.run(["find", str(config.CODE), str(config.HOME), "-type", "d", "!", "-perm", "-u+rx",
+                    "-exec", "chmod", "u+rwx", "{}", ";"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _copy(alias, home, copied, stamp, began):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
     machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
@@ -435,6 +445,7 @@ def _copy(alias, home, copied, stamp, began):
                           "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
                           f"{config.HOME}/"], rest)):
         if why := _rsync([*base, *args], given):
+            _open()
             return why
     # history.db is installed whole: SQLite replays a WAL over the database beside it, its own or
     # not, when `_page` or a takeover opens it.  The home's pair crosses into a fresh folder of a
