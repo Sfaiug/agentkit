@@ -2161,13 +2161,32 @@ def _start_reading(run_id, pid):
     return {}
 
 
+def _unit_mb(run_id, pid):
+    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in and by the groups that loop
+    runs checks in beside the runs' slice (`roundloop._QuickTests`), None without such a unit."""
+    unit = Path(host.process_cgroup(pid) or "/")
+    if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
+        return None
+    unit = host.cgroup_path(str(unit))
+    if (mb := host.held_mb(unit, swap=True)) is None:
+        return None
+    # A group can end between its listing and its reading: it holds nothing then.
+    return mb + sum(host.held_mb(group, swap=True) or 0
+                    for group in unit.parent.parent.glob(f"chosen-{pid}-*"))
+
+
 def sample_rss(run_id, pid=None, *, log=None):
-    """Sample the loop process tree from procfs and retain the largest RSS, and the most its unit
-    held while a worker was starting."""
+    """Sample and retain the most the run holds, and the most its unit held while a worker was
+    starting.
+
+    Admission sets that peak against the memory a unit or the host has left, so it is counted as
+    that is, by cgroup (`_unit_mb`).  Without a unit, the RSS of its loop's process tree stands in.
+    That counts a page once for each process sharing it: on 29 December 2026 the runs at work held
+    5.2 GB and their RSS came to 10.1, and runs waited in line for the difference."""
     pid = os.getpid() if pid is None else int(pid)
     try:
-        pids = _rss_pids(pid)
-        mb = sum(host.resident_bytes(current) or 0 for current in pids) / (1024 * 1024)
+        if (mb := _unit_mb(run_id, pid)) is None:
+            mb = sum(host.resident_bytes(current) or 0 for current in _rss_pids(pid)) / (1024 * 1024)
     except (OSError, ValueError, TypeError):
         return None
     values = {"mb": mb, "run_id": run_id, "boot": None, "executor": None, "reviewer": None,
@@ -2857,7 +2876,7 @@ def event_tokens(path):
 
 
 class Sampler(threading.Thread):
-    """A quiet 30-second process-tree RSS sampler owned by one run loop; it checkpoints the step."""
+    """A quiet 30-second memory sampler owned by one run loop; it checkpoints the step."""
 
     daemon = True
 
