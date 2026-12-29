@@ -4,7 +4,7 @@ Block 6h's own lines, cut from tests/smoke.sh with the helpers it calls, run in 
 Home whose adapters are fakes (AGENTKIT_ADAPTER_DIR).  Claude's and Muse's open seats on
 tests/fixtures/akpane.py: Claude's shows its prompt and, once a line is entered there, its
 working screen until the second, then its prompt, a question and its prompt again. Muse's shows only
-its working screen, so it never reads at its prompt and the probe waits its whole wait for that.
+its working screen. Once it appears the probe needs just one look to fail there.
 Every other harness's manifest names a program at a path nothing is at, whatever this host has
 installed.  Fable is the first model the config offers of Claude, Opus its next.
 """
@@ -25,11 +25,26 @@ from fixtures.akbin import AK, REAL_TMUX, Home  # noqa: E402
 import suite_shares  # noqa: E402
 
 SMOKE = (TESTS / "smoke.sh").read_text()
+# Muse never advances. Give its fake terminal the probe's two minutes to paint the working
+# frame, then let the real probe judge it once instead of waiting two minutes for a prompt.
+MUSE_PROBE = """
+python3() {
+  if [[ ${1-} == "$REPO/tests/probe_seat.py" && ${HARNESS-} == muse ]]; then
+    local pane end=$((SECONDS + 120))
+    while ((SECONDS < end)) && pane=$(tm capture-pane -p -t "=$2:") && [[ $pane != *"◇ Thinking"* ]]; do
+      sleep 0.1
+    done
+    set -- "$@" --wait 0
+  fi
+  command python3 "$@"
+}
+"""
 # the helpers block 6h calls, and the block itself
 SCRIPT = "\n".join(["set -uo pipefail",
                     SMOKE[SMOKE.index("tm()  {"):SMOKE.index('echo "workdir: $WORK"')],
                     SMOKE[SMOKE.index("model_unavailable()"):SMOKE.index("reprobe()")],
                     SMOKE[SMOKE.index("spent_until()"):SMOKE.index("skip_refused()")],
+                    MUSE_PROBE,
                     SMOKE[SMOKE.index("# --- 6h:"):SMOKE.index("# --- 6e:")]])
 PROMPT = "claude-prompt-pane.txt"
 WORKING = "claude-working-pane.txt"
@@ -102,6 +117,7 @@ class EveryHarnesssSeatTakesAksLine(SeatCheck, unittest.TestCase):
             self.assertEqual(len(muse), 1, said)
             self.assertTrue(muse[0].startswith("FAIL  6h muse: step 1: did not read at_prompt "
                                                "with an empty composer"), said)
+            self.assertIn("state='working'", muse[0])
             for name in ABSENT:
                 with self.subTest(harness=name):
                     skipped = [line for line in lines if line.startswith(f"SKIP  6h {name}: ")]
