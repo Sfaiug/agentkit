@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
-from agentkit import (activity, config, deliver, gate, gc, host, land, menu, record, roundloop,
+from agentkit import (activity, config, deliver, gate, gc, helper, host, land, menu, record, roundloop,
                       run, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
@@ -800,12 +800,46 @@ class Lander(LanderFixture, unittest.TestCase):
             self.assertIn("land", self.wait(directory))
 
     def test_a_sharded_suite_holds_derived_turns_without_claiming_its_member(self):
-        pieces = self.root / "pieces"
-        suite = f'printf "%s\\n" "$AK_SHARD" >> "{pieces}" && {SUITE}'
+        pieces, go = self.root / "pieces", self.root / "go"
+        os.mkfifo(go)
+        fd = os.open(go, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        suite = (f'printf "%s\\n" "$AK_SHARD" >> "{pieces}" && {SUITE} && '
+                 f'{{ test "$AK_SHARD" != 1/4 || read -t 25 < "{go}"; }}')
         directory = self.member(once=suite)     # leading its list, it takes its turns first
         original = record.read_state(directory)
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")
+        first, launch = threading.Event(), worker.limited
+
+        def task():
+            return menu.task_projection(record.read_state(directory), now=1120, run_dir=directory)
+
+        def overlap(*args, on_spawn=None, **kw):
+            shard = kw["env"]["AK_SHARD"]
+            if shard == "1/4":
+                self.assertEqual(task(), (2, "waiting"))
+
+                def started():
+                    if on_spawn:
+                        on_spawn()
+                    display.time.return_value = 1100
+                    first.set()
+
+                result = launch(*args, on_spawn=started, **kw)
+                self.assertEqual(task(), (2, "waiting"))
+                return result
+            self.assertTrue(first.wait(15))
+            result = launch(*args, on_spawn=on_spawn, **kw)
+            if shard == "4/4":
+                try:
+                    active = task()
+                    self.assertEqual(active, (2, "moving"))
+                    self.assertEqual(active.reason, f"running tests on {gate.history.machine_name()}")
+                    self.assertEqual(active.since, 1000)
+                finally:
+                    os.write(fd, b"go\n")
+            return result
 
         def check(cmds, cwd, log_path, *args, **kw):
             self.assertEqual(len(gate._heavy_held()), 2)
@@ -813,9 +847,12 @@ class Lander(LanderFixture, unittest.TestCase):
 
         with (patch.dict(os.environ, {"AK_MAX_RUNS": "", "AK_HOST_READINGS": json.dumps(
                 {"cpus": 4, "load": 0, "free_mb": 820})}),
+              patch.object(activity, "time") as display,
+              patch.object(worker, "limited", overlap),
               patch.object(gate, "run_done_when", side_effect=check),
               patch.object(gate, "mark_gate_wait", side_effect=AssertionError("member write")),
               patch.object(gate.history, "close_step", side_effect=AssertionError("member step"))):
+            display.time.return_value = 1000
             land.check_line(self.turn)
         self.assertEqual(sorted(pieces.read_text().splitlines()), ["1/4", "2/4", "3/4", "4/4"])
         current = record.read_state(directory)
@@ -826,6 +863,43 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assertEqual(len(gate._heavy_held()), 0)
         self.wake.assert_called_once()
         self.assert_cleaned()
+
+    def test_a_helper_piece_replayed_here_shows_each_machine_to_the_same_members(self):
+        suite = ': "$AK_SHARD"'
+        members = [self.member("first", once=suite), self.member("later", 2, once=suite, more="yes")]
+        self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        away = helper.Away("acme-helper", "key", "acme", "img", 1, 2, 820, 1, "", "", "")
+        launch, places = worker.limited, []
+
+        def tasks():
+            return menu.own_tasks([(d, record.read_state(d)) for d in members], now=1120)
+
+        def run(argv, limit, *, env, on_child, **_kw):
+            remote = argv == ["remote"]
+            place = gate.history.machine_name(away.alias if remote else None)
+            display.time.return_value = started = 1000 + len(places)
+
+            def observe():
+                active = tasks()
+                self.assertEqual(active, [(2, "moving")] * 2)
+                self.assertEqual([(t.reason, t.since) for t in active],
+                                 [(f"running tests on {place}", started)] * 2)
+                places.append(place)
+
+            # The pipe holds the child until communicate closes it after on_spawn.
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+            launch(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child, on_spawn=observe)
+            self.assertEqual(tasks(), [(2, "waiting")] * 2)
+            return int(remote and env["AK_SHARD"] == "1/2"), "", False
+
+        with (patch.object(activity, "time") as display,
+              patch.object(worker, "limited", run),
+              patch.object(helper, "start", return_value=(away, "")),
+              patch.object(helper, "finish"), patch.object(helper, "piece", return_value=["remote"]),
+              patch.object(helper, "failed", return_value=[])):
+            land.check_line(self.turn)
+        self.assertEqual(places, [away.alias, away.alias, gate.history.machine_name()])
+        self.assertTrue(all("land" in self.wait(d) for d in members))
 
     def test_a_checked_member_claimed_before_the_verdict_ends_the_pass(self):
         first = self.member("first", joined=1)

@@ -1,13 +1,14 @@
-"""Show one local landing command on every parked run sharing its answer.
+"""Show live landing commands on every parked run sharing their answer.
 
-The check thread prepares the mappings outside history and the gate clock. Only the
-unsplit box takes its callback. The child's birth ticks suffice within a live mapping
-(it cannot survive a reboot), and exit invalidates even a report we couldn't replace.
+The check thread prepares the mappings outside history and the gate clock. Birth
+ticks suffice within a live mapping (it cannot survive a reboot), and exit
+invalidates even a report we couldn't replace.
 """
 
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from functools import partial
+from itertools import islice
+import threading
 
 from . import activity, gitcall, history, host, record
 
@@ -33,13 +34,56 @@ def _attempt(state):
             **{key: review.get(key) for key in revision}}
 
 
-@_optional()
-def _publish(reports, pid):
-    child = host.proc_stat(pid)
-    if child and not child.exited:
-        for show in reports:
+class _Children:
+    # Keep a bounded set of witnesses in the prepared page even on a large host.
+    # As they finish, others take their place. Readers can skip an exit immediately.
+    _WINDOW = 8
+
+    def __init__(self, reports):
+        self.reports = reports
+        self.live = {}
+        self.lock = threading.Lock()
+        self.pending = None
+
+    @_optional()
+    def __call__(self, pid, piece=None, place=None):
+        started = activity.time.time()
+        child = host.proc_stat(pid)
+        if child and not child.exited:
+            entry = pid, child.start, place, started
+            if piece is None:
+                self._show((entry,))
+            else:
+                self._update(piece, entry)
+
+    @_optional()
+    def finished(self, piece):
+        self._update(piece, None)
+
+    def _show(self, children):
+        for show in self.reports:
             with _optional():
-                show(child=pid, birth=child.start)
+                show(children=children)
+
+    def _update(self, piece, child):
+        # A sibling never waits for display I/O. The writer picks up any
+        # intervening spawns so an older snapshot cannot overwrite a newer one.
+        with self.lock:
+            if child:
+                self.live[piece] = child
+            elif self.live.pop(piece, None) is None or len(self.live) < self._WINDOW:
+                return
+            writing = self.pending is not None
+            self.pending = children = tuple(islice(self.live.values(), self._WINDOW))
+            if writing:
+                return
+        while True:
+            self._show(children)
+            with self.lock:
+                if self.pending is children:
+                    self.pending = None
+                    return
+                children = self.pending
 
 
 @_optional()
@@ -61,7 +105,7 @@ def prepare(members):
                     progress = activity.progress(directory, "landing", clear_on_error=False,
                                                  attempt=_attempt(state))
                     reports.append(report.enter_context(progress))
-            token = on_child.set(partial(_publish, reports) if reports else None)
+            token = on_child.set(_Children(reports) if reports else None)
         yield
     finally:
         if token is not None:
@@ -80,8 +124,13 @@ def running(directory, state):
         info = work.identity
         if work.kind != "landing" or info.get("attempt") != _attempt(state):
             continue
-        pid = info.get("child")
-        if type(pid) is int and pid > 0 and not record.process_active(state):
+        if record.process_active(state):
+            return
+        for pid, birth, place, started in info.get("children", ()):
+            if (type(pid) is not int or pid <= 0 or type(birth) is not int
+                    or place is not None and not isinstance(place, str)
+                    or not record.finite_number(started) or started < 0):
+                continue
             child = host.proc_stat(pid)
-            if child and not child.exited and child.start == info.get("birth"):
-                return f"running tests on {history.machine_name()}", work.started_at
+            if child and not child.exited and child.start == birth:
+                return f"running tests on {history.machine_name(place)}", started
