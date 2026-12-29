@@ -115,6 +115,27 @@ class RefusalKeepsWeek(unittest.TestCase):
         usage.collect(self.cfg, refresh=True)
         self.assert_week_kept()
 
+    def test_a_quota_refusal_ends_when_the_new_login_has_room_on_that_meter(self):
+        # A week near its end can have just as little time left as a session.
+        window = {"name": "window", "used": 10, "resets_at": self.five_ends, "window_secs": FIVE}
+        week = {"name": "weekly", "used": 10, "resets_at": self.week_ends, "window_secs": WEEK}
+        for hit, other in ((week, window), ({**week, "resets_at": self.five_ends}, window),
+                           (window, week)):
+            with self.subTest(hit=hit):
+                self.now[0] += usage.CACHE_TTL + 1
+                self.answer([{**hit, "name": "quota", "used": 100}])
+                usage.mark_exhausted(self.cfg, "meta", until=hit["resets_at"], model="acme")
+                self.now[0] += 1
+                self.answer([other])
+                reading = usage.signed_in(self.cfg, "meta", "default", self.now[0])
+                self.assertEqual(reading.get("exhausted_until"), hit["resets_at"])
+
+                self.now[0] += usage.PROBE_EVERY + 1
+                self.answer([hit, other])
+                usage._probe_gently(self.cfg, "meta")
+                self.assertNotIn("exhausted_until", usage._cached_provider("meta"))
+                self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"]), ["acme"])
+
     def test_the_probe_s_own_429_keeps_the_week(self):
         # no turn was refused; the probe itself was, and the 429 named only the window it hit
         self.answer(self.spent("window"))

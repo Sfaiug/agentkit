@@ -825,7 +825,7 @@ def _gate_flags(providers, now, cfg, provider=None):
 _WRITES = itertools.count()   # a temporary name of each writer's own; see `_write`
 EARLIER = "exhausted_earlier"     # the refusals in force beside the newest, each its own fields
 MARK = ("exhausted_until", "exhausted_at", "exhausted_ends", "exhausted_used", "exhausted_by",
-        "exhausted_meters", "exhausted_model", EARLIER)
+        "exhausted_window_secs", "exhausted_meters", "exhausted_model", EARLIER)
 SCOPED = "scoped_resets"    # {scope: {"spent_at", "names"}}: the last reset of each one cap
 
 
@@ -1019,7 +1019,8 @@ def _fresh_window(prov, mark, now):
     """Whether the meter that showed the refusal `mark` records now has room again: a later
     reset, or a lower reading asked after the refusal.
 
-    That meter is the one `mark_exhausted` named (`exhausted_by`, as `_names` reads it).  Another
+    That meter is the one `mark_exhausted` named (`exhausted_by`, as `_names` reads it), or
+    the same window under the name its harness reports outside a refusal.  Another
     meter's new window says nothing of the refusal: the 5-hour session rolling over under a weekly
     refusal leaves that week as spent as it was, and neither does Opus's cap of Fable's name.
     A mark that names none ends at its deadline alone, as does one made before marks named
@@ -1033,14 +1034,21 @@ def _fresh_window(prov, mark, now):
     name = by[0] if isinstance(by, list) and len(by) == 2 else by
     if not isinstance(prov, dict) or not isinstance(name, str) or not name:
         return False
-    matched = [m for m in prov.get("meters") or [] if isinstance(m, dict) and _names(by, m)]
-    if len({_key(m) for m in matched}) != 1:
-        return False
     ends = mark.get("exhausted_ends")
     old = _number(ends.get(name)) if isinstance(ends, dict) else None
-    levels = mark.get("exhausted_used")
     at = _number(mark.get("exhausted_at"))
-    probed = _meter_asked(prov).get(name)
+    meters = [m for m in prov.get("meters") or [] if isinstance(m, dict)]
+    matched = [m for m in meters if _names(by, m)]
+    if not matched and by in (name, [name, None]) and old is not None and at is not None:
+        # Older marks kept only the time left in the window, not its length.
+        seconds = _number(mark.get("exhausted_window_secs")) or old - at
+        live = harness_plugin(prov.get("harness")).refusal_meter(name, seconds)
+        if live:
+            matched = [m for m in meters if _names([live, None], m)]
+    if len({_key(m) for m in matched}) != 1:
+        return False
+    probed = _meter_asked(prov)
+    levels = mark.get("exhausted_used")
     # Marks written before `exhausted_used` existed named a meter only at 100%+.
     stood = (_number(levels.get(name)) if isinstance(levels, dict)
              else 100.0 if "exhausted_used" not in mark else None)
@@ -1052,7 +1060,7 @@ def _fresh_window(prov, mark, now):
         end = _number(m.get("resets_at"))
         if old is not None and end is not None and end > old:
             return True
-        asked = _number(m.get("asked_at", probed))
+        asked = _number(m.get("asked_at", probed.get(m["name"])))
         return (at is not None and asked is not None and asked > at
                 and stood is not None and round(stood - used, 6) > 1)
 
@@ -1463,6 +1471,7 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
+            **({"exhausted_window_secs": showed.get("window_secs")} if showed else {}),
             **({"meters": [], "credits": None, "probed_credits": None,
                 "unpaid_at": float(now)} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,

@@ -331,6 +331,12 @@ def signed_in(state_dir, account):
         (state_dir / kept).unlink(missing_ok=True)
 
 
+def refusal_meter(name, seconds):
+    """A turn calls either limit quota. As in muse.sh, only the week can outlast five hours."""
+    if name == "quota":
+        return "weekly" if seconds > 18000 else "window"
+
+
 def usage_extra(out, data, state_dir):
     """Muse's adapter answers from its cache and its quota record, so the ask's time is not its
     age: the answer says when it was measured, and one that does not stays unmeasured.
