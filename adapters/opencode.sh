@@ -171,19 +171,25 @@ cmd=${1:-}; shift 2>/dev/null || true
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
-# each is asked alone, each call within 20 seconds where `timeout` is here.  A service that has
-# just started answers an empty list until it has filled it in the background, a second or two
-# later (2.6.6), so an empty one is asked again, five times in all.  For a named account it runs
+# each is asked alone, each call within 20 seconds where `timeout` is here.  OpenCode 2.6.6
+# starts with empty lists, then adds providers and sign-in methods in stages.  Give it five
+# tries and wait for two matching nonempty integration lists.  For a named account it runs
 # `--standalone` so the shared service never opens the account's database; that private server
 # is always one just started, its list always empty, and asked once.
 bound=""; command -v timeout >/dev/null && bound="timeout -k 1 20"
 ask() {
-  local list
+  local list= previous
   for _ in 1 2 3 4 5; do
+    previous=$list
     list=$($bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null) || return 1
-    [ "$list" = "[]" ] && [ -z "$ACCOUNT" ] || break
+    if [ -z "$ACCOUNT" ]; then
+      [ "$list" = "[]" ] && continue
+      [ "$1" = integration.list ] && [ "$list" != "$previous" ] && continue
+    fi
+    printf '%s\n' "$list"
+    return
   done
-  printf '%s\n' "$list"
+  [ "$list" = "[]" ] && echo '[]'
 }
 # The sign-in an integration.list entry offers (2.2.7): the id of its first method that takes an
 # account's own login -- `oauth`, or `external`, one held elsewhere (an AWS profile) -- else null,
