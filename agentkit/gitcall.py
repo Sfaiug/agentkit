@@ -260,8 +260,10 @@ def git(repo, *args, check=True, env=None, decode=None, data=None):
 
 
 def trimmed(args, out):
-    """git's output without the whitespace around it, a `-z` listing's whole: every byte of
-    one is names, and a first name ` venv` trimmed would read as the junk `venv`."""
+    """Keep names intact. A ref can end in Unicode whitespace and a -z listing can
+    start with a space that distinguishes ` venv` from `venv`."""
+    if args and args[0] == "symbolic-ref":
+        return out.removesuffix("\n")
     return out if "-z" in args else out.strip()
 
 
@@ -778,11 +780,12 @@ def head_branch(wt, *, env=None):
     """
     args = ("symbolic-ref", "--quiet", "HEAD")
     code, out, err = tool_run(["git", "-C", str(wt), *args], env=env)
+    branch = trimmed(args, out)
     halted = stopped(code, err)
-    if halted or code not in (0, 1) or (code == 0) != bool(out.strip()):
+    if halted or code not in (0, 1) or (code == 0) != bool(branch):
         raise (Stopped if halted else config.Error)(
             f"git {' '.join(args)} failed in {wt}: {err.strip() or f'exit {code}'}")
-    return out.strip() if code == 0 else ""
+    return branch
 
 
 def checkout_state(wt):
