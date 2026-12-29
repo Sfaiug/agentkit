@@ -114,15 +114,19 @@ class QuestionToolAnswers(Sandbox):
             gate = json.dumps({**call, "hook_event_name": "PreToolUse", "tool_response": None})
             stands = lambda rows: notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
             keeps = lambda rows: [notify.keep_back(SEAT, row) for row in rows]
-            for asks, choices in ((lambda rows: turn_end.judge(SEAT, gate), ""), (stands, ""),
-                                  *((asks, listed) for asks in (stands, keeps) for listed in (
-                                      " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue"))):
+            # the hook reads each card once; however its questions are on record, that is what it hands on
+            card = lambda titles: [[title, "Red", "Blue"] for title in titles]
+            told = {"replies": card(title for title, given in answers if given["picked"] or given["typed"].strip()),
+                    "asked": card(asked)}
+            for asks, choices, answer in ((lambda rows: turn_end.judge(SEAT, gate), "", lambda: self.hook(**call)), *(
+                    (asks, listed, lambda: notify.answered(SEAT, time.time() + 1, **told)) for asks in (stands, keeps) for listed in (
+                        "", " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue"))):
                 with self.subTest(asked=asked, answers=answers, choices=choices):
                     notify.clear(SEAT)
                     rows = [title + choices for title in dict.fromkeys(asked)]
                     asks(rows)
                     self.assertEqual(questions.pending(SEAT), rows)
-                    self.hook(**call)
+                    answer()
                     self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
