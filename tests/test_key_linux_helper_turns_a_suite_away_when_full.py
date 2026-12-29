@@ -378,11 +378,24 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         self.interval(after=stat(500))
         self.assertEqual(self.probe(), (4, 4))
 
+    def test_an_exact_fit_after_the_idle_reserve_and_a_claim(self):
+        (self.machine / "bin/nproc").write_text("#!/bin/sh\necho 96\n")
+        self.assertEqual(self.prepare("a", "54", "quote"), 0)
+        (self.machine / "load").write_text("100.00, 1.00, 0.50")
+        # 328 idle ticks out of 480 leave exactly 56 CPUs after the 9.6 reserve.
+        before, after = stat(cpus=range(96)), stat(252, 428, cpus=range(96))
+        self.interval(before, after)
+        self.assertEqual(self.probe(), (2, 96))
+        self.interval(before, after)
+        self.assertEqual(self.prepare("b", "2"), 0)
+
     def test_thin_or_broken_readings_leave_the_minute_quote_alone(self):
         (self.machine / "load").write_text("3.50, 1.00, 0.50")
         self.assertEqual(self.probe(), (1, 4))
         for bad in ("", stat(running=5), stat(running="?"), stat(cpus=(0, 1, 2)),
                     stat(cpus=(0, 1, 1, 3)), stat(cpus=(0, 1, 2, 4)),
+                    stat(running=1).split("\nprocs_blocked")[0],
+                    stat() + "  procs_running 12\n", stat() + "  cpu4 25 0 0 25 0 0 0 0 0 0\n",
                     stat().split("procs_running")[0], stat() + "procs_running 2\n",
                     stat().replace("100 0 0", "100 ? 0"), stat().replace(" 0 0 0 0 0 0", ""),
                     stat().replace("cpu0 25", "cpu0 ?"), stat().split("\n", 1)[1]):
@@ -390,9 +403,17 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                 with self.subTest(before=before, after=after):
                     self.interval(before, after)
                     self.assertEqual(self.probe(), (1, 4))
-        for after in (stat(), stat(idle=107), stat(99, 500)):
-            with self.subTest(after=after):
-                self.interval(after=after)
+
+        def shifted(wait):
+            # A missing nice field in both aggregate rows shifts iowait into idle.
+            return stat(wait=wait).replace(" 0 0 100 ", " 0 100 ", 1)
+
+        for before, after in ((stat(), stat()), (stat(), stat(idle=107)), (stat(), stat(99, 500)),
+                              (shifted(0), shifted(360)), (stat(), stat(idle=2**64)),
+                              (stat(wait=2**53 + 1), stat(140, 460, wait=2**53)),
+                              (stat(idle=2**53), stat(idle=2**53 + 7))):
+            with self.subTest(before=before, after=after):
+                self.interval(before, after)
                 self.assertEqual(self.probe(), (1, 4))
         cpus = (0, 2, 4, 6)
         self.interval(stat(running=4, cpus=cpus), stat(idle=108, running=4, cpus=cpus))

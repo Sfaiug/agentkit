@@ -37,7 +37,17 @@ linux() {
   cpus() { echo $(( $(nproc) * 2 )); }
   # Unlimited turns can fill the machine. Sample across the inventory read to see cores
   # they have just freed, without waiting for the minute average to catch up.
-  sample() { grep -E '^(cpu|procs_running)' /proc/stat 2>/dev/null; }
+  sample() {
+    local line
+    while IFS= read -r line; do
+      case $line in
+        [[:space:]]*) return 1 ;;
+        cpu*|procs_running*) printf '%s\n' "$line" ;;
+      esac
+    done 2>/dev/null </proc/stat || return
+    # A short read can turn 12 runnable processes into 1. Require the final newline.
+    [ -z "$line" ]
+  }
   # Read claims first so a handoff cannot hide both the claim and the container.
   # A counted test piece replaces its suite's claim.
   spare() (
@@ -52,19 +62,17 @@ linux() {
       awk -v limit="$limit" -v given="$given" -v idle="$idle" -v held="$held" '
       BEGIN {n = limit / 2; s = 1}
       !NF {s = 2; next}
-      {
-        if (fields[s,$1] || (s == 2 && fields[1,$1] != NF)) bad = 1
-        fields[s,$1] = NF
-      }
+      seen[s,$1]++ || (s == 2 && !seen[1,$1]) {bad = 1}
       $1 == "procs_running" {
         if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 > n) bad = 1
         next
       }
       {
-        if ($1 !~ /^cpu(0|[1-9][0-9]*)?$/ || NF < 9) bad = 1
+        if (!width) width = NF
+        if ($1 !~ /^cpu(0|[1-9][0-9]*)?$/ || NF < 9 || NF != width) bad = 1
         if ($1 != "cpu") count[s]++
         for (i = 2; i <= NF; i++) {
-          if ($i !~ /^[0-9]+$/ || $i < tick[$1,i]) bad = 1
+          if ($i !~ /^[0-9]+$/ || $i >= 2^53 || $i < tick[$1,i]) bad = 1
           # Only idle is free. Fields after steal repeat guest ticks.
           if (s == 2 && $1 == "cpu" && i <= 9) {
             total += $i - tick[$1,i]
@@ -74,8 +82,8 @@ linux() {
         }
       }
       END {
-        if (!bad && fields[2,"procs_running"] && count[1] == n && count[2] == n && total >= 2 * n) {
-          measured = n * free / total - n / 10
+        if (!bad && seen[2,"procs_running"] && count[1] == n && count[2] == n && total >= 2 * n) {
+          measured = n * (10 * free - total) / (10 * total)
           if (measured > idle) idle = measured
         }
         spare = limit - given / 1e9; if (idle < spare) spare = idle
