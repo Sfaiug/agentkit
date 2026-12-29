@@ -4804,7 +4804,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
-                  before_replay=None, helper_free=None):
+                  before_replay=None, helper_free=None, night=False):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4894,6 +4894,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `excluded` gets the seconds outside the ceiling and the cost of retrying the check,
     spent waiting for turns and collecting those samples.  `before_replay` is `_run_suite`'s,
     and so is `helper_free`, for the first run of the first command alone.
+    With `night`, a failed night's tests on the target (`roundloop.check_fix_on_tip`, a `shard`
+    and `only`), the whole of `silence` holds: a pace the suite's small pieces set would stop a
+    list only slow.  A go exiting 0 without naming each test as run is red with no re-run, as its
+    runner would leave out the same ones again.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -4940,7 +4944,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             flakes = [] if flaky is not None or checked is not None else None
             busy = False
             # stopped sooner at its suite's pace on its first go; a second has the rest
-            window = quiet_window(cmd, cwd, run_dir, silence) if heavy else None
+            window = quiet_window(cmd, cwd, run_dir, silence) if heavy and not night else None
             rest = silence - (window or 0)
             how = "failed"
             handed = only
@@ -4950,7 +4954,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
-            raw = {} if exits is not None or timings is not None or fill_only else None
+            raw = {} if exits is not None or timings is not None or fill_only or night else None
             first_attempt = True
             last_go = None
 
@@ -5064,7 +5068,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # Keep unnamed's failed coverage check on record, never a cached pass.
                 unreported = (fill_only and first_span is None and raw.get(shard) == [0]
                               and not (seen or missing or failures or flakes))
-                if unreported or code == 0 or first_span is not None or split(cmd):
+                unproven = night and raw[shard][-1] == 0    # its runner's own exit
+                if unreported or unproven or code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
                     if not window or reason[-1:] != ["silence"]:

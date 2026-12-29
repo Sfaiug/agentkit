@@ -7,9 +7,10 @@ prints the newest night as JSON and exits 0, other fields ignored:
 
 Hidden here: reading that, every EVERY at most, in each checkout declaring it on its default
 branch; what makes a night usable; the fix run's task, the file of names its done-when hands
-the project's suite, and what hands them to it on a suite helper (`selection`); and
-state/nightly.json, holding by checkout when its night was last read (`asked`) and the last night
-a run started for.  Whatever starts no run leaves no mark, so the next read tries again.
+the project's suite, what hands them to it on a suite helper (`selection`), and what tells that
+check from any other on the target (`target_check`); and state/nightly.json, holding by checkout
+when its night was last read (`asked`) and the last night a run started for.  Whatever starts no
+run leaves no mark, so the next read tries again.
 """
 
 import hashlib
@@ -106,8 +107,8 @@ def _start(checkout, started, names, tests):
     (directory / "log.txt").touch()
     run.launch_for_seat(directory, {**defaults, "workers": workers,
                                     "reviewers": defaults.get("reviewers", workers)},
-                        {"night": started, "night_names": names[:FIRST], "repo": str(checkout)},
-                        cfg, task_file=task, pick_first=True)
+                        {"night": started, "night_names": names[:FIRST], "night_tests": tests,
+                         "repo": str(checkout)}, cfg, task_file=task, pick_first=True)
     return directory.name
 
 
@@ -139,6 +140,29 @@ def _names_file(task):
     return Path(task).with_suffix(".names")
 
 
+def _listed(names):
+    return "".join(f"{name}\n" for name in names).encode()
+
+
+def target_check(state, task, every):
+    """(the project's suite, the tests) where `every`, the checks each round of the run `state`
+    records takes, and its `task` hold just the line `_write_task` wrote for a suite cut by
+    AK_SHARD, its file of names unchanged; None for any other check, which runs as it is written.
+    Both are the record's, never read out of the line: that cannot tell where the suite ends and
+    a command added to it starts. A record from before `night_tests` matches nothing."""
+    try:
+        tests, names = state["night_tests"], state["night_names"]
+        listed = _names_file(state["task_file"])
+        written = [gate.exporting(listed, tests)]
+        if (names and gate.names_shard(tests) and every == written
+                and taskfile.done_when(taskfile.parse_task(task)[1], task) == written
+                and listed.read_bytes() == _listed(names)):
+            return tests, names
+    except (config.Error, KeyError, OSError, TypeError, ValueError):
+        pass
+    return None
+
+
 def selection(command):
     """(the line, the tests) a suite helper's piece runs for `command`, the check of a night's fix
     run that has not ended; None for any other command. The file the check exports is on this
@@ -161,7 +185,7 @@ def _write_task(checkout, started, names, tests):
     held = hashlib.sha256(json.dumps([started, names]).encode()).hexdigest()[:16]
     task = config.HOME / "tasks" / checkout.name / f"night-{held}.md"
     task.parent.mkdir(parents=True, exist_ok=True)
-    orch.replace_file(_names_file(task), "".join(f"{name}\n" for name in names[:FIRST]).encode())
+    orch.replace_file(_names_file(task), _listed(names[:FIRST]))
     listed = "".join(f"- {name}\n" for name in names)
     task.write_text(f"---\nrepo: {checkout}\n---\n"
                     f"# Fix the tests {checkout.name}'s last night failed\n\n"
