@@ -5552,7 +5552,7 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     if pane_unread(session) or source == "ak" and config.paused(name):
         return None
     plugin = orch.seat_plugin(record)
-    if aside and not _put_away(session, plugin.name) or off_composer(session):
+    if aside and not _put_away(session, plugin.name, aside) or off_composer(session):
         return None
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
     if receipt_fields:
@@ -5593,11 +5593,9 @@ def _beside(harness, pane):
     return aside if aside and re.match(aside["shown"], hints) else None
 
 
-def _put_away(seat, harness):
-    """Whether that composer is there for a line: no answer stands in its place (`_beside`), or one
-    whose owner gave no key for as long as past text of theirs (`_past_text`) is closed now."""
-    if not (aside := _beside(harness, pane_text(seat))):
-        return True
+def _put_away(seat, harness, aside):
+    """Whether the answer in that composer's place (`_beside`) is closed for a line now: only one
+    whose owner gave no key for as long as past text of theirs (`_past_text`)."""
     with suppress(OSError):
         if (where := seat_editor(seat)) and time.time() - os.stat(where["tty"]).st_atime >= DRAFT_STILL:
             orch.tmux_out("send-keys", "-t", where["id"], aside["away"], socket=orch.seat_socket(seat))
@@ -5650,13 +5648,6 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             harness, _ = seat_model(config.load(), name)
         except (config.Error, OSError):
             harness = None
-    # New text goes only into a composer read empty: typed onto the owner's text, read whole or
-    # in part, its Enter sends both; under a dialog it answers it; where no composer shows it
-    # runs as a command.  A line left pending was read in its composer, whatever chrome is
-    # drawn around it.
-    if not pending and (harness is None or composer_draft(harness, pane := pane_text(seat)) != ""
-                        and (not _beside(harness, pane) or asking(name, harness, pane))):
-        return None
 
     lines = None        # what the composer held at the check an Enter goes on
 
@@ -5671,7 +5662,16 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             kept_asked_first(seat, harness, held=held is not None)
             if veto(who):
                 return False
+            # New text goes only into a composer read empty under the guard, as the owner types
+            # while another sender holds it: typed onto the owner's text, read whole or in part,
+            # its Enter sends both; under a dialog it answers it; where no composer shows it
+            # runs as a command.  A line left pending was read in its composer, whatever chrome
+            # is drawn around it.
             if not pending:
+                pane = pane_text(seat)
+                if harness is None or composer_draft(harness, pane) != "" and (
+                        not _beside(harness, pane) or asking(who, harness, pane)):
+                    return None
                 sent = _send_line(seat, text, log, publish, source=source,
                                   receipt_fields=receipt_fields, aside=_beside(harness, pane))
                 if not sent:

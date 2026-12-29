@@ -253,9 +253,10 @@ tray = '[●◯] \S.*'
 away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?)(?: \(ctrl\+[Ee]nd\))? ↓'
 
 # `/btw` answers in the composer's place (2.1.358): `shown` starts the hints under an answer
-# written whole, and `away` closes it, or leaves a space in a composer already back.
+# written whole, an API error among them, and `away` closes it, or leaves a space in a composer
+# already back.
 [aside]
-shown = '(?:↑/↓ to scroll · )?(?:tab to browse · )?c to copy · (?:f to fork|x to clear history) · '
+shown = '(?:↑/↓ to scroll · )?(?:tab to browse · )?c to copy · (?:f to fork · )?(?:x to clear history · )?esc to close'
 away = "Space"
 
 # Claude Code 2.1.341 offers these in order on a cross-account resume.

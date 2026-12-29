@@ -6,12 +6,13 @@ what the editor put there late.  Offline: fixtures.editor_seat; the tick is the 
 then the wait pass.
 """
 
+from contextlib import contextmanager
 import unittest
 from unittest.mock import patch
 
 from fixtures.editor_seat import PANE, EditorSeat
 from fixtures.seats import LINE, REPO
-from agentkit import aside_editor, config, watch
+from agentkit import aside_editor, config, notify, watch
 
 DRAFT = "and add these posts"
 DOCS = "The docs finished."
@@ -79,6 +80,34 @@ class LinePastOwnersText(EditorSeat):
                     self.tick()
                 self.assertEqual(self.keys[:2], keys)
         self.assertEqual((self.sent[0], self.told()), (LINE, True))
+
+    def test_only_an_answer_written_whole_is_closed(self):
+        """The hints as Claude Code 2.1.358 draws them: under an API error, wrapped, being written."""
+        for hints, whole in (("c to copy · esc to close", True),
+                             ("tab to browse · c to copy · x to clear history ·\n  esc to close", True),
+                             ("↑/↓ to scroll · tab to browse · c to copy · f to\n  fork · "
+                              "x to clear history · esc to close", True),
+                             ("esc to close", False),
+                             ("tab to browse · x to clear history · esc to close", False)):
+            with self.subTest(hints):
+                self.assertEqual(bool(watch._beside("claude", f"  /btw why?\n\n    Yes.\n\n  {hints}\n")), whole)
+
+    def test_what_came_up_while_the_line_waited_for_the_lock_takes_no_key(self):
+        # the composer empty, holding the owner's text, and the answer in its place
+        real, drawn = notify.session_lock, {"": self.base, DRAFT: self.pane, ANSWER: ANSWER}
+        for before, after, send in ((ANSWER, DRAFT, lambda: watch.type_into(self.seat, LINE, print)),
+                                    ("", ANSWER, self.typed_line)):
+            @contextmanager
+            def waited(*args, **kwargs):
+                with real(*args, **kwargs) as held:
+                    self.pane = drawn[after]
+                    yield held
+            with self.subTest(after), patch.object(notify, "session_lock", waited):
+                self.untouched(0)
+                self.show("")
+                self.pane = drawn[before]
+                self.assertFalse(send())
+                self.assertEqual((self.keys, self.typed), ([], []))
 
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
         press = self.press
