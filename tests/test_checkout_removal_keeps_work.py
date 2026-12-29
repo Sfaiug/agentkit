@@ -538,6 +538,36 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertFalse(directory.exists())
         self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
 
+    def test_gc_stops_a_gone_job_but_keeps_the_checkout_it_could_not_save(self):
+        directory, wt, state = self.checkout(state="error", verdict=None, job_id="acme")
+        other, disposable, _ = self.checkout("fix-ui", state="error", verdict=None, job_id="acme")
+        tracked = wt / "tracked.txt"
+        tracked.write_text("staged\n")
+        self.git(wt, "add", "tracked.txt")
+        tracked.write_text("local\n")
+        self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+
+        job = config.JOBS / "acme"
+        job.mkdir()
+        tasks = [{"name": f"{path.name}.md", "state": "running", "run_id": path.name}
+                 for path in (directory, other)]
+        gc.jobs.save_job(job, {"job_id": job.name, "started_at": time.time(), "pid": 4240, "tasks": tasks})
+        with patch.object(time, "time", return_value=time.time() + 35 * DAY), \
+                patch.object(gc.stop, "_stop_processes"), patch.object(orch, "stop_scope"), \
+                patch.object(record, "process_active", return_value=False), \
+                patch.object(gc.handback, "redress_seat"):
+            self.assertIn(str(job), gc.gc(lambda _: None))
+        receipt = gc.jobs.read_job(job)
+        self.assertTrue(receipt["finished_at"])
+        self.assertEqual([task["state"] for task in receipt["tasks"]], ["stopped", "stopped"])
+        self.assertFalse(disposable.exists())
+        stopped = record.read_state(directory)
+        self.assertEqual(stopped["state"], "stopped")
+        self.assertTrue(stopped["stop_kept"])
+        self.assertEqual(tracked.read_text(), "local\n")
+        self.assertEqual(self.git(wt, "show", ":tracked.txt"), "staged")
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
     def test_uncertain_flags_cannot_release_a_kept_checkout(self):
         when = time.time() - 31 * DAY
         directory, wt, state = self.checkout(started_at=when, finished_at=when, launched_session=None)
