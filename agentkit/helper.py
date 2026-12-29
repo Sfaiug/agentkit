@@ -191,6 +191,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     there is no bundle."""
     env = gitcall.base_env(cwd)
     clean = _discover_env(env)
+    clean.pop("GIT_ATTR_SOURCE", None)
     child = {**clean, "GIT_DIR": env["GIT_DIR"]}
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
     tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
@@ -209,12 +210,20 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             return
         have = [sha for sha in known
                 if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}", env=env)[0]]
+
+        def partial(git, env):
+            pattern = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+            return not subprocess.run([*git, "config", "--get-regexp", pattern],
+                                      stdout=subprocess.DEVNULL, env=env).returncode
+
         # pack-objects batches missing blobs. Keep the fetch in the checkout for conditional
-        # config and relative remotes. Skip delta search and compression on this throwaway pack.
-        partial = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
-        if not gitcall.git_out(cwd, "config", "--get-regexp", partial, env=env)[0]:
-            subprocess.run(["git", "-C", str(cwd), "--no-replace-objects", "pack-objects",
-                            "--revs", "--stdout", "--window=0", "--compression=0", "-q"],
+        # config and relative remotes. Even without delta search, reading attributes from
+        # another tree can fetch one .gitattributes per directory before the batch.
+        git = ["git", "-c", "attr.tree="]
+        checkout = [*git, "-C", str(cwd), "--no-replace-objects"]
+        if partial(checkout, child):
+            subprocess.run([*checkout, "pack-objects", "--revs", "--stdout",
+                            "--window=0", "--compression=0", "-q"],
                            input="\n".join([*heads, "--not", *have, ""]).encode(),
                            stdout=subprocess.DEVNULL, check=True, env=child)
         # Git bundles named refs. Give the recorded commits their own names while ours can move.
@@ -227,9 +236,12 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
                             f"--object-format={fmt.decode()}", source], check=True, env=clean)
             # Another alternate can exceed Git's depth limit on a chain of shared clones.
             clean["GIT_OBJECT_DIRECTORY"] = os.fsdecode(objects)
-            git = ["git", f"--git-dir={source}"]
+            git.append(f"--git-dir={source}")
             for ref, sha in zip(revs, heads):
                 subprocess.run([*git, "update-ref", "--no-deref", ref, sha], check=True, env=clean)
+            # A promisor inherited by the bare view can fetch excluded blobs as delta bases.
+            if have and partial(git, clean):
+                git.extend(["-c", "pack.window=0"])
             # Git refuses an empty bundle. Without prerequisites a bundle is mandatory.
             if not subprocess.run([*git, "bundle", "create", "-", *revs, "--not", *have],
                                   stdout=bundle, stderr=subprocess.DEVNULL, env=clean,
