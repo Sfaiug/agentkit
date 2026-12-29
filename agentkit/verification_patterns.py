@@ -315,10 +315,7 @@ def _stems(changed):
     return {stem: paths[0] for stem, paths in stems.items() if len(paths) == 1 and alike_tests.WORD.fullmatch(stem)}
 
 
-def _reference_blobs(checkout, before, after, edited, readers):
-    """Unambiguous edits and unchanged readers, all regular text in both trees."""
-    if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
-        return None
+def _reference_paths(edited, readers):
     for paths, limit in ((edited, MAX_CHANGED), (readers, MAX_OUTPUT)):
         if not isinstance(paths, list) or len(paths) > limit:
             return None
@@ -327,7 +324,13 @@ def _reference_blobs(checkout, before, after, edited, readers):
             return None
     edited = set(edited)
     readers = [p for p in dict.fromkeys(readers) if p not in edited]
-    paths = [*edited, *readers]
+    return [*edited, *readers], readers, _stems(edited)
+
+
+def _reference_blobs(checkout, before, after, paths, readers, stems):
+    """Unambiguous edits and unchanged readers, all regular text in both trees."""
+    if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
+        return None
     digest = _empty_tree(before)
     try:
         with local_objects.reader(checkout, digest.name) as (git, matches_format):
@@ -335,7 +338,6 @@ def _reference_blobs(checkout, before, after, edited, readers):
                 return None
             old = _lookup(git, digest.hexdigest(), before, paths)
             new = _lookup(git, digest.hexdigest(), after, paths)
-            stems = _stems(edited)
             pairs = {stem: (old[p], new[p]) for stem, p in stems.items() if p in old and p in new}
             same = {p: old[p] for p in readers if p in old and old[p] == new.get(p)}
             oids = [oid for pair in pairs.values() for oid in pair]
@@ -354,7 +356,8 @@ def _reference_blobs(checkout, before, after, edited, readers):
 def removed_references(checkout, before, after, edited, readers):
     """Unchanged readers naming an edited stem and one of its lost identifiers on one line.
     Return paths in proposal order, or None for unavailable or excessive inputs."""
-    if (files := _reference_blobs(checkout, before, after, edited, readers)) is None:
+    paths = _reference_paths(edited, readers)
+    if paths is None or (files := _reference_blobs(checkout, before, after, *paths)) is None:
         return None
     edits, same = files
     lost = {}
@@ -379,9 +382,12 @@ def removed_references(checkout, before, after, edited, readers):
 
 def call_references(checkout, before, after, edited, timed, readers):
     """The sole reader of an edited test covering every distinct module call its peers make."""
-    if timed.isdisjoint(edited) or timed.issuperset(edited):
+    if (paths := _reference_paths(edited, readers)) is None:
+        return None
+    _, peers, stems = paths
+    if len(peers) < 2 or timed.isdisjoint(stems.values()) or timed.issuperset(stems.values()):
         return []
-    if (files := _reference_blobs(checkout, before, after, edited, readers)) is None:
+    if (files := _reference_blobs(checkout, before, after, *paths)) is None:
         return None
     edits, same = files
     tests = {stem for stem, (path, _, _) in edits.items() if path in timed}

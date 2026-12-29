@@ -481,6 +481,42 @@ class SelectionEvidence(Selection):
         self.assertEqual(updated["tests"][-1], saved["tests"][-1])
         self.assertEqual(updated["call_matches"], ["both.t"])
 
+    def test_call_reference_retry_keeps_the_reviewed_cost_limit_after_a_revert(self):
+        self._call_review()
+        self.times["whole_edit.py"] = 2
+        self._commit({"whole_edit.py": "changed"}, "shorter edit")
+        head = self.head()
+        chosen, saved = self._receipt(head)
+        self.assertEqual(saved["call_matches"], ["both.t"])
+        self.assertEqual(chosen, ["fixture.t", "whole_edit.py", "one.t", "part.py"])
+        self._commit({"whole_edit.py": "pass\n"}, "restore shortest edit")
+        v = verification_patterns
+        with patch.object(v, "call_references", wraps=v.call_references) as calls:
+            self.assertEqual(self._receipt(head), (["fixture.t", "one.t", "part.py"], saved))
+            calls.assert_not_called()
+        self.times["both.t"] = 2
+        self.assertEqual(self._receipt(head), (["fixture.t", "one.t", "part.py", "both.t"], saved))
+
+    def test_call_retry_skips_blobs_without_two_unchanged_readers_and_a_module_identifier(self):
+        peer = "fixture\nclock.start()\n"
+        self._commit({"fixture.t": "old", "clock.lib": "old", "clock-api.lib": "old",
+                      "peer.t": peer, "both.t": peer + "clock.stop()"}, "readers")
+        self.base = self.head()
+        self._commit({"fixture.t": "new", "clock.lib": "new", "peer.t": "changed"}, "one reader")
+        single = self.head()
+        self._commit({"clock.lib": "old", "clock-api.lib": "new", "peer.t": peer}, "no module identifier")
+        self.times = {"fixture.t": 5, "peer.t": 6, "both.t": 5, "limit.py": round_tests.LONGEST}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        v = verification_patterns
+        for head in (single, self.head()):
+            chosen, saved = self._receipt(head)
+            self.assertEqual(saved["reference_matches"], ["both.t", "peer.t"])
+            self.assertNotIn("call_matches", saved)
+            with patch.object(v, "_lookup", wraps=v._lookup) as reads:
+                self.assertEqual(self._receipt(head), (chosen, saved))
+            for read in reads.call_args_list:
+                self.assertTrue({"clock.lib", "clock-api.lib"}.isdisjoint(read.args[3]))
+
     def test_call_matches_include_chosen_peers_but_only_observe_an_extra_winner_once(self):
         common = "import fixture\nclock.start()\n"
         full = common + "clock::stop()\nfixture LOST\n"

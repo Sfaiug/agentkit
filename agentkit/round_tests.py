@@ -443,8 +443,12 @@ def chosen(lp):
             proposals.append((name, "fill" if name in fill else reason, times[name]))
     if context and (at := _finite(decided_at)) is not None:
         excluded = held | moved | origins.keys() | set(tests) | _files(taken)
-        edited = [name for name in edited_in_place if origins.get(name) == name
-                  and record.finite_number(times.get(name)) and landing_history._label(name)]
+
+        def timed_edits(paths):
+            return [name for name in paths if name not in held and record.finite_number(times.get(name))
+                    and landing_history._label(name)]
+
+        edited = timed_edits(name for name, old in origins.items() if old == name)
 
         @cache
         def trees():
@@ -507,8 +511,10 @@ def chosen(lp):
                 return [readers[found[0]]]
 
         def additional():
-            shortest = min((times[name] for name in edited if times[name] > 0), default=0)
-            cap = min(LONGEST, shortest)
+            def shortest(names):
+                return min((times[name] for name in names if times[name] > 0), default=0)
+
+            cap = min(LONGEST, shortest(edited))
 
             def affordable(name):
                 return name not in excluded and 0 < times[name] <= cap and _whole_file(name)
@@ -533,11 +539,14 @@ def chosen(lp):
             if matches and len(matches) == 1 and matches[0] in eligible:
                 return matches[0], "removed_reference"
 
-            # A retry need only read calls if an unchanged reader could still qualify.
+            # A later checkout can revert the review's shortest edit. Both limits must hold.
             eligible.intersection_update(call_readers().values())
-            if eligible and (paths := reviewed_edits()) and eligible.difference(paths):
-                if (matches := calls()) and matches[0] in eligible:
-                    return matches[0], "call_reference"
+            if not eligible or not (paths := reviewed_edits()):
+                return
+            limit = shortest(timed_edits(paths))
+            eligible = {name for name in eligible.difference(paths) if times[name] <= limit}
+            if eligible and (matches := calls()) and matches[0] in eligible:
+                return matches[0], "call_reference"
 
         if gate.names_shard(line) and (choice := _observed(additional)):
             name, reason = choice
