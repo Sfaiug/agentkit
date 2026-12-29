@@ -67,7 +67,7 @@ class ScratchListing(Sandbox):
         self.assertEqual(len(found), 1)
         left = Path(found[0]["path"])
         self.assertEqual(left.parent, run)
-        self.assertTrue(left.name.startswith(box.SCRATCH))
+        self.assertTrue(left.name.startswith("tmp"))    # left out of standby's copy of the run
         self.assertEqual(retention.read_json(left / record.SCRATCH)["pid"], child)
         gc.clear_scratch(left)
         self.assertFalse(left.exists())
@@ -272,15 +272,27 @@ class ScratchListing(Sandbox):
         run.mkdir()
         with patch.object(host, "boot_id", return_value=None):
             self.enterContext(record.scratch(config.TMP, prefix="lend-"))
-            self.enterContext(record.scratch(run))
+            folder = self.enterContext(record.scratch(run))
+            Path(folder, record.SCRATCH).unlink()
         self.assertEqual(list(gc.left_scratch()), [])
         self.assertTrue(gc.scratch_lives(run))
+
+    def test_a_scratch_name_in_a_task_does_not_make_its_output_scratch(self):
+        run = config.RUNS / "fix-api"
+        run.mkdir()
+        with patch.object(record, "process_owner", return_value=GONE), \
+                record.scratch(config.TMP, prefix="setup-") as folder:
+            name = Path(folder).name
+        (config.TMP / f"worker-acme-inspect-{name}").mkdir()
+        (run / f"attachment-{name}").mkdir()
+        self.assertEqual(list(gc.left_scratch()), [])
 
     def test_a_maker_stopped_before_writing_its_mark_or_after_removing_it(self):
         child = os.fork()
         if not child:
             try:
-                with record.scratch(config.TMP) as folder:
+                with patch.object(host, "process_identity", return_value={"boot": "one", "ticks": 150}), \
+                        record.scratch(config.TMP) as folder:
                     Path(folder, "payload").touch()
                     Path(folder, record.SCRATCH).unlink()
                     with patch.object(Path, "write_text", side_effect=lambda *a: os._exit(0)), \
@@ -289,11 +301,29 @@ class ScratchListing(Sandbox):
             finally:
                 os._exit(1)
         self.assertEqual(os.waitpid(child, 0), (child, 0))
-        found = list(gc.left_scratch())
+        with patch.object(host, "alive", return_value=True), \
+                patch.object(host, "process_identity", return_value={"boot": "two", "ticks": 150}):
+            found = list(gc.left_scratch())
         self.assertEqual(len(found), 2)
         for item in found:
             gc.clear_scratch(Path(item["path"]))
         self.assertEqual(list(config.TMP.iterdir()), [])
+
+    def test_a_failed_removal_keeps_the_makers_birth_until_the_next_collection(self):
+        run = config.RUNS / "fix-api"
+        run.mkdir()
+        with patch.object(host, "process_identity", return_value={"boot": "a+b", "ticks": 100}):
+            cache = self.enterContext(record.scratch(config.TMP, prefix="update-npm-"))
+            folder = self.enterContext(record.scratch(run))
+            for path in (cache, folder):
+                with patch.object(os, "rmdir", side_effect=OSError(errno.ENOTEMPTY, "late write")), \
+                        self.assertRaises(OSError):
+                    gc.clear_scratch(Path(path))
+            self.assertTrue(gc.scratch_lives(run))
+            self.assertEqual(list(gc.left_scratch()), [])
+        with patch.object(host, "process_identity", return_value={"boot": "a+b", "ticks": 150}):
+            self.assertFalse(gc.scratch_lives(run))
+            self.assertEqual({item["path"] for item in gc.left_scratch()}, {cache, folder})
 
     def test_scratch_lives_stays_unchanged(self):
         outside_live = _mark(self.root / "outside-live", self.live)

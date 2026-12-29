@@ -13,12 +13,14 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from . import config, host, look, parsed
 
@@ -31,7 +33,7 @@ DELIVERY_TEMP = "delivery.tmp"
 RECOVERY_LOCK = "recovery.lock"
 DELIVERY_LOCK = "delivery.lock"
 SCRATCH = ".ak-scratch"    # the maker of a temporary folder (`scratch`)
-_SCRATCH_PID = SCRATCH + "."
+_SCRATCH_PREFIX = "tmp" + SCRATCH + "."    # standby skips tmp* in runs
 # A PR decision's line typed into a seat and not yet seen sent (`watch.sent_pending`): an older
 # copy put back would have its Enter pressed again, so a whole save never writes it (`save_state`).
 DELIVERY_ONLY = ("decision_typed",)
@@ -746,26 +748,34 @@ def containing_run(path):
 
 
 @contextmanager
-def scratch(near, **how):
+def scratch(near, *, prefix="", ignore_cleanup_errors=False):
     """A temporary folder, gone when the `with` ends, straight in the folder of the run `near`
     lies in, else in `near`, naming this process as its maker: one a killed process left in a
     run's folder or in `config.TMP` goes at the next collection (`gc.left_scratch`), never one
-    whose maker lives.  `how` is `TemporaryDirectory`'s."""
+    whose maker lives."""
     near = Path(near).resolve()
-    # The pid must survive from mkdir to rmdir: a kill can come before the mark is written
-    # or after TemporaryDirectory unlinks it with a whole checkout still to go.
+    # A kill can come before the mark is written or after TemporaryDirectory unlinks it.
+    # Reserve the start of the name: a worker's output can end in any task name.
     maker = process_owner()
+    owner = str(maker["pid"])
+    if birth := maker.get("process_identity"):
+        owner += f"-{birth['ticks']}-{quote(birth['boot'], safe='')}"
     with tempfile.TemporaryDirectory(dir=containing_run(near) or near,
-                                     suffix=f"{_SCRATCH_PID}{maker['pid']}", **how) as folder:
+                                     prefix=f"{_SCRATCH_PREFIX}{owner}+{prefix}",
+                                     ignore_cleanup_errors=ignore_cleanup_errors) as folder:
         Path(folder, SCRATCH).write_text(json.dumps(maker))
         yield folder
 
 
-def scratch_pid(folder):
+def scratch_owner(folder):
     """The maker when the folder's name is all the mark we have."""
-    _, mark, pid = folder.name.rpartition(_SCRATCH_PID)
-    if mark and pid.isascii() and pid.isdecimal():
-        return int(pid)
+    if not folder.name.startswith(_SCRATCH_PREFIX):
+        return
+    owner, _, name = folder.name[len(_SCRATCH_PREFIX):].partition("+")
+    if name and (match := re.fullmatch(r"([1-9][0-9]*)(?:-([0-9]+)-(.+))?", owner)):
+        pid, ticks, boot = match.groups()
+        birth = {"boot": unquote(boot), "ticks": int(ticks)} if boot else None
+        return {"pid": int(pid), "process_identity": birth}
 
 
 def process_active(state):

@@ -766,10 +766,9 @@ def scratches(directory, *, directories=False):
     for folder in retention.children(directory, directories=directories):
         maker = retention.read_json(folder / record.SCRATCH)
         if maker is None:
-            pid = record.scratch_pid(folder)
-            if pid is None or not retention.safe(folder) or not folder.is_dir():
+            maker = record.scratch_owner(folder)
+            if maker is None or not retention.safe(folder) or not folder.is_dir():
                 continue
-            maker = {"pid": pid}
         pid = maker.get("pid")
         if type(pid) is not int or not 0 < pid < 2**31:
             yield folder, True
@@ -809,7 +808,7 @@ def clear_scratch(folder):
         fd = _opened(folder.name, parent)
         try:
             # Only older folders depend on the file to remain collectible.
-            named = record.scratch_pid(folder) is not None
+            named = record.scratch_owner(folder) is not None
             names, above = [name for name in os.listdir(fd) if named or name != record.SCRATCH], []
             while names or above:
                 if names:

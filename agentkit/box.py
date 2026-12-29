@@ -565,7 +565,7 @@ def _scratch(out):
     if run is not None and os.access(run, os.W_OK | os.X_OK):
         # A check's output is already scratch when the same process owns both.
         if out.parent != run or retention.read_json(out / record.SCRATCH) != record.process_owner():
-            return record.scratch(run, prefix=SCRATCH)
+            return record.scratch(run)
     return tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out)
 
 

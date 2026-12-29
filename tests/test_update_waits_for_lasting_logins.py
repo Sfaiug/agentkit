@@ -129,8 +129,9 @@ class WaitsForLastingLogins(unittest.TestCase):
         self.write(ends=int(T + 2 * TICK + 200))            # lapses no sooner than the margin
         self.assertEqual(self.live_tick(T + 2 * TICK), [CHECKING])
         self.assertEqual(self.checks.call_args.args[0][5], TIP)
-        self.assertEqual(Path(self.read("homes")[0]).parents[1], config.TMP)    # lent aside
-        self.assertEqual(list(config.TMP.glob("lend-*")), [])                   # and gone again
+        lent = Path(self.read("homes")[0]).parent
+        self.assertEqual(lent.parent, config.TMP)    # lent aside
+        self.assertFalse(lent.exists())              # and gone again
 
     def test_the_margin_counts_from_when_asking_ends(self):
         update._note_pass("live", T - 110, T - 10)          # 200, and 400 for the fresh check
