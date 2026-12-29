@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
-from agentkit import box, config, gc, record, retention
+from agentkit import box, config, gc, host, record, retention
 
 GONE = {"pid": 99999999}
 
@@ -259,11 +259,41 @@ class ScratchListing(Sandbox):
     def test_what_a_killed_process_left_in_ak_s_temporary_folder_goes(self):
         left = _mark(config.TMP / "check-fix-api-1", GONE)
         _mark(config.TMP / "check-fix-api-2", self.live)
+        _mark(config.TMP / "unknown", {})
+        _mark(config.TMP / "no-pid", {"pid": None})
         (config.TMP / "lease").mkdir()      # no scratch: ak's own, which stays
         self.assertEqual([item["path"] for item in gc.left_scratch()], [str(left)])
         gc.clear_scratch(left)
         self.assertEqual(sorted(path.name for path in config.TMP.iterdir()),
-                         ["check-fix-api-2", "lease"])
+                         ["check-fix-api-2", "lease", "no-pid", "unknown"])
+
+    def test_a_live_maker_without_a_fingerprint_need_not_be_ak_run(self):
+        run = config.RUNS / "fix-api"
+        run.mkdir()
+        with patch.object(host, "boot_id", return_value=None):
+            self.enterContext(record.scratch(config.TMP, prefix="lend-"))
+            self.enterContext(record.scratch(run))
+        self.assertEqual(list(gc.left_scratch()), [])
+        self.assertTrue(gc.scratch_lives(run))
+
+    def test_a_maker_stopped_before_writing_its_mark_or_after_removing_it(self):
+        child = os.fork()
+        if not child:
+            try:
+                with record.scratch(config.TMP) as folder:
+                    Path(folder, "payload").touch()
+                    Path(folder, record.SCRATCH).unlink()
+                    with patch.object(Path, "write_text", side_effect=lambda *a: os._exit(0)), \
+                            record.scratch(config.TMP):
+                        pass
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitpid(child, 0), (child, 0))
+        found = list(gc.left_scratch())
+        self.assertEqual(len(found), 2)
+        for item in found:
+            gc.clear_scratch(Path(item["path"]))
+        self.assertEqual(list(config.TMP.iterdir()), [])
 
     def test_scratch_lives_stays_unchanged(self):
         outside_live = _mark(self.root / "outside-live", self.live)

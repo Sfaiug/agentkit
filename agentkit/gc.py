@@ -760,12 +760,23 @@ def inner_repository(wt, private):
 
 
 def scratches(directory, *, directories=False):
-    """Each folder `record.scratch` made in a run's folder, and whether its maker lives.  Its
+    """Each folder `record.scratch` made in `directory`, and whether its maker lives.  Its
     mark alone decides: a box's processes see the folder under another path, so no look at
     who holds it proves anything."""
     for folder in retention.children(directory, directories=directories):
         maker = retention.read_json(folder / record.SCRATCH)
-        if maker is not None:
+        if maker is None:
+            pid = record.scratch_pid(folder)
+            if pid is None or not retention.safe(folder) or not folder.is_dir():
+                continue
+            maker = {"pid": pid}
+        pid = maker.get("pid")
+        if type(pid) is not int or not 0 < pid < 2**31:
+            yield folder, True
+        elif maker.get("process_identity") is None:
+            # A scratch maker need not be `ak run`, the fallback for old run records.
+            yield folder, host.alive(pid) and ((proc := host.proc_stat(pid)) is None or not proc.exited)
+        else:
             yield folder, retention.writer_active(maker)
 
 
@@ -786,8 +797,8 @@ def left_scratch():
 
 
 def clear_scratch(folder):
-    """Remove `folder`, one `left_scratch` named, its mark last, and back if `folder` itself
-    cannot go: one a removal cannot finish keeps it, and the next collection tries again.
+    """Remove `folder`, one `left_scratch` named.  Where only a file marks it, remove that last
+    and put it back if `folder` itself cannot go, so the next collection can try again.
     Each folder is opened through the one holding it, never through a link, and opened to its
     owner, as `TemporaryDirectory`'s own removal opens what its command closed: a name a link
     took meanwhile fails the removal.
@@ -797,7 +808,9 @@ def clear_scratch(folder):
     with retention.reading(folder.parent, directory=True) as parent:
         fd = _opened(folder.name, parent)
         try:
-            names, above = [name for name in os.listdir(fd) if name != record.SCRATCH], []
+            # Only older folders depend on the file to remain collectible.
+            named = record.scratch_pid(folder) is not None
+            names, above = [name for name in os.listdir(fd) if named or name != record.SCRATCH], []
             while names or above:
                 if names:
                     name = names.pop()
@@ -815,6 +828,9 @@ def clear_scratch(folder):
                 if not os.path.samestat(os.fstat(fd), came_from):
                     raise OSError(f"{name} moved while it was removed")
                 os.rmdir(name, dir_fd=fd)
+            if named:
+                os.rmdir(folder.name, dir_fd=parent)
+                return
             with os.fdopen(os.open(record.SCRATCH, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd),
                            "rb") as mark:
                 maker = mark.read()

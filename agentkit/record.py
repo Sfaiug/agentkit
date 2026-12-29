@@ -30,7 +30,8 @@ _RUN_TEMP = "run.tmp"
 DELIVERY_TEMP = "delivery.tmp"
 RECOVERY_LOCK = "recovery.lock"
 DELIVERY_LOCK = "delivery.lock"
-SCRATCH = ".ak-scratch"    # its maker, in a temporary folder of a run's folder (`scratch`)
+SCRATCH = ".ak-scratch"    # the maker of a temporary folder (`scratch`)
+_SCRATCH_PID = SCRATCH + "."
 # A PR decision's line typed into a seat and not yet seen sent (`watch.sent_pending`): an older
 # copy put back would have its Enter pressed again, so a whole save never writes it (`save_state`).
 DELIVERY_ONLY = ("decision_typed",)
@@ -751,9 +752,20 @@ def scratch(near, **how):
     run's folder or in `config.TMP` goes at the next collection (`gc.left_scratch`), never one
     whose maker lives.  `how` is `TemporaryDirectory`'s."""
     near = Path(near).resolve()
-    with tempfile.TemporaryDirectory(dir=containing_run(near) or near, **how) as folder:
-        Path(folder, SCRATCH).write_text(json.dumps(process_owner()))
+    # The pid must survive from mkdir to rmdir: a kill can come before the mark is written
+    # or after TemporaryDirectory unlinks it with a whole checkout still to go.
+    maker = process_owner()
+    with tempfile.TemporaryDirectory(dir=containing_run(near) or near,
+                                     suffix=f"{_SCRATCH_PID}{maker['pid']}", **how) as folder:
+        Path(folder, SCRATCH).write_text(json.dumps(maker))
         yield folder
+
+
+def scratch_pid(folder):
+    """The maker when the folder's name is all the mark we have."""
+    _, mark, pid = folder.name.rpartition(_SCRATCH_PID)
+    if mark and pid.isascii() and pid.isdecimal():
+        return int(pid)
 
 
 def process_active(state):
