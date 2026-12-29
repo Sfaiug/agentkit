@@ -1477,8 +1477,7 @@ class _Pieces:
     turn here or a VM on a machine; one a machine had no room to start (`helper.FULL`) waits for
     the next place, one it lost (`helper.GONE`) for the next but the VMs of the suite there that
     lost it.  With `defer` (this host's work marks lack `tests`), a place here takes no waiting
-    piece but an early repeat while a place on another machine is live.  While that repeat, having
-    failed, waits to run once more, no place takes any, here or there: each waits (`held`)."""
+    piece but an early repeat while a place on another machine is live."""
 
     def __init__(self, which, defer=False):
         self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
@@ -1592,7 +1591,6 @@ class _Pieces:
         self.give(turn)
 
     def hold_back(self, held):
-        """Start none of those waiting while `held`; those started end as they would."""
         with self.cond:
             self.held = held
             self.cond.notify_all()
@@ -3959,8 +3957,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             return code, piece, killed, tests, ran    # goes gives back the hold
                         # An interrupted or misdirected go still leaves its row and raw exit,
                         # but the ordinary repeat is due and the first failure still stands.
-                        if (killed or not ran_to_end(code) or set(ran) != set(only)
-                                or bool(code) != bool(tests) or not set(tests) <= set(only)):
+                        if (killed or not ran_to_end(code) or bool(code) != bool(tests)
+                                or not set(tests) <= set(ran) <= set(only)
+                                or not code and set(ran) != set(only)):
                             return None
                         if flaky is not None:
                             flaky.extend(reported)
@@ -3987,17 +3986,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 return code, piece, killed, tests, ran
 
             def steady(tests):
-                """The tests that never passed alone in this check."""
                 return [test for test in tests if test not in passed_alone]
 
             def stands(result):
-                """Whether its runner ended a go of named tests red by a `steady` not `known`."""
                 code, _, killed, tests, _ = result
                 return bool(code and ran_to_end(code) and not killed
                             and set(steady(tests)) - set(known))
 
             def run_alone(shard, only):
-                """`only` run alone, again at once while a test not `known` failed so just once."""
+                """Repeat immediately while a new failure has been seen only once."""
                 while True:
                     code, _, killed, tests, _ = result = attempt(shard, only, turn=True)
                     if not code or killed or not ran_to_end(code) or not any(
@@ -4073,11 +4070,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             while pieces_left.out and not over():
                                 pieces_left.cond.wait(GATE_POLL)
                         result = run_alone(shard, tests)
-                        if settles():
+                        if settles() and pieces_left.waiting:
                             confirmed[shard] = steady(result[3])
                             pieces_left.stop()
                         pieces_left.hold_back(False)
-                    return None if result and stands(result) and not pieces_left.stopped else result
+                        return result
+                    return None if result and stands(result) else result
 
                 @stops_all
                 def place(there=None):
@@ -4277,7 +4275,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             # it lost or had no room for, on the first machine with room, this one included. The
             # tests a red piece named go first, but for one early repeat (`pull`) once no piece
             # waits, one piece at a time, taking no turn: they cost what a model's own test does,
-            # which takes none, where a turn was over an hour away (30 Oct 2026). One that `stands`
+            # which takes none, where a turn was over an hour away (30 Oct 2026). One confirmed red
             # settles the suite; later named reds keep their helper output. Whatever then runs
             # whole here waits for this host's turns.
             while not cancel.is_set():
@@ -4300,7 +4298,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         named[index] = results[index][1], results[index][3]
                 for index in sorted(set(named) - retried,
                                     key=lambda index: (index != pieces_left.early, index)):
-                    if settled or pieces_left.waiting:
+                    if settled or pieces_left.waiting or (
+                            pieces_left.stopped and index != pieces_left.early):
                         break
                     retried.add(index)
                     shard, result = f"{index + 1}/{count}", None
@@ -4332,8 +4331,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
             repeated = {}    # by index, the last red of a piece that already went whole again
-
             paused = {}    # confirmed pieces, until another piece passes their tests alone
+            stopped_by = set().union(*confirmed.values())    # never reopen a check with unrun pieces
 
             def sure():    # a piece's own red is confirmed: the check cannot pass any more
                 return any(set(tests) - set(known) for tests in confirmed.values())
@@ -4364,7 +4363,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif shard in starved:
                         break   # the host's red, never a test's (`land.red_part`)
                     elif only is not None:
-                        # Failing alone every time, twice or more (`run_alone`), or stopped for
+                        # Failing again alone (ended by its runner, `ran_to_end`), or stopped for
                         # silence again before they ended, the tests the piece named confirm it
                         # red in a fraction of its time; one the shell or a signal ended confirms
                         # nothing; passing, the whole piece decides, as a failure can need the
@@ -4414,6 +4413,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         only = tests if tests and ran_to_end(code) else None
                     else:
                         break
+                    if only and stopped_by and index != pieces_left.early:
+                        only = [test for test in only if test not in stopped_by]
+                        if not only:
+                            break
                     code, piece, killed, tests, ran = yield only
                 if failed is not None and code == 0 and not passed:
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,

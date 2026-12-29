@@ -121,23 +121,18 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                               f"again alone: AK_SHARD={unrun}", text)
 
     def test_passing_here_every_piece_runs_and_the_red_one_whole_here_last(self):
-        for options in ({}, {"held": True}, {"home": False}):
+        for replies, options in (([0], {}), ([0], {"held": True}), ([0], {"home": False}),
+                                 ([1, 0], {"home": False})):
             with self.subTest(**options):
-                code, text = self.check(0, **options)
+                code, text = self.check(iter(replies), **options)
                 self.assertEqual(code, 0, text)
                 self.assertEqual((self.calls[3], self.calls[-1]),
                                  (("here", "alone"), ("here", self.first)))
                 self.assertEqual(sorted(self.whole[:-1]), SHARDS)
                 self.assertEqual((self.confirmed, self.flaky), ({}, ["a"]))
                 if options == {"home": False}:    # only the repeat, not the waiting piece
-                    self.assertEqual(self.calls[4][0], "there")
-
-    def test_passing_the_second_time_the_piece_held_back_starts_on_the_machine_too(self):
-        code, text = self.check(iter([1, 0]), home=False)
-        self.assertEqual(code, 0, text)
-        self.assertEqual(self.calls[3:5], [("here", "alone")] * 2)
-        self.assertEqual((self.calls[5][0], self.calls[6:]), ("there", [("here", self.first)]))
-        self.assertEqual((self.confirmed, self.flaky), ({}, ["a"]))
+                    self.assertEqual(self.calls[3:-2], [("here", "alone")] * len(replies))
+                    self.assertEqual(self.calls[-2][0], "there")
 
     def test_a_rounds_own_check_runs_every_piece(self):
         code, text = self.check(blamed=False)
