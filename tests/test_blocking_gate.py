@@ -389,6 +389,14 @@ out = pathlib.Path(sys.argv[6])
         self.lp.state["review_records"] = []
         self.assertEqual([row["line"] for row in prompts.earlier_findings(self.lp.state)], [2])
 
+    def test_only_a_first_review_hears_what_earlier_runs_left_broken(self):
+        with patch.object(prompts, "left_broken", return_value="\n\nLeft broken."):
+            self.review(ok=False)       # no finding, and the checks fail
+            self.assertIn("Left broken.", self.prompt())
+            self.lp.state.pop("delta_from")     # as an integration in between takes it
+            self.review(ok=False)
+        self.assertNotIn("Left broken.", self.prompt())
+
     def test_a_touched_line_still_failing_is_one_finding_with_the_reviewers_own(self):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
         # the fix rewrites the flag's line, still wrongly, and adds a line above it

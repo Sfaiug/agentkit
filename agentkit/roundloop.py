@@ -1946,7 +1946,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                         f"last review)\n```diff\n{changed}\n```\n\n{prompts.replay_section(shown, told, delta)}")
             else:
                 work = f"{whole}\n\n{prompts.replay_section(shown, told, None)}"
-        elif record and not delta_from:
+        elif record and not lp.state.get("reviewed_sha"):
             work += prompts.left_broken(lp, at)
         paths = prompts.changed_test_paths(lp, head)
         if paths:
