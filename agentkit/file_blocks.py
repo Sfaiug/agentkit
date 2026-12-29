@@ -93,7 +93,18 @@ def estimate(plan):
     if queue < 0:
         return 0, True
     watched, file_parents, sizes = set(), {}, {}
-    shared, folders = {}, {}
+    singles, shared, folders = {}, {}, {}
+
+    def drop_single(key):
+        # A hard link added elsewhere leaves the first directory watch intact,
+        # so retract its single-link subtotal if the inode reappears.
+        if key not in singles:
+            return False
+        if entry := singles[key]:
+            owner, blocks = entry
+            sizes[owner] -= blocks
+            singles[key] = None
+        return True
 
     def add_watch(fd, events):
         nonlocal incomplete
@@ -143,17 +154,22 @@ def estimate(plan):
             before = os.lstat(name, dir_fd=parent)
             directory = stat.S_ISDIR(before.st_mode)
             if not directory:
+                if (stat.S_ISREG(before.st_mode) and before.st_nlink > 1
+                        and drop_single((before.st_dev, before.st_ino))):
+                    raise OSError("link count changed")
                 if planned:
                     incomplete = True
                 if not take or not stat.S_ISREG(before.st_mode):
                     return
             with _opened(parent, name, os.O_PATH) as (fd, info):
+                key = info.st_dev, info.st_ino
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1 and drop_single(key):
+                    raise OSError("link count changed")
                 _verify(info, before)
                 if take or mount is not None:
                     mount = mount or _mount(parent)
                     if mount is None or _mount(fd) != mount:
                         raise OSError("unknown or nested mount")
-                key = info.st_dev, info.st_ino
                 multiple = not directory and info.st_nlink > 1
                 if key in shared:
                     # Re-adding the inode watch after a move could hide the
@@ -164,12 +180,14 @@ def estimate(plan):
                         raise OSError("link count changed")
                     shared[key] = _Shared(info, add_watch(fd, _FILE_CHANGED), set())
                 elif take and (directory or parent_watch is None):
-                    if key in watched:
+                    if key in watched or (not directory and key in singles and singles[key] is None):
                         raise OSError("duplicate entry")
                     watch = add_watch(fd, _TREE_CHANGED)
                     if watch is not None:
                         watched.add(key)
                         sizes[watch] = 0
+                elif not directory and drop_single(key):
+                    raise OSError("duplicate entry")
                 if directory:
                     descendants = {}
                     for child, branch in entries(fd, info, planned, mount, watch):
@@ -181,7 +199,10 @@ def estimate(plan):
             if multiple or descendants:
                 links[name] = info, mount, descendants
             elif not directory and (watch or parent_watch):
-                sizes[watch or parent_watch] += info.st_blocks * 512
+                size = info.st_blocks * 512
+                sizes[watch or parent_watch] += size
+                if watch is None:
+                    singles[key] = parent_watch, size
             if watch is None:
                 tree.update(children)
             else:

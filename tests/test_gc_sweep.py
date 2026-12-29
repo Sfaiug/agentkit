@@ -317,6 +317,28 @@ class GcSweep(Sandbox):
         with patch.object(os, "scandir", moving):
             self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(self.repo, self.other))
 
+    def test_a_single_link_file_that_gains_links_drops_only_its_own_blocks(self):
+        a, b, c = self.root / "first", self.root / "second", self.root / "third"
+        for folder in (a, b, c):
+            folder.mkdir()
+        archive, good = a / "archive", a / "good"
+        archive.write_bytes(b"x" * 16384)
+        good.write_bytes(b"g" * 8192)
+        size = good.stat().st_blocks * 512
+        scan = os.scandir
+
+        def publish(fd):
+            if os.path.samestat(os.fstat(fd), b.stat()):
+                os.link(archive, self.root / "kept")
+                os.link(archive, b / "copy")
+                os.link(archive, c / "copy")
+            return scan(fd)
+
+        with patch.object(os, "scandir", publish):
+            line = self.estimate(a, b, c)
+        self.assertEqual(archive.stat().st_nlink, 4)
+        self.assertIn(f"incomplete estimate of {size} bytes of file data", line)
+
     def test_invalid_gc_flags_are_refused_before_planning(self):
         with patch.object(gc, "sweep_plan", side_effect=AssertionError("manual sweep")), \
                 patch.object(gc, "gc_plan", side_effect=AssertionError("collection plan")):
