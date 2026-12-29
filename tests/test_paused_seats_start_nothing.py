@@ -54,6 +54,7 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         with patch.dict(os.environ, {"AK_MAX_RUNS": "0"}):
             self.assertTrue(gate.claim_slot({"run_id": "ungated", "run_depth": 0, "launched_session": "acme"}))
         config.session_path("build").write_text("{")
+        self.assertEqual(gate.slot_note(self.state("renamed")), gate.slot_line(None))
         self.assert_order(["land", "first", "fix", "seatless", "missing", "renamed"])
 
     def test_a_paused_waiter_leaving_the_saved_queue_still_says_why(self):
@@ -80,10 +81,11 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         self.queued("fix-db", 2)
         self.queued("fix-api", 2, "acme")
         self.assertFalse(self.claim("fix-api"))
-        self.assertEqual(gate.slot_note(self.state("fix-api")), gate.slot_line(None))
-        config.set_seat_paused("acme", False)
-        self.assertTrue(self.claim("fix-ui"))
         state = self.state("fix-api")
+        self.assertEqual(gate.slot_note(state), gate.slot_line(None))
+        config.set_seat_paused("acme", False)
+        self.assertEqual(gate.slot_note(state), gate.slot_line(2))
+        self.assertTrue(self.claim("fix-ui"))
         self.assertEqual(gate.slot_note(state), gate.slot_line(1))
         self.assertTrue(self.claim("fix-db"))
         self.assertFalse(config.paused("acme"))
