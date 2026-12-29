@@ -531,11 +531,70 @@ class CheckoutRemoval(unittest.TestCase):
             self.assertEqual(gc.gc(lambda _: None), [str(old)])
         self.assertEqual((changed / "result.md").read_text(), "new result")
 
-    def refuse_save(self, wt, state):
+    def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")
         (wt / "tracked.txt").write_text("only on disk\n")
+
+    def refuse_save(self, wt, state):
+        self.mixed_edit(wt)
         self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+
+    def stop_and_keep(self, directory):
+        with patch.object(gc.stop, "_stop_processes"), patch.object(gc.handback, "redress_seat"), \
+                patch.object(record, "process_active", return_value=False):
+            gc.stop.end(directory, keep=True, why="fixture", log=lambda _: None)
+        stopped = record.read_state(directory)
+        self.assertTrue(stopped["stop_kept"])
+        self.assertFalse(stopped.get("checkout_kept"))
+
+    def test_first_collection_after_a_month_saves_or_keeps_a_stopped_checkout(self):
+        directory, wt, state = self.checkout(state="running", verdict=None, launched_session=None)
+        self.mixed_edit(wt)
+        self.stop_and_keep(directory)
+        with patch.object(time, "time", return_value=time.time() + 35 * DAY), \
+                patch.object(gc, "gc_due", return_value=True):
+            for automatic in (False, True):
+                plan = [item for item in gc.gc_plan(automatic=automatic)
+                        if item.get("run") == str(directory)]
+                self.assertEqual([(item["kind"], item["path"]) for item in plan],
+                                 [("ended-worktree", str(wt))])
+                self.assertNotIn("retry_save", plan[0])
+            self._auto_gc()
+            self.assertTrue(record.read_state(directory)["checkout_kept"])
+            self.assertEqual(self.git(wt, "show", ":tracked.txt"), "only in index")
+            self.assertEqual((wt / "tracked.txt").read_text(), "only on disk\n")
+            self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+            self.assertTrue(next(item for item in gc.gc_plan(automatic=True)
+                                 if item["path"] == str(wt))["retry_save"])
+
+    def test_expiring_a_stop_leaves_the_branch_saved_after_a_week(self):
+        directory, wt, state = self.checkout(state="running", verdict=None, launched_session=None)
+        self.edit(wt)
+        self.stop_and_keep(directory)
+        now = time.time()
+        with patch.object(gc, "gc_due", return_value=True):
+            for days in (8, 35):
+                with patch.object(time, "time", return_value=now + days * DAY):
+                    self._auto_gc()
+                self.assertEqual(directory.exists(), days == 8)
+                self.assert_saved(wt, state)
+
+    def test_expiry_rechecks_a_kept_stop_after_planning(self):
+        directory, wt, state = self.checkout(state="error", verdict="ERROR", launched_session=None)
+        self.edit(wt)
+        plan = [item for item in gc.gc_plan(now=time.time() + 35 * DAY)
+                if item.get("run") == str(directory)]
+        self.assertEqual([item["kind"] for item in plan], ["old-run"])
+        self.stop_and_keep(directory)
+        # The stop can land between reading the state and taking its fingerprint.
+        plan[0]["state_identity"] = gc.retention.fingerprint(directory / "run.json")
+        with patch.object(time, "time", return_value=time.time() + 35 * DAY), \
+                patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue(directory.is_dir())
+        self.assertEqual((wt / "tracked.txt").read_text(), "fixed\n")
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
 
     def test_expiry_respects_a_save_failure_after_planning(self):
         for mode in ("manual", "automatic"):

@@ -940,15 +940,24 @@ def own_tree(state):
     return tree if tree in (config.WT / run_id, config.WORK / run_id) else None
 
 
-def kept_checkout(state):
-    return (state.get("checkout_kept") and state.get("merged") is not True
-            and state.get("scratch") is not True)
+def kept_checkout(state, *, include_stop=False):
+    if state.get("merged") is True or state.get("scratch") is True:
+        return False
+    if state.get("checkout_kept"):
+        return True
+    # A stop can keep a branch before any save was tried. It also says kept
+    # when the run never got its own checkout.
+    if include_stop and state.get("state") == "stopped" and state.get("stop_kept"):
+        tree, repo = own_tree(state), record.text(state, "repo")
+        return (tree is not None and tree.parent == config.WT
+                and repo is not None and Path(repo) != tree)
+    return False
 
 
 def uncertain_checkout(state):
     # Even a retry can discard the branch if a malformed merge flag reads as true.
-    return kept_checkout(state) and any(not isinstance(state.get(flag, False), bool)
-                                        for flag in ("merged", "scratch"))
+    return kept_checkout(state, include_stop=True) and any(
+        not isinstance(state.get(flag, False), bool) for flag in ("merged", "scratch"))
 
 
 def old_run_scope(directory, state):
@@ -958,9 +967,9 @@ def old_run_scope(directory, state):
             return None
     except config.Error:
         return None
-    # A failed save leaves the checkout to the normal retry. Even after it
-    # succeeds the branch may hold the only copy, so only the record can expire.
-    if not kept_checkout(state):
+    # Leave the checkout to the normal save path. Even after a successful
+    # save the branch may hold the only copy, so only the record can expire.
+    if not kept_checkout(state, include_stop=True):
         return "whole"
     tree = config.WT / directory.name
     if own_tree(state) == tree and retention.safe(config.WT):
