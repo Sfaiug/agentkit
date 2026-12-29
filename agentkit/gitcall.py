@@ -861,6 +861,10 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
                     # The live suite can remove listed files or directories before copying.
                     pass
                 except OSError as exc:
+                    from .gc import SPACE_ERRNOS     # gc imports gitcall
+                    # The destination ran out of room. Even tracked inputs can be missing.
+                    if exc.errno in SPACE_ERRNOS:
+                        raise config.Error(f"could not copy {entry.path} for review: {exc}") from exc
                     log(f"WARN skipped {entry.path} in review checkout: {exc}")
 
     def remove_checkout():

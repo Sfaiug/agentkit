@@ -115,6 +115,30 @@ class FreshReviewerCopy(unittest.TestCase):
                     self.assertEqual(self.logs, [])
                 self.assertEqual((os.listdir(self.round), work(repo, exact=True)), ([], before))
 
+    def test_full_disk_aborts_review_and_a_retry_gets_the_whole_copy(self):
+        repo = self.make_repo()
+        before = work(repo, exact=True)
+        out, tool = self.round / "reviewer", repo / "bin/tool.sh"
+        copyfile = shutil.copyfile
+
+        for code in (errno.ENOSPC, errno.EDQUOT):
+            def partial(src, dst, *args, **kwargs):
+                if Path(src) == tool:
+                    Path(dst).write_bytes(b"partial")
+                    raise OSError(code, os.strerror(code))
+                return copyfile(src, dst, *args, **kwargs)
+
+            with self.subTest(code=code), patch.object(shutil, "copyfile", partial):
+                with self.assertRaises(config.Error) as raised:
+                    with gitcall.reviewer_checkout(repo, out, self.logs.append, self.fail):
+                        self.fail("review started with an incomplete checkout")
+                self.assertEqual(raised.exception.__cause__.errno, code)
+                self.assertIn(str(tool), str(raised.exception))
+                self.assertEqual((os.listdir(self.round), work(repo, exact=True)), ([], before))
+
+        with gitcall.reviewer_checkout(repo, out, self.logs.append) as checkout:
+            self.assertEqual(work(checkout), work(repo))
+
     def test_same_round_retry_cleans_interrupted_checkout_without_following_links(self):
         repo = self.make_repo()
         before_repo, expected = work(repo, exact=True), work(repo)
