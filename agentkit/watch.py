@@ -3132,6 +3132,21 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None, ma
             "interrupted": stopped or event in marked_events(harness, "interrupt")}
 
 
+def _stop_cleared(name):
+    """Whether `orch.launch` reopened `name` while its older stop mark could not be erased."""
+    try:
+        got = config.read_regular_stat(config.seat_file_str("session", name))
+    except config.Error:
+        return False
+    if got is None:
+        return False
+    try:
+        record = json.loads(got[1].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(record, dict) and bool(record.get("stop_cleared"))
+
+
 def seat_read(name):
     """The seat's persisted live state, or {} where it has none yet, read whole each time: never a
     parse its stat vouches for (`parsed`), as a look writes it twice and two replaces in one tick
@@ -3147,7 +3162,11 @@ def seat_read(name):
         data = json.loads(got[1].decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    if (data.get("closed_by_owner") or data.get("stopped_at")) and _stop_cleared(name):
+        data = {**data, "stopped_at": None, "closed_by_owner": None}
+    return data
 
 
 def seat_lock(name, wait=True):
@@ -3166,24 +3185,24 @@ def announcing(name):
 
 
 def _seat_read_for_write(name):
-    """Read `name`'s seat file under `seat_lock`: dict if read or absent, None if present yet
-    unreadable or corrupt, retrying a transient read error once so other fields stay."""
+    """Read `name`'s seat file under `seat_lock`: dict if read or absent, None if corrupt,
+    retrying a transient read error once; a present unreadable file raises so writes leave it
+    intact."""
     path = config.seat_file_str("seat", name)
-    for _ in range(2):
-        got = config.read_regular_stat(path)
-        if got is not None:
-            try:
-                data = json.loads(got[1].decode("utf-8"))
-            except (UnicodeDecodeError, ValueError, RecursionError):
-                return None
-            return data if isinstance(data, dict) else None
+    for attempt in range(2):
         try:
-            os.lstat(path)
+            raw = config.read_regular(path)
         except FileNotFoundError:
             return {}
         except OSError:
-            pass
-    return None
+            if attempt:
+                raise
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
 
 def seat_write(name, **fields):
@@ -3208,7 +3227,11 @@ def _seat_put(name, data, fields):
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(data) + "\n")
         handle.flush()
-        os.fchmod(handle.fileno(), 0o600)
+        try:
+            os.fchmod(handle.fileno(), 0o600)
+        except OSError:
+            if not (os.fstat(handle.fileno()).st_mode & 0o400):
+                raise
     tmp.replace(path)
     return data
 

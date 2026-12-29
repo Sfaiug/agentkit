@@ -3158,12 +3158,25 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         # last one's screen showed (`watch.screen_holds`), and sent back by nothing yet:
         # whatever refused the last one's `continue` says nothing of it.  Cleared under the
         # typing lock so a stop that waits for this launch wins over it; retried once if a
-        # transient write failure left the old seat file on disk.
+        # transient write failure left the old seat file on disk.  If the seat file still cannot
+        # be updated, mark the session record so an earlier stop cannot authorize removing this
+        # reopened session.
         clear = dict(midturn=None, stopped_at=None, closed_by_owner=None,
                      usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
+        cleared = False
         for _ in range(2):
             if watch.seat_write(current, **clear) or not config.seat_state_path(current).exists():
+                cleared = True
                 break
+        if cleared:
+            if before.get("stop_cleared"):
+                config.update_session(current, stop_cleared=None)
+        elif config.session_path(current).exists():
+            try:
+                if config.update_session(current, stop_cleared=True) is None:
+                    raise config.Error(f"could not clear the stop mark for {current}")
+            except OSError as exc:
+                raise config.Error(f"could not clear the stop mark for {current}: {exc}") from exc
     plugin.retire(before)   # its harness is gone now, replaced by this one
     if plugin.title_command(name):
         # A held rename survives a relaunch on the same conversation: our own last
@@ -4541,7 +4554,14 @@ def mark_owner_closed(name):
     from . import watch
     written = watch.seat_write(name, stopped_at=time.time(), closed_by_owner=True,
                                usage_wait=None, usage_refusal=None, midturn=None, owed_lines=None)
-    return bool(written.get("closed_by_owner") and written.get("stopped_at"))
+    if not (written.get("closed_by_owner") and written.get("stopped_at")):
+        return False
+    try:
+        if config.session_path(name).exists() and config.update_session(name, stop_cleared=None) is None:
+            return False
+    except (OSError, config.Error):
+        return False
+    return True
 
 
 def session_owned_files(name):

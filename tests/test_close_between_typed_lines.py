@@ -9,6 +9,7 @@ files.  Offline: fake HOME, fake tmux, no real seat.
 Locks survive the close so senders into a reopened seat still wait on the same inode.
 """
 
+from contextlib import nullcontext
 import errno
 import fcntl
 import os
@@ -233,6 +234,114 @@ class CloseBetweenTypedLines(Sandbox):
                 self.assertEqual(orch.cmd_stop([SEAT]), 0)
                 self.assertTrue(plan.exists())
                 self.assertTrue(config.session_path(SEAT).exists())
+
+    def test_persistent_read_error_leaves_existing_seat_state_intact(self):
+        seat_file = config.seat_state_path(SEAT)
+        seat_file.unlink(missing_ok=True)
+        real_open = os.open
+
+        def unreadable(path, flags, *args, **kw):
+            if (str(path) == str(seat_file) and os.path.exists(path)
+                    and flags & os.O_ACCMODE == os.O_RDONLY):
+                raise OSError(errno.EIO, "temporary read failure")
+            return real_open(path, flags, *args, **kw)
+
+        self.seat = None
+        with patch.object(os, "open", unreadable):
+            self.assertEqual(orch.cmd_stop([SEAT]), 0)
+            self.assertEqual(watch.seat_write(SEAT, wait=None), {})
+        mark = watch.seat_read(SEAT)
+        self.assertTrue(mark.get("closed_by_owner"))
+        self.assertIsNotNone(mark.get("stopped_at"))
+
+        wait_mark = {"on": "release-window", "kind": "until", "at": 50.0, "until": "2099-01-01"}
+        watch.seat_write(SEAT, stopped_at=None, closed_by_owner=None, wait=wait_mark)
+
+        def start(name, cwd, cmd, started):
+            self.seat = {"name": name, "path": str(cwd), "created": 200, "attached": False,
+                         "exited": False, "legacy": False}
+            started()
+
+        with patch.object(orch, "start", side_effect=start), patch.object(os, "open", unreadable):
+            orch.launch(SEAT, "opus", self.root, ["fake-harness"], "conv-next")
+        self.assertEqual(watch.seat_read(SEAT).get("wait"), wait_mark)
+
+    def test_reopening_never_leaves_an_earlier_stop_able_to_delete_the_session(self):
+        seat_file = config.seat_state_path(SEAT)
+        tmp_file = seat_file.with_suffix(".tmp")
+        plan = config.plan_path(SEAT)
+        wait_mark = {"on": "run-1", "kind": "run", "at": 50.0}
+        real_open, real_fchmod = os.open, os.fchmod
+
+        def start(name, cwd, cmd, started):
+            self.seat = {"name": name, "path": str(cwd), "created": 200, "attached": False,
+                         "exited": False, "legacy": False}
+            started()
+
+        def deny_fchmod(fd, mode):
+            if tmp_file.exists() and os.path.samestat(os.fstat(fd), tmp_file.stat()):
+                raise PermissionError(errno.EPERM, "cannot change mode")
+            return real_fchmod(fd, mode)
+
+        def unreadable(path, flags, *args, **kw):
+            if (str(path) == str(seat_file) and os.path.exists(path)
+                    and flags & os.O_ACCMODE == os.O_RDONLY):
+                raise OSError(errno.EIO, "temporary read failure")
+            return real_open(path, flags, *args, **kw)
+
+        for fault in ("fchmod_denied", "blocked_tmp", "read_eio"):
+            with self.subTest(fault=fault):
+                plan.write_text("- [ ] keep this plan\n")
+                watch.seat_write(SEAT, stopped_at=100.0, closed_by_owner=True, wait=wait_mark)
+                self.seat = None
+                if fault == "blocked_tmp":
+                    tmp_file.mkdir()
+                try:
+                    patcher = (patch.object(os, "fchmod", deny_fchmod) if fault == "fchmod_denied"
+                               else patch.object(os, "open", unreadable) if fault == "read_eio"
+                               else nullcontext())
+                    with patch.object(orch, "start", side_effect=start), patcher:
+                        orch.launch(SEAT, "opus", self.root, ["fake-harness"], "conv-next")
+                    self.assertFalse(watch.seat_closed_by_owner(SEAT))
+                    self.assertIsNone(watch.seat_stopped_at(SEAT))
+                    self.assertEqual(watch.seat_read(SEAT).get("wait"), wait_mark)
+                    self.seat = None
+                    if fault == "blocked_tmp":
+                        with self.assertRaises(config.Error):
+                            orch.cmd_stop([SEAT])
+                        self.assertTrue(plan.exists())
+                        self.assertTrue(config.session_path(SEAT).exists())
+                        tmp_file.rmdir()
+                    self.assertEqual(orch.cmd_stop([SEAT]), 0)
+                    self.assertTrue(plan.exists())
+                    self.assertTrue(config.session_path(SEAT).exists())
+                    self.assertNotIn("stop_cleared", config.session_records()[SEAT])
+                    self.assertTrue(watch.seat_closed_by_owner(SEAT))
+                finally:
+                    if tmp_file.is_dir():
+                        tmp_file.rmdir()
+        # A second stop after the fresh first stop removes the session and plan.
+        self.assertEqual(orch.cmd_stop([SEAT]), 0)
+        self.assertFalse(plan.exists())
+        self.assertFalse(config.session_path(SEAT).exists())
+
+    def test_denied_fchmod_still_refuses_to_publish_an_unreadable_seat_file(self):
+        seat_file = config.seat_state_path(SEAT)
+        tmp_file = seat_file.with_suffix(".tmp")
+        tmp_file.write_text("{}\n")
+        tmp_file.chmod(0o200)
+        real_fchmod = os.fchmod
+
+        def deny_fchmod(fd, mode):
+            if tmp_file.exists() and os.path.samestat(os.fstat(fd), tmp_file.stat()):
+                raise PermissionError(errno.EPERM, "cannot change mode")
+            return real_fchmod(fd, mode)
+
+        with patch.object(os, "fchmod", deny_fchmod):
+            with self.assertRaises(config.Error):
+                orch.cmd_stop([SEAT])
+        self.assertFalse(seat_file.exists())
+        self.assertEqual(self.killed, [])
 
 
 if __name__ == "__main__":
