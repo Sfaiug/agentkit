@@ -1140,6 +1140,44 @@ class SelectionEvidence(Selection):
             self.assertEqual(self._receipt(head), (chosen, saved))
             self.assertLessEqual(path.stat().st_size, limit)
 
+        path.unlink()
+        self.times["part.py::文書の読み込み"] = self.times.pop("part.py::case0")
+        chosen, saved = self._receipt(head)
+        path.unlink()
+        limit = len(json.dumps(saved, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+        with patch.object(verification_selection, "RECEIPT", limit):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertLessEqual(path.stat().st_size, limit)
+        path.unlink()
+        with patch.object(verification_selection, "RECEIPT", limit - 1):
+            self.assertEqual(self._receipt(head)[1]["tests"], saved["tests"])
+            self.assertLess(path.stat().st_size, limit)
+
+    def test_unpublishable_roster_skips_receipt_observations(self):
+        from agentkit import verification_selection
+
+        head = self._module_review()
+        self.keep_times({"view.test": 3, "limit.py": round_tests.LONGEST})
+        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(land, "red_tests", return_value=()),
+              patch.object(verification_selection, "RECEIPT", 100),
+              patch.object(verification_coedit, "matches") as coedits,
+              patch.object(verification_patterns, "matches") as patterns):
+            for _ in range(2):
+                self.assertEqual(round_tests.chosen(self.loop(head=head)), (SHARDED, ["view.test", "limit.py"]))
+            coedits.assert_not_called()
+            patterns.assert_not_called()
+        self.assertFalse((self.round_dir / f"selection-{head}.json").exists())
+
+    def test_module_reference_ignores_an_unrelated_symlink_loop(self):
+        self._module_review()
+        (self.wt / "loop").symlink_to("loop")
+        self._commit({}, "recursive fixture")
+        head = self.head()
+        chosen, saved = self._receipt(head)
+        self.assertEqual(chosen, ["view.test", "limit.py", "pane.test"])
+        self.assertEqual(self._receipt(head), (chosen, saved))
+
     def test_module_reference_requires_an_uncovered_regular_whole_file(self):
         head = self._module_review()
         self.times["alert.t"] = round_tests.LONGEST

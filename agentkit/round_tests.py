@@ -275,36 +275,36 @@ def _publish(context, at, repository_id, line, proposals, observe):
             previous = json.loads(config.read_regular(dest, verification_patterns.MAX_BYTES))
             if all(item in previous["tests"] for item in alerts):
                 return
-        observed = observe()
-        dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
             "repository_id": repository_id if isinstance(repository_id, str) and repository_id else None,
             "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
             "budget_seconds": LONGEST, "tests": items,
         }
-        panels = {field: found for field, found in observed.items() if found}
-        body = json.dumps(payload | panels, sort_keys=True, allow_nan=False) + "\n"
-        if len(body) > verification_selection.RECEIPT:
-            # Keep the evidence for a selected reader. JSON escapes non-ASCII, so lengths are bytes.
-            options = [panels]
+
+        def encode(fields, *, compact=True):
+            text = json.dumps(fields, sort_keys=True, allow_nan=False, ensure_ascii=not compact,
+                              separators=(",", ":") if compact else None)
+            body = (text + "\n").encode("utf-8", "backslashreplace")
+            return body if len(body) <= verification_selection.RECEIPT else None
+
+        if not (roster := encode(payload)):
+            return
+        panels = {field: found for field, found in observe().items() if found}
+        body = encode(payload | panels, compact=False)
+        if not body:
+            # Keep both observations for a selected module reader as long as they fit.
             if seen.isdisjoint(panels.get("module_matches", ())):
                 panels.pop("module_matches", None)
-            elif len(panels) > 2:
-                options.append({key: panels[key] for key in ("coedit_matches", "module_matches")})
-            if panels:
-                options.append({})
-            for fields in options:
-                body = json.dumps(payload | fields, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n"
-                if len(body) <= verification_selection.RECEIPT:
-                    break
-            else:
-                return
+            body = encode(payload | panels)
+            if not body and "module_matches" in panels and len(panels) > 2:
+                body = encode(payload | {key: panels[key] for key in ("coedit_matches", "module_matches")})
+        dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
-                mode="w", encoding="utf-8", delete=False) as fh:
+                mode="wb", delete=False) as fh:
             tmp = fh.name
-            fh.write(body)
+            fh.write(body or roster)
         if refresh:
             os.replace(tmp, dest)
         else:
@@ -571,7 +571,7 @@ def chosen(lp):
 
             @cache
             def resolved(name):
-                return os.path.relpath((root / name).resolve(), root)
+                return os.path.relpath(os.path.realpath(root / name), root)
 
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
