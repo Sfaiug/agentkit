@@ -21,6 +21,7 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
@@ -187,6 +188,137 @@ class CrewAndSquares(Sandbox):
             with activity.scope(directory, "test"), open(os.devnull):
                 publish.assert_called_once()    # failure already gave back the last descriptor
 
+    def test_prepared_check_replaces_only_the_attempt_without_reopening_storage(self):
+        directory = self.ended("checks")
+        line = ["a"]
+        with descriptors(1), activity.progress(directory, "test", line=line) as show:
+            self.assertEqual(activity.current(directory), [])
+            line.append("b")
+            with open(os.devnull), patch.object(os, "rename", side_effect=AssertionError), \
+                    patch.object(os, "unlink", side_effect=AssertionError), \
+                    patch.object(activity, "_lock", side_effect=AssertionError):
+                show(child=22, attempt=1)
+            self.assertEqual(activity.current(directory), [
+                ("test", 10000, {"line": ["a"], "child": 22, "attempt": 1})])
+            with patch.object(activity.time, "time", return_value=10001):
+                show(child=33, line="changed")
+            self.assertEqual(activity.current(directory), [
+                ("test", 10001, {"line": ["a"], "child": 33})])
+            show()
+            self.assertEqual(activity.current(directory), [])
+            show(child=44)
+            self.assertEqual(activity.current(directory)[0].identity["child"], 44)
+        with activity.progress(directory, "test") as next_check:
+            next_check(child=55)
+            show(child=66)    # the mapping address may have been reused
+            self.assertEqual(activity.current(directory), [("test", 10000, {"child": 55})])
+        self.assertEqual(activity.current(directory), [])
+
+    def test_fork_during_attempt_encoding_never_writes_to_the_inherited_address(self):
+        child = None
+
+        class Items(list):
+            def __iter__(self):
+                nonlocal child
+                child = os.fork()
+                return super().__iter__()
+
+        directory = self.ended("checks")
+        with activity.progress(directory, "test") as show, patch.object(activity, "_copy") as copy:
+            try:
+                show(child=22, items=Items([1]))
+                if child == 0:
+                    os._exit(int(copy.called))
+            finally:
+                if child == 0:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+            copy.assert_called_once()
+
+    def test_preparation_and_updates_release_inputs_at_the_report_limit(self):
+        discarded = []
+
+        class Lines(list):
+            def __iter__(self):
+                discarded.append(weakref.ref(self))
+                yield "x" * activity._LIMIT
+                raise AssertionError("kept expanding an oversized report")
+
+        directory = self.ended("checks")
+        with activity.progress(directory, "test", line=Lines([1])) as show:
+            self.assertIsNone(discarded[-1]())
+            show(child=22)
+            self.assertEqual(activity.current(directory), [])
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            show(child=33, lines=Lines([1]))
+            self.assertIsNone(discarded[-1]())
+            self.assertEqual(activity.current(directory), [])
+            show(child=44)
+            self.assertEqual(activity.current(directory), [("test", 10000, {"child": 44})])
+            with patch.object(json.JSONEncoder, "iterencode", side_effect=MemoryError):
+                show(child=55)
+                with activity.progress(directory, "test") as other:
+                    other(child=66)
+            self.assertEqual(activity.current(directory), [])
+
+    def test_details_changing_during_encoding_do_not_interrupt_a_check(self):
+        class Lines(list):
+            def __iter__(self):
+                details["finished"] = True
+                return super().__iter__()
+
+        directory = self.ended("checks")
+        for prepare in (activity.scope, activity.progress):
+            details = {"lines": Lines(["first"])}
+            with prepare(directory, "test", details=details):
+                self.assertEqual(activity.current(directory), [])
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            details = {"lines": Lines(["first"])}
+            show(child=33, details=details)
+            self.assertEqual(activity.current(directory), [])
+            with patch.object(json.JSONEncoder, "iterencode", side_effect=record.StopRequested), \
+                    self.assertRaises(record.StopRequested):
+                show(child=44)
+
+    def test_failed_attempt_updates_leave_no_old_or_partial_report(self):
+        directory = self.ended("checks")
+        cycle = []
+        cycle.append(cycle)
+        with activity.progress(directory, "test") as show:
+            for value in (object(), float("nan"), "x" * activity._LIMIT, cycle):
+                show(child=22)
+                self.assertEqual(len(activity.current(directory)), 1)
+                show(child=value)
+                self.assertEqual(activity.current(directory), [])
+
+            copy = activity._copy
+
+            def interrupted(write, address, data):
+                if data == activity._CLEAR:
+                    return copy(write, address, data)
+                # The mixed JSON still parses but its child and end disagree.
+                copy(write, address, data[:len(data) // 2])
+                self.assertEqual(activity.current(directory), [])
+                raise OSError
+
+            show(child=22, padding="a" * 3000, end=22)
+            with patch.object(activity, "_copy", interrupted):
+                show(child=33, padding="b" * 3000, end=33)
+            self.assertEqual(activity.current(directory), [])
+            show(child=44)
+            self.assertEqual(len(activity.current(directory)), 1)
+            with patch.object(activity, "_copy", side_effect=OSError):
+                show()
+            self.assertEqual(activity.current(directory), [])
+
+        with self.assertRaises(record.StopRequested), patch.object(os, "rename", side_effect=OSError):
+            with activity.progress(directory, "test") as show:
+                show(child=22)
+                self.assertEqual(activity.current(directory), [])
+                raise record.StopRequested
+
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
         with ExitStack() as parent:
@@ -273,6 +405,13 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         stale.unlink()
     assert fresh((d, link)) == [[], []]
 
+    # A store through a mapping truncated out from under the writer can raise SIGBUS.
+    with activity.progress(d, "test") as show:
+        show(child=22)
+        next((d / ".activity").glob("*.json")).write_bytes(b"")
+        show(child=33)
+        assert activity.current(d) == []
+
     # Failed cleanup leaves the file on disk; even a read-only mmap in the same process stays dark.
     with patch.object(activity.os, "unlink", side_effect=PermissionError):
         with activity.scope(link, "health", merge_sha="b" * 40):
@@ -302,6 +441,28 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         assert os.waitpid(child, 0) == (child, 0)
         seen = fresh((d, link))
         assert [[w[2]["piece"] for w in side] for side in seen] == [["first"], ["first"]]
+    assert fresh((d, link)) == [[], []]
+
+    with ExitStack() as parent:
+        show = parent.enter_context(activity.progress(link, "test"))
+        assert fresh((d, link)) == [[], []]
+        show(child=22)
+        child = os.fork()
+        if not child:
+            try:
+                with activity.progress(d, "test") as own:
+                    own(child=33)
+                    show(child=44)
+                    parent.close()
+                    seen = sorted(w.identity["child"] for w in activity.current(d))
+                    os._exit(0 if seen == [22, 33] else 1)
+            finally:
+                os._exit(1)
+        assert os.waitpid(child, 0) == (child, 0)
+        assert [[w[2] for w in side] for side in fresh((d, link))] == [[{"child": 22}]] * 2
+        show()
+        assert fresh((d, link)) == [[], []]
+        show(child=55)
     assert fresh((d, link)) == [[], []]
 """
         overlay = self.root / "overlay"

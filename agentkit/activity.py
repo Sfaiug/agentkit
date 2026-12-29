@@ -5,11 +5,13 @@ holds the lock or its live mapping, so even a killed process leaves no work show
 from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import fcntl
+import hashlib
 import json
 import mmap
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 from typing import NamedTuple
 
@@ -28,59 +30,144 @@ _LIMIT = 4096
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
 _SPAN = ((_LIMIT - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
 _MAX_PID = 1 << 22    # Linux PID_MAX_LIMIT
+# Iterating shared details can raise RuntimeError if a dictionary changes size.
+_ERRORS = (OSError, ValueError, TypeError, RuntimeError, OverflowError, AttributeError, MemoryError,
+           ctypes.ArgumentError)
+_CLEAR = bytes(_LIMIT)
+_PROGRESS = ".progress.json"
+_DIGEST = hashlib.sha256().digest_size
 
 
-def _lock(fd, held):
+def _lock(fd, held, changing):
     """A mapping keeps the open file description and its lock until unmap or process death,
     without spending a descriptor another command needs to launch. Python 3.11's mmap always
-    duplicates the descriptor, so ask the kernel directly. No bytes need to be accessible."""
+    duplicates the descriptor, so ask the kernel directly."""
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     libc, size = ctypes.CDLL(None), ctypes.c_size_t(_SPAN)
     libc.mmap.restype = ctypes.c_void_p
-    address = libc.mmap(None, size, 0, mmap.MAP_PRIVATE, fd, ctypes.c_long(0))
+    prot, flags = (mmap.PROT_WRITE, mmap.MAP_SHARED) if changing else (0, mmap.MAP_PRIVATE)
+    address = libc.mmap(None, size, prot, flags, fd, ctypes.c_long(0))
     if not address or address == ctypes.c_void_p(-1).value:
         raise OSError("cannot map activity")
     pointer = ctypes.c_void_p(address)
     held.callback(libc.munmap, pointer, size)
     if libc.madvise(pointer, size, mmap.MADV_DONTFORK):
         raise OSError("cannot keep activity local to its writer")
-    return address
+    return address, libc
+
+
+def scope(run_dir, kind, **identity):
+    """Report one operation for the duration of the block, best effort on either side of it."""
+    return _report(run_dir, kind, identity, changing=False)
+
+
+def progress(run_dir, kind, **identity):
+    """Prepare a report. show(**fields) replaces the current attempt and show() clears it."""
+    return _report(run_dir, kind, identity, changing=True)
+
+
+class _IOVec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+
+
+def _copy(write, address, data):
+    # Ask the kernel to copy into our own mapping. A direct store (even of one byte)
+    # could kill the command with SIGBUS if storage failed or the file was truncated.
+    src = _IOVec(ctypes.cast(data, ctypes.c_void_p), len(data))
+    dst = _IOVec(address, len(data))
+    if write(os.getpid(), ctypes.byref(src), 1, ctypes.byref(dst), 1, 0) != len(data):
+        raise OSError("cannot update activity")
+
+
+def _encode(row, *, changing=False):
+    limit = _LIMIT - _DIGEST if changing else _LIMIT
+    # Stopping early leaves the encoder's circular reference table holding the
+    # entire input until GC. The byte and recursion limits already reject cycles.
+    data = bytearray()
+    for chunk in json.JSONEncoder(allow_nan=False, check_circular=False).iterencode(row):
+        if len(data) + len(chunk) > limit:
+            raise ValueError("activity too large")
+        data.extend(chunk.encode("ascii"))
+    if changing:
+        # A read racing a copy can mix two otherwise valid reports. Check the entire
+        # snapshot, including padding, without making the writer wait on readers.
+        data = data.ljust(limit)
+        data = hashlib.sha256(data).digest() + data
+    return data
 
 
 @contextmanager
-def scope(run_dir, kind, **identity):
-    """Report one operation for the duration of the block, best effort on either side of it."""
-    def remove():
-        with suppress(OSError):
-            os.unlink(path)
+def _report(run_dir, kind, identity, changing):
+    owner, held = os.getpid(), ExitStack()
+    guard = threading.Lock()
+    path = address = None
+
+    def unmap():
+        nonlocal address
+        address = None
+        held.close()
 
     def release():
+        nonlocal path
         # A fork inherits the callbacks but the mapping address is free for the child's use.
         if os.getpid() == owner:
-            held.close()
+            with guard:
+                unmap()
+            if path:
+                with suppress(OSError):
+                    os.unlink(path)
+                path = None
 
-    owner, held = os.getpid(), ExitStack()
+    def show(**fields):
+        if os.getpid() != owner or address is None:
+            return
+        data = _CLEAR
+        if fields:
+            with suppress(*_ERRORS):
+                work = Work(base.kind, time.time(), fields | base.identity)
+                data = _encode((*work, owner, address), changing=True)
+        # An iterator can fork during encoding. The child can reuse the address
+        # and inherit a guard held by a thread that no longer exists there.
+        if os.getpid() != owner:
+            return
+        with guard:
+            if address is None:    # the scope exited during encoding
+                return
+            with suppress(*_ERRORS):
+                _copy(write, address, data)
+                return
+            # A failed copy may have left the previous attempt intact. Drop the
+            # mapping if even clearing fails. Unlink still belongs to scope exit.
+            try:
+                _copy(write, address, _CLEAR)
+            except _ERRORS:
+                unmap()
+
     try:
         try:
-            work = Work(kind, time.time(), identity)
-            base = json.dumps(work, allow_nan=False).encode()
+            # Snapshot caller-owned values once, before acquiring the mapping.
+            data = _encode(Work(kind, 0 if changing else time.time(), identity))
+            base = Work(*json.loads(data, object_pairs_hook=waiter._strict))
             folder = Path(run_dir) / _FOLDER
-            if len(base) < _LIMIT and not folder.is_symlink():
+            if os.getpid() == owner and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
                     path = report.name
-                    held.callback(remove)
-                    address = _lock(report.fileno(), held)
-                    data = json.dumps((*work, owner, address), allow_nan=False).encode()
-                    if len(data) > _LIMIT:
-                        raise ValueError("activity too large")
-                    report.write(data)
-                    report.flush()
-                os.rename(path, path + ".json")
-                path += ".json"
-        except (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError):
+                    address, libc = _lock(report.fileno(), held, changing)
+                    if changing:
+                        write = libc.process_vm_writev
+                        report.truncate(_LIMIT)
+                        _copy(write, address, _CLEAR)
+                    else:
+                        report.write(_encode((*base, owner, address)))
+                        report.flush()
+                final = path + (_PROGRESS if changing else ".json")
+                os.rename(path, final)
+                path = final
+        except _ERRORS:
             release()
-        yield
+        del kind, identity    # don't retain discarded inputs in the suspended generator
+        yield show if changing else None
     finally:
         release()
 
@@ -126,6 +213,10 @@ def _read(path):
         if not data or len(data) > _LIMIT:
             return
         resolved = None if locked else os.readlink(f"/proc/self/fd/{file.fileno()}")
+    if path.name.endswith(_PROGRESS):
+        if len(data) != _LIMIT or data[:_DIGEST] != hashlib.sha256(data[_DIGEST:]).digest():
+            return
+        data = data[_DIGEST:]
     row = json.loads(data, parse_float=_finite, parse_constant=_finite, object_pairs_hook=waiter._strict)
     if not isinstance(row, list) or len(row) not in (3, 5):
         return
