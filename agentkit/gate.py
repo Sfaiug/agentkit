@@ -477,11 +477,13 @@ def slot_line(ahead):
 
 
 def slot_note(state):
-    # The queue can move a waiter to the front before its next poll replaces the old count.
+    # The queue can move a waiter (including one rejoined from pause) to the front before its
+    # next poll replaces the old queue sentence.
     _, _, queue, *_ = slot_queue()
     run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
-    counted = isinstance(reason, str) and reason.startswith(_SLOT_POSITION)
-    if run_id in queue and (queue[0] != run_id or counted):
+    stale = isinstance(reason, str) and (reason.startswith(_SLOT_POSITION)
+                                         or reason == slot_line(None))
+    if run_id in queue and (queue[0] != run_id or stale):
         return slot_line(queue.index(run_id))
     return reason or slot_line(slot_counts(state)[1])
 
