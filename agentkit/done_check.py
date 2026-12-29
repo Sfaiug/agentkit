@@ -520,16 +520,16 @@ def finished_code(merged, checkouts, turns):
 
 
 def failing(tree):
-    """That the landing line holds the default branch's commit in `tree` red, and on which tests where
-    it knows them by name: a suite run whole names none, and silence would read as a pass."""
+    """That the landing line holds the default branch's commit in `tree` red, and the tests it saw fail
+    there: said where it can name none too, as silence would read as a pass."""
     from . import deliver, gitcall, land    # here, not at the top: they reach run
     base = gitcall.git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     line = deliver.merge_lock_path(gitcall.git(tree, "remote", "get-url", "origin"), base)
-    red = land.target_red(line, gitcall.git(tree, "rev-parse", "HEAD^{tree}"))
-    if red is None:
+    failed = land.failed_tests(line, gitcall.git(tree, "rev-parse", "HEAD^{tree}"))
+    if failed is None:
         return ""
     return "; its whole suite failed there: " + run_field(
-        ", ".join(red.get("tests", ())) or "ak has no test's name")
+        ", ".join(failed) or "ak is sure of no test's name")
 
 
 def at_once(turns, stop):

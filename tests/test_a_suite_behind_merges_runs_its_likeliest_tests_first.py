@@ -10,7 +10,7 @@ from unittest.mock import patch
 import test_a_merge_without_the_whole_suite_is_proven_behind_it as behind_test
 import test_lander as fixture
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import gate, history, land, run, suite_times
+from agentkit import gate, history, land, round_tests, run, suite_times
 
 SUITE = NAMING.replace('[ -f "$t" ] || continue',
                        '[ -f "$t" ] || { echo "$t" >> "${AK_NOT_THERE:-/dev/null}"; continue; }')
@@ -133,6 +133,25 @@ class SuiteBehindRunsLikeliestFirst(fixture.LanderFixture, unittest.TestCase):
                          [["test_sums.sh", "test_tax.sh"]])
         self.assertEqual((land.passed(self.turn, tree), land.red_tests(self.turn, tree), self.owed()),
                          (None, ["test_ship.sh"], ["fix-a", "fix-b", "fix-c"]))
+
+    def test_a_suite_run_whole_keeps_the_names_it_failed(self):
+        every = ('code=0; for t in test_*.sh; do bash "$t" || { echo "$t" >> "${AK_FAILED:-/dev/null}"; '
+                 'code=1; }; done; exit $code\n')
+        self.seed_suite("bash all.sh", times=None, **{"all.sh": every})
+        self.merge("fix-a", **{"ship.py": "ship_box = 0\n"})
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.assertIsNone(land.failed_tests(self.turn, tree))
+        for first_step in (False, True):    # alone, then after a first step red in another test
+            def likely(*args):
+                land._red_tip(*args[:8], "", "red", None, args[-1], ["test_tax.sh"])
+                return True, ()
+            with (patch.object(round_tests, "behind", return_value=["test_tax.sh"] if first_step else []),
+                  patch.object(land, "_check_likely", likely),
+                  patch.object(gate, "derived_heavy_limit", return_value=2)):
+                land.check_line(self.turn)
+            self.assertEqual((land.red_tests(self.turn, tree), land.failed_tests(self.turn, tree)),
+                             ([], ["test_ship.sh", "test_tax.sh"] if first_step else ["test_ship.sh"]))
+            land.note(self.turn, [], "fix-a", red={tree: None})
 
     def test_unreported_project_and_waiting_member_keep_one_step(self):
         self.seed_suite()

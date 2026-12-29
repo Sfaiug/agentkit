@@ -79,14 +79,16 @@ def _red(turn, tree):
     return root, None if red is None or "as" in red else red
 
 
-def target_red(turn, tree):
-    """The red the line holds its target at `tree` on (`_red`), or None."""
-    return _red(turn, tree)[1]
-
-
 def red_tests(turn, tree):
     """The tests the line holds its target at `tree` red on by name (`_red`)."""
-    return (target_red(turn, tree) or {}).get("tests", [])
+    return (_red(turn, tree)[1] or {}).get("tests", [])
+
+
+def failed_tests(turn, tree):
+    """Every test the target's checks at `tree` named failed, failed again alone (`red_tests`) or
+    not, or None where the line holds no red there."""
+    red = _red(turn, tree)[1]
+    return None if red is None else sorted({*red.get("tests", ()), *red.get("failed", ())})
 
 
 @functools.cache
@@ -553,13 +555,16 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         green.add(piece)
         return True
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log)
+                    again, log, red.get("failed", ()))
 
 
-def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log):
+def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
+             failed=()):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
-    retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
+    retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`).
+    Those it only named `failed` (`red_part`) are kept for whoever reads the tip (`failed_tests`)."""
     held = _red(turn, tree)[1] or {}
+    failed = sorted({*(failed_tests(turn, tree) or ()), *failed})
     # A repeat is kept as the whole ladder climbed: a later pass, after a PR's fixer took the
     # red or a crash came before its repair was noted, finds the target's own red, never a pause.
     probes = (len(turns.TRANSIENT_BACKOFF) + 1 if again else
@@ -570,7 +575,8 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
            "at": time.time(), "probes": probes,
            **({"run": held["run"]} if held.get("run")
               and (held.get("probe") or {}).get("sha") == tip else {}),
-           **({"tests": sorted({*held.get("tests", ()), *again})} if again else {})}
+           **({"tests": sorted({*held.get("tests", ()), *again})} if again else {}),
+           **({"failed": failed} if failed else {})}
     # A stack found red on this tip may have been red in nothing but the tip's own red.
     note(turn, [], directory.name, red={tree: red}, red_stacks={})
     what = f"its piece AK_SHARD={piece}" if piece else "its suite"
@@ -1269,7 +1275,12 @@ def _prove_tip(turn, held, log):
                 again = red.get("tests")
                 if again or not first_red:
                     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                    red["piece"] if again else "", text, again, log)
+                                    red["piece"] if again else "", text, again, log,
+                                    red.get("failed", ()))
+                # The first step's red is handled; what the whole suite failed beside it is kept.
+                note(turn, [], directory.name, red={tree: {
+                    **_red(turn, tree)[1],
+                    "failed": sorted({*failed_tests(turn, tree), *red.get("failed", ())})}})
                 return False
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, owed)

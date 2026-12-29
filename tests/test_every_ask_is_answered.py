@@ -212,7 +212,7 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual(done.code, 1, done.out + done.err)
         told = (self.dir / "told").read_text()
         self.assertIn(f"{app.path} at {first[:12]} init; its whole suite failed there: test_a.py, test_b.py\n", told)
-        self.assertIn(f"{mail.path} at {mail.head()[:12]} init; its whole suite failed there: ak has no test's name\n", told)
+        self.assertIn(f"{mail.path} at {mail.head()[:12]} init; its whole suite failed there: ak is sure of no test's name\n", told)
 
         app.git("remote", "set-url", "origin", str(app.bare) + "-away")
         second = mail.commit({"mail.txt": "changed\n"})
