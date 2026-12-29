@@ -839,7 +839,8 @@ def _gates_admit(state, readings, is_first, holders):
                     _REFUSAL.probe = functools.partial(_memory_state, minimum, peak, starting)
                 elif limits := _measured_limits(readings):
                     _REFUSAL.probe = functools.partial(
-                        _group_state, _run_units(state), limits, minimum, peak, starting)
+                        _group_state, _run_units(state), limits, readings.get("runs_memory_swap_mb"),
+                        minimum, peak, starting)
         admitted = _held(state, reason, kind)
     elif (task_reason := _task_room_reason(readings, holders))[0]:
         task_blocked, admitted = True, _held(state, *task_reason)
@@ -1039,8 +1040,13 @@ def _measured_limits(readings):
     return limits
 
 
-def _group_state(units, limits, minimum, peak, starting):
-    readings = _run_readings(shared_memory=True, memory_only=True, units=units)
+def _group_state(units, limits, swap, minimum, peak, starting):
+    with host.pinned_cgroup():
+        readings = _run_readings(shared_memory=True, memory_only=True, units=units)
+        # _swap_mb also reports zero on a read error. Confirm a drop to zero in the same slice.
+        if (swap and readings.get("runs_memory_swap_mb") == 0
+                and host._read_number(orch.run_slice_cgroup() / "memory.swap.current") != 0):
+            return None
     if not (now := _measured_limits(readings)) or not limits <= now:
         return None
     return "wake" if _memory_fits(readings, minimum, peak, starting) else "busy"
