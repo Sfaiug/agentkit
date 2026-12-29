@@ -496,9 +496,61 @@ class CheckoutRemoval(unittest.TestCase):
         # Expiry retries saving, never forces away work whose commit still fails.
         self.assertNotIn(str(wt), gc.gc(lambda _: None))
         self.assertEqual((wt / "tracked.txt").read_text(), "fixed\n")
+        state["finished_at"] = state["started_at"] = time.time() - 31 * DAY
+        state["launched_session"] = None
+        record.save_state(directory, state)
         lock.unlink()
         self.assertIn(str(wt), gc.gc(lambda _: None))
         self.assert_saved(wt, state)
+        tip = self.git(self.repo, "rev-parse", state["branch"])
+        self.assertIn(str(directory), self._auto_gc())
+        self.assertFalse(directory.exists())
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
+
+    def test_expiry_respects_a_save_failure_after_planning(self):
+        when = time.time() - 31 * DAY
+        directory, wt, state = self.checkout(started_at=when, finished_at=when, launched_session=None)
+        plan = [item for item in gc.gc_plan() if item["path"] == str(directory)]
+        self.assertEqual([item["kind"] for item in plan], ["old-run"])
+        (wt / "tracked.txt").write_text("only in index\n")
+        self.git(wt, "add", "tracked.txt")
+        (wt / "tracked.txt").write_text("only on disk\n")
+        self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        for automatic in (False, True):
+            items = gc.gc_plan(automatic=automatic)
+            self.assertEqual([(item["kind"], item["path"]) for item in items
+                              if item.get("run") == str(directory)], [("ended-worktree", str(wt))])
+        self._auto_gc()
+        self.assertTrue(record.read_state(directory)["checkout_kept"])
+        self.assertEqual(self.git(wt, "show", ":tracked.txt"), "only in index")
+        self.assertEqual((wt / "tracked.txt").read_text(), "only on disk\n")
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+    def test_expiry_needs_proof_the_kept_checkout_is_gone(self):
+        when = time.time() - 31 * DAY
+        directory, wt, state = self.checkout(started_at=when, finished_at=when, launched_session=None,
+                                             checkout_kept=True)
+        self.git(self.repo, "worktree", "remove", str(wt))
+        plan = [item for item in gc.gc_plan() if item["path"] == str(directory)]
+        self.assertEqual([item["kind"] for item in plan], ["old-run"])
+        wt.symlink_to(self.root / "missing")
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+        lstat = Path.lstat
+
+        def unreadable(path):
+            if path == wt:
+                raise PermissionError
+            return lstat(path)
+
+        with patch.object(Path, "lstat", unreadable):
+            self.assertNotIn(str(directory), [item["path"] for item in gc.gc_plan()])
 
     def test_work_only_in_the_index_is_kept(self):
         directory, wt, state = self.checkout()
