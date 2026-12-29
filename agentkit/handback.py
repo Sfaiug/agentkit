@@ -1331,15 +1331,24 @@ def _systemctl_fields(unit):
     tries the other suffix.  The labelled properties are parsed by name because
     `--value` does not promise the order they were requested in.
     """
-    try:
-        proc = subprocess.run(
-            ["systemctl", "--user", "show", unit, "-p", "Result", "-p", "ControlGroup",
-             "-p", "LoadState", "-p", "OOMPolicy"],
-            capture_output=True, encoding="utf-8", errors="replace",
-            env=orch.bus_env(), timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None, "", ""
-    if proc.returncode != 0:
+    # Stopping the scope loses its Result. Give a failed query one more
+    # chance within the same deadline before treating the run as interrupted.
+    deadline = time.monotonic() + 5
+    for _ in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "", ""
+        try:
+            proc = subprocess.run(
+                ["systemctl", "--user", "show", unit, "-p", "Result", "-p", "ControlGroup",
+                 "-p", "LoadState", "-p", "OOMPolicy"],
+                capture_output=True, encoding="utf-8", errors="replace",
+                env=orch.bus_env(), timeout=remaining)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            break
+    else:
         return None, "", ""
     fields = {}
     for line in proc.stdout.splitlines():
