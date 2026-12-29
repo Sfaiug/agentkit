@@ -153,12 +153,12 @@ while folders:
         elif (top != runs and entry.is_file(follow_symlinks=False)
               and not os.access(entry.path, os.R_OK)):
             unread.append(os.fsdecode(entry.path))
-        if mark:
+        if mark in marks:
             try:
                 marks[mark] += entry.stat(follow_symlinks=False).st_ctime_ns
-            except FileNotFoundError:
-                pass
-json.dump((names, unread, marks), sys.stdout)
+            except OSError:
+                del marks[mark]
+sys.stdout.write("\\0" + json.dumps((names, unread, marks)) + "\\0")
 """.encode()
 # The home's sender of the history pair, started by these lines (`--rsync-path`), given
 # history.db's path and rsync's words.  history.db is in WAL mode and the home's tick alone
@@ -371,7 +371,10 @@ def _copy(alias, home, copied, stamp, began):
         return f"{config.tilde(LINKED[asked.returncode])} is a link there"
     if asked.returncode:
         return f"reading what to copy exited {asked.returncode}"
-    names, unread, marks = json.loads(asked.stdout)
+    try:
+        names, unread, marks = json.loads(asked.stdout.split(b"\0", 2)[1])   # past a login greeting
+    except (IndexError, ValueError):
+        return "could not read what to copy"
     unread = list(map(Path, unread))
     seen = _marks(alias, stamp)
     same = {Path(path) for path, mark in marks.items()
@@ -446,14 +449,14 @@ def _copy(alias, home, copied, stamp, began):
     fresh = config.HOME / f".standby-{secrets.token_hex(16)}"
     try:
         # A checkpoint writes both staged files even when the home's copies are read-only.
-        why = _rsync([*base, "--ignore-times", "--copy-dest=..", "--chmod=Fu+rw",
-                      *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
-                      "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
-                      f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
+        fail = _rsync([*base, "--ignore-times", "--copy-dest=..", "--chmod=Fu+rw",
+                       *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
+                       f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
-    if why:
-        return why
+    if fail:
+        return fail
     data = json.dumps(marks)
     with contextlib.suppress(OSError):
         _stamp(config.TMP / FOLDER / MARKS, _checksum(alias, began, data), data)

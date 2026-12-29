@@ -12,6 +12,7 @@ from a home whose runs' folder is a link fails, saying so, before it copies anyt
 through tests/fixtures/twohomes.py.
 """
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -159,6 +160,25 @@ class APassCopiesEveryRun(unittest.TestCase):
             only = here.write(f"{ENDED}only-here", "")
             self.standby()
             self.assertFalse(only.exists())
+
+    def test_the_ask_leaves_rsync_to_report_a_failed_pass(self):
+        home, here = self.home, self.here
+        seat = ".agentkit/wt/acme-seat/"
+        home.write(f"{seat}main.py", "x")
+        # Too long to stat by its full path on the home, so left out of the checkout.
+        deep = home.path / seat / (("d" * 199 + "/") * 19)
+        deep.mkdir(parents=True)
+        with contextlib.chdir(deep):
+            Path("f" * 255).touch()
+        self.standby()
+        self.assertTrue((here.path / seat / "main.py").is_file())
+        # A login greeting before the answer breaks rsync and starts the count towards a page.
+        ssh = here.bin / "ssh"
+        ssh.write_text(ssh.read_text().replace("#!/bin/sh\n", "#!/bin/sh\necho Welcome\n", 1))
+        done = here.ak("standby", home.name)
+        self.assertEqual(done.code, 1)
+        self.assertIn(f"the pass from {home.name} failed: rsync exited 2\n", done.err)
+        self.assertTrue((here.path / STAMP).with_name("failing").is_file())
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
     def test_an_unreadable_file_in_a_run_still_fails_rsync(self):
