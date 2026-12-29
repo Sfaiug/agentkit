@@ -53,10 +53,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term = Terminal(self.home, size=size, env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("agentkit · config")
-        self.term.keys(*["Down"] * 30, "Enter")
+        self.term.open("Your runs")
 
     def point_esc(self, shown, body, tail=KEYS, head=HEAD):
         """Move the pointer onto `esc back` on `shown` and wait for its light, so the next key's

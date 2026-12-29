@@ -69,7 +69,6 @@ TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wai
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
-REVIEWER_100 = f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later   work   wait  usage"
 OWN = [" ".join(TEAM), "",
        f"ORCHESTRATOR{' ' * 13}tasks     merged  answers in  missed asks   work   wait  usage",
        f"● {NOVA} high     24  75% 55–88           -            -  2.0 h  1.7 h      -",

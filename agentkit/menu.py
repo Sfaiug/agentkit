@@ -4302,9 +4302,9 @@ def your_runs_screen(cfg):
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
     own.same_orchestrator), the pointer off those marks (on that mark, a model's name, numbers,
     folded line or off the rows) putting it out; the page follows it no
-    further than it must (matrix_page), but to the team line on the first row and the note on
-    the last, at any size; where the first row and the team line, or the last row and the note,
-    pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
+    further than it must (matrix_page), but to the team line on the first row and the foot on
+    the last, at any size; where the first row and the team line, or the last row and the foot,
+    pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the foot's
     last line, the highlight out, the other key turning back before the highlight moves again,
     and keys that change the row doing nothing while turned off it.  Space, or a click on its
     mark, on a row whose first line the drawn body holds, not turned past it, and so the key
@@ -4417,7 +4417,7 @@ def _your_runs(cfg, hub):
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
         base = matrix_page(lines, places, here, want, (), room)[0]
-        # the pages ↑ on the first row and ↓ on the last turn to: first line and note's last
+        # the pages ↑ on the first row and ↓ on the last turn to: first line and last
         start = 0 if here == rows[0] else base
         end = max(base, len(lines) - fits) if here == rows[-1] else base
         past = min(max(past, start - base), end - base)

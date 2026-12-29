@@ -234,8 +234,8 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
     Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
-    for orchestrators, of its role's usage what its model alone took (`Usage.by_model`).  Those
-    drawn in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
+    for orchestrators, of its role's usage what its model took (`Usage.by_model`).  Those drawn
+    in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
     across `teams`, model, harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page

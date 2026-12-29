@@ -2,8 +2,7 @@
 fold: the first orchestrator's as the page opens, ↑/↓ moving it through the three tables' rows
 in their order, the key line naming `↑↓ move`.  On a page too short for the tables the
 highlighted row stays on it, the first row's page showing the team line and the last's the
-note's last line, or where the two pass the page ↓ there turning on to it, the highlight out,
-and ↑ back.  Black-box: `AK_BIN` in a terminal in every colour over
+page's last line.  Black-box: `AK_BIN` in a terminal in every colour over
 tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as the
 lines on the theme's selection; fails against /bin/false."""
 

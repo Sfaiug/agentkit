@@ -3,7 +3,7 @@ bar from 0 to 100%, aligned across the three tables: a dot at the rate, the cell
 bright (`text`) and the rest dim (`border`, as a meter's bar is drawn); a row of 40 tasks, 20 live
 has a longer bright part than one of 400, 200 live, and a row with no range draws none.  On a
 narrower terminal too short for every column and the bar, the bar drops first and every row keeps
-its numbers, the first line and the note staying as they are.
+its numbers, the first line staying as it is.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_likely_range.py's
 TEAMS, with a dead proxy; fails against /bin/false."""
 
