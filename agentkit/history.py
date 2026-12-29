@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from statistics import median
 
@@ -2782,6 +2783,19 @@ def _checkout_path(repo):
     return repo
 
 
+class PeakPrices(dict):
+    """Optional `by_repo` retaining the same read's eligible runs for `forecast_inputs`."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        super().clear()
+        self.runs = {}
+        self.k = 0
+        self.since = self.until = None
+
+
 def recent_peak_rss_mb(by_repo=None):
     """Median measured peak of real runs finished in the last seven days, or None.
 
@@ -2792,6 +2806,7 @@ def recent_peak_rss_mb(by_repo=None):
     if by_repo is not None:
         by_repo.clear()
     now = time.time()
+    since = now - 7 * 86400
     saved = {} if by_repo is not None else None
     try:
         with _LOCK:
@@ -2810,11 +2825,12 @@ def recent_peak_rss_mb(by_repo=None):
                     "WHEN typeof(peak_rss_mb) NOT IN ('integer', 'real') THEN 0 "
                     "WHEN peak_rss_mb <= 0 OR peak_rss_mb >= ? THEN 0 "
                     f"WHEN {REAL_WORK} THEN 1 ELSE 0 END",
-                    (now - 7 * 86400, now, math.inf)).fetchall()
+                    (since, now, math.inf)).fetchall()
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
+    prices = by_repo if isinstance(by_repo, PeakPrices) else None
     peaks, by_checkout = [], {}
     for run_id, finished_at, peak in rows:
         if not (isinstance(peak, (int, float)) and math.isfinite(peak) and peak > 0):
@@ -2824,16 +2840,39 @@ def recent_peak_rss_mb(by_repo=None):
             checkout = _checkout_path(saved.get(run_id))
             if checkout is not None:
                 by_checkout.setdefault(checkout, []).append((finished_at, run_id, peak))
+                if prices is not None:
+                    prices.runs[run_id] = checkout, finished_at
     if not peaks:
         return None
     if by_repo is not None:
         window = max(4, math.ceil(math.sqrt(len(peaks))))
+        if prices is not None:
+            prices.k, prices.since, prices.until = window, since, now
         rank = (3 * window - 1) // 4    # 0-based index for nearest-rank ceil(3*k/4)
         for checkout, samples in by_checkout.items():
             if len(samples) >= window:
                 samples.sort(key=lambda item: (item[0], item[1]), reverse=True)
                 by_repo[checkout] = sorted(peak for _, _, peak in samples[:window])[rank]
     return median(peaks)
+
+
+def forecast_inputs(prices, wanted):
+    """After releasing admission, read each wanted checkout's (starts, growth) in launch order.
+
+    A checkout can have enough launches even when it has too few runs for a lifetime price.
+    """
+    if not prices.runs or not wanted:
+        return {}
+    streams = {repo: (deque(maxlen=prices.k), deque(maxlen=prices.k)) for repo in wanted}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            for repo, first, mb in launch_memory.readings(db, prices.since, prices.until, prices.runs):
+                if repo in streams:
+                    starts, growth = streams[repo]
+                    (starts if first else growth).append(mb)
+    except (OSError, sqlite3.Error):
+        return {}
+    return {repo: (list(starts), list(growth)) for repo, (starts, growth) in streams.items()}
 
 
 def peaks_so_far(run_ids):

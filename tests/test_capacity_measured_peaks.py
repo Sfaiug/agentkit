@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, record  # noqa: E402
+from agentkit import config, history, launch_memory, record  # noqa: E402
 
 NOW = 20 * 86400
 WINDOW_START = NOW - 7 * 86400
@@ -148,6 +148,93 @@ class CapacityMeasuredPeaks(unittest.TestCase):
                 self.assertEqual(set(opened), expected_opened)
                 self.assertEqual(len(suite_checked), len(expected_suite))
                 self.assertEqual(set(suite_checked), expected_suite)
+
+    def test_forecast_inputs_keep_starts_and_retries_with_their_checkout(self):
+        a, b = "/home/fixture/team-a/acme", "/home/fixture/team-b/acme"
+        for i in range(6):
+            self.add_run(f"a-{i}", peak=600 + i, finished=NOW - 100 + i, receipt_repo=a)
+        self.add_run("b", receipt_repo=b)
+        self.add_run("unwanted", receipt_repo="/home/fixture/team-c/acme")
+        # Vanished receipts still count towards N=17 and k=5.
+        for i in range(9):
+            self.add_run(f"gone-{i}")
+        self.add_run("old", finished=WINDOW_START - 1, receipt_repo=b)
+        self.add_run("stopped", state="stopped", receipt_repo=b)
+        self.add_run("suite", receipt_repo="/home/fixture/.agentkit/tmp/suite-1/acme")
+        self.add_run("unmeasured", peak=None, receipt_repo=b)
+        self.add_run("running", finished=None, receipt_repo=b)
+
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+            db.execute("UPDATE runs SET executor_start_mb=800, reviewer_start_mb=900")
+
+            def launch(run, at, first, peak, baseline=100, role="executor", observed=1):
+                db.execute("INSERT INTO launch_memory VALUES (?, 'boot', ?, ?, ?, ?, ?, ?, ?)",
+                           (run, at - 1, at * 10**9, observed, role, first, baseline, peak))
+
+            # Launch order reverses finish order. The oldest finish still supplies launches.
+            for i in range(6):
+                launch(f"a-{i}", NOW - 200 - i, 1, 200 + i, role="reviewer" if i % 2 else "executor")
+            for i in range(4):
+                launch("a-0", NOW - 150 + i, 0, 110 + i)
+            launch("a-0", NOW - 100, 0, 90, observed=3)
+            launch("a-0", NOW - 100, 0, 151, role="reviewer", observed=2)
+            launch("b", WINDOW_START, 1, 300)
+            launch("b", NOW - 60, 0, 130)
+            launch("b", WINDOW_START - 1, 1, 999)
+            launch("b", NOW - 59, 0, 999)
+            for run in ("old", "stopped", "suite", "unmeasured", "running", "gone-0", "unwanted"):
+                launch(run, NOW - 120, 1, 999)
+            for i, bad in enumerate((None, -1, 0, "bad", float("inf"))):
+                launch("b", NOW - 110 + i, 1, bad)
+                launch("b", NOW - 100 + i, 0, 110, baseline=bad)
+                launch("b", NOW - 90 + i, 0, bad)
+            launch("b", NOW - 80, 2, 999)
+            launch("b", NOW - 79, 1, 999, role="merge")
+
+        queries = []
+        connect = history._connect
+
+        def trace(*, readonly):
+            self.assertTrue(readonly)
+            db = connect(readonly=readonly)
+            db.set_trace_callback(queries.append)
+            return db
+
+        prices = history.PeakPrices()
+        with patch.object(history, "_connect", side_effect=trace) as opened, \
+                patch.object(record, "saved_repo", wraps=record.saved_repo) as receipts:
+            self.assertEqual(history.recent_peak_rss_mb(prices), 512)
+            self.assertEqual(prices, {a: 604})
+            self.assertEqual((prices.k, prices.since, prices.until), (5, WINDOW_START, NOW))
+            self.assertEqual(set(prices.runs), {f"a-{i}" for i in range(6)} | {"b", "unwanted"})
+            opened.assert_called_once_with(readonly=True)
+            self.assertEqual(len(queries), 1)
+            self.assertNotIn("launch_memory", queries[0])
+            self.assertEqual(receipts.call_count, 18)
+            receipts.reset_mock()
+            self.write_receipt("b", a)
+            with patch.object(history.time, "time", return_value=NOW + 86400):
+                self.assertEqual(history.forecast_inputs(prices, {a, b}), {
+                    a: ([204, 203, 202, 201, 200], [11, 12, 13, 51, 0]),
+                    b: ([300], [30])})
+            receipts.assert_not_called()
+            self.assertEqual(len(queries), 2)
+            self.assertIn("launch_memory", queries[1])
+
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("DROP TABLE launch_memory")
+            db.execute("DELETE FROM runs WHERE run_id='b'")
+        self.assertEqual(history.recent_peak_rss_mb(prices), 512)
+        self.assertNotIn("b", prices.runs)
+        self.assertEqual(prices.k, 4)
+        self.assertEqual(history.forecast_inputs(prices, {a}), {})
+        history.path().unlink()
+        self.assertEqual(history.forecast_inputs(prices, {a}), {})
+        self.assertIsNone(history.recent_peak_rss_mb(prices))
+        self.assertEqual(prices, {})
+        self.assertEqual(prices.runs, {})
+        self.assertFalse(history.path().exists())
 
     def test_corrected_recent_receipt_counts_immediately(self):
         self.add_run("real-1", peak=200.0, receipt_repo="/home/fixture/code/acme")

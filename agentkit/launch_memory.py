@@ -15,6 +15,7 @@ from typing import NamedTuple
 from . import config, host, record
 
 
+NS_PER_SECOND = 1_000_000_000
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS launch_memory (
     run_id TEXT,
@@ -30,6 +31,30 @@ CREATE TABLE IF NOT EXISTS launch_memory (
     PRIMARY KEY (launched_ns, run_id, boot, observed_ns)
 ) WITHOUT ROWID
 """
+
+
+def readings(db, since, until, runs):
+    """Yield measured starts and increases in primary key order, including tied launch stamps."""
+    rows = db.execute(
+        "SELECT run_id, launched_ns, slot_started_at, first, baseline_mb, peak_mb, growth_mb "
+        "FROM launch_memory WHERE launched_ns BETWEEN ? AND ? "
+        "AND typeof(launched_ns)='integer' AND typeof(observed_ns)='integer' AND observed_ns >= 0 "
+        "AND typeof(boot)='text' AND boot != '' AND role IN ('executor', 'reviewer') "
+        "AND first IN (0, 1) ORDER BY launched_ns, run_id, boot, observed_ns",
+        (since * NS_PER_SECOND, until * NS_PER_SECOND))
+    for run_id, launched, slot, first, baseline, peak, growth in rows:
+        if run_id not in runs:
+            continue
+        repo, finished = runs[run_id]
+        if not (record.finite_number(slot) and slot * NS_PER_SECOND <= launched <= finished * NS_PER_SECOND):
+            continue
+        # SQLite arithmetic can turn a malformed baseline into a plausible increase.
+        if not (record.finite_number(baseline) and baseline > 0 and record.finite_number(peak) and peak > 0):
+            continue
+        if first:
+            yield repo, first, peak
+        elif record.finite_number(growth) and growth >= 0:
+            yield repo, first, growth
 
 
 class Identity(NamedTuple):
@@ -75,7 +100,7 @@ class Observation:
                    "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
                    (owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns,
                     owner.step, self.first, self.mb, peak_mb))
-        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * 1_000_000_000),))
+        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * NS_PER_SECOND),))
 
 
 _current = None
