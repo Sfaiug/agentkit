@@ -1338,13 +1338,15 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
     with (nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
                                                     shard=shard, context=context)) as sharded:
+        helper_free = None
         # A spare check must never get the last turn ahead of the check it predicts.
         if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
                 and attempt and attempt.sample):
             try:
                 from . import verification_trial
-                verification_trial.dispatch(*checked_target, identity["head_sha"], wait["line"],
-                                            identity["tree_sha"], attempt.sample)
+                helper_free = verification_trial.dispatch(
+                    *checked_target, identity["head_sha"], wait["line"], identity["tree_sha"],
+                    attempt.sample)
             except (gitcall.Stopped, record.StopRequested):
                 raise
             except Exception:
@@ -1357,7 +1359,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
-            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay)
+            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
+            helper_free=helper_free)
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
