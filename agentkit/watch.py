@@ -9001,9 +9001,6 @@ def health(cfg, state, dry_run, log, names=None):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now, name)
-            # A refused retry can have a new request id every time without moving past the same stall.
-            if entry.get("signature", mark) != mark:
-                entry["since"] = now
             entry["signature"] = mark
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)

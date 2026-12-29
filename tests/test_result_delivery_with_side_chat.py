@@ -215,11 +215,11 @@ class SideChat(MainResult):
     def test_a_side_chat_does_not_restart_the_retry_or_the_hour_before_asking(self):
         self.goal = None
         top, rest = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().split("\n", 1)
+        errors = iter(("unexpected status 503", "unexpected status 502", "Could not process your request"))
 
         def refused(at):
             config.record_hook_fact("acme", {"event": "Stop", "at": at})
-            turn = failed("codex", "server_overloaded", None,
-                          f"unexpected status 503 Service Unavailable: overloaded, request id: req_{at}")
+            turn = failed("codex", "other", None, f"{next(errors)}, request id: req_{at}")
             with self.path.open("a") as out:
                 out.writelines(json.dumps(entry | {"timestamp": at}) + "\n" for entry in turn)
 
