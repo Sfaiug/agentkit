@@ -104,6 +104,67 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(suite_times.measured(log, len(before)),
                          {"file::part": 0, "\ufffd": 4, "final": 6.125})
 
+    def test_a_pinned_case_cannot_reprice_its_file_or_parts(self):
+        file, other = "tests/test_slow.py", "tests/test_big.py"
+        group = file + "::group"
+        part = group + "::part"
+        case = part + "#case"
+        log = self.sandbox / "gate.log"
+
+        def check(only, reports):
+            def piece(_cmd, _limit, *, output, only, ran, **_kw):
+                if only:
+                    ran.extend(only)
+                for name, seconds in reports.items():
+                    output.write((suite_times.passed(name, seconds) + "\n").encode())
+                return 0, "", False
+
+            timings = {}
+            with patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "kill_marked"):
+                ok, text = gate.run_done_when(["check"], self.root, log, None, 60, shard="1/1",
+                                              only=only, timings=timings)
+            self.assertTrue(ok, text)
+            self.assertEqual(timings["check"], (reports, 1))
+            return suite_times.read(suite_times.handed(self.root))
+
+        original = {file: 18.2, group: 10, part: 8.7}
+        self.assertEqual(check(None, original), original)
+        exact = {case: 0.7, part + "2": 3, other: 11}
+        kept = check([case, other], {file: 0.7, group: 0.7, part: 0.7, **exact})
+        self.assertEqual(kept, original | exact)
+        self.assertEqual(check([part], {file: 2, part: 2}), kept | {part: 2})
+        self.assertEqual(check(None, {file: 20}), kept | {part: 2, file: 20})
+
+    def test_a_named_retry_keeps_the_other_pieces_file_time(self):
+        case = "tests/test_slow.py#case"
+        retried = []
+
+        def piece(_cmd, _limit, *, env, output, only, ran, failed, **_kw):
+            if env["AK_SHARD"] == "2/2":
+                output.write(b"PASS  tests/test_big.py (11.4s)\n")
+            elif only:
+                retried.extend(only)
+                ran.extend(only)
+                output.write(b"PASS  tests/test_slow.py (0.7s)\n")
+            elif not retried:
+                failed.append(case)
+                return 1, "", False
+            else:
+                # Even a later whole go shares this log with the restricted one.
+                output.write(b"PASS  tests/test_slow.py (18.2s)\n")
+            return 0, "", False
+
+        with patch.object(gate, "derived_heavy_limit", return_value=2), \
+                patch.object(worker, "boxed", side_effect=piece), \
+                patch.object(worker, "kill_marked"):
+            ok, text = gate.run_done_when(['check "$AK_SHARD"'], self.root,
+                                          self.sandbox / "gate.log", None, 60)
+        self.assertTrue(ok, text)
+        self.assertEqual(retried, [case])
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                         {"tests/test_big.py": 11.4})
+
     def test_reported_times_need_no_landing_history(self):
         log = self.sandbox / "piece.log"
         log.write_text("PASS  tests/test_big.py (0.0s)\n")
