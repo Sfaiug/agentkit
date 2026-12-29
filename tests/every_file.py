@@ -191,31 +191,33 @@ def smoke_runs(smoke, offline):
     return names
 
 
-def _idle_wait(proc, elapsed):
-    """Seconds the selected file's main thread spent runnable but waiting for CPU."""
+def _idle_wait(proc, began):
+    """Elapsed seconds at the sample and the main thread's wait for CPU, if known."""
     try:
         if not os.environ.get("AK_ONLY") or proc.returncode is not None:
-            return 0
+            return None
         own = host._usable_cgroup(host.process_cgroup())
         if not own:
-            return 0
+            return None
         idle, _ = host._group_text(host.cgroup_path(own) / "cpu.idle", root=host.cgroup_path())
         if idle not in ("1", "1\n"):
-            return 0
+            return None
         # A descendant can hold stdout open after the child exits. Only an unreaped
         # child still owns its pid, and only this worker can reap it after poll().
         pid = proc.pid
         if type(pid) is not int or pid <= 0 or proc.poll() is not None:
-            return 0
+            return None
         stats, _ = host._group_text(host.PROC / str(pid) / "schedstat", root=host.PROC)
+        # A busy thread can account for every instant up to the read, past the poll.
+        elapsed = time.monotonic() - began
         if not re.fullmatch(r"[0-9]+ [0-9]+ [0-9]+\n?", stats or ""):
-            return 0
+            return None
         ran, waited, _ = map(int, stats.split())
         if (ran + waited) / 1_000_000_000 <= elapsed:
-            return waited / 1_000_000_000
+            return elapsed, waited / 1_000_000_000
     except (AttributeError, OSError, TypeError, ValueError, OverflowError):
         pass
-    return 0
+    return None
 
 
 def run_file(root, path, env, recorded):
@@ -244,8 +246,10 @@ def run_file(root, path, env, recorded):
                 if stopped or limit is None:
                     continue
                 elapsed = time.monotonic() - began
-                if out is None and not credit and elapsed > limit:
-                    credit = min(limit, _idle_wait(proc, elapsed))
+                if (out is None and not credit and elapsed > limit
+                        and (sample := _idle_wait(proc, began))):
+                    elapsed, waited = sample
+                    credit = min(limit, waited)
                 if elapsed > limit + credit:
                     stopped = True
                     proc.kill()     # what it left is its piece's to end, as when it ends itself

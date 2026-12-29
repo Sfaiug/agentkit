@@ -76,13 +76,16 @@ class IdleWatchdog(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root),
                                      AK_CGROUP_FILE=str(self.member), AK_ONLY="names"))
 
-    def attempt(self, *ticks, finish=None, recorded=2, status=None, reaped=False):
+    def attempt(self, *ticks, finish=None, recorded=2, status=None, reaped=False, read_delay=0):
         now, ticks = 0, iter(ticks)
         self.reads = []
         read = every_file.host._read_regular
 
         def reading(name, *args, **kw):
+            nonlocal now
             self.reads.append((now, Path(name).name))
+            if name == "schedstat":
+                now += read_delay
             return read(name, *args, **kw)
 
         def communicate(timeout):
@@ -112,6 +115,12 @@ class IdleWatchdog(unittest.TestCase):
         self.assertEqual(self.attempt(61, 108, 108.1), (None, "partial\n", 108.1))
         self.assertEqual(self.reads, [(61, "cpu.idle"), (61, "schedstat")])
         self.proc.kill.assert_called_once_with()
+
+    def test_counters_can_advance_between_the_poll_and_the_read(self):
+        self.stats.write_text("13000500000 48000000000 59\n")
+        self.assertEqual(self.attempt(61, 82, finish=82, read_delay=.001)[0], 0)
+        self.assertIsNone(self.attempt(61, read_delay=.0001)[0])
+        self.assertEqual(self.attempt(108, read_delay=.001), (None, "partial\n", 108.001))
 
     def test_fractional_wait_extends_the_limit_from_the_start_not_the_poll(self):
         self.stats.write_text("1 1250000000 59\n")
