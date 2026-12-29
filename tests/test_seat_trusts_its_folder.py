@@ -514,22 +514,30 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 self.codex_launch()
                 self.assertFalse(dir_target.exists())
 
-        # Symlink chains up to the OS-supported depth still create the final target.
+        # A concurrent rename can make Linux count links twice in one lookup.
+        # Only shortcut ordinary opens of these exact links. An extra link
+        # in the launch path would exceed Linux's limit even on an idle host.
         cfg.unlink()
+        links = {}
         link = cfg
         for i in range(40):
-            link.symlink_to(f"version-{i}")
-            link = link.with_name(f"version-{i}")
-        try:
-            with cfg.open("a+"):
-                pass
-        except OSError:
-            pass
-        else:
-            link.unlink()
+            name = f"version-{i}"
+            links[link] = name
+            link.symlink_to(name)
+            link = link.with_name(name)
+
+        def open_chain(target, flags, *args):
+            if not flags & (os.O_CREAT | os.O_NOFOLLOW) and Path(target) in links:
+                target = link
+            return real_open(target, flags, *args)
+
+        with patch.object(codex.os, "open", open_chain):
             self.codex_launch()
-            self.assertEqual(tomllib.loads(cfg.read_text())["projects"][self.here],
-                             {"trust_level": "trusted"})
+        for path, name in links.items():
+            self.assertEqual(os.readlink(path), name)
+        self.assertTrue(stat.S_ISREG(link.lstat().st_mode))
+        self.assertEqual(tomllib.loads(link.read_text())["projects"][self.here],
+                         {"trust_level": "trusted"})
 
 
 if __name__ == "__main__":
