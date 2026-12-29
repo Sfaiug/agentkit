@@ -11577,12 +11577,9 @@ def after_merge_deliver(run_dir, run_state, repo_key, line, log, cfg=None, typed
         seat = after_merge_seat(run_state, repo_key, typed)
         if seat is None or not type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=receipt):
             return None
-        # The seat can be renamed while its Enter is confirmed: both by the name they have now.
-        if (state and state.get("merged")
-                and transitions.launched_session(state) == config.resolve_session(seat["name"])):
-            # Its NOT LIVE decision also settles the merge held for that decision.
+        if state and state.get("merged"):
             try:
-                handback.mark_delivery(run_dir, state, existing_merge=True, handed_back=time.time(),
+                handback.mark_delivery(run_dir, state, merge_seat=seat["name"], handed_back=time.time(),
                                       reported=True, handback_pending=None, handback_typed=None,
                                       handback_note=None, handback_wait_reason=None)
             except FileNotFoundError:

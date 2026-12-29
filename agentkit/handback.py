@@ -1043,7 +1043,7 @@ def _apply_marks(state, marks):
             state[key] = value
 
 
-def mark_delivery(run_dir, state, *, existing_merge=False, **marks):
+def mark_delivery(run_dir, state, *, merge_seat=None, **marks):
     """Write what a run still owes somebody onto the record as it stands, and nothing else.
 
     Never the caller's whole snapshot: two processes can be holding one each, and a whole
@@ -1054,16 +1054,24 @@ def mark_delivery(run_dir, state, *, existing_merge=False, **marks):
     is written at all.  A mark given as None is removed; `pending_inbox`, the merge question a
     run still owes the inbox, is written the same way and for the same reason.  The caller's
     own copy is updated too, so what it does next reads what the record says.  False when the
-    record had moved on and the marks were dropped.  With `existing_merge`, a notice
-    already sent can settle only the merge its launching seat heard, never restore it.
+    record had moved on and the marks were dropped.  A NOT LIVE notice sent to `merge_seat`
+    settles the merge only if that seat launched it, never restoring a lost record.
     """
     def onto(current):
-        if existing_merge and (
-                not current or not current.get("merged")
-                or transitions.launched_session(current) != transitions.launched_session(state)
-                or any(current.get(key) != state.get(key) for key in (
-                    "run_id", "process_identity", "pr", "delivery_sha", "merge_sha"))):
-            return None
+        if merge_seat is not None:
+            if not current or not current.get("merged") or any(
+                    current.get(key) != state.get(key) for key in (
+                        "run_id", "process_identity", "pr", "delivery_sha", "merge_sha")):
+                return None
+            try:
+                # The seat can be renamed while its Enter is confirmed.
+                seat = config.resolve_session(merge_seat)
+                resolved = {merge_seat: seat}
+                if (transitions.launched_session(state, resolved) != seat
+                        or transitions.launched_session(current, resolved) != seat):
+                    return None
+            except config.Error:
+                return None
         if current is None:
             current = dict(state)
         elif not same_attempt(state, current):
