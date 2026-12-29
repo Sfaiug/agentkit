@@ -410,14 +410,17 @@ class KeptMachine(unittest.TestCase):
         version.write_text("gitdir: /home/acme/agentkit.git/worktrees/acme\n")
         self.mac, self.version = mac, version
 
-    def test_a_lost_connection_cannot_displace_the_server_checkout(self):
+    def test_a_failed_or_outdated_check_cannot_displace_the_server_checkout(self):
         home = self.mac.home
         home.fake("limactl", f"""#!/bin/bash
-if [[ $1 == shell && $5 == test && $7 == agentkit/.git ]]; then exit 255; fi
+if [[ $1 == shell && $5 == test && $7 == agentkit/.git ]]; then exit "$CHECK"; fi
 exec {shlex.quote(str(home.root / "limactl"))} "$@"
 """)
-        self.assertNotEqual(installer.run(home, "--server").code, 0)
-        self.assertEqual(self.version.read_text(), "gitdir: /home/acme/agentkit.git/worktrees/acme\n")
+        for code in ("255", "1"):  # lost connection, then another copy finished since the check
+            home.env["CHECK"] = code
+            self.assertNotEqual(installer.run(home, "--server").code, 0)
+            self.assertEqual(self.version.read_text(), "gitdir: /home/acme/agentkit.git/worktrees/acme\n")
+            self.assertEqual(list(self.mac.guest.iterdir()), [self.version.parent])
 
     def test_a_version_it_swapped_in_stays_and_a_failed_server_install_records_no_server(self):
         self.mac.home.env["INSIDE_EXIT"] = "23"
