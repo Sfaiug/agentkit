@@ -1427,7 +1427,7 @@ def task_stage(state):
         step = state.get("step")
         pending = state.get("review_pending")
         if isinstance(step, str) and step in STAGES:
-            if step == "done-when" and (
+            if step == "done-when" and state.get("state") != "running" and (
                     (isinstance(pending, dict) and pending.get("parked"))
                     or transitions.exhausted_wait(state) == "reviewer"):
                 return 1

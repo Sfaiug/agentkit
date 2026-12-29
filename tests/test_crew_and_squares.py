@@ -335,6 +335,10 @@ class CrewAndSquares(Sandbox):
                 with self.subTest(extra=extra):
                     rec = run("stage", **{"state": "queued", **extra})
                     self.assertEqual(menu.own_tasks([rec], NOW), [(stage, "waiting")])
+            # A resumed run rechecking done-when keeps its build stage even while parked stays set.
+            recheck = run("recheck", state="running", step="done-when",
+                          review_pending={"round": 1, "summary": "built", "parked": True}, **owner)
+            self.assertEqual(menu.own_tasks([recheck], NOW), [(0, "moving")])
 
     def test_status_why_json_and_precedence_preserve_existing_contracts(self):
         pr = "https://github.com/acme/widget/pull/12"
