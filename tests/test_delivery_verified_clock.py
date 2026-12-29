@@ -126,7 +126,7 @@ class DeliveryVerifiedClock(HealthAfterMerge):
         cases = (
             ("delayed_pass", [(17, True)], NOW + 17, []),
             ("failed_then_delayed_pass", [(10, False), (17, True)],
-             NOW + 10 + watch.LIVE_INTERVAL + 17, [watch.LIVE_INTERVAL]),
+             NOW + 10 + 10 + 17, [10]),     # a wait as long as the look took
         )
         for label, outcomes, expected, expected_sleeps in cases:
             with self.subTest(label=label):
@@ -149,6 +149,19 @@ class DeliveryVerifiedClock(HealthAfterMerge):
                 self.assertEqual(sleeps, expected_sleeps)
                 self.assertEqual(record.read_state(directory)["live_at"], expected)
                 self.assertEqual(history.get("run-a")["live_at"], expected)
+
+    def test_a_follower_waits_a_tenth_of_what_it_has_waited_from_three_seconds_to_the_interval(self):
+        directory = self.merged(self.declare("probe"), age=0)
+        with record.record(directory) as current:
+            current["health"] = {"command": "probe"}
+        self.probes.side_effect = lambda *_a, **_kw: (self.now >= NOW + 300, "deploying")
+        sleeps, waited = [], 0
+        with patch.object(watch, "time", self.follow_clock(sleeps)):
+            self.assertEqual(watch.follow_live(directory), 0)
+        for slept in sleeps:
+            self.assertAlmostEqual(slept, min(watch.LIVE_INTERVAL, max(3, waited / 10)), 3)
+            waited += slept
+        self.assertEqual((sleeps[0], sleeps[-1]), (3, watch.LIVE_INTERVAL))
 
     def test_late_failure_and_delayed_pass_keep_an_earlier_published_live_proof(self):
         for competing_passes in (False, True):

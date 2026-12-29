@@ -9,6 +9,7 @@ tests/fixtures/akbin.py; it fails against `/bin/false`.
 
 import fcntl
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -41,10 +42,11 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
                              size=(columns, 24), program=REAL_TMUX)
 
     def bar(self, name, *says):
-        """The bar's two lines once `name`'s own is up and its first line has each of `says`."""
+        """The bar's two lines once `name`'s own is up and they have each of `says`."""
         def up(screen):
             top, keys = screen.splitlines()[-2:] if screen.count("\n") > 1 else ("", "")
-            return keys.endswith("Ctrl-b m  menu") and all(said in top for said in (name, *says))
+            return (keys.endswith("↑  ↓  menu") and name in top
+                    and all(said in top + keys for said in says))
         return self.term.wait(up, bound=60).splitlines()[-2:]
 
     def click(self, word):
@@ -62,14 +64,17 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
     def test_its_marks_are_turned_in_the_session(self):
         self.attach("acme")
         top, keys = self.bar("acme", "● working")
-        self.assertTrue(top.endswith("║ pause  models  □ first   stop"), top)
-        self.assertEqual(len(top), len(keys))
+        self.assertTrue(keys.endswith("║ pause  models  □ first  stop   ↑  ↓  menu"), keys)
+        self.assertNotIn("models", top)
+
+        def starts(keys):
+            return [word.start() for word in re.finditer("[a-z↑↓]+", keys)]
         for word, says, marks in (("pause", ("║ paused", "▸ play"), {"seat_paused"}),
                                   ("first", ("║ paused", "■ first"), {"seat_paused", "seat_first"}),
                                   ("play", ("● working", "║ pause "), {"seat_first"}),
                                   ("first", ("● working", "□ first"), set())):
             self.click(word)
-            self.bar("acme", *says)
+            self.assertEqual(starts(self.bar("acme", *says)[1]), starts(keys))  # none moves
             self.assertEqual(self.marks("acme"), marks)
         self.assertEqual((self.home.path / "tick").read_text(), "watch")
         for _ in range(2):      # the second on a bar that lags, its word `pause` still
@@ -134,10 +139,17 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
             self.term.keys("Escape")
             self.assertEqual(self.term.exit_code(), 0)
 
-    def test_menu_is_the_main_screen_and_a_narrower_bar_has_no_options(self):
-        self.attach("acme", 119)
-        top, _ = self.bar("acme", "● working")
-        self.assertNotIn("models", top)
+    def test_the_arrows_go_to_the_sessions_beside_it_and_menu_to_the_main_screen(self):
+        Seat(self.home, "late")
+        self.assertEqual(self.home.tick().code, 0)
+        self.attach("acme", 30)     # a phone's: the buttons that fit, whole
+        _, keys = self.bar("acme")
+        self.assertEqual(keys.strip(), "□ first  stop   ↑  ↓  menu")
+        # The leading blank belongs to the arrow, even next to an unconfirmed close.
+        for arrow, name in (("↓", "docs"), (" ↓", "late"), ("↑", "docs"), (" ↑", "acme"),
+                            ("↑", "late"), ("↓", "acme")):
+            self.click(arrow)
+            self.bar(name)
         self.click("menu")
         self.term.wait(lambda screen: "esc leave" in screen and any(
             line.startswith("›") and "acme" in line for line in screen.splitlines()))

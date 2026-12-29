@@ -7,7 +7,8 @@ client: it first leaves there a record saying it copies that machine and, where 
 the record reads once that machine has given its stamp, which that machine's pass may write
 meanwhile; then writes `1` to the `cgroup.kill` of ak's slice, makes the standby's folder, adds the
 standby's job to its crontab, its other lines kept byte for byte, and installs itself as a client
-of that machine, which ends the asking: its firings after are a client's.  A machine that answers
+of that machine, which ends the asking: its firings after are a client's.  Back from a restart, its
+slice not made yet as nothing of ak's has run, it does the same.  A machine that answers
 no, or nothing, ends nothing and changes nothing, nor does a home whose only record says `no`,
 standing still by a proof 20 minutes old, as that machine is not asked, nor one with no record
 whose stamp names no home: none, one whose first line is no stamp, or one naming what ssh would
@@ -37,7 +38,7 @@ from fixtures.akbin import LOG, boxable
 from fixtures.akinstall import FETCH, PUSH, Install
 from test_key_ak_lease_creates_a_lease import REF, kept
 from test_key_home_creates_a_lease import RECORDS
-from test_key_home_freezes_without_its_lease import SLICE, Firings, named, now
+from test_key_home_freezes_without_its_lease import SERVICE, SLICE, Firings, named, now
 
 KILL = SLICE / "cgroup.kill"     # in a machine's cgroup tree
 SERVER = Path(".agentkit/state/server")
@@ -134,11 +135,11 @@ exec {shlex.quote(vm.install.ak)} "$@"
                          f"{now(0)}\n{rewritten or takes}\n")
         self.client(mini, vm, told)
 
-    def client(self, mini, vm, told):
+    def client(self, mini, vm, told, killed=b"1"):
         """acme-mini, its firing at minute 1 done, acme-vm's client: its slice's processes ended,
         the standby's folder made, its job kept and a record of a server, and a record of it on
         acme-vm saying `told`; a pass and a firing after keep them."""
-        self.assertEqual(self.kill(mini), b"1")
+        self.assertEqual(self.kill(mini), killed)
         self.assertTrue((mini.path / STANDBY).is_dir())
         self.assertEqual((mini.path / SERVER).read_text(), "acme-vm\n")
         self.assertEqual((vm.path / RECORDS / "acme-mini").read_text(), f"{now(1)}\n{told}\n")
@@ -151,7 +152,7 @@ exec {shlex.quote(vm.install.ak)} "$@"
         self.assertEqual(self.fire(mini, now(4))[0], 0)
         self.assertEqual(self.table(mini), table)
         self.assertEqual((mini.path / SERVER).read_text(), "acme-vm\n")
-        self.assertEqual(self.kill(mini), b"1")
+        self.assertEqual(self.kill(mini), killed)
 
     def test_a_home_standing_still_becomes_the_client_of_its_standby_that_is_home(self):
         self.stepped_down("yes", "back")
@@ -256,6 +257,18 @@ exec {shlex.quote(vm.install.ak)} "$@"
         self.assertEqual(self.table(mini), TABLE)
         self.assertFalse((mini.path / SERVER).exists())
         self.assertEqual((vm.path / RECORDS / "acme-mini").read_text(), f"{now(1)}\nback\n")
+
+    def test_a_home_back_from_a_restart_with_nothing_of_ak_s_run_yet_becomes_the_client(self):
+        mini, vm = self.pair()
+        manager = mini.root / "cgroups" / SERVICE
+        shutil.rmtree(manager)
+        vm.env["AK_NOW"] = now(1)
+        # with no manager ak starts its work outside a slice, where no file here ends it
+        self.assertEqual(self.fire(mini, now(1)), (0, None, False))
+        self.assertFalse((mini.path / SERVER).exists())
+        manager.mkdir()
+        self.assertEqual(self.fire(mini, now(1)), (0, None, False))
+        self.client(mini, vm, "back", killed=None)
 
 
 if __name__ == "__main__":

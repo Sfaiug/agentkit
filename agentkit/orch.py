@@ -20,8 +20,8 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-which it is, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
-that menu (`menu_key`).
+which it is, what it is doing, and its buttons, and `Ctrl-b m` bound to go back to
+the menu (`menu_key`).
 """
 
 import atexit
@@ -989,24 +989,28 @@ def stop_scope(scope, log=lambda _: None, wait=True):
     return not refused and 0 in codes
 
 
-def slice_cgroup():
-    """The slice's own directory under the cgroup filesystem.
+def manager_cgroup():
+    """The directory under the cgroup filesystem of all the user's systemd manager runs.
 
     Read, because asking `systemctl` would put a command between every screen and one line it
-    prints.  Everything the manager runs is under `user@<uid>.service`, which this process's
-    own cgroup line names when it is in there too and the usual layout names when it is not;
-    systemd reads the dashes in a slice name as the path below it, so `agentkit-jobs.slice`
-    is a directory inside `agentkit.slice`.
+    prints: `user@<uid>.service`, which this process's own cgroup line names when it is in there
+    too and the usual layout names when it is not.
     """
     service = f"user@{os.getuid()}.service"
     try:
         parts = [part for part in (host.process_cgroup() or "").split("/") if part]
-        root = host.cgroup_path().joinpath(*parts[:parts.index(service) + 1])
+        return host.cgroup_path().joinpath(*parts[:parts.index(service) + 1])
     except ValueError:
-        root = host.cgroup_path() / "user.slice" / f"user-{os.getuid()}.slice" / service
+        return host.cgroup_path() / "user.slice" / f"user-{os.getuid()}.slice" / service
+
+
+def slice_cgroup():
+    """The slice's own directory there, which the manager makes with the slice's first process.
+    systemd reads the dashes in a slice name as the path below it, so `agentkit-jobs.slice` is a
+    directory inside `agentkit.slice`."""
     pieces = slice_name().removesuffix(".slice").split("-")
-    return root.joinpath(*[f"{'-'.join(pieces[:depth + 1])}.slice"
-                           for depth in range(len(pieces))])
+    return manager_cgroup().joinpath(*[f"{'-'.join(pieces[:depth + 1])}.slice"
+                                       for depth in range(len(pieces))])
 
 
 def run_slice_cgroup():

@@ -4,7 +4,7 @@ Inside a seat the owner reads what it is from its bar.  Line one is the seat's w
 you` or `● working`, then its name, and while it has a plan
 the line of how much is done with its count, `1 of 2`: never a percentage or a finish estimate.
 Line two is empty with no task in flight, never the question its screen shows, with
-`Ctrl-b m  menu` at its right end; a click on line one's right end is bound, where other seats
+its buttons at its right end; a click on line one's right end is bound, where other seats
 needing the owner are named.  `ak orch why` and the tick both write the bar.  Black-box:
 the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, before a seat of
 tests/fixtures/akseat.py with a person's terminal of tests/fixtures/akterm.py attached by `ak
@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEY = "Ctrl-b ↑↓  sessions   Ctrl-b m  menu"
+KEY = "║ pause  models  □ first  stop   ↑  ↓  menu"
 TWO = "^ *" + KEY + "$"   # line two
 
 
@@ -66,7 +66,7 @@ class AQuestionSeat(Bar):
     def test_line_one_is_its_word_and_its_name(self):
         self.assertRegex(self.bar()[0], r"^ *! needs you +acme$")
 
-    def test_line_two_has_the_menu_key_at_its_end(self):
+    def test_line_two_has_its_buttons_at_its_end(self):
         line = self.bar()[1]
         self.assertRegex(line, TWO)
         # against the terminal's right edge, whatever margin a build leaves there

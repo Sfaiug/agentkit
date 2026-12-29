@@ -100,7 +100,7 @@ class CardQuestionIsOwnerTime(unittest.TestCase):
     def test_each_question_a_card_asks_is_asked_and_answered_once(self):
         seat = Seat(self.home, "acme", screen="claude-working-pane.txt")
         self.hooks.prompt("go", seat)
-        self.assertEqual(self.asked(seat, card(LAYOUT, NAMING)), [])
+        self.assertEqual(self.asked(seat, card(LAYOUT, NAMING)), [hookdrive.ALLOWED])
         self.answer(seat, card(LAYOUT, NAMING, answered=True))
         rows = self.rows()
         self.paired(rows, 2)
@@ -124,9 +124,15 @@ class CardQuestionIsOwnerTime(unittest.TestCase):
         # a run update opens the next turn, where the seat asks it again on its card
         self.hooks.fire("UserPromptSubmit", {"prompt": UPDATE}, seat=seat.name, pane=seat)
         seat.show("claude-working-pane.txt")
-        self.assertEqual(self.asked(seat, card(LAYOUT)), [])
+        self.assertEqual(self.asked(seat, card(LAYOUT)), [hookdrive.ALLOWED])
         self.answer(seat, card(LAYOUT, answered=True))
         self.paired(self.rows(), 1)
+
+    def test_grok_also_tells_the_seat_to_ask_again_what_a_typed_reply_leaves_open(self):
+        seat = Seat(self.home, "acme", model="grok", screen="grok-working-pane.txt")
+        self.hooks = hookdrive.Hooks(self.home, "grokbuild")
+        payload = dict(card(LAYOUT, NAMING), tool_name="ask_user_question")
+        self.assertEqual(self.asked(seat, payload), [hookdrive.ALLOWED])
 
     def test_a_refused_card_asks_nobody(self):
         rig = Rig(self.home, "gamma")

@@ -61,7 +61,7 @@ class BuildersCanRunHere(unittest.TestCase):
         self.assertEqual(under, CREW("Opus 5.5 xhigh"))
         menu.type("fix-api")
         menu.keys("Enter")
-        menu.wait("Ctrl-b m  menu")
+        menu.wait("↑  ↓  menu")
         path = self.home.path / ".agentkit/state/session-fix-api.json"
         record = json.loads(path.read_text())
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),
