@@ -589,13 +589,21 @@ if [ "$MACHINE" = 1 ]; then
     # Each sender gets its own folder. Even a successful extraction needs the sender's exit.
     part=agentkit.${copy##*/}
     linux_machine_run mkdir -m 700 "$part"
-    # Check and rename together so two installs cannot move each other's checkout aside.
-    tar -C "$copy/agentkit" -cf - . | linux_machine_run tar -xf - -C "$part" &&
-      linux_machine_run flock . sh -ec '
+    tar -C "$copy/agentkit" -cf - . | linux_machine_run tar -xf - -C "$part" ||
+      { linux_machine_run rm -rf -- "$part"; exit 1; }
+    # Only the guest can clean up now: the connection may drop before it renames the copy.
+    linux_machine_run flock . sh -ec '
+      part=$1
+      cleanup() { rm -rf -- "$part"; }
+      trap cleanup EXIT
+      if [ -e agentkit ]; then
+        [ -x agentkit ] || { echo "Cannot search agentkit" >&2; exit 1; }
         [ ! -e agentkit/.git ] || exit 1
-        if [ -e agentkit ]; then mv agentkit "$(mktemp -d agentkit.XXXXXX)"; fi
-        mv -T "$1" agentkit
-      ' sh "$part" || { linux_machine_run rm -rf -- "$part"; exit 1; }
+        mv agentkit "$(mktemp -d agentkit.XXXXXX)"
+      fi
+      mv -T "$part" agentkit
+      trap - EXIT
+    ' sh "$part"
     echo "linux: ak $(git -C "$REPO" rev-parse --short HEAD) copied into this Mac's Linux machine"
   )
   # Failing here records no server, so the next install sets the machine up again.

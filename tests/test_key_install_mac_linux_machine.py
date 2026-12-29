@@ -30,7 +30,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
-from fixtures.akbin import LOG, Home
+from fixtures.akbin import LOG, Home, rerun_on_tmpfs
 
 GIB = 1024 ** 3
 # The machine is a directory: `shell` runs its command in the home there, but for ak's own
@@ -354,6 +354,23 @@ class SmallMac(unittest.TestCase):
 
 
 class CutOff(unittest.TestCase):
+    def test_a_rename_can_finish_after_the_connection_drops(self):
+        mac = Mac()
+        self.addCleanup(mac.close)
+        home = mac.home
+        home.fake("limactl", f"""#!/bin/bash
+lima={shlex.quote(str(home.root / "limactl"))}
+if [[ $1 == shell && $5 == flock ]]; then
+  printf '%q ' "$lima" "$@" > "$HOME/pending"
+  exit 255
+fi
+exec "$lima" "$@"
+""")
+        self.assertNotEqual(installer.run(home, "--server").code, 0)
+        self.assertEqual(home.run("bash", str(home.path / "pending")).code, 0)
+        mac.install("--server")
+        self.assertTrue((mac.guest / "agentkit/install.sh").is_file())
+
     def test_a_copy_cut_off_on_its_way_is_made_again(self):
         mac = Mac()
         self.addCleanup(mac.close)
@@ -409,6 +426,16 @@ class KeptMachine(unittest.TestCase):
         version.parent.mkdir(parents=True)
         version.write_text("gitdir: /home/acme/agentkit.git/worktrees/acme\n")
         self.mac, self.version = mac, version
+
+    def test_a_checkout_that_cannot_be_searched_stays_in_place(self):
+        checkout = self.version.parent
+        checkout.chmod(0o600)
+        try:
+            done = installer.run(self.mac.home, "--server")
+        finally:
+            checkout.chmod(0o700)
+        self.assertNotEqual(done.code, 0)
+        self.assertTrue(self.version.is_file())
 
     def test_a_failed_or_outdated_check_cannot_displace_the_server_checkout(self):
         home = self.mac.home
@@ -484,4 +511,5 @@ class Client(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs()
     unittest.main()

@@ -1,6 +1,6 @@
 """A fresh install by get.sh is one ak updates: a clean main at origin/live's commit, its clone's
-post-checkout hook told of a new checkout, and there only once it is whole, so one cut off is made
-again.  A Linux user without Git, sudo or a sudo that lets them in is told the line root runs to
+post-checkout hook told of a new checkout, and one cut off made whole on retry.
+A Linux user without Git, sudo or a sudo that lets them in is told the line root runs to
 install both and let them in, by their own login name, which keeps an administrator's own wheel
 policy."""
 import os
@@ -50,10 +50,13 @@ class UpdateReady(unittest.TestCase):
         hooks = self.home / "hooks"
         hooks.mkdir()
         script(hooks / "post-checkout", 'echo "$@" >> "$HOME/checkouts"')
-        self.assertEqual(self.get(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
-                                  GIT_CONFIG_VALUE_0=str(hooks)).stdout, "live\n")
-        old, _, kind = (self.home / "checkouts").read_text().split("\n")[0].split()
-        self.assertEqual((old, kind), ("0" * len(old), "1"))
+        cfg = self.home / ".gitconfig"
+        cfg.write_text('[core]\n\tautocrlf = true\n[includeIf "gitdir:~/agentkit/"]\n\tpath = ~/.gitconfig-ak\n')
+        (self.home / ".gitconfig-ak").write_text(f"[core]\n\tautocrlf = false\n\thooksPath = {hooks}\n")
+        self.env["GIT_CONFIG_GLOBAL"] = str(cfg)
+        self.assertEqual(self.get().stdout, "live\n")
+        old, new, kind = (self.home / "checkouts").read_text().split()
+        self.assertEqual((old, new, kind), ("0" * len(old), self.git("-C", self.dir, "rev-parse", "HEAD"), "1"))
         self.assertEqual(self.git("-C", self.dir, "for-each-ref", "--format=%(refname:short)", "refs/heads"), "main")
         self.assertEqual(self.git("-C", self.dir, "symbolic-ref", "--short", "HEAD"), "main")
         self.assertEqual(self.git("-C", self.dir, "rev-parse", "HEAD"), self.git("-C", self.dir, "rev-parse", "origin/live"))
@@ -71,12 +74,27 @@ class UpdateReady(unittest.TestCase):
     def test_a_download_cut_off_is_made_again(self):
         self.remote("main", "live")
         git, path = shutil.which("git"), self.env["PATH"]
-        for step in ("clone", "reset"):     # half a clone there, then a whole one not yet at live
+        for step in ("clone", "reset"):
             script(self.bin / "git", f'case " $* " in *" {step} "*) for to; do :; done\n'
                    f'[ {step} = reset ] || mkdir -p "$to/.git"; kill -9 "$PPID"; exit;; esac; exec {git} "$@"')
             self.get(status=-9, PATH=f"{self.bin}{os.pathsep}{path}")
             self.assertEqual(self.get().stdout, "live\n")
             shutil.rmtree(self.dir)
+
+    def test_a_checkout_cut_off_leaves_whole_files_in_place_on_retry(self):
+        self.remote("main", "live")
+        hooks = self.home / "hooks"
+        hooks.mkdir()
+        script(hooks / "post-checkout", 'echo "# local" >> install.sh; exit 1')
+        self.get(status=1, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=str(hooks))
+        self.assertEqual(self.get().stdout, "live\n")
+        self.assertIn("# local", (self.dir / "install.sh").read_text())
+
+    def test_a_directory_name_at_the_filesystem_limit(self):
+        self.remote("main", "live")
+        target = self.home / ("a" * os.pathconf(self.home, "PC_NAME_MAX"))
+        self.assertEqual(self.get(AK_INSTALL_DIR=str(target)).stdout, "live\n")
+        self.assertTrue((target / "install.sh").is_file())
 
     def test_another_download_finishing_first_stays_clean(self):
         self.remote("main", "live")

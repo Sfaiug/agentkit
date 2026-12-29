@@ -38,8 +38,9 @@ class InstallLineGetsGit(unittest.TestCase):
         fake(staged_sh, "install.sh", log)
         fake(staged_git, "git", log, (
             "if sys.argv[1] == 'ls-remote': print('oid refs/heads/main')\n"
-            "if sys.argv[1:2] == ['clone']:\n"
-            "  d = pathlib.Path(sys.argv[-1]); d.mkdir(parents=True, exist_ok=True)\n"
+            "if sys.argv[1] == 'clone': (pathlib.Path(sys.argv[-1]) / '.git').mkdir(parents=True)\n"
+            "if sys.argv[1] == 'checkout-index':\n"
+            "  d = pathlib.Path(sys.argv[-1].removeprefix('--prefix='))\n"
             f"  shutil.copy2({str(staged_sh)!r}, d / 'install.sh')"))
         if uid and has_sudo:
             fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")

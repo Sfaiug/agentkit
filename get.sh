@@ -46,27 +46,43 @@ then log out and in again, and run:
 }
 
 clone_one() {
-    live= branch=${AK_REF-}
+    start=HEAD branch=${AK_REF-}
     if [ -z "${AK_REF+set}" ]; then
         heads=$(git ls-remote --heads -- "$1" refs/heads/live refs/heads/main) || return 1
-        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then live=live branch=live; fi
+        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then start=refs/remotes/origin/live branch=live; fi
         if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/main$'; then branch=main; fi
         [ -n "$branch" ] || return 1
     fi
     absent "$2" || die "Already exists: $2"
-    # It gets its name once it is whole and at live: one cut off on the way is just made again.
+    # Give the clone its name only once the download is whole and the index is at live.
     parent=${2%/*}/
-    mkdir -p "$parent" && part=$(mktemp -d "$2.XXXXXX") || return 1
+    mkdir -p "$parent" && part=$(mktemp -d "${parent}agentkit.XXXXXX") || return 1
     # Move into the parent so mv cannot nest our clone in one that finished first.
     checkout=$part/${2##*/}
     # ak updates only a checkout on main (update.py's left_as_is), so a fresh one is main at live.
-    git clone -o origin --branch "$branch" -- "$1" "$checkout" && case $live:$branch in
-        live:main) git -C "$checkout" reset -q --hard refs/remotes/origin/live ;;
-        live:live) git -C "$checkout" checkout -q -B main refs/remotes/origin/live && git -C "$checkout" branch -q -D live ;;
-    esac && mv -n "$checkout" "$parent" && rmdir "$part" && return 0
+    git clone --no-checkout -o origin --branch "$branch" -- "$1" "$checkout" &&
+        { [ "$branch" != live ] || [ "$start" = HEAD ] || git -C "$checkout" branch -m main; } &&
+        git -C "$checkout" reset -q "$start" &&
+        mkdir "$checkout/.git/ak-checkout" &&
+        mv -n "$checkout" "$parent" && rmdir "$part" && return 0
     rm -rf "$part"
     return 1
 }
+
+# Git's gitdir includes apply at the final path. Move only whole entries into place so
+# a retry can fill in what is missing without overwriting work, even after a lost hook.
+finish_checkout() (
+    cd "$1"
+    files=$(mktemp -d .git/ak-files.XXXXXX)
+    trap 'rm -rf "$files"' EXIT
+    git checkout-index --all --prefix="$files/"
+    for file in "$files"/* "$files"/.[!.]* "$files"/..?*; do
+        if ! absent "$file" && absent "./${file##*/}"; then mv -n "$file" .; fi
+    done
+    head=$(git rev-parse HEAD)
+    git hook run --ignore-missing post-checkout -- "$(printf '%0*d' "${#head}" 0)" "$head" 1
+    rmdir .git/ak-checkout
+)
 
 main() {
     set -eu
@@ -92,6 +108,9 @@ main() {
     fi
     if "$fresh" && ! { [ -n "$url" ] && clone_one "$url" "$dir"; }; then
         [ -n "$fallback" ] && absent "$dir" && clone_one "$fallback" "$dir" || die 'Could not clone the repository.'
+    fi
+    if [ -d "$dir/.git/ak-checkout" ]; then
+        finish_checkout "$dir"
     fi
     inst=$dir/install.sh
     [ -f "$inst" ] && [ -x "$inst" ] || die "Missing executable: $inst"
