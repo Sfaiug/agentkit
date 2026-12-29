@@ -6652,7 +6652,8 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
-                   entered=None, unseen=None, receipt_fields=None, prepare=None):
+                   entered=None, unseen=None, receipt_fields=None, prepare=None,
+                   same_typed=False):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
     (`switch`) in a turn too, where its harness takes one there (`takes_line`).
 
@@ -6709,17 +6710,20 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     refuses is never typed, only logged; one typed before that still gets its Enter.
     With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
     A line typed may ask for a refused turn too (`refused_too`): its mark holds it as typed, and
-    `text` is taken either way.
+    `text` is taken either way.  With `same_typed`, a caller's prior receipt for an older wording
+    of the same notice confirms as typed and falls back to typing `text` if it must be sent anew.
     """
     # as `type_checked` types it: marks match
     text = line = terminal_mod.keyed(text).removesuffix(REFUSED_TOO)
+    prior = (same_typed and isinstance(typed, dict)
+             and isinstance(typed.get("line"), str) and typed["line"])
     if isinstance(typed, dict) and "message_id" in typed:
         arrived = offer_arrived(session["name"], typed, cfg)
         if arrived is None:
             return False
-        if arrived and typed["line"] == text or not arrived and receipt is None:
+        if arrived and (prior or typed["line"] == text) or not arrived and receipt is None:
             return True     # an earlier line's arrival tells nothing of this one
-    if isinstance(typed, dict) and typed.get("line") == line + REFUSED_TOO:
+    if prior or isinstance(typed, dict) and typed.get("line") == line + REFUSED_TOO:
         text = typed["line"]
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
@@ -10880,6 +10884,19 @@ def sent_pending(run_dir, run_state, log):
     return True
 
 
+def _same_decision(saved, current):
+    """Whether `saved` is `current`, or an older ak's title-bearing form (`PR #<n> <title>: ...`)
+    of the same PR and decision, so a retry across the update neither re-records nor retypes it."""
+    if saved == current:
+        return True
+    if not isinstance(saved, str):
+        return False
+    prefix, sep, rest = current.partition(": ")
+    return (bool(sep) and prefix.startswith("PR #") and prefix[4:].isdigit()
+            and saved.startswith(prefix + " ") and saved.endswith(sep + rest)
+            and len(saved) >= len(prefix) + 1 + len(sep) + len(rest))
+
+
 def say(dry_run, log, text, url, session, merged=False):
     """Hand the maintainer's decision to its run, and to the seat that opened it while live.
 
@@ -10901,7 +10918,8 @@ def say(dry_run, log, text, url, session, merged=False):
         return False
     run_dir, run_state = transitions.run_for_pr(url)
     note = " ".join(text.split())
-    if run_dir and not (run_state.get("merge_note") == note
+    prior_note = run_state.get("merge_note") if run_dir else None
+    if run_dir and not (_same_decision(prior_note, note)
                         and (not merged or run_state.get("merged"))):
         handback.record_decision(run_dir, run_state, text, merged=merged)
         log(f"recorded on run {run_dir.name}: {text}")
@@ -10945,9 +10963,20 @@ def say(dry_run, log, text, url, session, merged=False):
     seat = orch.find(config.resolve_session(session)) if session else None
     if seat and not any(seat.get(key) for key in ("exited", "resumable", "restart")):
         line = notice()
-        if held and held.get("line", "").removesuffix(REFUSED_TOO) != line and not finished():
-            return False
-        if not type_at_prompt(seat, line, log, typed=held, receipt=kept):
+        held_line = held.get("line", "").removesuffix(REFUSED_TOO) if isinstance(held, dict) else ""
+        keyed_line = terminal_mod.keyed(line).removesuffix(REFUSED_TOO)
+        same_held = bool(held_line) and (
+            _same_decision(held_line, keyed_line)
+            or (bool(run_dir) and prior_note != note and _same_decision(prior_note, note)
+                and held_line.startswith(
+                    f"run {run_dir.name}: the maintainer decided on its PR. Result: ")))
+        if held and not same_held:
+            if not finished():
+                return False
+            held = None
+        if not type_at_prompt(
+                seat, line, log, typed=held, receipt=kept,
+                **({"same_typed": True} if same_held and held_line != keyed_line else {})):
             return False
         kept(None)
         log(f"told the {seat['name']} seat: {text}")

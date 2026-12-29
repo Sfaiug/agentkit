@@ -261,6 +261,159 @@ class InTheComposer(RunNotice):
         self.assertNotIn("decision_typed", record.read_state(directory))
         self.assertEqual(own["own"][PR]["decision"], "APPROVED")
 
+    def test_a_titled_decision_receipt_confirms_without_retyping_across_the_update(self):
+        cases = (
+            ("OPEN", "CHANGES_REQUESTED", "the maintainer requested changes"),
+            ("CLOSED", None, "closed by the maintainer without a merge"),
+            ("MERGED", None, "merged by the maintainer"),
+        )
+        config.plan_path("fix-api").write_text(OPEN)
+        for status, decision, reason in cases:
+            for how in ("late_enter", "lost_enter"):
+                with self.subTest(status=status, how=how):
+                    self.sent.clear()
+                    self.composer = ""
+                    directory, _ = self.result(f"run-{status}-{how}", pr=PR, foreign=True,
+                                               merged=False, no_merge=False, reported=True,
+                                               handed_back=9991)
+                    old = f"PR #7 Fix api: {reason}"
+                    with patch.object(transitions, "run_for_pr",
+                                      side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+                        if how == "late_enter":
+                            reads = iter([False, True])
+                            with patch.object(watch, "pane_unread",
+                                              side_effect=lambda *_a, r=reads: next(r, False)):
+                                self.assertFalse(watch.say(False, self.logs.append, old, PR,
+                                                           "fix-api", merged=status == "MERGED"))
+                            self.assertEqual(len(self.sent), 1)
+                        else:
+                            with patch.object(orch, "tmux_out", side_effect=self.enter_lost):
+                                self.assertFalse(watch.say(False, self.logs.append, old, PR,
+                                                           "fix-api", merged=status == "MERGED"))
+                            self.assertEqual(self.sent, [])
+                        self.assertTrue(record.read_state(directory).get("decision_typed"))
+                        state = {"own": {PR: {"session": "fix-api", "decision": None, "done": False}}}
+                        view = {"state": status, "number": 7, "reviewDecision": decision}
+                        with patch.object(watch, "pages", return_value=([], "")), \
+                                patch.object(watch, "gh_json", return_value=(view, "")), \
+                                patch.object(handback, "record_decision",
+                                             side_effect=AssertionError("re-recorded")):
+                            watch.outgoing(state, "me", False, self.logs.append)
+                            if how == "lost_enter":
+                                self.assertEqual(self.composer, "")
+                                watch.outgoing(state, "me", False, self.logs.append)
+                    self.assertEqual([line.split(" -- ")[0] for line in self.sent], [old])
+                    self.assertNotIn("decision_typed", record.read_state(directory))
+                    self.assertEqual(state["own"][PR]["decision"] if status == "OPEN" else state["own"][PR]["done"],
+                                     "CHANGES_REQUESTED" if status == "OPEN" else True)
+
+        # A compacted old receipt (huge title) for the same decision confirms without retyping.
+        self.sent.clear()
+        self.composer = ""
+        directory, _ = self.result("run-compact-same", pr=PR, foreign=True, merged=False,
+                                   no_merge=False, reported=True, handed_back=9991)
+        huge = "PR #7 " + "title " * 200 + ": the maintainer requested changes"
+        with patch.object(transitions, "run_for_pr",
+                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+            reads = iter([False, True])
+            with patch.object(watch, "pane_unread", side_effect=lambda *_a: next(reads, False)):
+                self.assertFalse(watch.say(False, self.logs.append, huge, PR, "fix-api"))
+            self.assertIn("the maintainer decided on its PR.", self.sent[0])
+            self.assertTrue(watch.say(False, self.logs.append,
+                                      "PR #7: the maintainer requested changes", PR, "fix-api"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("decision_typed", record.read_state(directory))
+
+        # A restarted seat does not match the prior titled receipt and gets the new title-less line.
+        self.sent.clear()
+        self.composer = ""
+        directory, _ = self.result("run-restarted", pr=PR, foreign=True, merged=False,
+                                   no_merge=False, reported=True, handed_back=9991)
+        with patch.object(transitions, "run_for_pr",
+                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+            reads = iter([False, True])
+            with patch.object(watch, "pane_unread", side_effect=lambda *_a: next(reads, False)):
+                self.assertFalse(watch.say(False, self.logs.append, DECISION, PR, "fix-api"))
+            self.seat = {**self.seat, "created": 200}
+            with patch.object(orch, "find", return_value=self.seat):
+                self.assertTrue(watch.say(False, self.logs.append,
+                                          "PR #7: the maintainer requested changes", PR, "fix-api"))
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(self.sent[-1].startswith("PR #7: the maintainer requested changes -- "))
+        self.assertNotIn("Fix api", self.sent[-1])
+
+        # A direct-offer receipt (message_id) waits on None, confirms on True, and re-sends
+        # the title-less line on False.
+        self.sent.clear()
+        self.composer = ""
+        directory, st = self.result("run-direct", pr=PR, foreign=True, merged=False,
+                                    no_merge=False, reported=True, handed_back=9991)
+        mark = {"line": f"{DECISION} -- {PR}. Nothing was posted to Discord; "
+                        "this is the maintainer's decision on a PR of ours, for you to act on or not.",
+                "seat": self.seat["created"], "message_id": "m-1"}
+        handback.mark_delivery(directory, st, decision_typed=mark)
+        with patch.object(transitions, "run_for_pr",
+                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+            with patch.object(watch, "offer_arrived", return_value=None):
+                self.assertFalse(watch.say(False, self.logs.append,
+                                           "PR #7: the maintainer requested changes", PR, "fix-api"))
+            self.assertEqual(self.sent, [])
+            with patch.object(watch, "offer_arrived", return_value=True):
+                self.assertTrue(watch.say(False, self.logs.append,
+                                          "PR #7: the maintainer requested changes", PR, "fix-api"))
+            self.assertEqual(self.sent, [])
+            self.assertNotIn("decision_typed", record.read_state(directory))
+            handback.mark_delivery(directory, record.read_state(directory), decision_typed=mark)
+            with patch.object(watch, "offer_arrived", return_value=False):
+                self.assertTrue(watch.say(False, self.logs.append,
+                                          "PR #7: the maintainer requested changes", PR, "fix-api"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith("PR #7: the maintainer requested changes -- "))
+
+    def test_a_different_decision_after_a_titled_receipt_is_still_sent(self):
+        config.plan_path("fix-api").write_text(OPEN)
+        # Include a title that mimics the later decision: it must never suppress the new notice.
+        titles = ("Fix api", ": closed by the maintainer without a merge")
+        for title in titles:
+            for status, reason in (("CLOSED", "closed by the maintainer without a merge"),
+                                   ("MERGED", "merged by the maintainer")):
+                with self.subTest(title=title, status=status):
+                    self.sent.clear()
+                    self.composer = ""
+                    directory, _ = self.result(f"run-diff-{status}-{len(title)}", pr=PR,
+                                               foreign=True, merged=False, no_merge=False,
+                                               reported=True, handed_back=9991)
+                    old = f"PR #7 {title}: the maintainer requested changes"
+                    with patch.object(transitions, "run_for_pr",
+                                      side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+                        reads = iter([False, True])
+                        with patch.object(watch, "pane_unread",
+                                          side_effect=lambda *_a, r=reads: next(r, False)):
+                            self.assertFalse(watch.say(False, self.logs.append, old, PR, "fix-api"))
+                        self.assertTrue(watch.say(False, self.logs.append, f"PR #7: {reason}",
+                                                  PR, "fix-api", merged=status == "MERGED"))
+                    self.assertEqual([line.split(" -- ")[0] for line in self.sent],
+                                     [old, f"PR #7: {reason}"])
+                    self.assertNotIn("decision_typed", record.read_state(directory))
+
+        # A compacted old receipt for changes requested does not suppress a later close.
+        self.sent.clear()
+        self.composer = ""
+        directory, _ = self.result("run-compact-diff", pr=PR, foreign=True, merged=False,
+                                   no_merge=False, reported=True, handed_back=9991)
+        huge = "PR #7 " + "title " * 200 + ": the maintainer requested changes"
+        with patch.object(transitions, "run_for_pr",
+                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+            with patch.object(orch, "tmux_out", side_effect=self.enter_lost):
+                self.assertFalse(watch.say(False, self.logs.append, huge, PR, "fix-api"))
+            self.assertFalse(watch.say(False, self.logs.append,
+                                       "PR #7: closed by the maintainer without a merge", PR, "fix-api"))
+            self.assertTrue(watch.say(False, self.logs.append,
+                                      "PR #7: closed by the maintainer without a merge", PR, "fix-api"))
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("the maintainer decided on its PR.", self.sent[0])
+        self.assertTrue(self.sent[1].startswith("PR #7: closed by the maintainer without a merge -- "))
+
     def test_a_merged_line_left_in_the_composer_is_sent_and_holds_no_later_ending_back(self):
         directory, state = self.result("run-m", merged=True, pr=PR, no_merge=False)
         line = handback.handback_line(state, directory, self.cfg)

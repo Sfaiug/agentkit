@@ -84,7 +84,7 @@ class AfterMerge(unittest.TestCase):
             want = name
         return next((seat for seat in self.rows if seat["name"] == want), None)
 
-    def send(self, session, text, log, cfg=None, typed=None, receipt=lambda mark: None):
+    def send(self, session, text, log, cfg=None, typed=None, receipt=lambda mark: None, **_kw):
         self.typed.append((session.get("name"), text))
         return True
 
@@ -182,7 +182,7 @@ class AfterMerge(unittest.TestCase):
         self.rows = [self.live(SEAT, created=100)]
         calls, marks = [], []
 
-        def flaky(session, text, log, cfg=None, typed=None, receipt=lambda mark: None):
+        def flaky(session, text, log, cfg=None, typed=None, receipt=lambda mark: None, **_kw):
             # A rename takes the state lock before the seat lock this send will take.
             with watch.state_lock_path().open("a") as lock:
                 self.assertRaises(BlockingIOError, fcntl.flock, lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
