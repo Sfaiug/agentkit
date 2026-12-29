@@ -1,6 +1,6 @@
 """Indirect test candidates from filename patterns, file names and changed identifiers in Git trees.
 
-`removed_references` is for offline replay only. Its matches do not affect test selection.
+`round_tests.chosen` can require a single cheap match from `removed_references` on a sharded review.
 """
 
 from collections import Counter, defaultdict

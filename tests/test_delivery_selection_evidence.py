@@ -242,6 +242,116 @@ class SelectionEvidence(Selection):
         self.git(self.wt, "add", ".")
         self.git(self.wt, "commit", "-qm", msg)
 
+    def _lost_import(self, *readers):
+        self._commit({"AGENTS.md": f"---\ntests: {SHARDED}\n---\n", "helper.py": "TITLE = 1\nNEXT = 2\n",
+                      **dict.fromkeys(readers, "from helper import TITLE\nassert TITLE\n")}, "readers")
+        self.base = self.head()
+        self._commit({"helper.py": "NEXT = 2\n", "whole_edit.py": "pass\npass\n",
+                      "added.py": "pass\n"}, "drop TITLE")
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        self.enterContext(patch.object(land, "red_tests", return_value=()))
+        return self.round_dir / f"selection-{self.head()}.json"
+
+    def test_removed_reference_required_after_fill_on_every_selection(self):
+        path = self._lost_import("reader.py")
+        self.keep_times({"helper.py": 5, "limit.py": round_tests.LONGEST - 1, "part.py": 1, "reader.py": 2})
+        ordinary = ["helper.py", "limit.py", "part.py"]
+
+        def check(expected):
+            line, got = round_tests.chosen(self.loop())
+            self.assertEqual((line, list(got), got.fill), (SHARDED, expected, {"part.py"}))
+
+        with patch.object(os, "link", side_effect=PermissionError):
+            check([*ordinary, "reader.py"])
+        self.assertFalse(path.exists())
+        v = verification_patterns
+        with (patch.object(v, "matches", wraps=v.matches) as scan,
+              patch.object(v, "removed_references", wraps=v.removed_references) as narrow,
+              patch.object(verification_coedit, "matches", return_value=[]) as coedit,
+              patch.object(round_tests, "_path_matches", return_value=[]) as paths):
+            for attempt in (1, 2):
+                check([*ordinary, "reader.py"])
+                self.assertEqual((scan.call_count, narrow.call_count), (attempt, attempt))
+            self.assertEqual((coedit.call_count, paths.call_count), (1, 1))
+        saved = strict_json(path)
+        self.assertEqual(saved["removed_reference_matches"], ["reader.py"])
+        self.assertEqual([item["name"] for item in saved["tests"]], [*ordinary, "reader.py"])
+        self.assertEqual(saved["tests"][-1],
+                         dict(name="reader.py", reason="removed_reference", estimated_seconds=2))
+        for read in ("matches", "removed_references"):
+            with patch.object(v, read, side_effect=OSError):
+                check(ordinary)
+            with patch.object(v, read, side_effect=record.StopRequested("stop")):
+                self.assertRaises(record.StopRequested, round_tests.chosen, self.loop())
+        self.assertEqual(strict_json(path), saved)
+
+    def test_removed_reference_cost_is_bounded_by_shortest_positive_exact_edit_and_longest(self):
+        path = self._lost_import("reader.py")
+        limit = round_tests.LONGEST
+        for helper, other, cost, take in ((5, 2, 2, True), (5, 2, 2.001, False), (5, 0, 5, True),
+                                          (0, 0, 1, False), (float("inf"), 0, 1, False),
+                                          (400, 500, limit, True), (400, 500, limit + 1, False)):
+            with self.subTest(helper=helper, other=other, cost=cost):
+                self.times = {"helper.py": helper, "whole_edit.py": other, "added.py": 0.1,
+                              "limit.py": limit, "reader.py": cost}
+                got, saved = self._receipt(self.head())
+                ordinary = ["added.py", "helper.py", "whole_edit.py", "limit.py"]
+                self.assertEqual(got, ordinary + (["reader.py"] if take else []))
+                if helper != float("inf"):
+                    self.assertEqual(saved["removed_reference_matches"], ["reader.py"])
+                path.unlink()
+
+    def test_removed_reference_requires_one_supported_regular_uncovered_file(self):
+        path = self._lost_import("dir/reader.py", "second.py", "bad:name", "bad name", "bad\\name")
+        reader = "dir/reader.py"
+        ordinary = ["helper.py", "limit.py"]
+        self.times = {"helper.py": 5, "limit.py": round_tests.LONGEST, reader: 2, "second.py": 9}
+        got, saved = self._receipt(self.head())
+        self.assertEqual(got, ordinary)
+        self.assertEqual(saved["removed_reference_matches"], [reader, "second.py"])
+        del self.times["second.py"]
+        self.assertEqual(self._receipt(self.head())[0], [*ordinary, reader])
+        self.assertEqual(strict_json(path), saved)
+        del self.times[reader]
+        for name in ("bad:name", "bad name", "bad\\name", "./" + reader, reader + "::one"):
+            self.times[name] = 2
+            self.assertEqual(self._receipt(self.head())[0], ordinary)
+            del self.times[name]
+        self.times[reader] = 2
+        folder = self.wt / "dir"
+        folder.rename(self.wt / "other")
+        folder.symlink_to("other")
+        self.assertEqual(self._receipt(self.head())[0], ordinary)
+        folder.unlink()
+        folder.mkdir()
+        file = self.wt / reader
+        self.assertEqual(self._receipt(self.head())[0], ordinary)
+        file.symlink_to("../other/reader.py")
+        self.assertEqual(self._receipt(self.head())[0], ordinary)
+        file.unlink()
+        file.mkdir()
+        self.assertEqual(self._receipt(self.head())[0], ordinary)
+
+    def test_removed_reference_respects_review_target_repair_and_case_coverage(self):
+        self._lost_import("reader.py")
+        self.keep_times({"helper.py": 5, "limit.py": round_tests.LONGEST, "reader.py": 2})
+        ordinary = ["helper.py", "limit.py"]
+        for lp in (self.loop(pending=False), self.loop(pending_rnd=2), self.loop(run_id=None)):
+            self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
+        with patch.object(gitcall, "declared_suite", return_value=LINE):
+            self.assertEqual(round_tests.chosen(self.loop()), (LINE, ordinary))
+        with patch.object(land, "red_tests", return_value=["reader.py::case"]):
+            self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ordinary))
+        lp = self.loop()
+        lp.state["waiting_on"] = dict(fixed=True, fix=dict(command=SHARDED, excused=["reader.py::case"]))
+        self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
+        self.keep_times({"limit.py": round_tests.LONGEST - 2})
+        _, got = round_tests.chosen(self.loop())
+        self.assertEqual((list(got), got.fill), ([*ordinary, "reader.py"], {"reader.py"}))
+        self.keep_times({"limit.py": round_tests.LONGEST - 1, "reader.py::case": 1})
+        _, got = round_tests.chosen(self.loop())
+        self.assertEqual((list(got), got.fill), ([*ordinary, "reader.py::case"], {"reader.py::case"}))
+
     def test_removed_reference_matches_freeze_extra_readers_in_reference_order(self):
         source = "from helper import TITLE\n"
         self._commit({**dict.fromkeys(("recent.py", "part.py", "dot.py", "z.py", "a.py", "changed.py"), source),
