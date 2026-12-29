@@ -59,7 +59,7 @@ SINK_ENV = "AK_NOTIFY_SINK"   # the suites' destination; it outranks the owner's
 SINK_LOG_ENV = "AK_NOTIFY_SINK_LOG"   # where a diversion is written, for the suite to fail on
 ENV_NAMES = (SINK_ENV, SINK_LOG_ENV, *channels.ENV_NAMES)
 RETRY_BACKOFF = (60, 180, 600, 1800, 3600)
-RETRY_PASS = 15    # seconds of posting after which a pass stops posting, as long as one post nobody answers
+RETRY_PASS = 15    # seconds of failed posting after which a pass stops posting, as long as one post nobody answers
 WATCHER_SOURCES = ("auth:", "stuck:", "stall:", "wait:")
 USAGE = command_help.NOTIFY_USAGE
 
@@ -998,10 +998,14 @@ def _read_event(event_id):
         return None
 
 
-def _retire_disabled(event):
-    """Drop an event queued under another sink or for a turned-off kind; return True if handled."""
+def _attempt(event, *, session=None, after=None, deliver=True):
+    """Return success only for a delivered, disabled, or durably retryable event.
+
+    With `deliver=False`, still retire events whose sink, kind or explicit `off` webhook forbids
+    them, without making a network post or touching events waiting on a live destination.
+    """
     if event["status"] in ("delivered", "disabled"):
-        return True
+        return 0
     testing = sink() is not None
     if bool(event.get("sink")) != testing:
         # A queued event outlives the environment that made it, so the destination it was
@@ -1017,27 +1021,24 @@ def _retire_disabled(event):
         else:
             print(f"notify: event {event['id']} was queued for the configured webhook; "
                   f"{SINK_ENV} is set, so it waits", file=sys.stderr)
-        return True
-    if not channels.settings().get(event["kind"], True):
-        event.update(status="disabled", next_attempt=None)
-        _write_event(event)
-        return True
-    return False
-
-
-def _attempt(event, *, session=None, after=None):
-    """Return success only for a delivered, disabled, or durably retryable event."""
+        return 0
     try:
-        if _retire_disabled(event):
+        if not channels.settings().get(event["kind"], True):
+            event.update(status="disabled", next_attempt=None)
+            _write_event(event)
             return 0
         place = webhook() or ""
     except config.Error as exc:
+        if not deliver:
+            return 0
         error = str(exc).removeprefix("notify: ")
         event.update(status="blocked", error=error, next_attempt=None)
         event.pop("webhook", None)
         _write_event(event)
         print(f"notify: {error}; event retained", file=sys.stderr)
         return 1
+    if not deliver and not (isinstance(place, str) and place.lower() == "off"):
+        return 0
     fingerprint = channels.fingerprint(place)
     if not place and event.get("webhook") and event["webhook"] != fingerprint:
         # A cron process may lack a caller's environment override. Missing configuration
@@ -1149,6 +1150,7 @@ def _retryable(event):
 
 def _retry_due(log):
     """Retryable outbox entries ordered by when they became due, oldest first."""
+    from . import watch
     due = []
     for path in sorted(outbox().glob("*.json")):
         try:
@@ -1156,9 +1158,10 @@ def _retry_due(log):
             if not _retryable(event):
                 continue
             when = event.get("next_attempt") or event.get("created_at") or 0
-            due.append((when if isinstance(when, (int, float)) and math.isfinite(when) else 0,
+            due.append((when if isinstance(when, (int, float)) and not isinstance(when, bool)
+                        and math.isfinite(when) else 0,
                         path.stem, event))
-        except (OSError, ValueError, config.Error) as exc:
+        except watch.PASS_ERRORS as exc:
             log(f"WARN notification {path.stem} could not be retried ({type(exc).__name__})")
     due.sort(key=lambda item: (item[0], item[1]))
     return due
@@ -1189,9 +1192,7 @@ def retry_pending(dry_run=False, log=print):
                     if not _retryable(event) or _dropped(event, session, log):
                         continue
                     if spent >= RETRY_PASS:
-                        # Out of posting time, still retire events whose sink or kind forbids them.
-                        with suppress(config.Error):
-                            _retire_disabled(event)
+                        _attempt(event, deliver=False)
                         continue
                     asked = _asked(session, event, answer)
                     if asked is False or asked is None and (
@@ -1200,9 +1201,10 @@ def retry_pending(dry_run=False, log=print):
                         continue    # no longer needing you (working, or a result awaiting delivery)
                     began = time.monotonic()
                     _attempt(event, session=session, after=after.callback)
+                    if event["status"] not in ("delivered", "disabled"):
+                        spent += time.monotonic() - began
                     _remember_retry(event, session)
-                    spent += time.monotonic() - began
-        except (OSError, ValueError, config.Error) as exc:
+        except watch.PASS_ERRORS as exc:
             log(f"WARN notification {event_id} could not be retried ({type(exc).__name__})")
 
 

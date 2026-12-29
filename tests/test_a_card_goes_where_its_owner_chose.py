@@ -268,6 +268,101 @@ class Chosen(Cards):
         self.assertTrue(any(b"acme-api" in body for body in sent))
         self.assertFalse(any(b"acme-web" in body for body in sent))
 
+    def test_slow_successful_retries_do_not_cut_off_a_pass(self):
+        now = [10000]
+        sent = []
+        seats = ("acme-api", "acme-web", "acme-app")
+
+        def send(request, timeout):
+            if now[0] < 10180:
+                now[0] += 1
+                raise ConnectionRefusedError
+            now[0] += 8
+            sent.append(request.data)
+            return io.BytesIO(b'{"ok": true, "result": true}')
+
+        clock = lambda: now[0]
+        with patch.object(notify.time, "time", clock), \
+                patch.object(notify.time, "monotonic", clock), \
+                patch("urllib.request.urlopen", side_effect=send):
+            for seat in seats:
+                notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+            now[0] = 10180
+            notify.retry_pending()
+        self.assertEqual([notify._read_event(notify._card_key(s))["status"] for s in seats],
+                         ["delivered"] * len(seats))
+        self.assertEqual(len(sent), len(seats))
+
+    def test_a_pass_past_its_posting_budget_honors_off_webhook_but_keeps_missing_webhook(self):
+        channels.choose("discord")
+        hook = config.SECRETS / "discord_webhook"
+        for mode in ("off", "missing"):
+            with self.subTest(mode):
+                for path in notify.outbox().glob("*.json"):
+                    path.unlink()
+                now = [10000]
+                sent = []
+                hook.write_text("http://127.0.0.1:9/old")
+
+                def send(request, timeout):
+                    if now[0] < 10180:
+                        now[0] += 1
+                        raise ConnectionRefusedError
+                    if now[0] == 10180:
+                        if mode == "off":
+                            hook.write_text("off")
+                        else:
+                            hook.unlink()
+                        now[0] += timeout
+                        raise TimeoutError
+                    sent.append(request.data)
+                    return io.BytesIO(b'{"id": "1234"}')
+
+                clock = lambda: now[0]
+                with patch.dict(os.environ, {"AGENTKIT_DISCORD_WEBHOOK": ""}), \
+                        patch.object(notify.time, "time", clock), \
+                        patch.object(notify.time, "monotonic", clock), \
+                        patch("urllib.request.urlopen", side_effect=send):
+                    for seat in ("acme-web", "acme-api"):
+                        notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+                    now[0] = 10180
+                    notify.retry_pending()
+                    status = notify._read_event(notify._card_key("acme-api"))["status"]
+                    self.assertEqual(status, "disabled" if mode == "off" else "pending")
+                    hook.write_text("http://127.0.0.1:9/new")
+                    now[0] = 10360
+                    notify.retry_pending()
+                self.assertEqual(any(b"acme-api" in body for body in sent), mode == "missing")
+                self.assertTrue(any(b"acme-web" in body for body in sent))
+
+    def test_a_damaged_outbox_record_does_not_block_other_retries(self):
+        now = [10000]
+        sent = []
+        warnings = []
+
+        def send(request, timeout):
+            if now[0] < 10180:
+                raise ConnectionRefusedError
+            sent.append(request.data)
+            return io.BytesIO(b'{"ok": true, "result": true}')
+
+        clock = lambda: now[0]
+        with patch.object(notify.time, "time", clock), \
+                patch.object(notify.time, "monotonic", clock), \
+                patch("urllib.request.urlopen", side_effect=send):
+            for seat in ("acme-api", "acme-web"):
+                notify._send_card(seat, "done", {"episode": seat}, {"reason": "Merged."})
+            bad = notify.outbox() / f"{notify._card_key('acme-web')}.json"
+            bad.write_bytes(bad.read_bytes().replace(b'"status":', b'"statuq":'))
+            (notify.outbox() / "0000-list.json").write_text("[1, 2]\n")
+            (notify.outbox() / "0001-nokind.json").write_text(
+                json.dumps({"id": "0001-nokind", "status": "pending", "session": "acme-bad"}) + "\n")
+            now[0] = 10180
+            notify.retry_pending(log=warnings.append)
+        self.assertTrue(any(b"acme-api" in body for body in sent))
+        self.assertEqual(notify._read_event(notify._card_key("acme-api"))["status"], "delivered")
+        self.assertEqual(len(warnings), 3)
+
     def test_a_broken_choice_keeps_the_card_until_repaired(self):
         self.choose(chat=True)
         self.assertEqual(self.send(), 1)
