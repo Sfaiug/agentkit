@@ -326,7 +326,7 @@ def asked_as(launched, typed=False):
             pass
         pending = questions.pending(seat)
         if typed and pending:       # their words first: what is asked since is read after them
-            with suppress(OSError, config.Error):
+            with suppress(OSError, config.Error), harness.one_read():
                 pending = questions.pending(seat, notify.reply_at(seat, 0) or 0, notify.dialog_answers)
         if resolve(launched) == seat:
             return seat, pending

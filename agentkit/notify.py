@@ -698,8 +698,9 @@ def answer_written(name, at=None, wait=0):
     while since is not None:
         notice = last(name) or {}
         first = min((said(notice, q) for q in questions(notice)), default=since)
-        with harness.one_read():
-            typed, dialogs = reply_at(name, first, seat), dialog_answers(name, seat)
+        # dialogs take the whole conversation: a prompt waits for its own message alone, and leaves them to the next look
+        with nullcontext() if wait else harness.one_read():
+            typed, dialogs = reply_at(name, first, seat), [] if wait else dialog_answers(name, seat)
         for when, replies, asked in dialogs:
             if when > first:
                 native_answered = bool(answered(name, at or time.time(), typed=when, replies=replies,
