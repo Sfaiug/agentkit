@@ -1786,12 +1786,8 @@ def execute(lp, role, text, name):
                                                                      "files": getattr(lp, "files", ()),
                                                                      "scratch": lp.scratch,
                                                                      "artifacts": sorted(getattr(lp, "artifacts", ())),
-                                                                     # done counts as the gate before the first review will: a first
-                                                                     # build and the repair of its own checks, no other fixer's turn
                                                                      "lines": (run_record.policy_of(lp.state)["executor_lines"]
-                                                                               if (role == "executor" or name.startswith("fixer"))
-                                                                               and first_review_due(lp)
-                                                                               else "no limit"),
+                                                                               if first_review_due(lp) else "no limit"),
                                                                      "limit": lp.done_when_limit,
                                                                      "silence": lp.turn_limit},
                                                              handover=handover,
@@ -2736,8 +2732,9 @@ def rounds(lp):
 
 def first_review_due(lp):
     """Whether the change still waits for the first review, the one review its size is counted
-    for (`first_review_ceiling`)."""
+    for (`first_review_ceiling`). Landing is past that gate even when review was off."""
     return not (lp.scratch or lp.state.get("review_pr")
+                or (lp.state.get("review_pending") or {}).get("record") is False
                 or transitions.change_reviewed(change=transitions.change_of(lp.state)))
 
 

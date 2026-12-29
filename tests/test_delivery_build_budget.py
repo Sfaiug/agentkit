@@ -64,7 +64,7 @@ class DeliveryBuildBudget(unittest.TestCase):
                     for text in (f"{SAID} {COUNTED}", "formatted as the project",
                                  "drops no asked-for behaviour"):
                         self.assertIn(text, prompt)
-                    self.assertNotIn("already add", prompt)
+                    self.assertIn("commits already add 0.", prompt)
                 else:
                     self.assertNotIn(SAID, prompt)
 
@@ -112,6 +112,7 @@ class DeliveryBuildBudget(unittest.TestCase):
         for _session, body in bodies:
             for text in (f"{SAID} {COUNTED}", PROSE, CEILING):
                 self.assertIn(text, body)
+            self.assertNotIn("commits already add", body)  # no repository to count
         self.assertNotIn(CEILING, change_rules.told({"at_ceiling": True, "reverts": "HEAD"}))
 
 

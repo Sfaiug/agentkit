@@ -135,6 +135,8 @@ class SameLines(Round, unittest.TestCase):
         self.assertEqual([r["role"] for r in self.fakes["claude"].runs()], ["executor", "fixer"])
         prompt = (self.run_dir / "round-1/rebase-fixer/prompt.md").read_text()
         self.assertIn("## Resolve the rebase conflict", prompt)
+        self.assertIn("A first review takes at most 300", prompt)
+        self.assertIn("commits already add 0.", prompt)  # the first commit is still being replayed
 
 
 class FixRound(Round, unittest.TestCase):

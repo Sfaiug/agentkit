@@ -1154,18 +1154,19 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     # What its commits add by then is said at each attempt: of 272 tasks `from:` a branch 28 began
     # over the limit (Dec 2026). Half of those were cut to fit and merged, so none is refused for it.
     def budget():
-        lines, base, held = (checks or {}).get("lines", "no limit"), (checks or {}).get("base"), 0
+        lines, base = (checks or {}).get("lines", "no limit"), (checks or {}).get("base")
         said = change_rules.told(checks) if base else ""
         if lines == "no limit":
             return said
+        count = ""
         if base:
             with suppress(config.Error):        # without a count the limit alone is said
                 base = gitcall.integrated_base(workspace, base, checks.get("upstream"))
                 held, _ = transitions.seat_lines(workspace, base, "HEAD", lines)
+                count = f"This branch's commits already add {held}. "
         return (f"A first review takes at most {lines} added lines as `ak hand-in done` counts them before "
                 "you finish, tests included, each formatted as the project formats code. "
-                + f"This branch's commits already add {held}. " * bool(held)
-                + "A change drops no asked-for behaviour to fit.\n\n" + said)
+                f"{count}A change drops no asked-for behaviour to fit.\n\n{said}")
 
     def opened(text):
         # the executor and fixer bodies already carry the note in the context header; the

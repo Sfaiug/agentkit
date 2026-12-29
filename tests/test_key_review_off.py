@@ -123,6 +123,8 @@ class ReviewOff(unittest.TestCase):
                 self.assertTrue(state["merged"])
                 self.assertEqual([turn["role"] for turn in fakes["claude"].runs()],
                                  ["fixer"] if pr else ["executor", "fixer"])
+                prompt = Path(fakes["claude"].runs()[-1]["argv"][3]).read_text()
+                self.assertNotIn("A first review takes at most", prompt)
                 self.assertEqual(fakes["codex"].n, 0)
 
     def test_unmerged_prs_run_the_suite_without_review(self):
