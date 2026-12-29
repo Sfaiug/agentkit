@@ -25,6 +25,7 @@ desktop reaches them through `tools/desktop-mcp.py`, whose xdotool calls land on
 
 import ctypes
 import ctypes.util
+import fcntl
 import json
 import os
 import pwd
@@ -631,11 +632,13 @@ def apt_install(packages):
             raise config.Error(f"{' '.join(cmd[:5])} exited {proc.returncode}")
 
 
-def mcp_package_version():
+def mcp_package_version(root=None):
     """The installed Playwright MCP version, or None when it is not there."""
+    package = (mcp_dir() if root is None else root) / "node_modules" / "@playwright" / "mcp"
+    if not (package / "cli.js").is_file():
+        return None
     try:
-        text = (mcp_dir() / "node_modules" / "@playwright" / "mcp" / "package.json") \
-            .read_text(encoding="utf-8")
+        text = (package / "package.json").read_text(encoding="utf-8")
     except OSError:
         return None
     try:
@@ -645,27 +648,67 @@ def mcp_package_version():
     return version if isinstance(version, str) else None
 
 
-def ensure_mcp_package(again):
-    """Put the pinned package into the bridge directory, once, or `again` after one that was cut off."""
-    if mcp_package_version() == PLAYWRIGHT_MCP_VERSION and not again:
-        return
+def _remove_tree(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def ensure_mcp_package(mark_pending=None):
+    """Put the pinned package into the bridge directory, once, via a clean staging tree."""
+    if mcp_package_version() == PLAYWRIGHT_MCP_VERSION:
+        return "already installed"
     if shutil.which("npm") is None:
         raise config.Error("npm is not installed here, so the browser MCP server cannot be "
                            "installed; install node first")
-    mcp_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
-    cmd = ["npm", "install", "--prefix", str(mcp_dir()), "--save-exact",
+    target = mcp_dir()
+    stage = target.with_name(f"{target.name}.new")
+    old = target.with_name(f"{target.name}.old")
+    try:
+        _remove_tree(stage)
+        stage.mkdir(mode=0o700, parents=True)
+    except OSError as exc:
+        raise config.Error(f"cannot prepare {stage}: {exc}") from None
+    cmd = ["npm", "install", "--prefix", str(stage), "--save-exact",
            f"@playwright/mcp@{PLAYWRIGHT_MCP_VERSION}"]
     try:
-        proc = subprocess.run(cmd, timeout=APT_CAP, env=config.child_env())
-    except subprocess.TimeoutExpired:
-        raise config.Error(f"npm install did not finish within {APT_CAP}s") from None
-    except OSError as exc:
-        raise config.Error(f"cannot run npm: {exc}") from None
-    if proc.returncode != 0:
-        raise config.Error(f"npm install exited {proc.returncode}")
-    if mcp_package_version() != PLAYWRIGHT_MCP_VERSION:
-        raise config.Error("npm reported success but the pinned Playwright MCP package "
-                           "is still missing")
+        try:
+            proc = subprocess.run(cmd, timeout=APT_CAP, env=config.child_env())
+        except subprocess.TimeoutExpired:
+            raise config.Error(f"npm install did not finish within {APT_CAP}s") from None
+        except OSError as exc:
+            raise config.Error(f"cannot run npm: {exc}") from None
+        if proc.returncode != 0:
+            raise config.Error(f"npm install exited {proc.returncode}")
+        if mcp_package_version(stage) != PLAYWRIGHT_MCP_VERSION:
+            raise config.Error("npm reported success but the pinned Playwright MCP package "
+                               "is still missing")
+        if mark_pending is not None:
+            mark_pending()
+        try:
+            _remove_tree(old)
+            if target.exists() or target.is_symlink():
+                target.rename(old)
+            try:
+                stage.rename(target)
+            except OSError:
+                if ((old.exists() or old.is_symlink())
+                        and not (target.exists() or target.is_symlink())):
+                    old.rename(target)
+                raise
+        except OSError as exc:
+            raise config.Error(f"cannot place {target}: {exc}") from None
+        try:
+            _remove_tree(old)
+        except OSError:
+            pass
+    finally:
+        try:
+            _remove_tree(stage)
+        except OSError:
+            pass
+    return "installed"
 
 
 def render_mcp_unit():
@@ -779,6 +822,32 @@ def setup_refusal():
     return None
 
 
+def _install_mcp_unit(rendered, mark_pending):
+    """Replace the system unit via a sibling temp file so a cut copy never leaves a partial unit."""
+    staged = BRIDGE / "rendered-units" / MCP_UNIT
+    try:
+        staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        staged.write_text(rendered, encoding="utf-8")
+        staged.chmod(0o600)
+    except OSError as exc:
+        raise config.Error(f"cannot stage {MCP_UNIT}: {exc}") from None
+    tmp = UNIT_DIR / f".{MCP_UNIT}.tmp"
+    try:
+        sudo_run(["sudo", "-n", "install", "-m", "644", str(staged), str(tmp)],
+                 f"install {MCP_UNIT}")
+        mark_pending()
+        sudo_run(["sudo", "-n", "mv", "-f", str(tmp), str(UNIT_DIR / MCP_UNIT)],
+                 f"install {MCP_UNIT}")
+    except BaseException:
+        try:
+            if tmp.is_symlink() or tmp.exists():
+                subprocess.run(["sudo", "-n", "rm", "-f", str(tmp)],
+                               timeout=APT_CAP, env=config.child_env())
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+
+
 def ensure_mcp_service():
     """Set the shared server up once: pinned package, unit, enabled and active.
 
@@ -795,44 +864,56 @@ def ensure_mcp_service():
         return refused
     rendered = render_mcp_unit()
     try:
-        installed = (UNIT_DIR / MCP_UNIT).read_text(encoding="utf-8")
-    except OSError:
-        installed = None
-    # It is there until the server runs what it holds: an update cut off on its way is made again.
-    staged = BRIDGE / "rendered-units" / f"{MCP_UNIT}.new"
-    cut = staged.exists()
-    changed = cut or installed != rendered or mcp_package_version() != PLAYWRIGHT_MCP_VERSION
-    if changed:
-        staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        BRIDGE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock_file = (BRIDGE / "mcp.lock").open("a", encoding="utf-8")
+    except OSError as exc:
+        raise config.Error(f"cannot lock {MCP_UNIT}: {exc}") from None
+    with lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
-            staged.write_text(rendered, encoding="utf-8")
-            staged.chmod(0o600)
-        except OSError as exc:
-            raise config.Error(f"cannot stage {MCP_UNIT}: {exc}") from None
-        ensure_mcp_package(cut)
-        sudo_run(["sudo", "-n", "install", "-m", "644", str(staged),
-                  str(UNIT_DIR / MCP_UNIT)], f"install {MCP_UNIT}")
-        code, _ = systemctl(["daemon-reload"], sudo=True)
-        if code != 0:
-            raise config.Error(f"systemctl daemon-reload exited {code}")
-    code, out = systemctl(["is-enabled", MCP_UNIT])
-    if not (code == 0 and out.strip() == "enabled"):
-        code, _ = systemctl(["enable", MCP_UNIT], sudo=True)
-        if code != 0:
-            raise config.Error(f"systemctl enable {MCP_UNIT} exited {code}")
-    if mcp_active():
+            installed = (UNIT_DIR / MCP_UNIT).read_text(encoding="utf-8")
+        except OSError:
+            installed = None
+        # Stays from committing a package or unit swap until systemd runs the new server.
+        pending = BRIDGE / "mcp.pending"
+        need_package = mcp_package_version() != PLAYWRIGHT_MCP_VERSION
+        need_unit = installed != rendered
+        changed = need_package or need_unit or pending.exists()
         if changed:
-            code, _ = systemctl(["restart", MCP_UNIT], sudo=True)
+            def mark_pending():
+                try:
+                    pending.write_text("", encoding="utf-8")
+                    pending.chmod(0o600)
+                except OSError as exc:
+                    raise config.Error(f"cannot record {MCP_UNIT} update: {exc}") from None
+
+            if need_package:
+                ensure_mcp_package(mark_pending)
+            if need_unit:
+                _install_mcp_unit(rendered, mark_pending)
+            code, _ = systemctl(["daemon-reload"], sudo=True)
             if code != 0:
-                raise config.Error(f"systemctl restart {MCP_UNIT} exited {code}")
-            staged.unlink(missing_ok=True)
-            return "updated and restarted"
-        return "already active"
-    code, _ = systemctl(["start", MCP_UNIT], sudo=True)
-    if code != 0:
-        raise config.Error(f"systemctl start {MCP_UNIT} exited {code}")
-    staged.unlink(missing_ok=True)
-    return "installed and started" if changed else "started"
+                raise config.Error(f"systemctl daemon-reload exited {code}")
+        code, out = systemctl(["is-enabled", MCP_UNIT])
+        if not (code == 0 and out.strip() == "enabled"):
+            code, _ = systemctl(["enable", MCP_UNIT], sudo=True)
+            if code != 0:
+                raise config.Error(f"systemctl enable {MCP_UNIT} exited {code}")
+        active = mcp_active()
+        if active and not changed:
+            return "already active"
+        verb = "restart" if active else "start"
+        code, _ = systemctl([verb, MCP_UNIT], sudo=True)
+        if code != 0:
+            raise config.Error(f"systemctl {verb} {MCP_UNIT} exited {code}")
+        if changed:
+            pending.unlink(missing_ok=True)
+            try:
+                _remove_tree(mcp_dir().with_name(f"{mcp_dir().name}.old"))
+            except OSError:
+                pass
+            return "updated and restarted" if active else "installed and started"
+        return "started"
 
 
 def install(argv):

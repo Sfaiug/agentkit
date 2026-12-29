@@ -10,8 +10,10 @@ systemctl and subprocess are injected fakes, HOME is a temporary directory.
 import io
 import json
 import sys
+import threading
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,14 +64,21 @@ class OneServer(unittest.TestCase):
     def fake_run(self, cmd, **kwargs):
         self.commands.append(list(cmd))
         if cmd[0] == "npm":
-            package = browser.mcp_dir() / "node_modules" / "@playwright" / "mcp"
+            prefix = Path(cmd[cmd.index("--prefix") + 1]) if "--prefix" in cmd \
+                else browser.mcp_dir()
+            package = prefix / "node_modules" / "@playwright" / "mcp"
             package.mkdir(parents=True, exist_ok=True)
             (package / "package.json").write_text(
                 json.dumps({"version": browser.PLAYWRIGHT_MCP_VERSION}))
+            (package / "cli.js").write_text("// fake\n")
         elif cmd[:3] == ["sudo", "-n", "install"]:
             staged, target = Path(cmd[-2]), Path(cmd[-1])
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(staged.read_bytes())
+        elif cmd[:3] == ["sudo", "-n", "mv"]:
+            Path(cmd[-2]).replace(Path(cmd[-1]))
+        elif cmd[:3] == ["sudo", "-n", "rm"]:
+            Path(cmd[-1]).unlink(missing_ok=True)
         return SimpleNamespace(returncode=int(cmd[0] == self.failing), stdout="", stderr="")
 
     def fake_systemctl(self, args, sudo=False, cap=120):
@@ -162,8 +171,123 @@ class OneServer(unittest.TestCase):
             package.write_text('{"version": "0.0.1"}')
             self.assertRaisesRegex(browser.config.Error, self.failing, browser.ensure_mcp_service)
             self.failing = None
+            self.commands.clear()
             self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+            # Package-only updates never rewrite an already-matching systemd unit.
+            self.assertFalse(any(c[:3] == ["sudo", "-n", "install"] for c in self.commands))
             self.assertEqual(browser.ensure_mcp_service(), "already active")
+
+    def test_interrupted_unit_copy_keeps_existing_unit_and_needs_no_npm(self):
+        browser.ensure_mcp_service()
+        self.active = self.enabled = True
+        unit = browser.UNIT_DIR / browser.MCP_UNIT
+        original = unit.read_text(encoding="utf-8")
+        # Node moved and npm is absent: a unit-only update must not become an npm requirement.
+        moved = lambda name: {"node": "/opt/node/bin/node", "npm": None}.get(
+            name, self.fake_which(name))
+        with patch.object(browser.shutil, "which", side_effect=moved):
+            # A truncated copy into the sibling temp file leaves the live unit intact.
+            def partial_install(cmd, **kw):
+                if cmd[:3] == ["sudo", "-n", "install"]:
+                    Path(cmd[-1]).write_bytes(Path(cmd[-2]).read_bytes()[:100])
+                    return SimpleNamespace(returncode=-25, stdout="", stderr="")
+                return self.fake_run(cmd, **kw)
+            with patch.object(browser.subprocess, "run", side_effect=partial_install):
+                self.assertRaisesRegex(browser.config.Error, "exited -25",
+                                       browser.ensure_mcp_service)
+            self.assertEqual(unit.read_text(encoding="utf-8"), original)
+            self.assertFalse((browser.UNIT_DIR / f".{browser.MCP_UNIT}.tmp").exists())
+            # A transient sudo launch error also retries cleanly without npm.
+            def sudo_oserror(cmd, **kw):
+                if cmd[:3] == ["sudo", "-n", "install"]:
+                    raise OSError("temporary process limit")
+                return self.fake_run(cmd, **kw)
+            with patch.object(browser.subprocess, "run", side_effect=sudo_oserror):
+                self.assertRaisesRegex(browser.config.Error, "temporary process limit",
+                                       browser.ensure_mcp_service)
+            self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+            self.assertEqual(unit.read_text(encoding="utf-8"), browser.render_mcp_unit())
+            self.assertEqual(browser.ensure_mcp_service(), "already active")
+
+    def test_interrupted_package_unpack_recovers_in_a_clean_tree(self):
+        browser.ensure_mcp_service()
+        self.active = self.enabled = True
+        pkg_dir = browser.mcp_dir() / "node_modules/@playwright/mcp"
+        (pkg_dir / "package.json").write_text('{"version": "0.0.1"}')
+        cli = pkg_dir / "cli.js"
+        seen_prefixes = []
+        # First npm writes a partial tree + leftover backup into its prefix and dies (-9).
+        def cut_npm(cmd, **kw):
+            if cmd[0] == "npm":
+                prefix = Path(cmd[cmd.index("--prefix") + 1])
+                seen_prefixes.append((prefix, list(prefix.iterdir())))
+                partial = prefix / "node_modules/@playwright/mcp"
+                partial.mkdir(parents=True, exist_ok=True)
+                (partial / "package.json").write_text(
+                    json.dumps({"version": browser.PLAYWRIGHT_MCP_VERSION}))
+                backup = prefix / "node_modules/@playwright/.mcp-leftover"
+                backup.mkdir()
+                (backup / "stale.js").write_text("old")
+                return SimpleNamespace(returncode=-9, stdout="", stderr="")
+            return self.fake_run(cmd, **kw)
+        with patch.object(browser.subprocess, "run", side_effect=cut_npm):
+            self.assertRaisesRegex(browser.config.Error, "exited -9", browser.ensure_mcp_service)
+        # Live package was untouched by the failed staged unpack.
+        self.assertEqual(browser.mcp_package_version(), "0.0.1")
+        self.assertTrue(cli.is_file())
+        # Retry receives a fresh empty prefix and replaces the package cleanly.
+        def check_clean_npm(cmd, **kw):
+            if cmd[0] == "npm":
+                prefix = Path(cmd[cmd.index("--prefix") + 1])
+                seen_prefixes.append((prefix, list(prefix.iterdir())))
+            return self.fake_run(cmd, **kw)
+        with patch.object(browser.subprocess, "run", side_effect=check_clean_npm):
+            self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+        self.assertEqual([entries for _, entries in seen_prefixes], [[], []])
+        self.assertEqual(browser.mcp_package_version(), browser.PLAYWRIGHT_MCP_VERSION)
+        self.assertTrue(cli.is_file())
+        # A pre-existing half-unpacked live tree (package.json without cli.js) is also replaced.
+        cli.unlink()
+        self.assertIsNone(browser.mcp_package_version())
+        self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+        self.assertTrue(cli.is_file())
+
+    def test_overlapping_installs_serialize_through_restart_cleanup(self):
+        browser.ensure_mcp_service()
+        self.active = self.enabled = True
+        unit = browser.UNIT_DIR / browser.MCP_UNIT
+        real_flock = browser.fcntl.flock
+        for verb, pin in (("start", "0.0.83"), ("restart", "0.0.84")):
+            self.active = verb == "restart"
+            if self.active:
+                unit.write_text(unit.read_text(encoding="utf-8").replace(
+                    "/fake/bin/node", "/old/bin/node"))
+            running = []
+            launched, queued = threading.Event(), threading.Event()
+            def control(args, **kw):
+                result = self.fake_systemctl(args, **kw)
+                if args[0] == "restart" or (args[0] == "start" and not self.active):
+                    running.append(browser.mcp_package_version())
+                    self.active = True
+                    if threading.current_thread() != threading.main_thread():
+                        launched.set()
+                        self.assertTrue(queued.wait(5))
+                return result
+            def traced_flock(fh, op):
+                if threading.current_thread() == threading.main_thread():
+                    queued.set()
+                return real_flock(fh, op)
+            with patch.object(browser, "systemctl", side_effect=control), \
+                    patch.object(browser.fcntl, "flock", side_effect=traced_flock), \
+                    patch.object(browser, "PLAYWRIGHT_MCP_VERSION", browser.PLAYWRIGHT_MCP_VERSION), \
+                    ThreadPoolExecutor(1) as pool:
+                first = pool.submit(browser.ensure_mcp_service)
+                self.assertTrue(launched.wait(5))
+                browser.PLAYWRIGHT_MCP_VERSION = pin
+                self.assertEqual(browser.ensure_mcp_service(), "updated and restarted")
+                first.result(timeout=5)
+                self.assertEqual(browser.ensure_mcp_service(), "already active")
+            self.assertEqual(running[-1], pin)
 
     def test_foreign_stack_is_left_untouched(self):
         units = self.home / "units"
