@@ -77,7 +77,7 @@ class ApplyDraftGrid(Sessions):
         self.assertEqual(self.config.read_bytes(), raw)
 
         self.click("↓ Choose sessions", "Choose") if mouse else self.term.keys("Right")
-        self.assertIn("high, xhigh", self.term.wait("Already up to date"))
+        self.assertIn("high, xhigh", self.term.wait("Up to date except orchestrates"))
         self.click("high, xhigh", "■") if mouse else self.term.keys("Left", "Space")
         self.term.wait("\n  3 sessions  − Opus 5.5 high + xhigh")
         self.apply(mouse, 3)
@@ -134,7 +134,7 @@ class ApplyDraftGrid(Sessions):
         akconfig.write(self.home, {**MODELS, "fable": {"harness": "claude", "effort": "low"}},
                        workers=["fable"], reviewers=["astra"])
         self.term.keys("Left")
-        screen = self.term.wait("Already up to date")
+        screen = self.term.wait("Up to date except orchestrates")
         self.assertIn("Fable 5.1            ■ xhigh", screen)
         self.term.keys("Escape", "Escape")
         self.term.wait(BACK)

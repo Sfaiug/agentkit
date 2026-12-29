@@ -40,7 +40,7 @@ class ApplyStaysOpen(Sessions):
                          ([["opus", "fable"]] * 2, [self.before[n] for n in ("acme-c", "acme-d")]))
 
         self.term.keys("Left")
-        self.assertNotIn("✓ 2 sessions updated", self.term.wait("Already up to date"))
+        self.assertNotIn("✓ 2 sessions updated", self.term.wait("Up to date except reviews"))
 
         self.click("□ reviews", "reviews")
         self.term.wait(lambda s: "■ reviews" in s and "\n  2 sessions  + 6 Astra medium" in s

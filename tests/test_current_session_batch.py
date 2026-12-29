@@ -51,6 +51,7 @@ class CurrentSessionBatch(Sandbox):
         for checked in (set(records), {"damaged"}, {"gone"}, set()):
             with self.subTest(checked=checked), self.assertRaisesRegex(config.Error, "orchestrator pool"):
                 current_roles.batch(self.cfg, records, checked, original, {}, {"orchestrator"})
+        self.assertNotIn("orchestrator", current_roles.unticked(self.cfg, records, original, {}, {"executor"}))
 
     def test_only_running_fable_includes_a_fallback(self):
         original = {"orchestrator": "astra", "workers": ["opus"]}

@@ -8171,6 +8171,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         proposed, refused = current_roles.batch(cfg, checked_records, checked_records, original, draft, included)
         sheet.kept = {(m, n): e for n, role in enumerate(config.ROLE_EFFORTS) if n
                       for m, e in current_roles.kept(cfg, checked_records, proposed, role).items()}
+        sheet.rest = () if proposed else current_roles.unticked(cfg, checked_records, original, draft, included)
         if not proposed:
             question, work, restarted = None, {}, frozenset()
             return None
@@ -8264,7 +8265,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 said["no session to apply them to"] = []
                 return None
             moving = [m for m in work.values() if not isinstance(m, str)]
-            what = apply_panel.change(moving, labels)
+            what = apply_panel.change(moving, labels, sheet.rest)
             panel, hits, targets = apply_panel.render(
                 cfg, included, seats, selection.checked, len(moving), expanded=opened,
                 labels=labels, what=what, at=None if terminal.away() else here)
