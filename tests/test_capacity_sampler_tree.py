@@ -51,6 +51,22 @@ class SamplerTree(unittest.TestCase):
         self.sample(1.5)
         self.assertEqual(history.get("run")["peak_rss_mb"], 5.5)
 
+    def test_a_run_in_its_own_unit_peaks_at_what_that_holds_and_any_other_at_its_trees_rss(self):
+        self.children()
+        root = self.proc.with_name("cgroup")
+        self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(root)))
+        for name, held in (("agentkit-run-run.service", 60), ("agentkit-run-run-2.scope", 60),
+                           ("agentkit-run-run-of-another.service", 3.5), ("agentkit-seat-fix-api.scope", 3.5)):
+            with self.subTest(name):
+                (unit := root / "runs.slice" / name).mkdir(parents=True)
+                (self.proc / "10/cgroup").write_text(f"0::/runs.slice/{name}\n")
+                # Of the 90 MiB it holds 50 are file cache, which its reclaim frees; 20 are in swap.
+                (unit / "memory.current").write_text(str(90 << 20))
+                (unit / "memory.stat").write_text(f"active_file {20 << 20}\ninactive_file {30 << 20}\n")
+                (unit / "memory.swap.current").write_text(str(20 << 20))
+                self.assertEqual(history.sample_rss("run", 10), held)
+        self.assertEqual(history.get("run")["peak_rss_mb"], 60)
+
     def test_confirm_children_without_listing_the_host_or_reading_other_processes(self):
         self.children()
         with patch.object(os, "listdir", wraps=os.listdir) as listed, \
