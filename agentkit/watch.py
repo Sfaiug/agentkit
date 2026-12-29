@@ -2716,10 +2716,13 @@ def screen_rule(harness, pane):
                 # its composer always has one.
                 # A draft a wrap or a newline took past its prompt row goes on in rows indented
                 # under it, a mark at the head of one its text, down to that chrome, as
-                # `_composer_rows` reads it.
+                # `_composer_rows` reads it, or to where the background it is drawn on ends.
+                shades = _shades(raws)
+
                 def under(index):
                     for row in range(index + 1, len(region)):
-                        if chrome_line(chrome, region[row]):
+                        if (chrome_line(chrome, region[row])
+                                or shades[index] is not None and shades[row] != shades[index]):
                             return row
                         if not strip_sgr(raws[row])[:1].isspace():
                             return None
@@ -7318,7 +7321,7 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
             or (load_state()["stalls"].get(name) or {}).get("told")):
         return
     began = _stamp(live.get("turn_began"))
-    said = live.get("stop_said") or "" if side else progress_output(harness, pane_tail(pane))
+    said = live.get("stop_said") or "" if side else progress_output(harness, tail)
     if not (side or said) or stop_answered(harness, live, said, side):
         return
     answers = {"stop_nudged": stop_episode(harness, began, said), "stop_nudged_at": live.get("hooked_at") or 0}
@@ -7354,11 +7357,12 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
             return
         nudged = {"notice": since,
                   "runs": {**nudged, **{run: nudged.get(run, 0) + 1 for run in parked}}}
-    tail = pane_tail(pane)
-    if side:        # no screen there names its goal, and its server resumes none that is stopped
-        stopped = orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {})
-        tail = "" if stopped else "/goal"
-    keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, tail)
+    keys = unseen or config.name_owed(name) or unrecorded
+    if not keys:
+        # A side chat hides the goal. Even in main, a resume hint can mean the owner paused it.
+        keys = keystroke(harness, "/goal" if side else tail)
+        if keys != CONTINUE_LINE and orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {}):
+            keys = CONTINUE_LINE
     why = ("left its question out of the chat" if unseen
            else "stopped with work open, no question and no run")
     if dry_run:
@@ -8646,6 +8650,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     # the seat and switch as they stand now: this pass read them earlier,
                                     # and the switch last, as the refusal can wait on the seat's server
                                     lambda: refusal(held) == found
+                                    and not relaunch_first(held, safety_line(held))
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":

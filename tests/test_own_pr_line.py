@@ -228,7 +228,7 @@ class OwnPrLine(OwnPrLineFixture, unittest.TestCase):
         self.assertEqual(state["state"], "waiting")
         self.assertIsNone(state["review"]["done_when"])
         self.assertNotIn("final_check", state)
-        self.assertIn("runs once at landing", self.reviews[0])
+        self.assertIn("runs after a passing review", self.reviews[0])
         self.assertEqual(self.merges, [])
 
     def test_two_changes_that_pass_alone_never_both_merge(self):
