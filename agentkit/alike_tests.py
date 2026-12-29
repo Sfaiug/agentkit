@@ -60,8 +60,7 @@ def _changed_words(wt, base, keep):
 
 
 def _batch_blobs(wt, base, files):
-    # A full batch in one directory can walk the same large tree hundreds of times.
-    if len(files) != _BATCH or not isinstance(base, str) or len(base) not in (40, 64):
+    if not isinstance(base, str) or len(base) not in (40, 64):
         return {}
     if not re.fullmatch(r"[0-9a-f]+", base):
         return {}
@@ -76,9 +75,12 @@ def _batch_blobs(wt, base, files):
     return blobs
 
 
-def _file_words(wt, base, files, *, changed=None):
+def _file_words(wt, base, files, *, changed=None, subsequent=False):
     """Reduce each file to a length and its matches unless `nearest` needs the full sets."""
-    blobs = _batch_blobs(wt, base, files)
+    # Even the last batch can walk the same large tree hundreds of times. A single
+    # remaining path or a small suite needn't start another Git process.
+    listed = len(files) == _BATCH or (subsequent and len(files) > 1)
+    blobs = _batch_blobs(wt, base, files) if listed else {}
     req = b"".join(blobs.get(p) or os.fsencode(f"{base}:{p}\0") for p in files)
     out = _run(wt, "cat-file", "--batch", "-z", data=req)
     if out is None:
@@ -122,7 +124,7 @@ def scores(wt, base, times, files, renamed):
     paths = list(dict.fromkeys(entries.values()))
     matches = {}
     for i in range(0, len(paths), _BATCH):
-        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed)
+        batch = _file_words(wt, base, paths[i:i + _BATCH], changed=changed, subsequent=i > 0)
         if batch is None:
             return {}
         matches.update(batch)
