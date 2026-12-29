@@ -1162,7 +1162,7 @@ def finish_own_lines(cfg, log):
 RULE = r"[─━═\-╭╮╰╯┌┐└┘]+"
 # The marks a composer's prompt row opens on, in any harness, for every reader: one a reader
 # misses hides the composer, and a harness may draw another for one effort of a model (`»`).
-PROMPT = "❯›⟩»"
+PROMPT = "❯›⟩»▌"
 FOOTER = re.compile(rf"(?:{RULE}|[>{PROMPT}])$", re.I)
 _SCREEN = {}
 
@@ -2896,12 +2896,6 @@ def _pane_frame(pane, server):
     return (height, captured) if height > 0 and strip_sgr(captured).strip() else None
 
 
-def _queue_hidden(harness, frame):
-    """Whether that launch pane has no room for the queue: too few rows, or a card open in it that is
-    taller, which draws its question alone, every row indented, and no composer at the left edge."""
-    return frame[0] < screen(harness)["queue_rows"] or not re.search(rf"(?m)^[{PROMPT}]", strip_sgr(frame[1]))
-
-
 def _launch_frame(name, server):
     return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
 
@@ -2944,6 +2938,17 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
+def _tall_card(name, harness, pane, record):
+    """An open card without queue controls can still identify itself by its question."""
+    read = record.get("unasked") and harness_load(harness)._hook("tall_card")
+    if not read or not (card := read(pane)):
+        return None
+    title, fits = card
+    matches = {q["id"]: q["text"] for q in _turn_questions(name, record) if fits(q["text"])}
+    if matches:
+        return (next(iter(matches.values())) if len(matches) == 1 else title), list(matches)
+
+
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
@@ -2960,7 +2965,7 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     cards = dict.fromkeys(hidden, True) | cards
     waits = {qid for qid, waiting in cards.items() if waiting}
     if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
-            and (launch := frame()) and not _queue_hidden(harness, launch)
+            and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
             and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
         cards = dict.fromkeys(cards, False)
@@ -2987,7 +2992,7 @@ def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False)
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
         frame = frame()
-        if active and frame and not _queue_hidden(harness, frame):
+        if active and frame and frame[0] >= limit:
             origins.retire(active)
     if beside:
         cards = previous.get("queue_cards") or {}
@@ -2999,13 +3004,12 @@ def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False)
         # leave as many of the confirmed ids as were drawn. A count alone never says which went.
         live = {q["id"] for q in _turn_questions(name)}
         try:
-            hidden = (frame and _queue_hidden(harness, frame)
-                      and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE))
+            hidden = frame and frame[0] < limit and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
         except config.Error:
             hidden = False
         exact = hidden and live <= set(group) and len(live) == previous["queued_group"]["drawn"]
         return [qid for qid in group if qid in live] if exact else []
-    if frame is None or _queue_hidden(harness, frame):
+    if frame is None or frame[0] < limit:
         return candidates if frame is not None or held else []
     try:
         return candidates if screen_state(harness, frame[1])[:2] == ("asking", notify.QUEUED_RULE) else []
@@ -3302,9 +3306,15 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     # kept stand, drawn no more.  An id more or less, or one more drawn, leaves which were drawn
     # unknown.
     confirmed = _question_ids(previous.get("queued_questions"))
-    prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
-    found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
-                             and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
+    prior = previous.get("queued_group") or {"question_ids": confirmed, "drawn": len(confirmed)}
+    same = set(pending) == set(_question_ids(prior))
+    if drawn is None:      # the card hides the count while a reply may still be on its way
+        found["queued_group"] = previous.get("queued_group") if same else None
+        pending = found["queued_questions"]
+        drawn = len(pending)
+    else:
+        found["queued_group"] = ({"question_ids": pending, "drawn": drawn}
+                                 if same and drawn < len(pending) and drawn <= prior["drawn"] else None)
     frame = _look_frame(name, session)      # first for the ids to retire, which are read before it
     found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame, retire=True)
     found["queue_cards"] = _queue_cards(name, harness, pane, previous, pending, drawn, frame)
@@ -3352,6 +3362,9 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         ended = None
     facts = fact, previous.get("opened_at"), previous, at, ended
     found = drawn = classify(harness, pane, *facts)
+    if (found["hooked"] == "working" and not found["interrupted"] and not found["answerable"]
+            and found["rule"] != notify.QUEUED_RULE and (card := _tall_card(name, harness, pane, previous))):
+        found.update(state="asking", authority="screen", rule=notify.QUEUED_RULE, rule_key=None, evidence=card[0])
     # What a pane that draws a side chat shows, or a busy row after its Stop, need not be the seat's:
     # its server says, or beside a side chat the hooks.  Text typed in either chat still shows.
     side, busy = side_chat(harness, pane), drawn["authority"] == "screen" and drawn["state"] in ("working", "asking")
@@ -5314,7 +5327,7 @@ def unseen(launched, harness, pane):
         found = observed(name, harness, pane, previous, time.time())
         limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
         frame = _look_frame(name, {"name": name})
-        if asks and limit is not None and frame() and not _queue_hidden(harness, frame()):
+        if asks and limit is not None and frame() and frame()[0] >= limit:
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]

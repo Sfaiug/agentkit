@@ -1154,6 +1154,26 @@ def launched(name, cwd, conversation):
     return {RECEIPT_ENV: str(prepare(name, cwd, conversation))}
 
 
+def tall_card(pane):
+    """The visible start of a question too tall for its keys (0.180.0). Only its indented
+    rows and the answer fit. A highlighted option and a typed Other answer end the title alike."""
+    from .. import watch
+    from . import codex_skip
+    rows = [(raw, plain) for raw in pane.splitlines() if (plain := watch.strip_sgr(raw).rstrip())]
+    if len(rows) < 2 or any(not row.startswith("  ") for _, row in rows):
+        return None
+    title, blue = [], codex_skip.BLUE.fullmatch(rows[0][0])
+    for raw, row in rows:
+        # A free-form answer has no prompt mark. The blue title ends just above it.
+        if blue and not codex_skip.BLUE.fullmatch(raw) or row.startswith(("  › ", "    1. ", "  Type your answer")):
+            break
+        title.append(row.strip())
+    visible = " ".join(title)
+    said = codex_skip._said(visible)
+    if said:
+        return visible, lambda text: codex_skip._said(text).startswith(said) and codex_skip._reads(visible, text)
+
+
 def skip_observer(seat, capture, receipt=None):
     """Observe standalone Ctrl+] skips on this Codex launch's pane (`codex_skip`)."""
     from . import codex_skip

@@ -1491,11 +1491,11 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
 
 
 def _launch_queue(session, answer, *, before_capture=None, recheck=False):
-    """(ids to record, pending ids, questions drawn) of the queue on the decided seat's launch pane.
+    """(ids to record, pending ids, questions drawn) on the launch pane. An open card may hide the count (None).
 
     Confirm live queued controls there without holding a seat lock over tmux, requiring
     identical pending ids before and after the capture.  With `recheck`, return None unless a
-    fresh capture still draws queued controls (and, for prior ids, on the launch pane with an id
+    fresh capture still draws the queue or its open card (and, for prior ids, on the launch pane with an id
     still pending); without ids or a launch pane, an unconfirmed recheck confirms controls only.
     """
     seat_harness, decided_seat = answer.get("question_harness"), answer.get("question_seat")
@@ -1523,7 +1523,21 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     except config.Error:
         return unconfirmed
     if (state, rule) != ("asking", QUEUED_RULE):
-        return unconfirmed
+        # The owner may have opened a card between the look and this capture. Its title
+        # confirms just that question, even when other calls are still pending.
+        card = watch._tall_card(session, seat_harness, captured, before.record) if pane and before else None
+        if not card or prior and prior.isdisjoint(card[1]):
+            return unconfirmed
+        ids = card[1]
+        after = _pending_question_ids(session)
+        if before != after or not (identity := before.identity(ids)) or identity != after.identity(ids):
+            return unconfirmed
+        if len(ids) != 1:
+            return None if recheck else ([], list(before), None)
+        if recheck:
+            answer["terminal_queue"] = identity
+            return ids, ids, None
+        return ids, list(before), None
     if not pane or not before:
         return [], [], 0
     after = _pending_question_ids(session)
