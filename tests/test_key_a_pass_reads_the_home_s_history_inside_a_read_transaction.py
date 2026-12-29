@@ -29,15 +29,11 @@ TO_WAL = "PRAGMA journal_mode=WAL"      # a first write's, on the empty file it 
 
 
 def asking(pragma):
-    """The home's rsync: each sender of ak's folder after the runs' and the rest's (history.db and
-    its WAL) writes down what `pragma` answers on it, then sends."""
+    """The home's rsync: the sender of history.db and its WAL, the one step of a pass that ignores
+    times (an `I` before the `e.` that what this rsync can do follows), writes down what `pragma`
+    answers on it, then sends."""
     return f"""#!/bin/sh
-for last; do :; done
-if [ "$last" = "$HOME/.agentkit/" ]; then
-    [ -e /tmp/rest ] && {PYTHON} -c "{ASK}" "$HOME/{DB}" "{pragma}" >>/tmp/answer
-    [ -e /tmp/runs ] && : >>/tmp/rest
-    : >>/tmp/runs
-fi
+case "$3" in *I*e.*) {PYTHON} -c "{ASK}" "$HOME/{DB}" "{pragma}" >>/tmp/answer;; esac
 exec {REAL} "$@"
 """
 
