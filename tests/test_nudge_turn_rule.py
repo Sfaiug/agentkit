@@ -360,6 +360,10 @@ class NudgeTurnRule(Sandbox):
                 subprocess.run(["git", "init", "-q", str(checkout)], check=True)
                 (checkout / "AGENTS.md").write_text(
                     "---\ntests: bash tests/all.sh\nhealth: none\nusers: none\n---\n")
+                # A landed checkout needs a commit for Git to identify its suite.
+                subprocess.run(["git", "add", "AGENTS.md"], cwd=checkout, check=True)
+                subprocess.run(["git", "-c", "user.name=acme", "-c", "user.email=acme@example.invalid",
+                                "commit", "-qm", "declare suite"], cwd=checkout, check=True)
                 with closing(sqlite3.connect(history.path())) as db, db:
                     db.execute("CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, "
                                "repo TEXT, kind TEXT, finished_at REAL)")
