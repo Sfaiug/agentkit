@@ -918,7 +918,8 @@ class SelectionEvidence(Selection):
             self._commit({src: broad}, f"b{tag}")
             self._commit({src: fixed, test: tag}, f"f{tag}")
         base = self.head()
-        self._commit({src: fixed + "c > * {\nd > * {\n"}, "h")
+        after = fixed + "c > * {\nd > * {\n"
+        self._commit({src: after}, "h")
         head = self.head()
         self.git(self.wt, "tag", "-am", "annotated", "v1", base)
         tag, tree = self.git(self.wt, "rev-parse", "v1"), self.git(self.wt, "rev-parse", f"{base}^{{tree}}")
@@ -933,9 +934,10 @@ class SelectionEvidence(Selection):
         for bound in ("MAX_TESTS", "MAX_CHANGED"):
             with patch.object(verification_patterns, bound, 0):
                 self.assertIsNone(probe(self.wt, base, head, {test: 2}))
-        # Repeated uses of the same blobs count toward MAX_CHANGE_BYTES before reading content.
-        unique_bytes = len(broad) + len(fixed) + len(fixed + "c > * {\nd > * {\n")
-        with (patch.object(verification_patterns, "MAX_CHANGE_BYTES", unique_bytes + 1),
+        charged = 2 * (len(broad) + len(fixed)) + len(fixed) + len(after)
+        with patch.multiple(verification_patterns, MAX_CHANGE_BYTES=1, MAX_BYTES=charged):
+            self.assertEqual(probe(self.wt, base, head, {test: 2}), [test])
+        with (patch.object(verification_patterns, "MAX_BYTES", charged - 1),
               patch.object(verification_patterns, "_read_blobs", side_effect=AssertionError)):
             self.assertIsNone(probe(self.wt, base, head, {test: 2}))
         for target, attr, val in ((verification_coedit, "SECONDS", 0), (verification_delta, "LIMIT", 64),

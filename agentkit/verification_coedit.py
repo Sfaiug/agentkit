@@ -108,17 +108,21 @@ def _raw_history(raw, base, width):
         return None
     commits = []
     for row in rows:
-        head, sep, body = row.partition(b"\0\n") if b"\0" in row else (row, b"", b"")
+        head, sep, body = row.partition(b"\0\n")
         commit, entries = head.decode("ascii", "replace"), ({} if not sep else _raw_entries(body + b"\0", width))
-        if not local_objects._oid(commit, width) or (b"\0" in row and not sep) or entries is None:
+        if not local_objects._oid(commit, width) or (not commits and commit != base) or entries is None:
             return None
-        commits.append((commit, entries))
-    return [entries for _, entries in commits] if commits and commits[0][0] == base else None
+        commits.append(entries)
+    return commits
 
 
 def _pair_counts(blob):
-    return (None if b"\0" in blob else
-            Counter(pair for line in blob.splitlines() for pair in set(_PUNCT_PAIR.findall(line))))
+    if b"\0" in blob:
+        return None
+    counts = Counter()
+    for line in re.finditer(rb"[^\r\n]+", blob):
+        counts.update({pair.groups() for pair in _PUNCT_PAIR.finditer(blob, *line.span())})
+    return counts
 
 
 def reintroduced(checkout, base, head, times, excluded=()):
@@ -172,26 +176,19 @@ def reintroduced(checkout, base, head, times, excluded=()):
                           "--first-parent", "-m", *_RAW_FLAGS, "--format=%x00%H", base, "--")
             if (history := _raw_history(log_raw, base, width)) is None:
                 return None
-            candidates = [
-                (src, test, se[2], se[3])
-                for entries in history if len(entries) == 2
-                for items in (tuple(entries.items()),)
-                for (src, se), (test, te) in (items, items[::-1])
-                if (src in sources and test in candidate_tests and edited(se)
-                    and te[1] in _REGULAR and (te[4] == b"A" or (te[4] == b"M" and te[0] in _REGULAR)))
-            ]
-            if not candidates:
-                return []
-            tests = list(dict.fromkeys(test for _, test, _, _ in candidates))
+            candidates = [(src, test, *entries[src][2:4]) for entries in history if len(entries) == 2
+                          for src in entries.keys() & sources.keys() if edited(entries[src])
+                          for test, entry in entries.items() if test in candidate_tests
+                          if edited(entry) or (entry[4] == b"A" and entry[1] in _REGULAR)]
+            tests = {test for _, test, _, _ in candidates}
             base_tests, head_tests = (verification_patterns._lookup(git, empty, t[0], tests) for t in trees)
             live = {t for t in tests if t in base_tests and base_tests[t] == head_tests.get(t)}
             if not (candidates := [c for c in candidates if c[1] in live]):
                 return []
-            matched_sources = list(dict.fromkeys(src for src, _, _, _ in candidates))
-            # Charge every candidate use of a blob before reading any unique blob content.
+            matched_sources = {src for src, _, _, _ in candidates}
             oids = ([oid for src in matched_sources for oid in sources[src]]
                     + [oid for _, _, old_oid, new_oid in candidates for oid in (old_oid, new_oid)])
-            if (blobs := verification_patterns._change_blobs(git, oids)) is None:
+            if (blobs := verification_patterns._change_blobs(git, oids, verification_patterns.MAX_BYTES)) is None:
                 return None
     except (gitcall.Stopped, record.StopRequested):
         raise
@@ -199,15 +196,13 @@ def reintroduced(checkout, base, head, times, excluded=()):
         return None
 
     counts = {oid: _pair_counts(blob) for oid, blob in blobs.items()}
-    risen = {src: (() if (b := counts[old]) is None or (a := counts[new]) is None else
-                   tuple(p for p, n in a.items() if n - b[p] >= 2))
-             for src in matched_sources for old, new in (sources[src],)}
-    matched = set()
-    for src, test, old_oid, new_oid in candidates:
-        if (test not in matched and len(hot := risen[src]) >= 2
-                and (b := counts[old_oid]) is not None and (a := counts[new_oid]) is not None
-                and sum(b[p] - a[p] >= 2 for p in hot) >= 2):
-            matched.add(test)
-            if len(matched) > 1:
-                return []
-    return list(matched)
+
+    def gains(old, new):
+        before, after = counts[old], counts[new]
+        if before is None or after is None:
+            return set()
+        return {pair for pair, n in after.items() if n - before[pair] >= 2}
+
+    risen = {src: gains(*sources[src]) for src in matched_sources}
+    matched = {test for src, test, old, new in candidates if len(risen[src] & gains(new, old)) >= 2}
+    return list(matched) if len(matched) == 1 else []

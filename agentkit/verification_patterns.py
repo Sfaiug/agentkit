@@ -147,12 +147,12 @@ class _GitPath(str):
         return super().encode(encoding, errors)
 
 
-def _change_blobs(git, oids):
+def _change_blobs(git, oids, budget):
     # Read each object once, but charge for every path that will scan it.
     sizes = _blob_sizes(git, dict.fromkeys(oids))
     if sizes is None:
         raise ValueError("unavailable change")
-    if sum(sizes[oid] for oid in oids) > MAX_CHANGE_BYTES:
+    if sum(sizes[oid] for oid in oids) > budget:
         return None
     return dict(_contents(git, sizes, {}))
 
@@ -165,7 +165,7 @@ def _query(git, empty, base_tree, tree, changed, allow_change_limit=False):
     after = _lookup(git, empty, tree, changed)
     if before.keys() | after.keys() != set(changed):
         raise ValueError("missing changed files")
-    if (blobs := _change_blobs(git, [*before.values(), *after.values()])) is None:
+    if (blobs := _change_blobs(git, [*before.values(), *after.values()], MAX_CHANGE_BYTES)) is None:
         if allow_change_limit:
             return None, None, "change-bytes"
         raise ValueError("excessive change")
@@ -338,7 +338,7 @@ def removed_references(checkout, before, after, edited, readers):
             pairs = {stem: (old[p], new[p]) for stem, p in _stems(edited).items() if p in old and p in new}
             same = {p: old[p] for p in readers if p in old and old[p] == new.get(p)}
             oids = [oid for pair in pairs.values() for oid in pair]
-            blobs = _change_blobs(git, oids + list(same.values()))
+            blobs = _change_blobs(git, oids + list(same.values()), MAX_CHANGE_BYTES)
     except (gitcall.Stopped, record.StopRequested):
         raise
     except (config.Error, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
