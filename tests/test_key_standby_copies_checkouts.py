@@ -123,12 +123,11 @@ class APassCopiesCheckouts(unittest.TestCase):
         first = here.install.advance()     # installed later than the home
         here.install.git("fetch", "-q", "origin")
         here.install.git("merge", "-q", "--ff-only", first)
-        here.install.git("checkout", "-qb", "mine")
-        here.install.git("commit", "-qm", "only here", "--allow-empty")
-        mine = here.install.head()
-        here.install.git("checkout", "-q", "main")
+        here.install.git("worktree", "add", "-q", "-b", "other", f"{root}/src/other")
+        self.git(here, "-C", "src/other", "commit", "-qm", "only here", "--allow-empty")
+        mine = here.install.git("rev-parse", "other")
+        here.install.git("branch", "mine", mine)
         here.install.git("branch", "local-only", mine)
-        here.install.git("worktree", "add", "-q", "-b", "other", f"{root}/src/other", mine)
         home.install.git("branch", "mine")     # same name, another commit
         home.install.git("worktree", "add", "-q", "-b", "other", f"{root}/.agentkit/work/other")
         home.install.git("checkout", "-q", "--detach")
@@ -154,6 +153,9 @@ class APassCopiesCheckouts(unittest.TestCase):
 
     def test_a_takeover_rebuilds_an_old_index_at_the_homes_commit_and_keeps_every_edit(self):
         home, here = self.home, self.here
+        for machine in (home, here):     # git records the real path through HOME
+            (machine.root / "link").symlink_to("home")
+            machine.env["HOME"] = str(machine.at / "link")
         root = self.ak_checkouts()
         self.adopt(here)
         self.git(here, "-C", AK, "worktree", "add", "-q", "-b", "ak/fix", f"{root}/{RUN}")
@@ -177,7 +179,6 @@ class APassCopiesCheckouts(unittest.TestCase):
         self.assertEqual({p.name for p in saved.iterdir()}, {"HEAD", "commondir", "gitdir"})
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(here.install.git("rev-parse", "ak/fix"), replaced)
-        self.working_repository()
         self.take_over()
         self.assertFalse((here.path / AK / "worktrees" / Path(SESSION).name).exists())
         self.assertEqual(here.install.git("rev-parse", f"refs/replaced/{replaced}"), replaced)
@@ -196,9 +197,13 @@ class APassCopiesCheckouts(unittest.TestCase):
         home, here = self.home, self.here
         root = self.ak_checkouts()
         self.adopt(here)
-        old = f".agentkit/work/{Path(RUN).name}"     # same record name, different path
-        for path, branch in ((old, "previous"), (SESSION, "old-seat")):
-            here.install.git("worktree", "add", "-q", "-b", branch, f"{root}/{path}")
+        old = f"scratch/{Path(RUN).name}"     # same record name, different path
+        here.install.git("worktree", "add", "-q", "--detach", f"{root}/{old}")
+        self.git(here, "-C", old, "commit", "-qm", "only here", "--allow-empty")
+        detached = self.git(here, "-C", old, "rev-parse", "HEAD").strip()
+        here.install.git("worktree", "add", "-q", "-b", "ak/fix", f"{root}/scratch/look")
+        shutil.rmtree(here.path / "scratch")     # both records remain, neither checkout does
+        here.install.git("worktree", "add", "-q", "-b", "old-seat", f"{root}/{SESSION}")
         for path, branch in ((RUN, "ak/fix"), (SESSION, "seat")):
             home.install.git("worktree", "add", "-q", "-b", branch, f"{root}/{path}")
             self.git(home, "-C", path, "commit", "-qm", branch, "--allow-empty")
@@ -219,6 +224,7 @@ class APassCopiesCheckouts(unittest.TestCase):
         self.assertEqual(self.git(here, "-C", SESSION, "branch", "--show-current"), "old-seat\n")
         self.standby()
         self.assertFalse((here.path / ".agentkit/state/server").exists())
+        self.assertEqual(here.install.git("rev-parse", f"refs/replaced/{detached}"), detached)
         for path in (RUN, SESSION):
             for args in (("status", "--porcelain", "-b"), ("rev-parse", "HEAD")):
                 self.assertEqual(self.git(here, "-C", path, *args), self.git(home, "-C", path, *args))

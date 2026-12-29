@@ -36,8 +36,7 @@ Under its lock, first of all, it reads the record of a server again, as a pass t
 meanwhile may have made this machine a home, has ak's tmux server here end each session marked as
 a seat (`_close`), a client's being on its home, and asks whether ak's lease is this machine's own
 (`lease.ours`).  Where it is, the remote has said this machine is the home, whose state a copy of
-the old one would overwrite: the pass copies nothing.  It restores ak's branches and checkouts
-from the last copy (`_checkouts`) and runs `install.sh --server`, exiting what
+the old one would overwrite: the pass copies nothing and runs `install.sh --server`, exiting what
 the install exited, whose record of a server says whether this machine is a home after it, and
 where it exited 0 tells the owner (`_took_over`).  Else it watches its home's lease
 (`lease.watch`), whose record is the lease's, kept whatever the pass does.  It may take the lease
@@ -48,8 +47,8 @@ own job, which makes the pass again every three minutes, as the home's tick runs
 of a move of ak here, as the tick's line runs it (`back`), then sends again, as a tick does, each
 page of this machine's own the webhook did not take (`notify.retry_pending`), whether the home
 answers or not.
-A pass that ends well stamps when it began, and from which home, then any failure to follow it or
-fetch its branches.  It ends as a tick does on a home
+A pass that ends well stamps when it began, and from which home, then why ak here stayed where it
+was or its branches did not cross.  It ends as a tick does on a home
 (`versions.final`): a pass of the version that move put live makes it final.
 One that fails, however it fails, stamps nothing and makes nothing final, for it cannot tell a
 silent home from code that is broken, and `ak standby`, which reads the copy's age from the stamp,
@@ -454,7 +453,7 @@ def _branches(alias):
     records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", "--include=/worktrees/",
                f"--exclude=/worktrees/{'[0-9a-f]' * 12}.*/",
                "--include=/worktrees/*/",
-               *(f"--include=/worktrees/*/{name}" for name in versions.WORKTREE_FILES),
+               *(f"--include=/worktrees/*/{name}" for name in ("HEAD", "gitdir", "commondir")),
                "--exclude=*", f"{alias}:{own}/", f"{config.TMP / FOLDER}/"]
     fetch = ["git", "-C", str(own), "-c", "gc.auto=6700", "-c", "maintenance.auto=true",
              "-c", "gc.autoDetach=false", "fetch", "--quiet", "--prune", "--no-tags",
@@ -473,9 +472,11 @@ def _branches(alias):
 
 def _checkouts():
     """Restore the home's branches first, except those in use outside the copy."""
+    roots = tuple(map(os.path.realpath, (config.WT, config.WORK, config.CODE)))
+
     def copied(path):
-        checkout = Path(os.path.normpath(path))
-        return any(checkout.is_relative_to(root) for root in (config.WT, config.WORK, config.CODE))
+        checkout = Path(os.path.realpath(path))
+        return any(checkout.is_relative_to(root) for root in roots)
 
     own = versions.repository()
     trees_error, trees = versions.git(own, "worktree", "list", "--porcelain", "-z")
@@ -483,20 +484,21 @@ def _checkouts():
                                       "refs/heads", BRANCHES)
     if trees_error or refs_error:
         return
-    kept = {branch for path, branch in re.findall(
-        r"worktree ([^\0]+)\0HEAD [^\0]+\0branch ([^\0]+)", trees) if not copied(path)}
+    kept = {os.path.realpath(Path(path, ".git")): state for path, state in re.findall(
+        r"worktree ([^\0]+)\0HEAD [^\0]+\0([^\0]+)\0(?!prunable)", trees) if not copied(path)}
+    protected = set(kept.values())
     refs = dict(re.findall(r"^(refs/[^ \n]+) ([0-9a-f]+)$", listed, re.M))
     restored = set()
     for ref, tip in refs.items():
         if not ref.startswith(f"{BRANCHES}/"):
             continue
         branch = ref.replace(BRANCHES, "refs/heads", 1)
-        if branch in kept:
+        if f"branch {branch}" in protected:
             continue
         old = refs.get(branch, "")
         if old != tip:
             if old and versions.git(own, "merge-base", "--is-ancestor", old, tip)[0]:
-                if versions.git(own, "update-ref", "--no-deref", f"refs/replaced/{old}", old)[0]:
+                if not versions.preserve(old):
                     continue
             if versions.git(own, "update-ref", "--no-deref", branch, tip, old)[0]:
                 continue
@@ -506,7 +508,7 @@ def _checkouts():
         with contextlib.suppress(OSError, ValueError):
             local = own / "worktrees" / saved.name / "gitdir"
             if copied((saved / "gitdir").read_text().strip()) and (
-                    not local.exists() or copied(local.read_text().strip())):
+                    not local.exists() or os.path.realpath(local.read_text().strip()) not in kept):
                 versions.restore_checkout(saved, restored)
 
 
