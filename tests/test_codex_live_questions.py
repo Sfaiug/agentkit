@@ -375,6 +375,14 @@ class CodexLiveQuestions(Sandbox):
         for self.now in (pub + notify.CARD_WAIT, pub + 2 * notify.CARD_WAIT):
             poll(), self.assertEqual((self.card_event()["question_ids"], len(self.posts)), ([b], 1))
 
+        # So does the one left beside one its owner skipped.
+        self.looked("worked-on"), keep(c), self.looked("counting")
+        with codex._locked_receipt(codex.prepare(SEAT, self.root, None)) as receipt:
+            receipt["skipped_questions"] = [c]
+        self.now += 5
+        watch.keep(SEAT, "Which other?", question_id=d)
+        self.assertEqual((publish(), notify._card_read(SEAT)["displayed"]), ("needs you", {"ids": [d], "replaced_at": self.now}))
+
         # Busy lock, preflight look, login override, multi-id and unreadable card all skip cleanly.
         self.looked("worked-on"), keep(c), self.assertEqual(self.looked("counting")[0], "needs you")
         keep(d)
@@ -550,7 +558,7 @@ class CodexLiveQuestions(Sandbox):
             tick(PANES["counting"]), stale(6)
             receipt["skipped_questions"] = [a, a2]
         tick(PANES["counting"])
-        self.assertNotIn("question_ids", self.card_event())
+        self.assertEqual(self.card_event()["question_ids"], [a3])       # the one left, drawn alone
         self.assertIsNone(self.mismatch_episode(7))
         self.assertIsNone(self.mismatch_episode(7, "queued"))
         path.write_text("{")
@@ -613,6 +621,84 @@ class CodexLiveQuestions(Sandbox):
         self.fact["event"] = "UserPromptSubmit"
         kept(8)                         # that card came from the chat, not from a queue
         look(7), look(7)
+
+    def test_one_asked_right_after_a_skip_gets_an_alert_of_its_own(self):
+        """A card the owner skipped holds back no later question's alert, though no look came
+        between, and what they left open pages them once."""
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        path, ids = codex.prepare(SEAT, self.root, None), [codex.question_id("call", n) for n in range(6)]
+        self.status, notify.terminal_notice.return_value = "disabled", True
+
+        def look(skipped, asked, *alerts, name="counting", again=0):
+            for n in range(len(notify._pending_question_ids(SEAT)), asked):
+                watch.keep(SEAT, f"Which option {n}?", ids[n])
+            with codex._locked_receipt(path) as receipt:
+                receipt["skipped_questions"] = ids[:skipped]
+            for posts in alerts:
+                self.assertEqual((self.looked(name)[0], len(self.posts), notify.terminal_notice.call_count),
+                                 ("needs you", posts, posts - again))
+
+        self.status = look(0, 1, 0, 1) or "delivered"      # with no webhook the notice on the desktop is the alert
+        look(1, 2, 1, 2)
+        look(1, 3, 2, 2, name="queued")     # joins the one alerted
+        look(2, 3, 2, 3)                    # until that one is skipped too
+        self.looked("worked-on"), look(2, 3, 3, 3)      # drawn again, no news
+        look(2, 4, 4), self.looked("worked-on"), look(3, 4, 4, 5)   # one was drawn, so the other is news
+        self.status = "pending"
+        look(4, 5, 5, 6), look(5, 6, 6, 7)      # the one before never went out
+        self.assertEqual(self.card_event()["question_ids"], ids[5:])
+        self.looked("worked-on"), look(5, 6, 7), look(5, 6, 8, again=1)     # tried anew, but told once here
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which port?")      # in the chat, not on a card
+        look(6, 6, 8, 9, name="worked-on", again=1)
+
+    def test_each_question_skipped_in_turn_leaves_the_next_its_alert(self):
+        """Every Ctrl+] of a turn goes on the receipt, not its first alone, also where several
+        read alike; and the question left goes on needing the owner in a window too short to draw it."""
+        self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
+        self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
+        path, self.status = codex.prepare(SEAT, self.root, None), "delivered"
+        ids = [codex.question_id(f"call_{n}", 0) for n in range(3)]
+        ids += [*(codex.question_id("call_3", n) for n in range(2)), *(codex.question_id(f"call_{n}", 0) for n in (5, 6))]
+        first = ["\x1b[2m  1 of 2\x1b[0m"], HINT + "   shift+← next question"
+        short = patch.object(watch, "_pane_frame", return_value=(4, "\n".join(COMPOSER[:4])))
+        line = lambda title: codex.question_line({"title": title, "options": ["Circle", "Square"]})
+
+        def skip(title, place=(), hint=HINT):
+            rows = [WORKING, QUEUED[0], *place, f"  \x1b[38;5;75m{title}\x1b[39m", "",
+                    "  \x1b[1;7m› 1. Circle\x1b[0m", "    2. Square", "    3. Other", hint]
+            self.looked("open", rows)
+            codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", path)()()
+            return codex.read(config.session_record(SEAT))["skipped_questions"]
+
+        for n, (qid, title) in enumerate(zip(ids, ("Which shape?", "Which shape?", "Which size?"))):
+            watch.keep(SEAT, line(title), question_id=qid)
+            self.looked("counting"), self.looked("counting")
+            self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (n + 1, [qid]))
+            with short:
+                self.assertEqual(self.looked("worked-on")[0], "needs you")
+            self.looked("counting")
+            self.assertEqual(skip(title), ids[:n + 1])
+        watch.keep_questions(SEAT, [(line("Which shape?"), qid) for qid in ids[3:5]])
+        self.assertEqual(skip("Which shape?", *first), ids[:4])
+        self.looked("counting"), self.looked("counting")
+        self.assertEqual(skip("Which shape?"), ids[:5])
+        watch.keep(SEAT, line("Which port?"), question_id=ids[5])
+        self.looked("counting"), self.looked("counting")
+        watch.keep(SEAT, line("Which host?"), question_id=ids[6])
+        self.assertEqual((skip("Which host?", ["\x1b[2m  2 of 2\x1b[0m"], PREV), len(self.posts)), ([*ids[:5], ids[6]], 5))
+        self.looked("worked-on"), self.looked("counting"), self.looked("counting")
+        self.assertEqual(len(self.posts), 5)      # the one left was told of already
+        # one answered beside one skipped, its answer read only once the window is too short
+        watch.seat_write(SEAT, unasked=None)
+        ids = [codex.question_id("call_7", n) for n in range(3)]
+        watch.keep_questions(SEAT, [(line(f"Which option {n}?"), qid) for n, qid in enumerate(ids)])
+        three = [WORKING, QUEUED[0], "  ? 3 questions", QUEUED[2], *COMPOSER]
+        self.looked("three", three), skip("Which option 0?", ["\x1b[2m  1 of 3\x1b[0m"], first[1])
+        self.looked("queued"), self.looked("counting"), notify.answered(SEAT, self.now, replies=ids[1:2])
+        with short:
+            self.assertEqual(self.looked("worked-on")[0], "needs you")
 
     def test_case_sensitive_queue(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
