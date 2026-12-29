@@ -19,6 +19,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import meter
 from agentkit import config, gate, handback, host, job as jobs, menu, notify, orch, run, status, watch
 from agentkit import record
 
@@ -35,12 +36,6 @@ def held(root):
     raise SystemExit("the test that holds this fixture is gone")
 '''
 ADAPTER = HELD + r'''import json, os, pathlib, sys
-if sys.argv[1] == "usage":
-    print('{"meters":[{"name":"weekly","used":0}]}')
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
 assert sys.argv[1] == "run", sys.argv
 out = pathlib.Path(sys.argv[6])
 root = pathlib.Path(os.environ["V5AM_FIXTURE"])
@@ -59,9 +54,6 @@ if role == "executor":
 (out / "session_id").write_text("fixture-" + role)
 '''
 LAUNCH = """import sys
-from contextlib import ExitStack
-sys.path.insert(0, "tests")
-from fixtures.rounds import fixture_workers
 from agentkit import gate, host, job as jobs, record, run
 host.host_readings = lambda **_kw: {"free_mb": max(0, 6144 - 2048 * sum(
     gate.slot_place(record.read_state(d) or {}) == "holding" for d in record.run_dirs())),
@@ -69,9 +61,7 @@ host.host_readings = lambda **_kw: {"free_mb": max(0, 6144 - 2048 * sum(
     "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}
 gate.SLOT_POLL = .03
 jobs.JOB_TICK = .03
-with ExitStack() as stack:
-    fixture_workers(stack)
-    raise SystemExit(run.main(sys.argv[1:]))
+raise SystemExit(run.main(sys.argv[1:]))
 """
 REFUSAL = ("a worker's worker may not start runs (depth 2); only the orchestrator, "
            "and a worker for its tests, may")
@@ -121,7 +111,10 @@ class Slots(unittest.TestCase):
             self.script(self.bin / name, 'raise AssertionError("external call forbidden")\n')
         self.cfg = config.load()
         for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / (harness + ".sh"), ADAPTER)
+            adapter = adapters / (harness + ".sh")
+            meter(adapter)
+            stateful(adapter, self.root)
+            self.script(adapters / (harness + ".sh.py"), ADAPTER)
         self.executor = self.cfg["defaults"]["workers"][0]
         self.reviewer = next(name for name in self.cfg["defaults"]["workers"]
                              if config.model(self.cfg, name)["provider"] !=

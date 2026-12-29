@@ -10,6 +10,22 @@ from fixtures.hand_in import write
 from fixtures.sandbox import Sandbox
 
 
+def meter(adapter):
+    adapter.write_text("""#!/bin/sh
+case "$1" in
+    usage)
+        used=0
+        test ! -f "$HOME/meters-full" || used=100
+        printf '{"meters":[{"name":"weekly","used":%s}]}\\n' "$used";;
+    reset-status) echo '{"available":0}';;
+    auth) echo fixture;;
+    run) exec "$0.py" "$@";;
+    *) exit 2;;
+esac
+""")
+    adapter.chmod(0o755)
+
+
 def fixture_workers(stack):
     # The fixture has neither host services to copy into each private /run nor logins to probe.
     stack.enter_context(patch.object(box, "_copy_run", lambda *_args: None))
@@ -48,19 +64,17 @@ class ScriptedRuns(Sandbox):
                              config.model(self.cfg, self.executor)["provider"])
         # The picker still reads and caches the meters through the adapter.
         for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            adapter = tools / f"{harness}.sh"
-            adapter.write_text("""#!/bin/sh
-case "$1" in
-    usage)
-        used=0
-        test ! -f "$HOME/meters-full" || used=100
-        printf '{"meters":[{"name":"weekly","used":%s}]}\\n' "$used";;
-    reset-status) echo '{"available":0}';;
-    *) exit 2;;
-esac
-""")
-            adapter.chmod(0o755)
+            meter(tools / f"{harness}.sh")
         fixture_workers(self.stack)
+        boxed = worker.boxed
+
+        def check(cmd, limit, *, cwd, **kw):
+            # The scratch task only reads its own deliverable. Proofs still run in a box.
+            if cmd == ["bash", "-c", "test -f deliverable"] and not kw.get("first"):
+                return int(not (Path(cwd) / "deliverable").is_file()), "", False
+            return boxed(cmd, limit, cwd=cwd, **kw)
+
+        enter(patch.object(worker, "boxed", check))
         self.turns = []
         self.responses = {}
         enter(patch.object(machine_turn, "call", self.turn))

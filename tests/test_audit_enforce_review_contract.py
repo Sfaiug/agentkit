@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.rounds import ScriptedRuns
+from fixtures.clock import Clock
 from fixtures.landing import landing
 from agentkit import config, history, notify, run, staffing, turns
 from agentkit import usage, worktrees
@@ -25,7 +26,8 @@ class ReviewContract(ScriptedRuns):
         self.stack.enter_context(patch.object(history, "recent_peak_rss_mb", return_value=None))
         self.stack.enter_context(patch.object(notify, "shaped",
                                              side_effect=AssertionError("notification")))
-        self.sleep = self.stack.enter_context(patch.object(run.time, "sleep"))
+        self.sleep = Mock()
+        self.stack.enter_context(patch.object(turns, "time", Clock(self.sleep)))
         # The fixtures rewrite a delivered scratch run into an interrupted or older record, and
         # such a record always still has its workspace: settling the delivery must not take it.
         self.stack.enter_context(patch.object(worktrees, "drop_checkout", return_value=False))
@@ -126,7 +128,6 @@ class ReviewContract(ScriptedRuns):
         self.assertEqual((directory / "round-1/reviewer/final.md").read_text(),
                          "VERDICT: PASS\npartial review")
         self.assertEqual((directory / "round-1/reviewer/stderr.log").read_text(), "diagnostic for astra")
-        # subprocess polls a child's exit through the same patched sleep; only the run's waits count
         self.assertEqual([c for c in self.sleep.call_args_list if c.args[0] > 0.05], [])
 
     def test_bounded_transient_retry_can_succeed_without_losing_diagnostics(self):

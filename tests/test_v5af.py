@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
 from fixtures.rounds import fixture_workers
+from fixtures.clock import Clock
 from fixtures.landing import fork_turn
 from fixtures.sandbox import account_home
 from agentkit import config, deliver, gc, gitcall, host, notify, roundloop, run, status, task, usage
@@ -116,7 +117,7 @@ class V5af(unittest.TestCase):
         self.stack.enter_context(patch.object(usage, "collect", return_value={}))
         self.stack.enter_context(patch.object(usage, "pick_order", return_value=["opus", "astra"]))
         self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=False))
-        self.stack.enter_context(patch.object(run.time, "sleep"))
+        self.stack.enter_context(patch.object(deliver, "time", Clock(lambda _: None)))
         self.stack.enter_context(patch.object(host, "host_readings", return_value={
             "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
             "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))

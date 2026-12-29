@@ -57,12 +57,6 @@ class BudgetRuns(ScriptedRuns):
 
         self.stack.enter_context(patch.object(prompts, "proof_on", replay))
 
-    def execute(self, deliverable):
-        if (self.root / "break-donewhen").exists():
-            deliverable.unlink(missing_ok=True)
-        else:
-            super().execute(deliverable)
-
     def launch(self, rounds=3, *flags):
         """One scratch run, so the loop is the only thing under test: no repo, branch or PR."""
         self.task.write_text(f"---\nrepo: none\nrounds: {rounds}\n---\n# Budget fixture\n\n"
@@ -139,7 +133,7 @@ class BudgetRuns(ScriptedRuns):
         # round has left it saying exactly the same thing: the run ends `blocked` at round 2
         # instead of spending its third.  Only the final state moved; a failing done-when
         # still buys no round, which `extend` itself is held to below.
-        (self.root / "break-donewhen").touch()
+        self.execute = lambda deliverable: deliverable.unlink(missing_ok=True)
         self.reviews(fail(3), fail(2), fail(1))
         code, directory, state = self.launch(rounds=3)
         self.assertEqual(code, 1, self.log(directory))
