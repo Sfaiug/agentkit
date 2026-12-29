@@ -24,6 +24,10 @@ class Work(NamedTuple):
 
 _FOLDER = ".activity"
 _LIMIT = 4096
+# One page past the largest report so a normal read-only mmap of a leftover report after
+# failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
+_SPAN = ((_LIMIT - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
+_MAX_PID = 1 << 22    # Linux PID_MAX_LIMIT
 
 
 def _lock(fd, held):
@@ -31,7 +35,7 @@ def _lock(fd, held):
     without spending a descriptor another command needs to launch. Python 3.11's mmap always
     duplicates the descriptor, so ask the kernel directly. No bytes need to be accessible."""
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    libc, size = ctypes.CDLL(None), ctypes.c_size_t(1)
+    libc, size = ctypes.CDLL(None), ctypes.c_size_t(_SPAN)
     libc.mmap.restype = ctypes.c_void_p
     address = libc.mmap(None, size, 0, mmap.MAP_PRIVATE, fd, ctypes.c_long(0))
     if not address or address == ctypes.c_void_p(-1).value:
@@ -92,18 +96,19 @@ def _mapping(row):
     if len(row) != 5:
         return None
     pid, address = row[3], row[4]
-    if type(pid) is int and pid > 0 and type(address) is int and 0 < address < (1 << 64):
+    if (type(pid) is int and 0 < pid <= _MAX_PID and type(address) is int
+            and 0 < address <= (1 << 64) - _SPAN and address % mmap.PAGESIZE == 0):
         return pid, address
     return None
 
 
 def _mapped(path, pid, address):
     """On overlayfs the mapping holds the backing file, so flock drops when the descriptor
-    closes. Confirm the writer's exact page still maps this file without scanning processes."""
+    closes. Confirm the writer's exact span still maps this file without scanning processes."""
     if not path or not path.endswith(".json"):
         return False
     try:
-        target = os.readlink(f"/proc/{pid}/map_files/{address:x}-{address + mmap.PAGESIZE:x}")
+        target = os.readlink(f"/proc/{pid}/map_files/{address:x}-{address + _SPAN:x}")
     except OSError:
         return False
     return target == path

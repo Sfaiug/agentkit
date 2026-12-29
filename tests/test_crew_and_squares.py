@@ -234,7 +234,7 @@ class CrewAndSquares(Sandbox):
     def test_overlay_probe_stays_visible_to_a_fresh_reader_until_end_or_death(self):
         script = r"""
 from contextlib import ExitStack
-import fcntl, json, os, subprocess, sys, tempfile
+import fcntl, json, mmap, os, subprocess, sys, tempfile
 from pathlib import Path
 from unittest.mock import patch
 from agentkit import activity
@@ -247,7 +247,7 @@ def fresh(paths):
     out = subprocess.check_output([sys.executable, "-c", code, *map(str, paths)], text=True)
     return json.loads(out)
 
-with tempfile.TemporaryDirectory(dir="/tmp") as name:
+with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
     root = Path(name)
     d = root / "storage"
     d.mkdir()
@@ -267,18 +267,21 @@ with tempfile.TemporaryDirectory(dir="/tmp") as name:
         copy = d / ".activity" / "copy.json"
         copy.write_bytes(reports[0].read_bytes())
         stale = d / ".activity" / "stale.json"
-        stale.write_text(json.dumps(["health", 1, {}, os.getpid(), 4096]))
+        stale.write_text(json.dumps(["health", 1, {}, os.getpid(), mmap.PAGESIZE]))
         assert fresh((d, link)) == seen
         copy.unlink()
         stale.unlink()
     assert fresh((d, link)) == [[], []]
 
-    # Failed cleanup leaves the file on disk, yet unmap hides it even across a later scope.
+    # Failed cleanup leaves the file on disk; even a read-only mmap in the same process stays dark.
     with patch.object(activity.os, "unlink", side_effect=PermissionError):
         with activity.scope(link, "health", merge_sha="b" * 40):
+            leftover = next((d / ".activity").glob("*.json"))
             assert len(fresh((d, link))[0]) == 1
-    assert list((d / ".activity").glob("*.json"))
+    assert leftover.exists()
     assert fresh((d, link)) == [[], []]
+    with leftover.open("rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ):
+        assert fresh((d, link)) == [[], []]
     with activity.scope(link, "deployed", merge_sha="c" * 40):
         seen = fresh((d, link))
         assert [[w[0] for w in side] for side in seen] == [["deployed"], ["deployed"]]
@@ -301,10 +304,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as name:
         assert [[w[2]["piece"] for w in side] for side in seen] == [["first"], ["first"]]
     assert fresh((d, link)) == [[], []]
 """
+        overlay = self.root / "overlay"
+        overlay.mkdir()
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
         result = subprocess.run(
             ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-             "--overlay-src", "/dev/shm", "--tmp-overlay", "/tmp", "--", sys.executable, "-c", script],
+             "--overlay-src", "/dev/shm", "--tmp-overlay", str(overlay),
+             "--", sys.executable, "-c", script, str(overlay)],
             env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
@@ -366,6 +372,15 @@ with tempfile.TemporaryDirectory(dir="/tmp") as name:
             fh.flush()
             fcntl.flock(fh, fcntl.LOCK_EX)
             self.assertEqual(activity.current(storage), [("health", 1, {"v": 1})])
+            # Impossible 5-field metadata is rejected even while exclusively locked.
+            page = activity.mmap.PAGESIZE
+            for pid, addr in ((os.getpid(), page + 1), (2 ** 64, page),
+                              (activity._MAX_PID + 1, page), (os.getpid(), (1 << 64) - page)):
+                fh.seek(0)
+                fh.truncate()
+                json.dump(["health", 1, {"v": 1}, pid, addr], fh)
+                fh.flush()
+                self.assertEqual(activity.current(storage), [])
         self.assertEqual(activity.current(storage), [])
 
     def test_squares_fill_the_stages_reached_and_count_what_does_not_fit(self):
