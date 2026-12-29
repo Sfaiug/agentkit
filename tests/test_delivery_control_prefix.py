@@ -225,6 +225,13 @@ class ControlPrefix(unittest.TestCase):
 
     def test_verdicts_and_reasons_match_full_control_across_combinations(self):
         self.fixed()
+        # The real replays above check the logs. These simulated gates rewrote them 14,433 times.
+        logs = {self.directory / "base.log", self.directory / "head.log"}
+
+        def fake_log(path, text):
+            self.assertIn(path, logs)
+            return len(text)
+
         base_codes = (0, 1, gate.SUITE_BUSY, 126, 127, 137, -15, None)
         for count in (1, 2, 3):
             cmds, lp, state = [f"cmd-{i}" for i in range(count)], self.loop([f"cmd-{i}" for i in range(count)]), {}
@@ -244,6 +251,7 @@ class ControlPrefix(unittest.TestCase):
                     patch.object(prompts, "changed_test_paths", return_value=["tests/check.py"]), \
                     patch.object(roundloop, "replay_checkout",
                                  side_effect=lambda *_a: nullcontext(self.wt)), \
+                    patch.object(Path, "write_text", fake_log), \
                     patch.object(gate, "run_done_when", side_effect=fake_gate):
                 for on_base in product(base_codes, repeat=count):
                     if None in on_base and any(c is not None for c in on_base[on_base.index(None):]):
