@@ -156,6 +156,25 @@ class ClosedPullRequestBranches(unittest.TestCase):
             self.assertEqual((project.head(branch), copy.head(branch)), (None, sha))
             self.assertEqual(hooks.read_text().splitlines(), ["project"])
 
+    def test_collection_keeps_the_hooks_checkout_discovery(self):
+        with Home() as home:
+            gh = GitHub(home)
+            project, copy = Rig(home, "project"), Rig(home, "copy")
+            wt, branch, sha, _ = plant_run(home, project, gh, "discovery", 8)
+            project.git("push", "-q", str(copy.bare), f"refs/heads/{branch}")
+            (copy.path / "sub").mkdir()
+            seen = home.root / "pre-push.log"
+            install_pre_push_hook(project.path, f'exec >"{seen}"\n'
+                                                'git rev-parse --absolute-git-dir\n'
+                                                'cd ../copy/sub && git rev-parse --absolute-git-dir\n')
+
+            done = home.ak("run", "gc", boxed=True)
+            self.assertEqual((done.code, done.err), (0, ""))
+            self.assertFalse(wt.exists())
+            self.assertEqual((project.head(branch), copy.head(branch)), (None, sha))
+            self.assertEqual(seen.read_text().splitlines(),
+                             [str(project.path / ".git"), str(copy.path / ".git")])
+
     def test_moved_open_merged_and_prless_runs_keep_their_branches_while_worktrees_go(self):
         for wt, _, _, _ in (self.moved, self.open_pr, self.merged_pr, self.no_pr,
                             self.reviewed_pr):
