@@ -175,6 +175,8 @@ draft-warning,model-picker,effort-picker,hooks-review-0160,sub-agent-done}-pane.
 ak reads (`watch.pane_tail`) of `capture-pane -p -e -J` captures from a live sweep of a Codex
 0.160.1 seat on 2026-10-14, with its workspace renamed `/home/acme/fix-api` and its sub-agent's
 id invented; `tests/test_codex_seat_states.py` replays them beside the hook events it fired.
+`codex-persistent-start-pane.txt` is the end of the screen a Codex 0.180.0 at `persistent` effort
+opens on, 80 columns wide (2026-12-29).
 
 `codex-limit-chooser-pane.txt` and `codex-limit-refusal-pane.txt` are Codex 0.172.0 120-column
 captures against a loopback server (2026-11-26): the rate-limit chooser after a 92%-used answer

@@ -214,6 +214,18 @@ class CodexSeatStates(Sandbox):
             self.assertEqual(watch.screen_state("codex", tail(name))[2], words, name)
         self.assertEqual(self.screen("resumed-warning"), ("at_prompt", "prompt.suggestion"))
 
+    def test_a_prompt_nothing_was_sent_from_is_read_at_every_effort_and_width(self):
+        drawn = tail("persistent-start")
+        footer, start = drawn.splitlines()[-1], "\x1b[2mAsk Codex to do anything\x1b[0m"
+        warned = "∞ Persistent · ⚠ 2 warnings · f2 to view"
+        # as Codex 0.180.0 draws it at 80, 60 and 44 columns, and at 44 on another effort
+        for row in (footer, f"  ← for agents    {warned}", "  ← for agents   ∞ Persistent · ⚠ 2 · f2",
+                    "  ← for agents   ⚠ 2 warnings · f2 to view"):
+            self.assertEqual(self.screen("persistent-start", footer, row),
+                             ("at_prompt", "prompt.suggestion"), row)
+        typed = drawn.replace(footer, f"    {warned}").replace(start, "a draft")
+        self.assertEqual(watch.screen_state("codex", typed), ("draft", "prompt.draft", "a draft"))
+
     def test_a_draft_cropped_above_the_tail_keeps_its_visible_rows(self):
         for name in ("tall-line", "tall-line-and-owner-words"):
             original = (REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text()
