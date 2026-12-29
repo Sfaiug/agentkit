@@ -1089,11 +1089,20 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
 
         detach = lambda r: run.git(r, "switch", "--detach")
         attach = lambda r: run.git(r, "switch", "main")
-        # Ordinary, symlink+packed, and intermediate symbolic-ref branch switches are refused.
+        # Ordinary, symlink+packed (including symlinked refs/heads), and alias switches are refused.
+        def setup_symlink_packed():
+            heads, moved = wt / ".git/refs/heads", self.root / "moved-heads"
+            heads.rename(moved)
+            heads.symlink_to(moved, target_is_directory=True)
+            run.git(wt, "config", "core.preferSymlinkRefs", "true")
+            detach(wt)
+            attach(wt)
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            run.git(wt, "pack-refs", "--all")
+
         for setup, hide, restore in (
             (lambda: None, detach, attach),
-            (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "true"), detach(wt), attach(wt),
-                      run.git(wt, "pack-refs", "--all")), detach, attach),
+            (setup_symlink_packed, detach, attach),
             (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "false"),
                       run.git(wt, "symbolic-ref", "refs/heads/current", "refs/heads/main"),
                       run.git(wt, "symbolic-ref", "HEAD", "refs/heads/current")),
@@ -1104,13 +1113,22 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
             refused(hide, restore)
 
-        # Rewrite, URL reset, and unmatched onbranch (hidden until branch switch) are refused.
+        # Rewrite, corrupt loose ref, URL reset, and unmatched onbranch are refused.
         run.git(wt, "symbolic-ref", "HEAD", "refs/heads/main")
         run.git(wt, "config", "--file", rules, "--unset-all", "remote.origin.url")
         run.git(wt, "config", "remote.origin.url", "./origin")
         run.git(wt, "config", "--file", rules, f"url.{project}.insteadOf", "./origin")
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
         refused(detach, attach)
+
+        main_ref = wt / ".git/refs/heads/main"
+        main_ref.write_text(run.git(wt, "rev-parse", "HEAD") + "\n")
+        saved = main_ref.read_bytes()
+        for broken in (b"", saved[:10]):
+            main_ref.write_bytes(broken)
+            self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+        main_ref.write_bytes(saved)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
         run.git(wt, "config", "--file", rules, "--unset-all", f"url.{project}.insteadOf")
         run.git(wt, "config", "--file", rules, "--add", "remote.origin.url", "")
@@ -1154,7 +1172,8 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(rt, "config", "--file", rt_rules, "remote.origin.url", str(project))
         run.git(rt, "config", "includeIf.onbranch:main.path", rt_rules)
         run.git(rt, "config", "includeIf.onbranch:wtb.path", rt_rules)
-        with patch.object(gitcall, "run_capped", side_effect=around(touch_status, repo=rt)):
+        with patch.object(gitcall, "run_capped", side_effect=around(touch_status, repo=rt)), \
+                patch.dict(os.environ, GIT_TRACE="1", GIT_TRACE2="1"):
             self.assertEqual(transitions.upstream_sha(rt, "origin/main"), expected)
         refused(detach, attach, repo=rt)
         run.git(rt, "worktree", "add", "-b", "wtb", str(rt_wt))

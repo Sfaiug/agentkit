@@ -1595,20 +1595,58 @@ def _path_pointer(path, *, optional=False):
     return ("dir", info.st_dev, info.st_ino) if stat.S_ISDIR(info.st_mode) else ("entry", gitcall._stat_id(info))
 
 
+def _symbolic_ref(wt, env, ref, *, recurse=True):
+    """Resolve `ref` as a symbolic ref, None if direct/unborn, raising on corrupt or stopped Git."""
+    cmd = ["git", "-C", str(wt), "symbolic-ref", "--quiet",
+           *([] if recurse else ["--no-recurse"]), "--", ref]
+    code, out, err = gitcall.tool_run(cmd, env=env, decode=bytes)
+    if gitcall.stopped(code, err):
+        raise gitcall.Stopped(f"git symbolic-ref stopped in {wt}")
+    if code == 1 and not out:
+        return None
+    if code == 0 and out.endswith(b"\n") and len(out) > 1:
+        return os.fsdecode(out.removesuffix(b"\n"))
+    raise config.Error(f"cannot read symbolic ref in {wt}")
+
+
+def _ref_dir_links(path, refs_root):
+    """Track symlink directories under `refs_root` without watching directory ctimes."""
+    cur, links = path.parent, []
+    while True:
+        try:
+            info = os.lstat(cur)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISLNK(info.st_mode):
+                links.append((cur, gitcall._stat_id(info), os.readlink(os.fsencode(cur))))
+        if cur in (refs_root, cur.parent):
+            return tuple(links)
+        cur = cur.parent
+
+
 def _absent_ref_parent(path, refs_root):
     """Nearest existing directory under `refs_root`, so a transient loose symref still trips."""
     cur = path.parent
     while True:
         try:
-            info = os.lstat(cur)
+            linfo = os.lstat(cur)
         except FileNotFoundError:
             if cur in (refs_root, cur.parent):
                 return None
             cur = cur.parent
             continue
-        if not stat.S_ISDIR(info.st_mode):
-            raise config.Error("unexpected non-directory in Git refs")
-        return cur, gitcall._stat_id(info)
+        if stat.S_ISDIR(linfo.st_mode):
+            return cur, "dir", gitcall._stat_id(linfo)
+        if stat.S_ISLNK(linfo.st_mode):
+            try:
+                target = os.stat(cur)
+            except FileNotFoundError:
+                return cur, "dangling", gitcall._stat_id(linfo), os.readlink(os.fsencode(cur))
+            if stat.S_ISDIR(target.st_mode):
+                return (cur, "link", gitcall._stat_id(linfo), os.readlink(os.fsencode(cur)),
+                        gitcall._stat_id(target))
+        raise config.Error("unexpected non-directory in Git refs")
 
 
 def _read_regular_ref(path, linfo=None):
@@ -1635,24 +1673,25 @@ def _files_head_chain(own, common):
         seen.add(ref)
         store, rel = _ref_base(own, common, ref)
         path = store / rel
+        links = _ref_dir_links(path, store / "refs") if rel.startswith("refs/") else ()
         try:
             linfo = os.lstat(path)
         except FileNotFoundError:
             if not rel.startswith("refs/"):
                 raise config.Error("missing Git HEAD")
-            return (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
+            return ref, (*chain, (ref, "absent", links, _absent_ref_parent(path, store / "refs")))
         if stat.S_ISLNK(linfo.st_mode):
             # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
             target = os.readlink(os.fsencode(path))
             if not target.startswith(b"refs/"):
                 raise config.Error("unsupported symbolic ref link")
-            chain.append((ref, "link", gitcall._stat_id(linfo), target))
+            chain.append((ref, "link", links, gitcall._stat_id(linfo), target))
             ref = os.fsdecode(target)
             continue
         entry = _read_regular_ref(path, linfo)
-        chain.append((ref, "file", *entry))
+        chain.append((ref, "file", links, *entry))
         if not entry[2].startswith(b"ref:"):
-            return tuple(chain)
+            return (None if len(chain) == 1 else ref), tuple(chain)
         target = entry[2][4:].lstrip(b" \t").rstrip(b" \t\r\n")
         if not target or any(b in target for b in (b"\n", b"\r", b"\0")):
             raise config.Error("malformed symbolic ref")
@@ -1668,22 +1707,17 @@ def _reftable_head_state(wt, env, own, common):
             raise config.Error("HEAD symbolic ref chain is cyclic")
         seen.add(ref)
         stores.add(_ref_base(own, common, ref)[0])
-        code, out, err = gitcall.tool_run(
-            ["git", "-C", str(wt), "symbolic-ref", "--quiet", "--no-recurse", "--", ref],
-            env=env, decode=bytes)
-        if gitcall.stopped(code, err):
-            raise gitcall.Stopped(f"git symbolic-ref stopped in {wt}")
-        if code == 1 and not out and not err.strip():
+        target = _symbolic_ref(wt, env, ref, recurse=False)
+        if target is None:
+            terminal = None if not chain else ref
             chain.append((ref, None))
             break
-        if code != 0 or not out.endswith(b"\n") or len(out) == 1:
-            raise config.Error(f"cannot read symbolic ref in {wt}")
-        ref = os.fsdecode(out.removesuffix(b"\n"))
-        chain.append((ref,))
+        chain.append((ref, target))
+        ref = target
     else:
         raise config.Error("HEAD symbolic ref chain is too deep")
     tables = tuple((s, _read_regular_ref(s / "reftable" / "tables.list")) for s in sorted(stores))
-    return _path_pointer(own / "HEAD"), tuple(chain), tables
+    return terminal, (_path_pointer(own / "HEAD"), tuple(chain), tables)
 
 
 def _onbranch_inputs(wt, env):
@@ -1706,8 +1740,13 @@ def _onbranch_inputs(wt, env):
         fmt = "files"
     elif fmt not in ("files", "reftable"):
         raise config.Error(f"unsupported ref storage in {wt}")
-    head = _files_head_chain(own, common) if fmt == "files" else _reftable_head_state(wt, env, own, common)
-    return (own, common, fmt, _path_pointer(Path(wt) / ".git"),
+    # Verify Git itself resolves HEAD cleanly so corrupt or truncated loose refs fail safely.
+    resolved = _symbolic_ref(wt, env, "HEAD")
+    terminal, head = (_files_head_chain(own, common) if fmt == "files"
+                      else _reftable_head_state(wt, env, own, common))
+    if terminal != resolved:
+        raise config.Error(f"HEAD changed while reading in {wt}")
+    return (own, common, fmt, resolved, _path_pointer(Path(wt) / ".git"),
             _path_pointer(own / "commondir", optional=True), head)
 
 
