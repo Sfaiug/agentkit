@@ -5,7 +5,6 @@ from itertools import product
 from pathlib import Path
 import shlex
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -276,8 +275,5 @@ class ControlPrefix(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    # The fixture creates its checkouts under REPO. Keep their Git and log writes
-    # on tmpfs so a busy disk doesn't stall the real replays.
-    rerun_on_tmpfs(regression.REPO)
-    with patch.object(regression, "REPO", Path(tempfile.gettempdir())):
-        unittest.main(verbosity=2)
+    regression.REPO = rerun_on_tmpfs(regression.REPO)
+    unittest.main(verbosity=2)

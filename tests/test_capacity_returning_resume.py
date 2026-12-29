@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox, TASK
+from fixtures import sandbox
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
 from agentkit import box, config, gate, gitcall, handback, history, host, job as jobs, orch, record, run, versions, waiter, watch, worker
@@ -793,4 +795,5 @@ class RestoredWaiter(WorkingResume):
 
 
 if __name__ == "__main__":
+    sandbox.REPO = rerun_on_tmpfs(sandbox.REPO)
     unittest.main(verbosity=2)
