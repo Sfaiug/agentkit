@@ -316,7 +316,15 @@ def probe(request):
     # forked process with its own alarm, fresh globals/streams and full Python shutdown.
     signal.alarm(0)
     gc.freeze()
-    print(json.dumps(_run_forked_batch([lambda a=args: run_isolated(a) for args in cases])))
+    results = _run_forked_batch([lambda a=args: run_isolated(a) for args in cases])
+    # Guard process-owned shutdown (atexit/multiprocessing finalizers) in this importing parent.
+    sys.addaudithook(audit)
+    patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")).start()
+    if mode in ("help", "module"):
+        for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
+            patch.object(config, name, side_effect=blocked(f"config.{name}")).start()
+    signal.alarm(PROBE_TIMEOUT)
+    print(json.dumps(results))
     return 0
 
 
@@ -411,9 +419,9 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
               file=self.server.stdin, flush=True)
         reply = json.loads(self.server.stdout.readline())
         self.assertFalse((self.root / "command-spy").exists(), reply["stderr"])
-        if reply["returncode"] != 0:
-            return [subprocess.CompletedProcess(args, **reply) for args in cases]
-        self.assertEqual(reply["stderr"], "")
+        if reply["returncode"] != 0 or reply["stderr"]:
+            return [subprocess.CompletedProcess(args, reply["returncode"] or 1, "", reply["stderr"])
+                    for args in cases]
         return [subprocess.CompletedProcess(args, **item)
                 for args, item in zip(cases, json.loads(reply["stdout"]), strict=True)]
 
