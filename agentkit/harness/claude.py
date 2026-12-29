@@ -7,7 +7,6 @@ login's settings through a link (adapters/claude.sh's `share`).
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import codecs
-import fcntl
 import hashlib
 import json
 import math
@@ -1029,6 +1028,15 @@ def register_mcp(servers):
     """
     from .. import config
     path = config_entries()["file"]      # user scope lives at the top level
+    try:
+        with config._record_lock(path):
+            return _register_mcp(path, servers)
+    except OSError as exc:
+        raise config.Error(f"cannot write {path}: {exc}") from None
+
+
+def _register_mcp(path, servers):
+    from .. import config
     data = {}
     if path.exists():
         try:
@@ -1048,10 +1056,7 @@ def register_mcp(servers):
     if existing == merged:
         return f"already registered in {path} (user scope)"
     data["mcpServers"] = merged
-    try:
-        _write(path, data)
-    except OSError as exc:
-        raise config.Error(f"cannot write {path}: {exc}") from None
+    _write(path, data)
     return f"registered in {path} (user scope)"
 
 
@@ -1108,9 +1113,16 @@ def account_config(check=False):
     line (adapters/claude.sh's PINS), so the usual login's settings are never rewritten here.
     """
     account = os.environ.get("AGENTKIT_ACCOUNT")
-    paths, values = _settings(account)
     if check:
+        _settings(account)
         return
+    from agentkit import config
+    with config._record_lock(config_entries()["file"]):
+        _prepare_account(account)
+
+
+def _prepare_account(account):
+    paths, values = _settings(account)
     if not account:
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
         answered(values[1])
@@ -1215,11 +1227,8 @@ def status_meters(windows):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     checking = sys.argv[1:] == ["--check"]
-    # Two seats opened at once: each would write the config back without the folder the other had
-    # it trust.  Let go as Claude Code starts below, which closes it.
-    with suppress(OSError):
-        fcntl.flock(os.open(Path.home(), os.O_RDONLY), fcntl.LOCK_EX)
     account_config(check=checking)
     if not checking:
         os.execvp(sys.argv[2], sys.argv[2:])

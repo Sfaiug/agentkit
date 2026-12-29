@@ -2412,6 +2412,15 @@ def register_mcp(servers):
     is written.
     """
     path = config_entries()["file"]
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with config._record_lock(path):
+            return _register_mcp(path, servers)
+    except OSError as exc:
+        raise config.Error(f"cannot write {path}: {exc}") from None
+
+
+def _register_mcp(path, servers):
     raw = ""
     before = {}
     if path.exists():
@@ -2474,7 +2483,6 @@ def _outside(data, names):
 
 def _replace(path, text, mode=0o600):
     """Replace a config file without ever leaving a half-written one behind."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.exists():
         mode = path.stat().st_mode & 0o777
     temp = path.with_name(path.name + ".ak-tmp")
@@ -2482,9 +2490,9 @@ def _replace(path, text, mode=0o600):
         temp.write_text(text, encoding="utf-8")
         temp.chmod(mode)
         temp.replace(path)
-    except OSError as exc:
+    except OSError:
         temp.unlink(missing_ok=True)
-        raise config.Error(f"cannot write {path}: {exc}") from None
+        raise
 
 
 def trust_here():
@@ -2502,8 +2510,8 @@ def trust_here():
     entry = f"\n[projects.{json.dumps(here, ensure_ascii=False)}]\ntrust_level = \"trusted\"\n"
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with path.open("a+", encoding="utf-8") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)      # two seats opened at once each find the other's
+        # GC and MCP registration replace the file. Take their lock before opening it.
+        with config._record_lock(path), path.open("a+", encoding="utf-8") as fh:
             fh.seek(0)
             text = fh.read()
             projects = tomllib.loads(text).get("projects", {})
