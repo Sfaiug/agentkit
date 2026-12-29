@@ -139,15 +139,31 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.tick()
         self.assertEqual(self.moves, [])
 
-    def test_a_harness_swap_between_checks_undoes_nothing_until_both_are_made_again(self):
+    def installed_tip_with_swap(self):
         self.head, self.tip = TIP, HEAD     # installed, and the last to pass
         def git(*args, **kw):
             return (int(args[2:] == (TIP, HEAD)), "") if args[0] == "merge-base" else self.git(*args, **kw)
+        self.stack.enter_context(patch.object(update, "_git", side_effect=git))
+        self.stack.enter_context(patch.object(update, "may_push", return_value=True))
+        (config.STATE / update.SWAPS).write_text(json.dumps([["acme", 9955, 9956]]))
+
+    def test_a_harness_swap_during_a_stopped_check_retries_the_install(self):
+        self.installed_tip_with_swap()
+        self.check(TIP, started=9800, ended=9820)
+        self.check(TIP, code=None)
+        self.now = 9900 + update.LIVE_CAP
+        with patch.object(back, "regression", return_value=False) as undo:
+            self.tick()
+            self.start.assert_not_called()
+            self.now += watch.RETRY_BACKOFF[1]
+            self.tick()
+            undo.assert_not_called()
+            self.assertEqual(self.start.call_args.args[0][5], TIP)
+
+    def test_a_harness_swap_between_checks_undoes_nothing_until_both_are_made_again(self):
+        self.installed_tip_with_swap()
         for code, undone in ((1, 0), (0, 1), (None, 1)):
-            with self.subTest(baseline=code), patch.object(update, "_git", side_effect=git), \
-                    patch.object(update, "may_push", return_value=True), \
-                    patch.object(back, "regression", return_value=False) as undo:
-                (config.STATE / update.SWAPS).write_text(json.dumps([["acme", 9955, 9956]]))
+            with self.subTest(baseline=code), patch.object(back, "regression", return_value=False) as undo:
                 for commit, started in ((TIP, 9800), (TIP, 9900), (HEAD, 9960)):
                     self.check(commit, started=started, ended=started + 20, code=1 if commit == TIP else code)
                 self.now = 9920.5 + watch.RETRY_BACKOFF[1]     # a stop keeps the fraction, a start does not
