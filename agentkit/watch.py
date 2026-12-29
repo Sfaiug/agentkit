@@ -5398,7 +5398,7 @@ def _pane_sent(session, harness, pane, text, framed=None):
     # A wrap can put a key hint at the start of a row of the line itself. The
     # ordinary read stops there even when the frame still holds the whole line.
     whole = re.sub(r"\s+", "", text)
-    if framed and whole in (framed(pane) or ""):
+    if framed and whole in (framed(pane, for_enter=False) or ""):
         return False
     # read whole where the composer can be read: a long line wraps past the bottom rows, and
     # a line the harness took may be echoed above its empty composer; a box opened on its

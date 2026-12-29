@@ -178,7 +178,7 @@ class V5p(unittest.TestCase):
             self.assertTrue(watch.type_checked(self.session, line, self.logs.append, "codex"))
         self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
 
-    def test_a_manifest_without_named_hints_or_footer_recognizes_only_the_bare_frame(self):
+    def unnamed_hints(self):
         os.environ[config.ADAPTER_DIR_ENV] = str(self.root)
         (self.root / "codex.toml").write_text("""[screen]
 composer = 'acme .+|tab to queue message'
@@ -187,6 +187,22 @@ id = "prompt.draft"
 state = "draft"
 at_composer = true
 """)
+
+    def test_an_unknown_footer_after_enter_neither_clears_the_line_nor_allows_a_retry(self):
+        self.unnamed_hints()
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Explain " + QUEUE.strip()
+        empty, part, full = map(framed, ("", "Exp", "Explain" + QUEUE))
+        for bottom in (STATUS, STATUS + QUEUE, STATUS + WARNING, WARNING):
+            with self.subTest(bottom=bottom):
+                self.events.clear()
+                panes = [empty] + [part] * (polls - 1) + [full, full + bottom]
+                with self.fake_tmux(panes, typed=part):
+                    self.assertFalse(watch.type_checked(self.session, line, self.logs.append, "codex"))
+                self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
+
+    def test_a_manifest_without_named_hints_or_footer_recognizes_only_the_bare_frame(self):
+        self.unnamed_hints()
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
         line = "Review the build."
         empty, part, full = map(framed, ("", "Review", line))
