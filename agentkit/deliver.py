@@ -137,6 +137,7 @@ def push(lp):
 def _wait_out(lp, delay):
     """Sleep `delay` seconds before a retry, counted as no step's work."""
     step = history.close_step(lp.state.get("run_id"), log=lp.log)
+    turns.mark_wait(lp.run_dir, delay, "GitHub retry")
     time.sleep(delay)
     history.open_step(lp.state.get("run_id"), step, log=lp.log)
 
@@ -393,7 +394,7 @@ def checks(lp, url):
                 key = (check["name"], check["app"]["id"])
                 if key not in latest or check["id"] > latest[key]["id"]:
                     latest[key] = check
-            states, missing_apps = {}, set()
+            states, missing_apps, running = {}, set(), False
             for name, apps in required.items():
                 matches = [check for (context, app), check in latest.items()
                            if context == name and (None in apps or app in apps)]
@@ -402,6 +403,7 @@ def checks(lp, url):
                                 else "pending" if check["conclusion"] == "cancelled"
                                 else "fail" for check in matches]
                 for check in matches:
+                    running |= check["status"] == "in_progress"
                     if (check["conclusion"] == "cancelled" and rerun.get(check["id"]) != 0
                             and check["app"].get("slug") == "github-actions"):
                         # GitHub refuses a job's rerun while its workflow still runs: next poll
@@ -462,7 +464,10 @@ def checks(lp, url):
             if pending:
                 reasons.append(f"required checks did not finish: {', '.join(pending)}")
             return False, "; ".join(reasons)
-        time.sleep(min(CHECKS_POLL, max(0, deadline - time.monotonic())))
+        delay = min(CHECKS_POLL, max(0, deadline - time.monotonic()))
+        if not running:
+            turns.mark_wait(lp.run_dir, delay, "required checks")
+        time.sleep(delay)
 
 
 def wait_checks(lp, url):
@@ -1227,6 +1232,7 @@ def do_merge(lp, url, upstream):
         refused = bool(NOT_MERGEABLE.search(out or ""))
         for polled in range(GITHUB_RETRIES + 1):
             if polled:
+                turns.mark_wait(lp.run_dir, CHECKS_POLL, "GitHub mergeability")
                 time.sleep(CHECKS_POLL)     # GitHub still working out a head pushed just now
             vrc, why = gitcall.gh(lp.run_dir, "pr", "view", url, "--json", "mergeStateStatus",
                           "-q", ".mergeStateStatus")

@@ -52,6 +52,31 @@ class DeliveryWait(unittest.TestCase):
             os.utime(path, (old, old))
         return old
 
+    def test_delivery_retry_and_a_required_check_from_queued_to_running(self):
+        from agentkit import menu
+        lp = self.lp
+        lp.target = "main"
+        lp.state.update(step="merge", delivery_sha="a" * 40)
+        lp.write()
+        rules = [[{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "build", "integration_id": 1}]}}]]
+        classic = {"data": {"repository": {"ref": {"branchProtectionRule": None}}}}
+        def check(name, status):
+            return {"id": 1, "name": name, "app": {"id": 1}, "status": status,
+                    "conclusion": "success" if status == "completed" else None}
+        checks = [[{"check_runs": [check("build", step), check("other", "in_progress")]}]
+                  for step in ("queued", "in_progress", "completed")]
+        seen = []
+
+        def pause(seconds):
+            seen.extend(menu.own_tasks([(lp.run_dir, record.read_state(lp.run_dir))]))
+            clock.return_value += seconds
+        with patch.object(time, "time", return_value=1000) as clock, patch.object(time, "sleep", pause), \
+                patch.object(delivery, "gh_json", side_effect=[(v, "") for v in [rules, classic, *checks]]):
+            delivery._wait_out(lp, 60)
+            self.assertEqual(delivery.checks(lp, "https://github.com/acme/widget/pull/1"), (True, ""))
+        self.assertEqual(seen, [(2, "waiting"), (2, "waiting"), (2, "moving")])
+
     def test_land_wait_is_not_stalled_and_clears_before_delivery(self):
         lp = self.lp
         waiting = threading.Event()
