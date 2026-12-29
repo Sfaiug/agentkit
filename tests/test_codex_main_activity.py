@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_codex_client_deadline import LocalPeer, frame, unframe
 from test_codex_main_target import FreshStart
-from test_codex_seat_states import tail
+from test_codex_seat_states import REPO, tail
 from agentkit import config, harness, watch
 from agentkit.harness import codex
 
@@ -46,10 +46,10 @@ class CodexMainActivity(LocalPeer, FreshStart):
         config.hook_facts_path("acme").write_text(json.dumps({
             "session": "acme", "event": event, "at": at, **extra}))
 
-    def serve_thread(self, status="idle", **changes):
+    def serve_thread(self, status="idle", flags=(), **changes):
         sock = self.serve(self.listener)
         reply = {"id": "main", "ephemeral": False, "path": str(self.path),
-                 "status": {"type": status}, **changes}
+                 "status": {"type": status, **({"activeFlags": flags} if status == "active" else {})}, **changes}
         self.chunks.append(frame({"id": 2, "result": {"thread": reply}}))
         return sock
 
@@ -212,19 +212,37 @@ class CodexMainActivity(LocalPeer, FreshStart):
             self.assertEqual((live["state"], decision["word"]), ("working", "working"))
             activity.assert_not_called()
 
+    def test_beside_a_side_chat_a_session_says_what_its_main_chat_does(self):
+        works = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()
+        prompt, asks, draft = (works.split("\n")[0] + "\n" + tail(name) for name in ("prompt", "question-up", "draft"))
+        for event, server, pane, word in (
+                ("Interrupt", ["idle"], works, "idle"), ("Stop", ["idle"], asks, "idle"),
+                ("Stop", ["unknown"], asks, "idle"), ("PermissionRequest", ["unknown"], draft, "needs you"),    # its hooks'
+                ("UserPromptSubmit", ["active"], prompt, "working"), ("PermissionRequest", ["active"], asks, "working"),
+                ("PermissionRequest", ["active", ["waitingOnApproval"]], prompt, "needs you")):
+            for shown in pane, "\n".join(" " * 50 + "│" + row for row in pane.split("\n")):
+                self.hook(event)
+                self.serve_thread(*server)
+                live, decision = self.observe(shown)
+                self.assertEqual((decision["word"], watch._free("codex", live)), (word, False), (event, server, shown))
+        self.hook("Stop")
+        self.assertEqual(self.observe(draft)[0]["state"], "draft")      # text left there is still marked
+
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")
         seen_deadline = []
 
         def racing(name, expected, deadline=None):
             seen_deadline.append((name, expected, deadline))
-            self.hook("UserPromptSubmit", at=9999.0)
+            self.hook("UserPromptSubmit" if len(seen_deadline) == 1 else "Interrupt", at=9990.0 + len(seen_deadline))
             return "idle"
 
         with patch.object(plugin, "main_activity", side_effect=racing):
             live, decision = self.observe(tail("approved"))
-        self.assertEqual(seen_deadline, [("acme", "main", self.now + watch.MAIN_ACTIVITY_WAIT)])
-        self.assertEqual((live["state"], decision["word"]), ("working", "working"))
+            self.hook("Stop")
+            self.observe(" a …  +  ›\n" + tail("approved"))      # there asked again, until its hooks say the same
+        self.assertEqual(seen_deadline, [("acme", "main", self.now + watch.MAIN_ACTIVITY_WAIT)] * 3)
+        self.assertEqual((live["hooked_event"], decision["word"]), ("UserPromptSubmit", "working"))
 
 
 if __name__ == "__main__":
