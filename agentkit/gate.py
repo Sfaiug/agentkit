@@ -1019,8 +1019,7 @@ def _memory_state(minimum, peak, starting):
 
 
 def _measured_limits(readings):
-    """What a probe must still see. Admission skips unread levels, but losing one cannot signal
-    relief. A group can have both memory.high and memory.max, even at the same ceiling."""
+    """A probe must still see every measured limit, even when two in one group are equal."""
     groups = readings.get("memory_groups")
     if not isinstance(groups, (tuple, list)) or not groups or not host._usable_mb(_free_mb(readings)):
         return None
