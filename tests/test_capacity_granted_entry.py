@@ -43,8 +43,9 @@ class GrantedEntry(PinnedReturn):
         `entry` runs before that version reads the receipt and each of `at` once in its window: what
         that version's resume returns."""
         self.path.is_symlink() and self.path.unlink()     # a link a case left is no receipt of the next
+        clean = not any(p.is_dir() for p in self.target.iterdir())
         cached = getattr(self, "_granted_cache", None)
-        if cached and cached[0] == self.saved:
+        if clean and cached and cached[0] == self.saved:
             env, after = cached[1]
             for path, data in zip((self.path, self.log_path, self.queue), after):
                 if not path.exists() or path.read_bytes() != data:
@@ -57,7 +58,8 @@ class GrantedEntry(PinnedReturn):
                     patch.object(os, "execv", side_effect=lambda *_a: (execs.append(dict(os.environ)), (_ for _ in ()).throw(Replaced()))[1]):
                 self.resume()
             env = execs[0]
-            self._granted_cache = self.saved, (env, (self.path.read_bytes(), self.log_path.read_bytes(), self.queue.read_bytes()))
+            if clean:
+                self._granted_cache = self.saved, (env, (self.path.read_bytes(), self.log_path.read_bytes(), self.queue.read_bytes()))
         with patch.dict(os.environ, env, clear=True), patch.object(os, "execv", side_effect=AssertionError("followed a pin")), \
                 patch.object(run.host, "process_cgroup", return_value=f"/agentkit.slice/agentkit-run-{self.target.name}.scope"), \
                 patch.object(run.gc, "systemctl", return_value=subprocess.CompletedProcess([], 0)) as self.unit, ExitStack() as hooks:
