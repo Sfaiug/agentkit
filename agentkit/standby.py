@@ -89,6 +89,7 @@ import time
 
 from . import (box, command_help, config, history, host, lease, machine_turn, machines, move,
                notify, orch, pair_clock, record, terminal, update, versions, waiter, worker)
+from .harness import seat_stores
 
 
 def _kept():
@@ -233,8 +234,9 @@ TAG = b"# agentkit standby"     # what the job's line in the crontab ends in
 
 def _harnesses():
     """Each harness's logins under the home, `*` for every account's, and the folders its
-    conversations start from, relative to the home."""
-    home, paths = Path.home(), set()
+    conversations start from, its seats' own among them, relative to the home."""
+    home = Path.home()
+    paths = {str(folder.relative_to(home)) for folder in seat_stores()}
     for harness, data in config.manifests():
         logins = config.manifest_paths(data.get("worker", {}).get("logins", ()),
                                        {config.ACCOUNT_ENV: "*"})
