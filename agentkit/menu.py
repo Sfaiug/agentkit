@@ -1594,14 +1594,15 @@ def listed(models, room):
     return terminal.cut(", ".join(models[:fit]), max(0, room - len(rest))) + rest
 
 
-def crew_lines(info, widths, layout):
+def crew_lines(info, widths, room):
     """The lit row's two lines under the usage (two blank lines for none): name bold, `build`
     dim, builders muted; own model (`_orchestrator`) muted, `review` dim, reviewers muted, in
-    `layout`.  A framed menu always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
+    `room`, the window's past the layout's too: nothing stands beside them there.  A framed menu
+    always keeps them free, so nothing jumps (the owner, 25 Dec 2026)."""
     if not info:
         return ["", ""]
-    at, left = top_names(widths, layout)
-    indent, rest = " " * at, layout - at - 10       # beside `  review  `
+    at, left = top_names(widths, room)
+    indent, rest = " " * at, room - at - 10         # beside `  review  `
     builds, reviews = info.get("crew") or ((), ())
     name = "" if "born" in info else terminal.cut(info["name"], min(left, 24))
     rows = [(_styled_cell(name, left, "bold"), "build", builds),
@@ -2589,7 +2590,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     shown_models = selected if strip and (
         stand or newborn and own_rows and not terminal.away()) else None
     if strip:
-        out[strip - 1:strip + 1] = crew_lines(shown_models, widths, layout)
+        out[strip - 1:strip + 1] = crew_lines(shown_models, widths, terminal.width())
     breaths = []    # what breathes while a model works: (cell, character, highlighted)
     bars = {}       # each progress line's screen row and slice of terminal.cell_texts
     for line, name in body:
