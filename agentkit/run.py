@@ -1038,9 +1038,10 @@ def run_slot(run_dir, prior=None, validate=None, ending=None):
             versions.enter(path, granted=grant(state) if sys.argv[1:3] == ["run", "resume"] else None)
     if prior is not None:
         prior.update({key: state[key] for key in (
-            "ak_checkout", "state", "run_depth", "parent_run", "queued_at", "slot_waiting", "slot_started_at")
+            "ak_checkout", "state", "run_depth", "parent_run", "queued_at", "slot_waiting", "slot_waited", "slot_started_at")
                       if key in state})
-        prior.pop("resume_from", None)
+        for key in ("resume_from", "slot_wait_reason", "slot_wait_kind"):
+            prior.pop(key, None)
         clear_launch(prior)
     previous = getattr(_RUN_CONTEXT, "state", {})
     _RUN_CONTEXT.state = state
