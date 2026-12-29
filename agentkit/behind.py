@@ -1,7 +1,7 @@
 """What each landing line owes: its merges no whole suite has passed yet.
 
 Hides the file that keeps them beside the line's others, its lock and its writes: whatever is
-killed, a merge stays owed till settled.  Callers owe, ask what is owed since when, and settle.
+killed, a merge stays owed till settled.  Callers owe, ask what is owed since when, prove and settle.
 """
 
 from contextlib import contextmanager
@@ -20,17 +20,29 @@ def owe(turn, commit, run):
 
 
 def owed(turn):
-    """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`)."""
+    """The merges the line owes, oldest first: each its `commit`, `run` and since when (`at`), and
+    `proven` where only the run is still needed (`prove`)."""
     try:
         return json.loads(turn.with_suffix(".behind").read_text())
     except FileNotFoundError:
         return []
 
 
-def settle(turn, proven):
-    """Drop the merges `proven`, as `owed` gave them; one owed since stays."""
+def prove(turn, runs):
+    """Mark the merges of `runs` proven, for good: what showed it may age or lose its trust.  They
+    stay until every merge is, as their runs may have to carry a later one's check or repair."""
     with _writing(turn) as kept:
-        kept[:] = [merge for merge in kept if merge not in proven]
+        for merge in kept:
+            if merge["run"] in runs:
+                merge["proven"] = True
+        if all(merge.get("proven") for merge in kept):
+            kept.clear()
+
+
+def settle(turn, runs):
+    """Drop the merges of `runs`; one owed since stays."""
+    with _writing(turn) as kept:
+        kept[:] = [merge for merge in kept if merge["run"] not in runs]
 
 
 def lines():
