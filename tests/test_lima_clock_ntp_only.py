@@ -52,8 +52,14 @@ class LimaClock(test_slice.Installer):
         self.agent.write_text(HOLDS_CLOCK)
         self.unit = self.root / "etc-systemd/lima-guestagent.service"
         self.dropin = self.unit.parent / "lima-guestagent.service.d/agentkit-clock.conf"
+        self.start_line = self.root / "grub.d/made"  # what this grub makes of the folder's settings
+        self.start_line.parent.mkdir()
+        (self.bin / "update-grub").write_text(
+            '#!/bin/sh\n[ -z "$AK_GRUB_FAILS" ] && cat "$AK_GRUB_D"/*.cfg >"$AK_GRUB_D/made"\n')
+        (self.bin / "update-grub").chmod(0o755)
         self.stack.enter_context(patch.dict(os.environ, {
-            "AK_SYSTEMD_SYSTEM": str(self.unit.parent), "AK_PROC": str(self.proc), "AK_UNIT_SUDO": "1"}))
+            "AK_SYSTEMD_SYSTEM": str(self.unit.parent), "AK_PROC": str(self.proc), "AK_UNIT_SUDO": "1",
+            "AK_GRUB_D": str(self.start_line.parent)}))
 
     def lima(self):
         self.unit.parent.mkdir()
@@ -103,6 +109,17 @@ class LimaClock(test_slice.Installer):
                 self.assertEqual(self.again(), (1, []))
                 self.in_force()
                 self.assertEqual(self.again(), (0, []))
+
+    def test_a_lima_machine_repairs_a_damaged_disk_as_it_starts(self):
+        self.again()
+        self.assertFalse(self.start_line.exists())  # a machine without Lima is left alone
+        self.lima()
+        self.assertIn("note: disk:", self.install(self.root, AK_GRUB_FAILS="1").stderr)
+        self.again()  # finishes the one whose update-grub failed
+        self.assertIn('LINUX="$GRUB_CMDLINE_LINUX fsck.repair=yes"\n', self.start_line.read_text())
+        self.start_line.unlink()
+        self.again()
+        self.assertFalse(self.start_line.exists())  # and one that holds is not made again
 
     def test_without_passwordless_sudo_one_line_says_what_to_run(self):
         self.lima()

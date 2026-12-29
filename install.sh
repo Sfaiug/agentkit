@@ -1437,6 +1437,25 @@ else
   note "clock: Lima's guest agent may still set the clock; run \`sudo -v\` and re-run $INSTALL_RERUN"
 fi
 
+# --- (g2d) a damaged disk is repaired as the machine starts ------------------
+# Debian's start repairs only what loses nothing, and opens a shell on the console for the rest.
+# Nobody sits at the console of a Mac's Linux machine: after the full Mac had refused one a write,
+# it stood there for six hours with its network down (28 Dec 2026).  With `fsck.repair=yes` the
+# start repairs the rest too, keeps in lost+found what lost its folder, and goes on.
+GRUB_REPAIR="${AK_GRUB_D:-/etc/default/grub.d}/agentkit-repair.cfg"
+repair='GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX fsck.repair=yes"'
+if [ "$ROLE" != server ] || [ "$SANDBOX" = 1 ] || [ ! -e "$LIMA_UNIT" ] ||
+   [ "$(tail -n 1 -- "$GRUB_REPAIR" 2>/dev/null)" = "$repair" ]; then
+  :
+elif { printf '%s\n' "# Written by agentkit's install.sh: a damaged disk is repaired at start" "$repair" |
+         sudo -n tee "$GRUB_REPAIR" >/dev/null && sudo -n chmod 644 "$GRUB_REPAIR" &&
+       sudo -n update-grub; } >/dev/null 2>&1; then
+  echo "disk: this machine repairs a damaged disk as it starts"
+else
+  sudo -n rm -f -- "$GRUB_REPAIR" 2>/dev/null || true   # so the next install writes both again
+  note "disk: this machine waits at its console if it starts with a damaged disk; run \`sudo -v\` and re-run $INSTALL_RERUN"
+fi
+
 # --- (g3) the ceiling for everything the toolkit starts ---------------------
 # `ak orch` starts its tmux servers inside `agentkit.slice`, and tmux leaves every pane in a
 # scope under that slice, so one ceiling there holds every agent process on the machine --
