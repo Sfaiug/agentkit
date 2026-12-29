@@ -137,6 +137,12 @@ class WorkerCharge(Sandbox):
         with patch.object(host, "held_mb", before):
             retry = call()
         self.assertEqual((retry.first, retry.mb), (False, 180))
+        stale = {**self.state, "slot_started_at": NOW - 300}
+        for remote in (False, True):
+            with patch.object(launch_memory, "_receipt", side_effect=[stale, self.state, self.state]):
+                self.assertIsNone(call(remote=remote))
+            self.stamp.unlink()
+            self.assertFalse(call().first)
         self.assertIsNone(call("reviewer"))
         self.ready("reviewer", slot_started_at=NOW - 60)
         self.launch(70)    # a previous slot

@@ -90,20 +90,24 @@ def _baseline(path, role):
     _last_attempt = key, None, now
     state = _receipt(run_dir)
     slot = state.get("slot_started_at")
-    if record.finite_number(slot):
+    mb = None
+    if role is not None and state.get("step") == role and run_dir.parent == config.RUNS:
+        with suppress(Exception):
+            owner = identity(run_dir.name, pid, state)
+            if owner and max(slot, owner.step_at) <= now:
+                mb = owner.measure()
+    # A measured launch already confirmed its slot. A single stale receipt on any
+    # other attempt mustn't make the next worker look like the first.
+    if record.finite_number(slot) and (mb or _receipt(run_dir).get("slot_started_at") == slot):
         _last_attempt = key, slot, now
-    if role is None or state.get("step") != role or run_dir.parent != config.RUNS:
-        return None
-    owner = identity(run_dir.name, pid, state)
-    if not owner or max(slot, owner.step_at) > now:
+    if not mb:
         return None
     first = previous != key or (prior_slot != slot if prior_slot is not None else at < slot)
     with suppress(FileNotFoundError):
         prior = path.lstat()
         if stat.S_ISREG(prior.st_mode) and prior.st_mtime >= owner.slot_started_at:
             first = False
-    if mb := owner.measure():
-        return owner, mb, first
+    return owner, mb, first
 
 
 def launch(run_dir, role):
