@@ -881,11 +881,20 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         # what `saved` answers in this pass, as a read would parse it, never opened again
         current = _parsed(text)
         look.keep(_seen(run_dir), current)
-    if since is not None and "line_since" not in state:
-        history.add_wait(state.get("run_id"), "merge", now - since)
     try:
-        if delivery_intervals.reviewed_merge(run_dir.name, previous, current, now):
-            history.observed_merge(run_dir.name, now)
+        reviewed = delivery_intervals.reviewed_merge(run_dir.name, previous, current, now)
+    except StopRequested:
+        raise
+    except Exception:
+        reviewed = False
+    # A corrupt start must not make SQLite reject the merge along with the wait.
+    if "line_since" in state or not finite_number(since) or not 0 <= since < 2**63:
+        since = None
+    try:
+        if reviewed:
+            history.observed_merge(run_dir.name, now, line_since=since)
+        elif since is not None:
+            history.add_wait(state.get("run_id"), "merge", now - since, now, began=since)
     except StopRequested:
         raise
     except Exception:
