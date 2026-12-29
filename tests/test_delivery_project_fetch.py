@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, verification,
+from agentkit import (config, gate, gitcall, host, machines, orch, owner, record, run, verification,
                       verification_admission, verification_history, verification_service,
                       verification_worker, watch, worker)
 
@@ -934,6 +934,48 @@ class ProjectFetch(Sandbox):
         self.assertEqual((paid[str(a)]["completed"], paid[str(a)]["report"]["outcome"],
                           paid[str(a)]["report"]["commit"], paid[str(a)]["report"]["coverage"]["unanswered"]),
                          (True, "pass", saved_tip, [mid]))
+
+    def test_fetch_project_custom_fetch_mapping_leaves_local_state_untouched(self):
+        mapping = "+refs/heads/dev:refs/heads/dev"
+        for held in (False, True):
+            with self.subTest(held=held):
+                up, repo = self.make_repo(f"acme-custom-{int(held)}", self.root / f"custom-{int(held)}")
+                base = self.git(repo, "rev-parse", "HEAD")
+                self.git(repo, "checkout", "-qb", "dev", base)
+                self.git(repo, "commit", "--allow-empty", "-qm", "local dev")
+                saved_dev = self.git(repo, "rev-parse", "dev")
+                self.git(repo, "branch", "other", base)
+                if not held:
+                    self.git(repo, "checkout", "-q", "main")
+                self.git(repo, "tag", "only-here", saved_dev)
+                self.git(repo, "update-ref", "refs/remotes/origin/stale", base)
+                (repo / "AGENTS.md").write_text("Staged.\n")
+                self.git(repo, "add", "AGENTS.md")
+                staged = self.git(repo, "diff", "--cached")
+                head_ref = self.git(repo, "symbolic-ref", "HEAD")
+                self.git(repo, "config", "remote.origin.fetch", mapping)
+                self.git(repo, "config", "remote.origin.pruneTags", "true")
+                self.git(up, "checkout", "-qb", "dev")
+                self.git(up, "commit", "--allow-empty", "-qm", "origin dev")
+                dev_tip = self.git(up, "rev-parse", "HEAD")
+                self.git(up, "checkout", "-qb", "trunk")
+                (up / "AGENTS.md").write_text("Trunk.\n")
+                self.git(up, "commit", "-qam", "trunk")
+                trunk_tip = self.git(up, "rev-parse", "HEAD")
+                with patch.object(run, "fetch", wraps=run.fetch) as fetch:
+                    orch.fetch_project(repo)
+                fetch.assert_called_once()
+                self.assertEqual(self.git(repo, "rev-parse", "refs/remotes/origin/dev"), dev_tip)
+                self.assertEqual(self.git(repo, "symbolic-ref", config.RULES_REF), "refs/remotes/origin/trunk")
+                self.assertEqual(self.git(repo, "rev-parse", config.RULES_REF), trunk_tip)
+                self.assertEqual(self.git(repo, "rev-parse", "dev"), saved_dev)
+                self.assertEqual(self.git(repo, "rev-parse", "other"), base)
+                self.assertEqual(self.git(repo, "symbolic-ref", "HEAD"), head_ref)
+                self.assertEqual(self.git(repo, "diff", "--cached"), staged)
+                self.assertEqual(self.git(repo, "rev-parse", "--verify", "refs/tags/only-here"), saved_dev)
+                self.assertNotEqual(run.git_out(repo, "show-ref", "--verify", "--quiet",
+                                                "refs/remotes/origin/stale")[0], 0)
+                self.assertEqual(self.git(repo, "config", "--get-all", "remote.origin.fetch"), mapping)
 
 
 if __name__ == "__main__":
