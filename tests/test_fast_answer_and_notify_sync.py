@@ -29,8 +29,9 @@ SEAT = "fix-api"
 class AnswerWritten(unittest.TestCase):
     def sleeps(self, wait, clock):
         """The sleeps `answer_written` takes for a question nothing answers, reading `clock`."""
-        conversation = (SimpleNamespace(reads_messages=True, forms=lambda *_a: []), None, None, True)
+        conversation = (SimpleNamespace(reads_messages=True), None, None, True)
         with patch.object(notify, "last", return_value=None), \
+                patch.object(notify, "dialog_answers", return_value=[]) as dialogs, \
                 patch.object(watch, "seat_read", return_value={}), \
                 patch.object(notify, "asked_at", return_value=100), \
                 patch.object(notify, "conversation_of", return_value=conversation), \
@@ -38,6 +39,7 @@ class AnswerWritten(unittest.TestCase):
                 patch.object(notify.time, "monotonic", side_effect=clock), \
                 patch.object(notify.time, "sleep") as sleep:
             self.assertFalse(notify.answer_written(SEAT, wait=wait))
+        self.assertEqual(dialogs.call_count, not wait)      # they take the whole conversation to read
         return [call.args[0] for call in sleep.call_args_list]
 
     def test_steps_grow_to_a_fifth_of_a_second_and_the_last_stops_at_the_deadline(self):
