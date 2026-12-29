@@ -41,7 +41,7 @@ class LandingLine(Sandbox):
                 member = {**state, **extra}
                 self.assertTrue(transitions.tick_admission(member, now=200000))
                 self.assertTrue(transitions.going(member, now=200000))
-                self.assertEqual(menu.run_state_word(member), "working")
+                self.assertEqual(menu.run_state_word(member), "waiting")
                 self.assertFalse(menu.v5o_needs_look(member, now=200000))
 
     def test_ticks_and_manual_resumes_leave_the_member_record_alone(self):

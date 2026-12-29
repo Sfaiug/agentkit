@@ -114,7 +114,7 @@ class OneRun(unittest.TestCase):
 
     def test_looking_at_a_scheduled_retry_cancels_nothing(self):
         before = self.record(self.retrying)["error_retry_at"]
-        self.assertIn("● working", self.row(self.status(self.retrying), self.retrying))
+        self.assertIn("○ waiting", self.row(self.status(self.retrying), self.retrying))
         after = self.record(self.retrying)
         self.assertNotIn(LOOKED, after)
         self.assertEqual(after.get("error_retry_at"), before)

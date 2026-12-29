@@ -10,9 +10,10 @@ while it waits; a run that ended is gone from it, whatever it delivered (their w
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 import fcntl
+import io
 import json
 import os
 import select
@@ -24,7 +25,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import activity, config, host, menu, record, terminal, watch  # noqa: E402
+from agentkit import activity, config, host, menu, record, status, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -297,6 +298,85 @@ class CrewAndSquares(Sandbox):
         self.assertEqual(lines, {
             False: "review: Fable 5.1 xhigh",
             True: "build: 6 Astra xhigh   review: Fable 5.1 xhigh"})
+
+    def test_queued_review_and_task_share_one_projection_across_bar_and_status(self):
+        pr = "https://github.com/acme/widget/pull/12"
+        owner = record.process_owner()
+        with patch.object(host, "frozen_cgroup", return_value=None):
+            # Queued -> active for both a task run and a PR review, even with an alive launcher.
+            for kind, extra, stage in (("task", {}, 0), ("review", {"review_pr": pr}, 1)):
+                queued = run(f"20261229-0900-{kind}", state="queued", queued_at=NOW - 90,
+                             slot_waiting=True, slot_wait_reason="waiting for a slot", **owner,
+                             **extra)
+                active = run(f"20261229-0900-{kind}", state="running",
+                             **({} if kind == "review" else {"step": "executor"}), **owner, **extra)
+                with self.subTest(kind=kind):
+                    self.assertEqual(menu.own_tasks([queued], NOW), [(stage, "waiting")])
+                    self.assertEqual(menu.own_tasks([active], NOW), [(stage, "moving")])
+                    with patch.object(terminal, "colour_depth", return_value=24):
+                        qrow = status.status_rows([queued], 100)[1][0][0]
+                        arow = status.status_rows([active], 100)[1][0][0]
+                    self.assertIn(terminal.styled("○ waiting", "waiting"), qrow)
+                    self.assertNotIn("working", terminal.plain(qrow))
+                    self.assertIn("● working", terminal.plain(arow))
+            # A real fixer stays at build; review-waiting states resolve to review.
+            for extra, stage in (
+                ({"review_pr": pr, "step": "executor"}, 0),
+                ({"review_pr": pr, "step": "fixer"}, 0),
+                ({"review_pr": pr, "own_pr": True, "own_pr_wait": "deadbeef"}, 0),
+                ({"review_pr": pr, "own_pr": True, "own_pr_wait": "deadbeef", "step": "reviewer"}, 0),
+                ({"review_pr": pr, "own_pr": True, "reviewers": []}, 0),
+                ({"step": "executor", "review_pending": {"round": 1, "record": False}}, 0),
+                ({"review_pending": {"round": 1, "summary": "done"}}, 1),
+                ({"step": "done-when", "review_pending": {"round": 1, "parked": True}}, 1),
+                ({"state": "exhausted", "error": "reviewer astra died on API/transport errors"}, 1),
+                ({"step": ["bad"], "review_pending": "bad"}, 0),
+            ):
+                with self.subTest(extra=extra):
+                    rec = run("stage", **{"state": "queued", **extra})
+                    self.assertEqual(menu.own_tasks([rec], NOW), [(stage, "waiting")])
+            # A resumed run rechecking done-when keeps its build stage even while parked stays set.
+            recheck = run("recheck", state="running", step="done-when",
+                          review_pending={"round": 1, "summary": "built", "parked": True}, **owner)
+            self.assertEqual(menu.own_tasks([recheck], NOW), [(0, "moving")])
+
+    def test_status_why_json_and_precedence_preserve_existing_contracts(self):
+        pr = "https://github.com/acme/widget/pull/12"
+        owner = record.process_owner()
+        run_dir = config.RUNS / "20261229-0900-review-pr-widget-12"
+        run_dir.mkdir(parents=True)
+        record.save_state(run_dir, {
+            "run_id": run_dir.name, "title": "Review PR #12", "state": "queued",
+            "review_pr": pr, "queued_at": NOW - 90, "started_at": NOW - 90,
+            "slot_waiting": True, "slot_wait_reason": "waiting for memory · 2 G free, needs 4 G",
+            "launched_session": SEAT, **owner})
+        for argv, check in (
+            (["--why"], lambda out: (self.assertIn("○ waiting", out),
+                                     self.assertNotIn("● working", out),
+                                     self.assertIn("waiting for memory", out))),
+            (["--json"], lambda out: self.assertEqual(json.loads(out)[0]["state"], "queued")),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(status.cmd_status(argv), 0)
+            check(buf.getvalue())
+        queued_state = record.read_state(run_dir)
+        # Owner handback, login, done work awaiting live check, and model exhaustion keep precedence.
+        self.assertEqual(status.status_state_word(queued_state, owed=True), "needs you")
+        self.assertEqual(menu.run_state_word({"state": "waiting_login", "waiting_for": "claude"}),
+                         "waiting for claude login")
+        self.assertEqual(menu.run_state_word({"state": "waiting_login", "login_back_at": NOW}),
+                         "waiting to resume")
+        done_live = run("live", state="pass", merged=True, finished_at=NOW - 10,
+                        repo=str(self.root), merge_sha="a" * 40, health={"command": "true"})
+        self.assertEqual(menu.own_tasks([done_live], NOW), [(2, "waiting")])
+        self.assertEqual(menu.run_state_word(done_live[1], NOW), "done")
+        spent = run("spent", state="exhausted", quota_dry=True, review_pr=pr)
+        self.assertEqual(menu.own_tasks([spent], NOW), [(1, "spent")])
+        self.assertEqual(menu.run_state_word(spent[1], NOW), "working")
+        with patch.object(host, "frozen_cgroup", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                menu.run_state_word(run("live-worker", state="running", **owner)[1], NOW)
 
 
 if __name__ == "__main__":
