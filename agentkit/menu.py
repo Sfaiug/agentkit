@@ -5442,7 +5442,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are dropped open, and the column that opened them
-    began = None      # the config as `c` opened or `a` last gave it to all: `a` starts on the roles changed since
+    began = []        # (config, roles) as `c` opened and as each Enter in `a` gave them: `a` starts on those changed since
     worked = 0        # else on the role last worked in, as its mark's column
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
@@ -5457,7 +5457,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         elif not born:
             marks_read(cfg, session, selected)
         if under and not began:
-            began = copy.deepcopy(cfg)
+            began.append((copy.deepcopy(cfg), set(config.ROLE_EFFORTS)))
         # the meter the highlight or the pointer is on, lit as the main screen lights one
         moves = []
         over, meters = config_meters(cfg, None if terminal.away() else here, moves)
@@ -7971,10 +7971,11 @@ def defaults_saved(cfg, selected, changed, before=None):
 
 
 @terminal.clicks_its_own
-def apply_defaults(cfg, grid, clock=None, roles=(), began=None):
+def apply_defaults(cfg, grid, clock=None, roles=(), began=()):
     """`a` on new seats' `c`: apply ticked roles of ticked sessions via `current_roles.batch`; first those
-    new seats' settings changed since the config `began`, else `roles` as a guess.  An Enter empties `began`
-    once every listed session, ticked or not, has all of those roles.
+    new seats' settings changed since any (config, roles) of `began`, else `roles` as a guess.  An Enter adds
+    the roles it gave a session, as one put back since is changed there, and empties `began` once every
+    listed session it can read, ticked or not, has all that changed.
     `grid` runs new seats' page over a draft that follows new seats until edited; every press ticks its role."""
     from . import audit, watch     # both import this module
 
@@ -7982,7 +7983,11 @@ def apply_defaults(cfg, grid, clock=None, roles=(), began=None):
     selection = apply_panel.SessionSelection()
 
     def since():
-        return current_roles.differing(cfg, began["defaults"], cfg["defaults"], began) if began else set()
+        return {role for was, held in began
+                for role in held & current_roles.differing(cfg, was["defaults"], cfg["defaults"], was)}
+
+    def lacking(records, roles):
+        return current_roles.batch(cfg, records, records, original, draft, roles)[0].keys()
 
     included = since() or set(roles)
     guess = included - since()
@@ -8230,8 +8235,11 @@ def apply_defaults(cfg, grid, clock=None, roles=(), began=None):
                 if outcome[0]:
                     original = current_roles.either(cfg, original, draft, included)
                     guess.clear()
-                    seats = read_live(enter=True)[0]
-                    if began and current_roles.batch(cfg, seats, seats, original, draft, since()) == ({}, []):
+                    before, seats = dict(previous[1]), read_live(enter=True)[0]
+                    if began and lacking(seats, since()):
+                        began.append((copy.deepcopy(cfg), {
+                            role for role in included if lacking(before, {role}) - lacking(seats, {role})}))
+                    elif began:
                         began.clear()
             return here
         if act == "back" or here not in sheet.targets:

@@ -166,11 +166,10 @@ def noted(cfg, before, after):
 
 
 def differing(cfg, one, other, was=None):
-    """The roles two drafts show differently, `one` over the config `was` if that is another: marks in
-    any order, as a run draws from them, what it continues with in its own, as it tries them in turn."""
+    """The roles two drafts show differently, `one` over the config `was` if that is another: in any
+    order, as one taken off and put back goes last and `_merged` gives no session a new order."""
     def shown(cfg, record, role):
-        marks, continues = _shown(cfg, record, role)
-        return set(marks), continues
+        return [set(each) for each in _shown(cfg, record, role)]
     return {role for role in config.ROLE_EFFORTS if shown(was or cfg, one, role) != shown(cfg, other, role)}
 
 

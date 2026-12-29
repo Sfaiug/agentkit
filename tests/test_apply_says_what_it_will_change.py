@@ -167,12 +167,46 @@ class ApplySaysWhatItWillChange(Sessions):
         self.term.wait("1 session updated")
         self.assertEqual({tuple(record["reviewers"]) for record in self.records().values()}, {("opus", "astra")})
 
-    def test_a_builder_unmarked_and_marked_again_is_no_change(self):
+    def test_a_role_put_back_is_changed_only_where_an_enter_gave_it(self):
+        own = {"model": "fable", "record": {**CALM, "workers": ["fable"]}}
+        self.up({"acme-a": own, "acme-b": own})
+        self.opus("□", 2, 1)
+        self.opus("□", 1, 2)
+        self.term.keys("a")
+        self.term.wait("› ■ builds   ■ reviews")
+        self.click("Apply to current", "■ reviews")
+        self.term.wait("□ reviews")
+        self.term.keys("Enter")
+        self.term.wait("2 sessions updated")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        self.opus("■", 1, 1)                # reviews, which that Enter gave to none
+        self.opus("■", 0, 0)                # builds, which it gave to both
+        self.term.keys("a")
+        self.term.wait("□ orchestrates › ■ builds   □ reviews")
+        self.term.keys("Enter")
+        self.term.wait("2 sessions updated")
+        self.assertEqual([record["workers"] for record in self.records().values()], [["fable"]] * 2)
+
+    def test_a_mark_taken_off_and_put_back_is_no_change(self):
         akconfig.write(self.home, MODELS, workers=["opus", "fable"], reviewers=["astra"])
         self.up({"acme-a": {"model": "fable", "record": CALM}})
         self.opus("■", 0, 0)
         self.opus("□", 1, 1)
         self.opus("□", 1, 2)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def test_what_builds_continue_with_taken_off_and_put_back_is_no_change(self):
+        akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"],
+                       extra='[defaults.continue_with]\nworkers = ["opus", "astra"]\n')
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.term.keys("Down", "Right")
+        for left in (0, 1):
+            self.term.keys("w")
+            self.term.wait(lambda screen: [
+                line.count("▒") for line in lines(screen) if line[2:].startswith("Opus 5.5 ")] == [left])
+        self.opus("□", 1, 1)
         self.term.keys("a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
