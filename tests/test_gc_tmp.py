@@ -124,12 +124,47 @@ class GcTmp(Sandbox):
         for path in (old_dir, old_file):
             self.assertIn(f"gc: would remove tmp-entry {path}: untouched for 3 days", dry)
             self.assertTrue(path.exists())
-        removed = gc.gc(lambda _: None, automatic=True)
+
+        def disk_use(path):
+            if path == config.HOME:
+                return (1000, 1456 if old_dir.exists() or old_file.exists() else 1123)
+
+        with patch.object(gc.host, "disk_use", side_effect=disk_use), \
+                patch.object(gc, "pack_repositories"):
+            removed = gc.gc(lambda _: None, automatic=True)
+            gc.gc(lambda _: None, automatic=True)
         logged = (config.STATE / "gc.log").read_text()
         for path in (old_dir, old_file):
             self.assertIn(str(path), removed)
             self.assertFalse(path.exists())
             self.assertEqual(logged.count(f"gc: remove tmp-entry {path}:"), 1)
+        self.assertEqual(logged.count("gc: automatic sweep finished"), 1)
+        self.assertIn("gc: automatic sweep finished · 456 MiB free before, 123 MiB free after", logged)
+
+    def test_unavailable_disk_readings_do_not_stop_the_sweep(self):
+        old = self.entry("old-dir")
+        self.now += 3 * DAY
+        said = []
+        with patch.object(gc, "disk_pressure", return_value=None), \
+                patch.object(gc.host, "disk_use", side_effect=[OSError(), None]), \
+                patch.object(gc, "pack_repositories"):
+            gc.gc(said.append, automatic=True)
+        self.assertFalse(old.exists())
+        self.assertIn("gc: automatic sweep finished · unknown before, unknown after", said)
+
+    def test_a_failed_stamp_retry_still_logs_the_finished_sweep(self):
+        old = self.entry("old-dir")
+        self.now += 3 * DAY
+        with patch.object(gc.host, "disk_use", return_value=(900, 900)), \
+                patch.object(gc, "_write_gc_stamp", side_effect=[False, OSError()]) as stamp, \
+                patch.object(gc, "pack_repositories") as pack:
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(old.exists())
+        self.assertEqual(stamp.call_count, 2)
+        pack.assert_not_called()
+        logged = (config.STATE / "gc.log").read_text()
+        finished = "gc: automatic sweep finished · 0 MiB free before, 0 MiB free after"
+        self.assertEqual(logged.count(finished), 1)
 
     def test_a_name_that_is_no_text_ends_no_pass(self):
         def collect():
