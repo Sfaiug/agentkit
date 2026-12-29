@@ -56,6 +56,23 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         config.session_path("build").write_text("{")
         self.assert_order(["land", "first", "fix", "seatless", "missing", "renamed"])
 
+    def test_a_paused_waiter_leaving_the_saved_queue_still_says_why(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        self.queued("earlier", 1)
+        self.queued("change", 2, "acme")
+        self.assertFalse(self.claim("change"))
+        state = self.state("change")
+        self.assertEqual(gate.slot_note(state), gate.slot_line(1))
+        config.set_seat_paused("acme", True)
+        self.assertEqual(gate.slot_note(state), gate.slot_line(None))
+        self.assertTrue(self.claim("earlier"))
+        self.assertEqual(gate.slot_queue()[2], [])
+        self.assertEqual(gate.slot_note(state), gate.slot_line(None))
+        with patch.object(gate.machine_setup, "pending", return_value=True), gate.slot_lock():
+            held = dict(state, repo=str(config.HOME / "acme"))
+            self.assertFalse(gate.claim_slot(held))
+            self.assertEqual(gate.slot_note(held), "waiting for acme's setup on this machine")
+
     def test_resumed_run_moving_to_first_drops_the_pause_note(self):
         config.save_session(config.load(), "acme", "opus", ["opus"])
         config.set_seat_paused("acme", True)

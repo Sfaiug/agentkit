@@ -485,13 +485,13 @@ def slot_line(ahead):
 
 
 def slot_note(state):
-    # The queue can move a waiter (including one rejoined from pause) to the front before its
-    # next poll replaces the old queue sentence; a paused session is excluded again.
+    # A peer's poll can drop a paused waiter or put a resumed one first before the
+    # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
+    if state.get("slot_wait_kind") != "setup" and _paused_out(state):
+        return slot_line(None)
     _, _, queue, *_ = slot_queue()
     run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
     if run_id in queue:
-        if _paused_out(state):
-            return slot_line(None)
         stale = isinstance(reason, str) and (reason.startswith(_SLOT_POSITION)
                                              or reason == slot_line(None))
         if queue[0] != run_id or stale:
