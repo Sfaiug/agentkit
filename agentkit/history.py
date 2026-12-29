@@ -2272,28 +2272,23 @@ def _parse_io_wbytes(text):
     return devices
 
 
-def _log_disk_writes(run_id, pid, log):
-    """Log the run unit's cumulative per-device io.stat bytes written once, best-effort.
+def log_disk_writes(group, log):
+    """Log a cgroup's cumulative per-device io.stat bytes written once, best-effort.
 
     Write counters measure traffic (including overwrites) as of this sample without waiting for
     later writeback; they do not measure free space consumed and never feed admission or cleanup.
     """
-    if log is None:
+    if group is None or log is None:
         return
     with contextlib.suppress(Exception):
-        unit = _run_unit(run_id, pid)
-        if unit is None:
-            return
-        root = host.cgroup_path()
-        group = host.cgroup_path(str(unit), root)
         text = None
-        for fd in host._direct_group(group, root):
+        for fd in host._direct_group(group):
             text = host._read_cgroup_file(fd, "io.stat")
         writes = _parse_io_wbytes(text)
         if writes:
             pairs = " ".join(f"{device}={value}" for device, value in writes.items())
             getattr(log, "file_only", log)(
-                f"disk writes ({unit.name}, cumulative bytes written): {pairs}")
+                f"disk writes ({group.name}, cumulative bytes written): {pairs}")
 
 
 def sample_rss(run_id, pid=None, *, log=None):
@@ -3077,7 +3072,9 @@ class Sampler(threading.Thread):
                 sample_rss(self.run_id, self.pid, log=self.log)
                 close_step(self.run_id, keep=True, log=self.log)
         finally:
-            _log_disk_writes(self.run_id, self.pid, self.log)
+            with contextlib.suppress(Exception):
+                if self.log is not None and (unit := _run_unit(self.run_id, self.pid)):
+                    log_disk_writes(host.cgroup_path(str(unit)), self.log)
 
     def stop(self):
         self.stop_event.set()

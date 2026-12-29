@@ -764,6 +764,7 @@ class _QuickTests:
         self.ready.set()
 
     def close(self):
+        history.log_disk_writes(self.group, getattr(self.lp, "log", None))
         # What a test left running goes back to its run. A fork racing the move keeps rmdir
         # busy until it too has moved.
         while group := self.group:
