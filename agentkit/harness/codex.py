@@ -11,6 +11,7 @@ evidence: a Codex thread is this seat's only where its own Codex reported it.
 
 import base64
 import contextlib
+import errno
 import fcntl
 import functools
 import hashlib
@@ -2568,20 +2569,26 @@ def _outside(data, names):
 
 
 def _open_append(path):
-    """Open `path` for read/append, returning `(fd, created)` without altering existing modes."""
-    try:
-        return os.open(path, os.O_RDWR | os.O_APPEND), False
-    except FileNotFoundError:
-        pass
-    try:
-        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600), True
-    except FileExistsError:
-        pass
-    try:
-        return os.open(path, os.O_RDWR | os.O_APPEND), False
-    except FileNotFoundError:
-        # Symlink to a missing target: O_CREAT|O_EXCL sees the link itself as existing.
-        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), True
+    """Open `path` for read/append, returning `(fd, created)` without altering existing modes.
+
+    Only a file created exclusively with O_CREAT|O_EXCL returns created=True, so a racing
+    writer's existing permissions are never overwritten.
+    """
+    target = Path(path)
+    for _ in range(40):
+        try:
+            return os.open(target, os.O_RDWR | os.O_APPEND), False
+        except FileNotFoundError:
+            pass
+        try:
+            return os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600), True
+        except FileExistsError:
+            try:
+                link = os.readlink(target)
+            except OSError:
+                continue
+            target = Path(link) if os.path.isabs(link) else target.parent / link
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
 
 
 def trust_here():

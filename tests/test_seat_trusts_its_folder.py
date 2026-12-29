@@ -329,6 +329,26 @@ class SeatTrustsItsFolder(unittest.TestCase):
         self.assertEqual(tomllib.loads(shared.read_text())["projects"][self.here],
                          {"trust_level": "trusted"})
 
+        # A writer publishing the target right before exclusive creation keeps its own mode.
+        shared.unlink()
+        incoming = shared.with_suffix(".new")
+        incoming.write_text('model = "acme"\n')
+        incoming.chmod(0o640)
+        real_open = os.open
+
+        def publish_before_create(target, flags, *args):
+            if Path(target) == shared and flags & os.O_CREAT and incoming.exists():
+                incoming.replace(shared)
+            return real_open(target, flags, *args)
+
+        with patch.object(codex.os, "open", publish_before_create):
+            self.codex_launch()
+        self.assertFalse(incoming.exists())
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o640)
+        data = tomllib.loads(shared.read_text())
+        self.assertEqual(data["model"], "acme")
+        self.assertEqual(data["projects"][self.here], {"trust_level": "trusted"})
+
 
 if __name__ == "__main__":
     unittest.main()
