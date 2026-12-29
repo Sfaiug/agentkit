@@ -4507,25 +4507,23 @@ def _model_folded(places, mine):
     return len(mine) >= 4 and not places[mine[0]][1]
 
 
-def _role_lines(places, row):
-    """The roles of the model `row` on lines of their own, as a narrow page has them, in order;
-    none where they share one, or of another row."""
-    roles = [cells[0][2] % 3 for at, cells in places.values()
-             if at == row and at[0] == "model" and cells]
-    return roles if len(roles) > 1 else []
-
-
-def _role_lined(places, stood, here, column, act, top, page):
-    """(row, column, top) ↑/↓ lead to from `column` of the row `stood`, `here` and `top` where they
-    left it for: roles on lines of their own are taken one by one, those left in `stood` first,
-    on its `page` as it is; None is one turned past the role, to the rest of its row."""
+def _role_lined(places, shows, was, here, column, act, top, page):
+    """Take the next role on the page just drawn before accepting matrix_key's page or row
+    change. Once past the roles (page is None), let it turn back or leave the row."""
     if not (way := {"up": -1, "k": -1, "down": 1, "j": 1}.get(act)):
         return here, column, top
-    left = [role for role in _role_lines(places, stood) if page is not None and (role - column % 3) * way > 0]
-    if left:
-        return stood, left[::way][0] + column // 3 * 3, page
-    roles = here != stood and _role_lines(places, here)
-    return here, roles[::way][0] + column // 3 * 3 if roles else column, top
+    for row in (was, here):
+        if row[0] != "model" or row == was and page is None:
+            continue
+        mine = [line for line, (at, _) in places.items() if at == row]
+        if not _model_folded(places, mine):
+            break
+        # A mark can take the keys even when neither it nor its effort takes a click.
+        for role in shows[row[1]][::way]:
+            if role < 3 and (row != was or (role - column % 3) * way > 0):
+                # The name takes the top line, even on a page turned down to `in use`.
+                return row, role + (3 if column >= 3 else 0), min(page if row == was else top, mine[role])
+    return here, column, top
 
 
 def _model_keyed(places, here, column):
@@ -5582,7 +5580,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             # what moves on a line it covers would be drawn over it
             moves = [move for move in moves if move[0] < 0 or body[move[0]] == before[move[0]]]
         keyed, on_page, room_keys = _model_keyed(places, here, column), True, None
-        stood, first = here, top
+        first = top
         if on_model:
             first, room = matrix_page(body, places, here, top, [*below, *note_lines(told)], keys,
                                       over, keyed=keyed)
@@ -5600,7 +5598,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd, beside=listed and drop_list.BESIDE)
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
-        here, column, top = _role_lined(places, stood, here, column, act, top, first if on_page else None)
+        here, column, top = _role_lined(places, shows, was, here, column, act, top, first if on_page else None)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -5681,9 +5679,9 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                 # the first ticked, as drawn
                 here, opened, worked = ("effort", None), (here[1], column), column % 3
             elif act in ("left", "right"):      # along the line it is on
-                line = [col for col in columns if col % 3 == column % 3 or not _role_lines(places, here)]
-                at = line.index(column) + (1 if act == "right" else -1)
-                column = line[min(max(at, 0), len(line) - 1)]
+                if boxes[here[1], 0][0]:       # the first role is under the name
+                    columns = [col for col in columns if col % 3 == column % 3]
+                column = terminal.moved(column, columns, (), 1 if act == "right" else -1)
             elif (can_act := on_page or clicked is not None) and (
                     act == "space" and column < 3 or act == "w" and continues):
                 # `w`: the owner, 1 Dec 2026, of the model selectors "in every role": "be an
@@ -6437,11 +6435,8 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
         whose = subscription(subs[here[1] - 1]) if here[0] == "sub" else None
         runs = [run for run in run_records(rest_may_lag=True) if "login_wait" in run[1]]
-        key = key_harness(whose, runs)
         if here[0] != "sub":
             opened, on = None, None
-        elif (key and on is None) or (on and on[0] == "login"):
-            on = ("login", key)
         at = None if terminal.away() else here
         lit = at[1] if at and at[0] == "sub" else None
         # one reading of the wall clock, so the lines at rest and each frame are of these cells
@@ -6488,7 +6483,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
                     return 3 + lit - first, spots[lit][1][0][1] - size * empty
                 return price_field(cfg, provider, plan, draw, wide)
 
-            offers.append((was_plan, subscription_acts(
+            offers.append((was_plan, waits, subscription_acts(
                 cfg, keyboard, sub, ends, on_spent, key=waits,
                 price=(raw_plan, enter_price) if raw_plan else None)))
 
@@ -6499,19 +6494,21 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
         # a price is pressed in its own cell; its column goes before `new week` does or any row's
         # words cover its bar, and the sum before the page is too short for the lines under it
         priced = tables.clear(filled(cells), [[act_word(act) for act in acts if act[0] != "price"]
-                                              for _, acts in offers], width)
+                                              for _, _, acts in offers], width)
         tall = max([1, *map(len, told)])
         if not priced or len(named + total) + tall + 3 > page_room(note_lines(said), "esc back"):
             total = []
         acts = {}
         if lit:
-            asked, acts = offers[lit - 1]
+            asked, key, acts = offers[lit - 1]
             # its price's cell comes before its words; gone, only one asked for is offered, a word
             acts = {act: acts[act] for act in sorted(acts, key=lambda a: priced and a[0] != "price")
                     if priced or asked or act[0] != "price"}
-            if whose != opened:
-                opened = whose
+            if not opened or whose != opened[0]:
                 on = min((act for act in acts if act[0] in ("login", "price")), default=None)
+            elif (on and on[0] == "login") or (on is None and key and key != opened[1]):
+                on = ("login", key)     # a new key request lights sign-in only once
+            opened = whose, key
             on = on if on in acts else None
         choices, lights, coming = list(acts), {}, set()
         # `typed`: its price's cell, however narrow, lit unless `empty`, its list price dim there

@@ -147,6 +147,11 @@ class SubscriptionActs(Sandbox):
     def test_left_leads_back_to_the_login_itself_and_stays_there(self):
         self.assertEqual(self.drive("left", "left", "enter"), ([], []))
         self.assertEqual(self.drive("left", "left", "right", "enter"), (["anthropic"], []))
+        with patch.object(menu, "key_harness", return_value="claude"):
+            frames = self.keyed(lambda: menu.config_subscriptions(self.cfg, None),
+                                [(key, None) for key in ("left", None, "left", "right", "back")])
+        self.assertEqual(["[sign in]" in "\n".join(frame) for frame in frames],
+                         [True, False, False, False, True])
 
     def test_enter_on_a_reset_in_hand_signs_in_again_never_spends_nor_removes(self):
         # The first act is lit as the line opens: the spend and the removal are a move away.

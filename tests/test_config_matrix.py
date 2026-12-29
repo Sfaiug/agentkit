@@ -737,6 +737,21 @@ with closing(""", 1)
         self.assertEqual(screen.saved()["models"]["haiku"].get("exec_effort"), "low")
         screen.leave()
 
+    def test_arrows_reach_a_role_with_no_click_and_the_wheel_still_takes_a_model(self):
+        child = CHILD.replace("usage.collect =", """
+config.update_session(session, orchestrator="haiku", efforts={"haiku": {"effort": "none"}})
+usage.collect =""")
+        screen = Screen(self, cols=40, child=child)
+        screen.frame()
+        self.assertEqual(screen.through(DOWN * 6).lit[1], "●")
+        self.assertEqual(screen.through(RIGHT * 2).lit[1], "none")
+        self.assertEqual(screen.through(DOWN + UP).lit[1], "●")
+        for wheel, model in ((b"\x1b[<64;5;5M", "Opus 5.5"), (b"\x1b[<65;5;5M", "Haiku 4.5")):
+            lines = screen.through(wheel)
+            self.assertEqual(highlighted(lines), "› " + model)
+            self.assertEqual(lines[lines.lit[0]].split()[0], "orchestrates")
+        screen.leave()
+
     def test_many_notches_page_a_tall_row_before_moving_to_the_next_row(self):
         rows = [("row", "before"), ("model", "acme"), ("row", "after")]
         body = [""] * 15

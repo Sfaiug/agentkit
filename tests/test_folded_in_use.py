@@ -74,6 +74,11 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
         self.check_page(screen.through(DOWN * 2 + RIGHT), (5, "max"), "› Fable 5.1",
                         "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
         self.check_page(screen.through(DOWN), None, "› Fable 5.1", "in use", "Opus 5.5", "orchestrates ○")
+        self.assertIn("› Opus 5.5", screen.through(DOWN))
+        for role in ("reviews", "builds", "orchestrates"):
+            lines = screen.through(UP)
+            self.assertIn("› Fable 5.1", lines)
+            self.assertEqual(lines[lines.lit[0]].split()[0], role)
         screen.leave()
 
     def test_a_list_dropped_open_leaves_the_status_beside_it(self):
