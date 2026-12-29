@@ -524,10 +524,11 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     confirming none (`red_part`'s `interrupted`) that its tests leave unanswered, as for a red
     that named no piece."""
     path = directory / "target-probe.log"
-    again, absent = None, []
+    again, absent, tip_marks, tip_exits = None, [], [], []
     if tests:
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
-                                shard=piece or None, only=tests, kind="tip", absent=absent)
+                                shard=piece or None, only=tests, kind="tip", absent=absent,
+                                marks=tip_marks, exits=tip_exits)
         again = red.get("tests")
         if ok:
             log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
@@ -559,8 +560,15 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
              red={tree: None})
         green.add(piece)
         return True
+    from . import gate
+    tip_clean = (bool(again) and not red.get("interrupted") and not red.get("short")
+                 and len(tip_marks) == 1 and type(tip_marks[0]) is int
+                 and tip_marks[0] != 0 and gate.ran_to_end(tip_marks[0])
+                 and len(tip_exits) == 1 and isinstance(tip_exits[0], list) and bool(tip_exits[0])
+                 and all(type(code) is int and code != 0 and gate.ran_to_end(code)
+                         for code in tip_exits[0]))
     return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe,
-                    again, log, recheck=bool(again and not over and not cut
+                    again, log, recheck=bool(tip_clean and not over and not cut
                                              and not state.get("review_pr")
                                              and not state.get("repair")))
 
@@ -573,27 +581,44 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
     if not (suite and gate.names_shard(suite) and again):
         return None
     try:
-        repo, fetched_upstream, newer, new_tree = _fetch_target(state, merged=True)
-        if (fetched_upstream != upstream or newer == tip or new_tree == tree
+        repo = Path(state["repo"])
+        gitcall.no_auto_gc(repo)
+        os.environ.update(config.repo_env(repo))
+        if _upstream(state) != upstream:
+            return None
+        branch = upstream.removeprefix("origin/")
+        if not branch:
+            return None
+        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
+        # Resolve the exact remote-tracking ref so a tag named `origin/<branch>` cannot shadow it.
+        newer = run.git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}")
+        newer = run.git(repo, "rev-parse", "--verify", f"{newer}^{{commit}}")
+        new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}")
+        if (newer == tip or new_tree == tree
                 or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
             return None
         code, rules = run.git_out(repo, "show", f"{newer}:AGENTS.md")
         if code != 0 or gitcall.front_value(rules, "tests") != suite:
             return None
+        expected = {"head_sha": newer, "tree_sha": new_tree}
         with ExitStack() as opened:
             fresh, _ = _scratch(repo, newer, opened)
-            if (fresh is None
-                    or gitcall.commit_identity(fresh) != {"head_sha": newer, "tree_sha": new_tree}):
+            if fresh is None:
                 return None
-            marks, exits, flaky, absent = [], [], [], []
+            marks, exits, flaky, absent, seen, missing = [], [], [], [], [], []
             ok, _, fresh_red = _check(
                 directory, state, fresh, [suite], directory / f"target-probe-{newer[:12]}.log",
                 log, suite=suite, shard="1/1", only=list(again), kind="tip",
-                marks=marks, exits=exits, flaky=flaky, absent=absent, night=True)
-        if (ok is True and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
+                marks=marks, exits=exits, flaky=flaky, absent=absent,
+                seen=seen, missing=missing, night=True, identity=expected)
+            still_pinned = (gitcall.commit_identity(fresh) == expected
+                            and run.git_out(fresh, "diff", "--quiet", "HEAD")[0] == 0)
+        if (ok is True and still_pinned
+                and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
                 and len(exits) == 1 and len(exits[0]) == 1
                 and type(exits[0][0]) is int and exits[0][0] == 0
-                and not flaky and not absent and not fresh_red):
+                and set(seen) == set(again)
+                and not flaky and not absent and not missing and not fresh_red):
             return newer
     except (gitcall.Stopped, record.StopRequested):
         raise
@@ -1424,7 +1449,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
-           marks=None, night=False):
+           marks=None, night=False, seen=None, missing=None, identity=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1444,8 +1469,15 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         log(f"waiting for {Path(repo).name}'s setup on this machine")
         while machine_setup.pending(repo):
             time.sleep(gate.GATE_POLL)
-    identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
-    clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
+    pinned = identity is not None
+    identity = identity if pinned else (attempt.identity if attempt else gitcall.commit_identity(scratch))
+    clean = ((not pinned or gitcall.commit_identity(scratch) == identity)
+             and run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0)
+    if pinned and not clean:
+        text = (f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n"
+                "Checkout changed during the final check; these commands do not verify the pinned commit.")
+        log_path.write_text(text)
+        return False, text, {}
     # The checker takes a heavy turn without marking any member's record.
     wait = state["waiting_on"]
     context = {"repo": state["repo"], "run_id": directory.name, "landing": True,
@@ -1498,7 +1530,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
             spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
                 shard or only or over) else None, helper_free=helper_free,
-            **({"night": True} if night else {}))
+            **({"night": True} if night else {}),
+            **({"seen": seen} if seen is not None else {}),
+            **({"missing": missing} if missing is not None else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
@@ -1508,8 +1542,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
              or run.git_out(scratch, "diff", "--quiet", "HEAD")[0])
     if moved:
         ok = False
-        if exits is not None:
-            exits.clear()
+        for items in (exits, seen, missing):
+            if items is not None:
+                items.clear()
         confirmed.clear()   # a test that failed on whatever it moved to says nothing of the pin
         absent.clear()      # nor one that was not there
         text += ("\n\nCheckout changed during the final check; "

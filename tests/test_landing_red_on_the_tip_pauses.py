@@ -451,8 +451,7 @@ class RedOnTheTip(unittest.TestCase):
         """A parked fix and an unchecked member on an old target failing test_tax.sh; `move`
         updates origin/main as `_probe_tip` starts."""
         self.declare(suite)
-        first = self.member()
-        parked = self.member("parked", joined=2)
+        first, parked = self.member(), self.member("parked", joined=2)
         with record.record(parked) as state:
             state["waiting_on"].update(
                 after={first.name: "0" * 40},
@@ -460,11 +459,9 @@ class RedOnTheTip(unittest.TestCase):
         before = (first / "run.json").read_bytes()
         self.advance(**{"test_tax.sh": "exit 1\n"})
         self.clock()
-        old = run.git(self.repo, "rev-parse", "HEAD")
-        self.base = old
+        old = self.base = run.git(self.repo, "rev-parse", "HEAD")
         old_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
-        probe = land._probe_tip
-        moved = []
+        probe, moved, said = land._probe_tip, [], []
 
         def on_probe(*args, **kw):
             if not moved:
@@ -472,7 +469,6 @@ class RedOnTheTip(unittest.TestCase):
                 move()
             return probe(*args, **kw)
 
-        said = []
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
               patch.object(land, "_blame_tip") as walk,
               patch.object(land, "_probe_tip", side_effect=on_probe)):
@@ -485,20 +481,17 @@ class RedOnTheTip(unittest.TestCase):
         new = run.git(self.repo, "rev-parse", "HEAD")
         new_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
         self.assertNotEqual(old, new)
-        self.assertEqual(self.prepared, [])
+        self.assertEqual((self.prepared, walk.call_count, walk.call_args.args[3]), ([], 1, old))
         self.wake.assert_not_called()
         self.assertTrue(any(q.get("only") == ["test_tax.sh"] and q["checked"][-1] == new
                             and q.get("night") for _, _, q in self.checks))
-        walk.assert_called_once()
-        self.assertEqual(walk.call_args.args[3], old)
         self.assertEqual(land.red_tests(self.turn, old_tree), ["test_tax.sh"])
         self.assertNotIn("run", land._red(self.turn, old_tree)[1])
         self.assertIsNone(land.passed(self.turn, new_tree))
         self.assertNotIn("excused", self.wait(parked)["fix"])
         logged = "\n".join(said)
-        self.assertIn(old[:12], logged)
-        self.assertIn(new[:12], logged)
-        self.assertIn("test_tax.sh", logged)
+        for token in (old[:12], new[:12], "test_tax.sh"):
+            self.assertIn(token, logged)
         self.assert_parked({first: before})
         self.assert_cleaned()
         land.check_line(self.turn)
@@ -512,11 +505,9 @@ class RedOnTheTip(unittest.TestCase):
         new = run.git(self.repo, "rev-parse", "HEAD")
         self.assertTrue(any(q.get("only") == ["test_tax.sh"] and q["checked"][-1] == new
                             for _, _, q in self.checks))
-        self.assertEqual(len(self.prepared), 1)
+        self.assertEqual((len(self.prepared), walk.call_count, walk.call_args.args[3]), (1, 1, old))
         self.assertEqual(land._red(self.turn, old_tree)[1]["run"], self.prepared[0][0].name)
         self.assertEqual(self.wait(parked)["fix"]["excused"], ["test_tax.sh"])
-        walk.assert_called_once()
-        self.assertEqual(walk.call_args.args[3], old)
         self.assertIn(old, (first / "target-probe.log").read_text())
         self.assert_parked({first: before})
         self.assert_cleaned()
@@ -536,41 +527,50 @@ class RedOnTheTip(unittest.TestCase):
             ("over", base_state, ("test_other.sh",), False),
             ("interrupted", base_state, (), True),
         )
+
+        def fake_check(mark, code):
+            def run_fake(*_a, marks=None, exits=None, **_kw):
+                if marks is not None:
+                    marks.append(mark)
+                if exits is not None:
+                    exits.append(code)
+                return False, "fail", {"tests": ["test_tax.sh"]}
+            return run_fake
+
         with (patch.object(land, "_passed_on_newer_target", side_effect=AssertionError("rechecked")),
-              patch.object(land, "_check", return_value=(False, "fail", {"tests": ["test_tax.sh"]})),
-              patch.object(land, "_put_back"),
-              patch.object(land, "_repair", return_value="repair-1"),
-              patch.object(land, "_excuse"),
-              patch.object(land, "_blame_tip")):
+              patch.object(land, "_check", side_effect=fake_check(1, [1, 1])),
+              patch.object(land, "_put_back"), patch.object(land, "_repair", return_value="repair-1"),
+              patch.object(land, "_excuse"), patch.object(land, "_blame_tip")):
             for label, state, over, cut in cases:
                 with self.subTest(label):
                     land.note(self.turn, [], first.name, red={tree: None})
                     self.assertFalse(land._probe_tip(
                         self.turn, first, state, self.repo, tip, "origin/main", tree, NAMING,
                         "2/2", lambda _: None, set(), ["test_tax.sh"], over=over, cut=cut))
-            with self.subTest("existing_hold"):
-                land.note(self.turn, [], first.name, red={tree: {
-                    "probe": {"sha": tip, "command": NAMING, "piece": "2/2", "check": NAMING,
-                              "text": "fail"}, "probes": 1, "tests": ["test_other.sh"]}})
-                self.assertFalse(land._red_tip(
-                    self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
-                    "2/2", "fail", ["test_tax.sh"], lambda _: None, recheck=True))
-            with self.subTest("post_merge_default"):
+            with self.subTest("interrupted_tip_probe"), \
+                    patch.object(land, "_check", side_effect=fake_check(None, [None])):
                 land.note(self.turn, [], first.name, red={tree: None})
-                self.assertFalse(land._red_tip(
+                self.assertFalse(land._probe_tip(
                     self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
-                    "2/2", "fail", ["test_tax.sh"], lambda _: None))
+                    "2/2", lambda _: None, set(), ["test_tax.sh"]))
+            for label, red_entry, recheck in (
+                    ("existing_hold", {"probe": {"sha": tip, "command": NAMING, "piece": "2/2",
+                                                 "check": NAMING, "text": "fail"},
+                                       "probes": 1, "tests": ["test_other.sh"]}, True),
+                    ("post_merge_default", None, False)):
+                with self.subTest(label):
+                    land.note(self.turn, [], first.name, red={tree: red_entry})
+                    self.assertFalse(land._red_tip(
+                        self.turn, first, base_state, self.repo, tip, "origin/main", tree, NAMING,
+                        "2/2", "fail", ["test_tax.sh"], lambda _: None, recheck=recheck))
 
     def test_inconclusive_newer_target_checks_return_none_and_propagate_stops(self):
         self.declare(NAMING)
-        parent = run.git(self.repo, "rev-parse", "HEAD")
-        first = self.member()
+        parent, first = run.git(self.repo, "rev-parse", "HEAD"), self.member()
         self.advance(**{"test_tax.sh": "exit 1\n"})
         run.fetch(self.repo, "origin")
-        old = run.git(self.repo, "rev-parse", "origin/main")
-        tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
-        state = record.read_state(first)
-        self.base = old
+        old = self.base = run.git(self.repo, "rev-parse", "origin/main")
+        tree, state = run.git(self.repo, "rev-parse", "origin/main^{tree}"), record.read_state(first)
 
         def reset_old():
             run.git(self.repo, "checkout", "main")
@@ -582,21 +582,15 @@ class RedOnTheTip(unittest.TestCase):
             return land._passed_on_newer_target(
                 first, state, old, "origin/main", tree, NAMING, ["test_tax.sh"], lambda _: None)
 
-        # No-check rejections: same tree, diverged history, changed or removed suite.
         for label, move in (
-                ("same_tree", lambda: (
-                    run.git(self.repo, "commit", "--allow-empty", "-m", "empty"),
-                    run.git(self.repo, "push", "origin", "main"))),
-                ("diverged", lambda: (
-                    run.git(self.repo, "reset", "--hard", parent),
-                    (self.repo / "test_tax.sh").write_text("exit 0\n"),
-                    self.commit("diverged green"),
-                    run.git(self.repo, "push", "--force", "origin", "main"))),
+                ("same_tree", lambda: (run.git(self.repo, "commit", "--allow-empty", "-m", "empty"),
+                                       run.git(self.repo, "push", "origin", "main"))),
+                ("diverged", lambda: (run.git(self.repo, "reset", "--hard", parent),
+                                      (self.repo / "test_tax.sh").write_text("exit 0\n"),
+                                      self.commit("diverged"), run.git(self.repo, "push", "--force", "origin", "main"))),
                 ("changed_suite", lambda: self.advance(
-                    **{"AGENTS.md": f"---\ntests: {NAMING} # changed\n---\n",
-                       "test_tax.sh": "exit 0\n"})),
-                ("removed_suite", lambda: self.advance(
-                    **{"AGENTS.md": "# acme\n", "test_tax.sh": "exit 0\n"}))):
+                    **{"AGENTS.md": f"---\ntests: {NAMING} # changed\n---\n", "test_tax.sh": "exit 0\n"})),
+                ("removed_suite", lambda: self.advance(**{"AGENTS.md": "# acme\n", "test_tax.sh": "exit 0\n"}))):
             with self.subTest(label):
                 reset_old()
                 self.checks.clear()
@@ -604,10 +598,10 @@ class RedOnTheTip(unittest.TestCase):
                 self.assertIsNone(recheck())
                 self.assertEqual(self.checks, [])
 
-        # Gate-level rejections: skipped, contradictory, flaky, retry, moved checkout.
         once = self.root / "retry-once"
         for label, script in (
                 ("skipped", ': > "$AK_RAN"\nexit 0\n'),
+                ("extra_ran", 'echo test_setup.sh >> "$AK_RAN"\nexit 0\n'),
                 ("failed_on_zero", 'echo test_tax.sh >> "$AK_FAILED"\nexit 0\n'),
                 ("absent_on_zero", 'echo test_tax.sh >> "$AK_NOT_THERE"\nexit 0\n'),
                 ("flaky_on_first", 'echo test_tax.sh >> "$AK_FLAKY"\nexit 0\n'),
@@ -621,18 +615,34 @@ class RedOnTheTip(unittest.TestCase):
                 self.assertEqual(len(self.checks), 1)
                 self.assert_cleaned()
 
-        # Unavailable evidence returns None; stop requests propagate.
         reset_old()
         self.advance(**{"test_tax.sh": "exit 0\n"})
-        with patch.object(run, "fetch", side_effect=config.Error("offline")):
-            self.assertIsNone(recheck())
-        with patch.object(gate, "run_done_when", return_value=(True, "")):
-            self.assertIsNone(recheck())
-        with patch.object(run, "fetch", side_effect=gitcall.Stopped("stopped")):
-            with self.assertRaises(gitcall.Stopped):
-                recheck()
-        with patch.object(gate, "run_done_when", side_effect=record.StopRequested("stop")):
-            with self.assertRaises(record.StopRequested):
+        passing = run.git(self.repo, "rev-parse", "HEAD")
+        self.advance(**{"test_tax.sh": "exit 1\n", "other.txt": "regressed\n"})
+        run.git(self.repo, "tag", "origin/main", passing)
+        try:
+            with self.subTest("tag_shadowing_remote_ref"):
+                self.assertIsNone(recheck())
+        finally:
+            run.git(self.repo, "tag", "-d", "origin/main")
+        with self.subTest("moved_before_check"):
+            real_check = land._check
+            self.checks.clear()
+            with patch.object(land, "_check", side_effect=lambda d, st, wt, *a, **kw: (
+                    run.git(wt, "checkout", "--detach", passing), real_check(d, st, wt, *a, **kw))[1]):
+                self.assertIsNone(recheck())
+            self.assertEqual(self.checks, [])
+
+        reset_old()
+        self.advance(**{"test_tax.sh": "exit 0\n"})
+        for mod, attr, exc in ((run, "fetch", config.Error("offline")),
+                               (gate, "run_done_when", None)):
+            kw = {"side_effect": exc} if exc else {"return_value": (True, "")}
+            with patch.object(mod, attr, **kw):
+                self.assertIsNone(recheck())
+        for mod, attr, exc in ((run, "fetch", gitcall.Stopped("stopped")),
+                               (gate, "run_done_when", record.StopRequested("stop"))):
+            with patch.object(mod, attr, side_effect=exc), self.assertRaises(type(exc)):
                 recheck()
         self.assert_cleaned()
 
