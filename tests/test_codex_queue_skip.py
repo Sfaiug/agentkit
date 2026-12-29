@@ -164,7 +164,7 @@ class CodexQueueSkip(Sandbox):
 
     def test_a_card_is_known_by_its_words(self):
         """Captured from Codex 0.180.0, each beside questions that nearly read the same.  One drawn in fewer
-        words or other numbers than it was asked in is `unknown`, as is one with words typed below its title."""
+        words or other numbers than it was asked in is `unknown`."""
         self.enterContext(patch.dict(os.environ, {config.SESSION_ENV: SEAT}))
         line = lambda title, *options: codex.question_line({"title": title, "options": list(options)})
         calls = iter(range(999))

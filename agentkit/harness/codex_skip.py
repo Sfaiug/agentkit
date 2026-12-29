@@ -38,8 +38,8 @@ def _reads(text, question):
 def _card(pane):
     """The card open in Codex's queue, or None: its place (`1 of 3`), 0 where that is not drawn though it
     is not alone; the first row of its title; and a test of a question's text, whether that is all the
-    card says, from first to last.  No test where words typed for an answer stand below its title, as
-    nothing tells where they begin."""
+    card says, from first to last.  Where words typed for an answer stand below its title, nothing
+    drawn tells where they begin: the test is how many of its rows, from the first, say that text."""
     try:
         state, rule, keys = watch.screen_state("codex", pane or "")
     except config.Error:
@@ -53,11 +53,14 @@ def _card(pane):
     place, card = (int(head[1] or alone), int(head[2] or alone)), card[head.end():].rstrip("\n")
     first = " ".join(card.partition("\n")[0].split())
     title, _, answer = card.rpartition("\n")
-    if "  Type your answer".startswith(answer):     # as much of it as the window is wide
+    # faint, and as much of it as the window is wide
+    if "  Type your answer".startswith(answer) and f"\x1b[2m{answer.strip()}" in pane:
         return place, first, lambda question: _reads(title, question) == _said(question)
     choices = list(re.finditer(r"(?m)^(?:    |  › )(\d+)\.(?: |$)", card))
     if not any("›" in choice[0] for choice in choices):
-        return place, first, None
+        rows = card.split("\n")
+        return place, first, lambda question: next((n for n in range(len(rows), 0, -1) if _reads(
+            "\n".join(rows[:n]), question) == _said(question)), 0)
     last = int(choices[-1][1])
     cut = re.search(r"option(?:…| \d+/)", keys)     # a list longer than the window, which shows some rows of it
 
@@ -228,7 +231,9 @@ def observer(seat, capture, receipt=None):
             return None
         (at, of), first, asks = _card(pane) or ((0, 0), None, None)
         if asks and of:
-            same = [q for q in kept if asks(q["text"])]
+            fits = [asks(q["text"]) for q in kept]
+            # the most rows, as the title of one can begin with the whole of another
+            same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
             found = [q for q in same if q in drawn]
             # two of one call that read alike are `_numbered_pair`'s
             if len(found) == 1 and [_call_key(q["id"]) for q in same].count(_call_key(found[0]["id"])) == 1:
