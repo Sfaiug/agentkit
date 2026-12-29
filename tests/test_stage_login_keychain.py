@@ -1,10 +1,14 @@
 """tools/stage_login.py's stdin JSON check, and its Keychain and pair commits putting back exactly what they replaced."""
 
-import contextlib, fcntl, io, os, runpy, shlex, stat, subprocess, sys, tempfile, types, unittest
+import contextlib, fcntl, io, json, os, runpy, shlex, stat, subprocess, sys, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
 
 STAGE = Path(__file__).resolve().parents[1] / "tools/stage_login.py"
+sys.path.insert(0, str(STAGE.parents[1]))
+from agentkit import config
+from agentkit.harness import claude
+
 GONE = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"
 
 def shown(b):
@@ -16,6 +20,7 @@ def mode(path): return stat.S_IMODE(path.stat().st_mode)
 class StageLoginKeychain(unittest.TestCase):
     def setUp(self):
         root = self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="stage-kc-")))
+        self.enterContext(mock.patch.dict(os.environ, HOME=str(root)))
         self.home, self.kc, self.log, self.fault = root / "home", {}, [], {}
         self.da, self.cfg, self.lock = self.home / "a.json", self.home / "cfg.json", self.home / ".stage-pair.lock"
         (root / "a.json").write_text('{"tok": {"key": "new"}, "acct": {"email": "new@acme.test"}}')
@@ -55,6 +60,60 @@ class StageLoginKeychain(unittest.TestCase):
     def pair(self, *svc, dst_a=None, dst_b=None):
         return self.g["main"](["", "commit-pair", f"{self.root}/a.json", str(dst_a or self.da), "tok.key",
                                f"{self.root}/b.json", str(dst_b or self.cfg), "acct", *svc])
+
+    def test_seat_waits_from_profile_read_through_replace(self):
+        self.enterContext(contextlib.chdir(self.root))
+        self.kc["stage", "me"] = (self.root / "a.json").read_bytes()
+        read, replace, flock = self.g["read_reg_mode"], os.replace, fcntl.flock
+
+        def seat(at):
+            with mock.patch("os.replace", replace), mock.patch("fcntl.flock", lambda fd, op: flock(fd, op | fcntl.LOCK_NB)):
+                self.assertRaises(config.RecordBusy, claude.account_config)
+            waited.append(at)
+
+        def reading(path, *args):
+            if Path(path) == profile: seat("read")
+            return read(path, *args)
+
+        def publishing(src, dst):
+            if Path(dst) == profile: seat("replace")
+            return replace(src, dst)
+
+        for account, commit in (("", self.pair), ("harbor", self.keychain)):
+            os.environ["AGENTKIT_ACCOUNT"] = account
+            waited = []
+            profile = (Path.cwd() / f".claude-{account}" if account else Path.cwd()) / ".claude.json"
+            with mock.patch.dict(self.g, read_reg_mode=reading), mock.patch("os.replace", publishing):
+                self.assertEqual(commit(dst_b=profile), 0)
+            self.assertEqual(waited, ["read", "replace"])
+            claude.account_config()
+            data = json.loads(profile.read_text())
+            self.assertEqual(data["acct"], {"email": "new@acme.test"})
+            self.assertTrue(data["projects"][str(Path.cwd())]["hasTrustDialogAccepted"])
+
+    def test_seat_replaces_profile_link_before_login_gets_the_lock(self):
+        self.enterContext(contextlib.chdir(self.root))
+        self.home.mkdir()
+        self.kc["stage", "me"] = (self.root / "a.json").read_bytes()
+        lock = config.harness_lock
+
+        def launch_first(path):
+            with mock.patch.object(config, "harness_lock", lock):
+                claude.account_config()
+            return lock(path)
+
+        for account, commit in (("", self.pair), ("harbor", self.keychain)):
+            os.environ["AGENTKIT_ACCOUNT"] = account
+            profile = (self.root / f".claude-{account}" if account else self.root) / ".claude.json"
+            profile.parent.mkdir(exist_ok=True)
+            self.cfg.write_text('{"acct": "old"}')
+            profile.symlink_to(self.cfg)
+            with mock.patch.object(config, "harness_lock", launch_first):
+                self.assertEqual(commit(dst_b=profile), 0)
+            data = json.loads(profile.read_text())
+            self.assertEqual(data["acct"], {"email": "new@acme.test"})
+            self.assertTrue(data["projects"][str(Path.cwd())]["hasTrustDialogAccepted"])
+            self.assertEqual(self.cfg.read_text(), '{"acct": "old"}')
 
     def test_stdin_json_reading_and_quoting(self):
         for raw, want in ((b'{"a": {"b": "x"}}', 0), (b'{"a": {"b": " "}}', 1), (b'{"a": ', 1), (b"\xff", 1)):

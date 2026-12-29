@@ -18,6 +18,7 @@ class StageLoginGuardLockBase(unittest.TestCase):
         self.locks, self.cfg = self.root / "locks", self.root / "config.toml"
         self.cfg.write_text("")
         clean = {k: v for k, v in os.environ.items() if not k.startswith("AGENTKIT_")}
+        clean["HOME"] = str(self.root)
         self.enterContext(mock.patch.dict(os.environ, clean, clear=True))
         self.g = runpy.run_path(str(STAGE))["main"].__globals__
         self.g["_kc_lock_dir_path"] = lambda: str(self.locks)
