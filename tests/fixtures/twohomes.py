@@ -49,14 +49,14 @@ from .akbin import _FILES, AK, REPO, SYSTEM, Home, _binds, _end, _strays, _wait_
 from .akinstall import FETCH, PUSH, Install, make
 from .installer import CRONTAB
 
-# ssh [-o OPTION | -FLAG]... NAME [COMMAND]...: NAME and COMMAND, a line however long, to the
-# sshd on $1, with this ssh's own input and outputs, and its answer, the exit of COMMAND or 255,
-# as this one's.
+# ssh [-o OPTION | -F FILE | -FLAG]... NAME [COMMAND]...: NAME and COMMAND, a line however long,
+# to the sshd on $1, with this ssh's own input and outputs, and its answer, the exit of COMMAND or
+# 255, as this one's.
 SSH = r"""
 import json, socket, sys
 sshd, *words = sys.argv[1:]
 while words[:1] and words[0].startswith("-"):
-    words = words[2 if words[0] == "-o" else 1:]
+    words = words[2 if words[0] in ("-o", "-F") else 1:]
 name, *command = words or [""]
 with socket.socket(socket.AF_UNIX) as asked:
     asked.connect(sshd)

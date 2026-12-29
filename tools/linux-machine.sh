@@ -240,28 +240,23 @@ linux_machine_mount() {
     "$LINUX_INSTANCE" >/dev/null 2>&1 || true
 }
 
-# The Mac's ak, this file with it, moves to the version its machine runs, once that is final there
-# (`versions.KEEP` is a link until then): the machine names a commit, only ak's own origin brings
-# it.  A Mac set up on 14 Nov 2026 never gave its machine the free-space folder that came later, so
-# ak did not see its disk fill until that broke the machine on 28 Dec.
+# The Mac's ak, this file with it, goes to the version its machine runs, as `ak update` moves any
+# client: one set up on 14 Nov 2026 stayed as it was, never gave its machine the free-space folder
+# that came later, and ak did not see its disk fill until that broke the machine on 28 Dec.  Only
+# once the install has recorded the machine as the Mac's server: on no client, `ak update` upgrades
+# the harnesses.  ~/.local/bin holds the python3 install.sh picks where the first is too old for ak.
 linux_machine_follow() {
-  local here commit
-  here=$(dirname "${BASH_SOURCE[0]}")
-  commit=$(linux_machine_answers '[ -L .agentkit/tmp/keep/ak ] || git -C agentkit rev-parse HEAD') &&
-    [ -n "$commit" ] && [ "$commit" != "$(git -C "$here" rev-parse HEAD)" ] || return 0
-  # one that stalls would hold up the next look at the machine
-  git -C "$here" cat-file -e "$commit" ||
-    git -C "$here" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch origin main
-  git -C "$here" merge --ff-only "$commit"
+  [ "$(cat "$HOME/.agentkit/state/server")" = "$LINUX_MACHINE" ] || return 0
+  PATH=$HOME/.local/bin:$PATH "$HOME/agentkit/bin/ak" update
 }
 
-# Whether the machine runs `true`, or $1, within 30 s, asked through Lima's own ssh file, which Lima
+# Whether the machine runs `true` within 30 s, asked through Lima's own ssh file, which Lima
 # writes at each start: nothing in the account's ssh setup, such as a lost Include, keeps the
 # check from a machine that answers.  macOS has no timeout(1): a timer ends ssh at 30 s, and ends
 # with its sleep once ssh is done.
-linux_machine_answers() {   # linux_machine_answers [<command>]
+linux_machine_answers() {
   local ssh timer code
-  ssh -F "$(linux_dir)/ssh.config" "$LINUX_MACHINE" "${1:-true}" </dev/null 2>/dev/null & ssh=$!
+  ssh -F "$(linux_dir)/ssh.config" "$LINUX_MACHINE" true </dev/null >/dev/null 2>&1 & ssh=$!
   { trap 'kill $!; exit' TERM; sleep 30 & wait $!; kill "$ssh"; } >/dev/null 2>&1 & timer=$!
   wait "$ssh"; code=$?
   kill "$timer" 2>/dev/null

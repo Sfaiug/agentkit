@@ -197,7 +197,8 @@ class KeptUp(unittest.TestCase):
     def test_a_running_machine_that_answers_is_left_as_it_is(self):
         asked = len(self.mac.home.calls("ssh"))
         self.assertEqual(self.minutes(0, 0), [[]])
-        self.assertEqual(self.mac.home.calls("ssh")[asked][-2:], ["lima-ak", "true"])
+        self.assertEqual([call[-2:] for call in self.mac.home.calls("ssh")[asked:]],
+                         [["lima-ak", "true"]])
 
     def test_a_machine_answering_through_lima_s_own_file_is_left_as_it_is(self):
         """Whatever the account's own ssh setup knows, as one that lost its Include."""
@@ -356,31 +357,6 @@ class ItsOwnStore(unittest.TestCase):
         calls = [[call[0] for call in mac.check(BOOT + 3600 + minute * 60)]
                  for minute in range(1, 11)]
         self.assertEqual(calls, [[]] * 9 + [["stop", "edit", "start"]])
-
-class FollowsItsMachine(unittest.TestCase):
-    """The check takes the Mac's ak, its own file with it, to the version its machine runs."""
-
-    def test_the_mac_s_ak_moves_to_its_machine_s_version_once_that_is_final(self):
-        self.addCleanup((mac := Watched()).close)
-        mac.home.fake("limactl", "#!/bin/sh\necho Running\n")
-        mac.home.fake("ssh", f'#!/bin/sh\ncd {mac.home.root}/guest && eval "$4"\n')
-        script = Path(__file__).resolve().parent.parent / "tools/linux-machine.sh"
-
-        def runs(lines):
-            return subprocess.run(["bash", "-ec", lines], cwd=mac.home.root, timeout=60, check=True,
-                                  env={**os.environ, "HOME": str(mac.home.path),
-                                       "PATH": f"{mac.home.bin}:/usr/bin:/bin"},
-                                  stdout=subprocess.PIPE, text=True).stdout
-        runs(f"""mkdir -p ~/.lima/ak main/tools guest/.agentkit/tmp/keep; cp {script} main/tools
-            git config --global user.name acme; git config --global user.email a@b.test
-            ln -s final guest/.agentkit/tmp/keep/ak; git init -q -b main main; git -C main add .
-            for copy in mac guest/agentkit ahead; do
-              git -C main commit -q --allow-empty -m $copy; git clone -q main $copy; done""")
-        check = "bash mac/tools/linux-machine.sh; git -C mac log -1 --format=%s"
-        self.assertEqual(runs(check), "mac\n")
-        (mac.home.root / "guest/.agentkit/tmp/keep/ak").unlink()
-        self.assertEqual(runs(check), "guest/agentkit\n")
-
 
 if __name__ == "__main__":
     unittest.main()

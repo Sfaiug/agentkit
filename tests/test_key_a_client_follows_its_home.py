@@ -9,8 +9,10 @@ not answer moves nothing.  Each stay is no failure: `ak update` exits 0 with a l
 in the words `ak standby` uses.  A machine with a standby's job is a client like any other, though
 its pass copies the home's checks of tests/live.sh, one of the remote's main passed among them.
 The update opening `ak` starts asks the home, not the remote, so a remote out of reach holds
-nothing back.  Black-box, through tests/fixtures/twohomes.py: the machines' installs are clones
-of one origin, both at one commit, and a key moves one with git itself.
+nothing back.  On a Mac whose home is its own Linux machine, `lima-ak`, the check of that machine
+each minute (tools/linux-machine.sh) makes the same move.  Black-box, through
+tests/fixtures/twohomes.py: the machines' installs are clones of one origin, both at one commit,
+and a key moves one with git itself.
 """
 
 from pathlib import Path
@@ -28,10 +30,10 @@ LIVE = ".agentkit/state/live-checks"        # a machine's checks of tests/live.s
 
 @unittest.skipUnless(boxable(), "no bwrap able to build a machine here")
 class AClientFollowsItsHome(unittest.TestCase):
-    def pair(self, homes=None):
-        """`acme-vm`, a client of `acme-mini`, each HOME where `homes` puts it, both installs at
+    def pair(self, homes=None, home="acme-mini"):
+        """`acme-vm`, a client of `home`, each HOME where `homes` puts it, both installs at
         `first`."""
-        machines = Machines("acme-mini", "acme-vm", homes=homes)
+        machines = Machines(home, "acme-vm", homes=homes)
         self.addCleanup(machines.close)
         self.home, self.here = home, here = machines
         here.client_of(home)
@@ -118,6 +120,16 @@ class AClientFollowsItsHome(unittest.TestCase):
         while not here.install.installs() and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual(self.seen(), (commit, 1))
+
+    def test_a_macs_check_of_its_linux_machine_goes_there_too(self):
+        self.pair(home="lima-ak")
+        here, commit = self.here, self.moved(self.home)
+        here.fake("limactl", "#!/bin/sh\necho Running\n")
+        (here.path / ".lima/ak").mkdir(parents=True)
+        for _ in range(2):
+            done = here.run("bash", str(here.install.at / "tools/linux-machine.sh"), timeout=300)
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(self.seen(), (commit, 1))
 
 
 if __name__ == "__main__":

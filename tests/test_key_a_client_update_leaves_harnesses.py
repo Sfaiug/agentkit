@@ -5,9 +5,11 @@ machine's harnesses are its owner's own, and moves ak's install as a client's mo
 (tests/test_key_a_client_follows_its_home.py): to its home's commit, though ak's remote is past
 it, its install.sh run once, exiting as that move does.  `ak update --dry-run` there says the
 same line and plans no harness.  On the same machine as a home, with no `state/server`, `ak
-update` runs the upgrade command as before.  Black-box, through tests/fixtures/twohomes.py: the
-one harness configured on `acme-vm` is installed there, a fake whose upgrade command adds a line
-to HOME/upgrades, and ak's install holds a tests/live.sh, the gate, adding one to HOME/gated.
+update` runs the upgrade command as before, but a Mac's check of its Linux machine each minute
+(tools/linux-machine.sh) runs none while the Mac's install has yet to record that machine there.
+Black-box, through tests/fixtures/twohomes.py: the one harness configured on `acme-vm` is
+installed there, a fake whose upgrade command adds a line to HOME/upgrades, and ak's install holds
+a tests/live.sh, the gate, adding one to HOME/gated.
 """
 
 from pathlib import Path
@@ -88,6 +90,17 @@ class AClientUpdateLeavesHarnesses(unittest.TestCase):
         (self.here.path / ".agentkit" / "state" / "server").unlink()
         self.here.ak("update", timeout=300)
         self.assertEqual(self.ran("upgrades"), 1)
+
+    def test_a_macs_check_runs_none_before_its_install_records_its_linux_machine(self):
+        here = self.here
+        (here.path / ".agentkit" / "state" / "server").unlink()
+        (here.path / ".lima" / "ak").mkdir(parents=True)
+        here.fake("limactl", "#!/bin/sh\necho Running\n")
+        here.fake("ssh", "#!/bin/sh\n")      # the machine answers
+        done = here.run("bash", str(here.install.at / "tools" / "linux-machine.sh"), timeout=300)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertTrue((here.path / ".lima" / "ak" / "answered").exists())
+        self.assertEqual((self.ran("upgrades"), self.seen()), (0, (self.first, 0)))
 
 
 if __name__ == "__main__":
