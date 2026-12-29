@@ -30,6 +30,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, 
 import base64
 import codecs
 import fcntl
+import functools
 import hashlib
 import io
 import itertools
@@ -837,13 +838,8 @@ def resume_after_boot(cfg, dry_run=False, log=print):
             state["boot_resume"] = {"id": boot, "attempted": attempted}
             _write_state(state)       # a failed or interrupted launch is never repeated this boot
             try:
-                at = time.time()
-                asking_again(name, line)
-                back = orch.resume(cfg, name, log=lambda _: None, detached=True,
-                                   hand_over=False, line=line)
+                orch.reopen(cfg, name, log=lambda _: None, detached=True, boot=boot, line=line)
                 log(f"resumed {name} after reboot")
-                if line and back == "resumed":
-                    relaunched(name, seat_model(cfg, name)[0], line, at, boot)
             except (config.Error, OSError) as exc:
                 log(f"WARN could not resume {name} after reboot: {exc}")
         if not dry_run:
@@ -891,7 +887,7 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     try:
         with seat_lock(name):
             _seat_put(name, seat_read(name), {"midturn": {
-                "boot": boot or boot_id(), "at": at, "back": time.time(), "name": name,
+                "boot": boot or boot_id(), "at": at, "back": time.time(),
                 "line": line, **({"launched": True} if took else {}),
                 **({"account": True} if account else {})}})
     except (OSError, config.Error) as exc:
@@ -1005,8 +1001,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
     A question the seat put to the owner holds no line back: that turn went on after asking.
     The re-ask is a new prompt and waits, sparing its tries, for a quiet one, read under that
     lock too: nothing running, asked or typed there.
-    A seat renamed since loses its mark: its harness stamps prompts under the name it was
-    started with.
+    A rename carries the mark. `prompted_since` reads prompts under every name the seat had.
     A line the relaunch gave its harness as its first prompt is never typed: a harness without
     prompt hooks stamps none, and typing it again would start a second turn.  Its mark holds
     till the prompt is stamped, or for MIDTURN_TRIES passes.
@@ -1016,6 +1011,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
     for name in config.session_records() if names is None else names:
         mark = seat_read(name).get("midturn")
         if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
+            continue
+        if not mark.get("launched") and config.paused(name):
             continue
         mark_key = lambda entry: (name, json.dumps(entry, sort_keys=True, default=repr))
         if _TICK_TRIED is not None and mark_key(mark) in _TICK_TRIED:
@@ -1064,26 +1061,21 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 tries = (mark.get("tries") or 0) + 1
                 quiet, replaced = [], False     # screen read once before typing; mark each lock
 
-                def taken(held):
-                    return held != mark.get("name") or prompted_since(held, at)
-
                 def stale(held):
                     nonlocal replaced
-                    if seat_read(held).get("midturn") != mark:
+                    if held != name or seat_read(held).get("midturn") != mark:
                         replaced = True
                         return True
                     if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return quiet == [False] or taken(held)
+                    return quiet == [False] or prompted_since(held, at)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
-                elif replaced:
-                    continue
-                elif taken(config.resolve_session(name)):
-                    log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif prompted_since(name, at):
+                    log(f"{name} was prompted since it came back: no line")
+                elif replaced or sent is None or quiet == [False]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
@@ -2905,6 +2897,11 @@ def _launch_frame(name, server):
     return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
 
 
+def _look_frame(name, session):
+    """`_launch_frame` for one look: captured when first asked for, and the same one from then on."""
+    return functools.cache(lambda: _launch_frame(name, orch.seat_socket(session)))
+
+
 def _prompt_turn(name):
     """(prompted_at, native_turn) of the current prompt latch for `name`."""
     from . import plan as plan_mod
@@ -2913,14 +2910,16 @@ def _prompt_turn(name):
 
 
 def _turn_questions(name, data=None):
-    """Kept native questions owned by the current turn (native id when available, else
-    `prompted_at`), not yet replied to or explicitly skipped."""
+    """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
+    not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
+    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
     kept = [q for q in questions_kept(unasked)
-            if isinstance(q.get("id"), str) and q["id"]
-            and q.get("native_turn", q.get("prompted_at")) == current]
+            if isinstance(q.get("id"), str) and q["id"] and not q.get("ended")
+            and (q.get("native_turn", q.get("prompted_at")) == current or q.get("native_turn")
+                 and q.get("prompted_at") == turn and (not native or q["native_turn"][0] == native[0]))]
     if kept:
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
@@ -2931,31 +2930,59 @@ def _turn_questions(name, data=None):
         messages = notify.owner_messages(name)
     except config.Error:
         messages = ()
-    replied = [(m["at"], m["replies"]) for m in messages
-               if isinstance(m.get("replies"), list) and _stamp(m.get("at")) is not None]
-    return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
+    answers = [(m["at"], m.get("replies")) for m in messages if _stamp(m.get("at")) is not None]
+    return [q for q in kept if not any(q.get("at", at) < at and (ids is None or q["id"] in ids)
+                                       for at, ids in answers)]
 
 
-def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
+def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
+    """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
+    side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
+    own chat, tall enough for the queue, draws its composer and no queue."""
+    limit = screen(harness)["queue_rows"]
+    if limit is None:       # moved off the harness whose queue it was
+        return None
+    cards = previous.get("queue_cards") or {}
+    if drawn:
+        gone = [qid for qid in pending if cards.get(qid) is False]
+        back = drawn > len(pending) - len(gone)     # more drawn than were left: a gone one is back
+        return {qid: back or qid not in gone for qid in pending}
+    hidden = _question_ids(previous.get("clipped_questions")) + AskOrigins.reading(name, previous)[1]
+    cards = dict.fromkeys(hidden, True) | cards
+    waits = {qid for qid, waiting in cards.items() if waiting}
+    if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
+            and (launch := frame()) and launch[0] >= limit
+            and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
+            and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
+        cards = dict.fromkeys(cards, False)
+    return cards or None
+
+
+def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
-    `frame` where the caller already has the launch's."""
+    `frame`, which captures it once a look (`_look_frame`).  With a side chat in the pane, whichever
+    of the two a queue drawn there belongs to, all of the seat's own live ones not gone (`_queue_cards`)."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
+    beside = side_chat(harness, pane)
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
     group = _question_ids(previous.get("queued_group"))
     candidates = []
-    if ((prev or group) and found.get("state") != "asking"
+    if (not beside and (prev or group) and found.get("state") != "asking"
             and found.get("hooked") == "working" and not found.get("interrupted")):
         live = {q["id"] for q in _turn_questions(name)}
         candidates = [qid for qid in prev or group if qid in live]
     check = candidates and pane.strip()
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
-        frame = frame or _launch_frame(name, orch.seat_socket(session))
+        frame = frame()
         if active and frame and frame[0] >= limit:
             origins.retire(active)
+    if beside:
+        cards = previous.get("queue_cards") or {}
+        return [q["id"] for q in _turn_questions(name) if cards.get(q["id"], True)]
     if not check:
         return candidates if held else []
     if not prev:
@@ -2981,14 +3008,14 @@ def _clipped_question(name, harness, found, record):
     to draw them (`AskOrigins`), still live on this same working turn."""
     held = list(dict.fromkeys([*_question_ids(found.get("clipped_questions")),
                                *AskOrigins.reading(name, record)[1]]))
-    if (not held or found.get("state") == "asking"
-            or found.get("hooked") != "working" or found.get("interrupted")):
+    if (not held or found.get("state") == "asking"      # no hook reports a goal's own next turn
+            or "working" not in (found.get("hooked"), found.get("state")) or found.get("interrupted")):
         return None
     try:
         hooked, event, _text, when = hook_state(harness, seat_fact(name, harness))
     except config.Error:
         return None
-    if hooked != "working" and (event, when) != (found.get("hooked_event"), found.get("hooked_at")):
+    if hooked != "working" and (event, when) != (found.get("hooked_event") or "", found.get("hooked_at")):
         return None
     by_id = {q["id"]: q["text"] for q in _turn_questions(name, record)}
     live = [qid for qid in held if qid in by_id]
@@ -3268,7 +3295,9 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
-    found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
+    frame = _look_frame(name, session)      # first for the ids to retire, which are read before it
+    found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame, retire=True)
+    found["queue_cards"] = _queue_cards(name, harness, pane, previous, pending, drawn, frame)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -3461,8 +3490,10 @@ def _kept(questions):
 def ask_origin(harness, native):
     """Sample the launch before the hook keeps any questions or takes a seat lock."""
     try:
-        if not native or not (name := config.current_session()) or _prompt_turn(name)[1] != native:
+        if not native or not (name := config.current_session()):
             return None
+        if _prompt_turn(name)[1] != native:     # a goal's own turn
+            return native, False
     except (OSError, config.Error):
         return None
     try:
@@ -3546,6 +3577,7 @@ def keep_questions(name, questions, ask_origin=None):
             if ask_origin and native == ask_origin[0]:
                 origins = AskOrigins(name, native)
                 fields.update(origins.observe(data, kept, questions, ask_origin[1]))
+            native = ask_origin[0] if ask_origin else native
             kept.extend({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
                          **({"native_turn": native} if native is not None else {})}
@@ -3991,7 +4023,7 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if session is None:
         return None
     if answered_at is not None and card is not None:
-        notify.answered(name, answered_at, replies=card)
+        notify.answered(name, answered_at, replies=card["said"], asked=card["asked"])
     elif answered_at is not None and not notify.ak_prompt(name, said, notify.last(name)):
         if not prompt or notify.answer_written(name, answered_at, notify.PROMPT_WRITTEN) is None:
             notify.answered(name, answered_at)
@@ -5271,14 +5303,13 @@ def unseen(launched, harness, pane):
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
         limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
-        frame = asks and limit is not None and _launch_frame(name, orch.seat_socket({"name": name}))
-        if frame and frame[0] >= limit:
+        frame = _look_frame(name, {"name": name})
+        if asks and limit is not None and frame() and frame()[0] >= limit:
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]
-        if _question_ids(previous.get("clipped_questions")):
-            found["clipped_questions"] = _clipped_queue(name, harness, {"name": name}, pane, found, previous,
-                                                        frame=frame)
+        if _question_ids(previous.get("clipped_questions")) or side_chat(harness, pane):
+            found["clipped_questions"] = _clipped_queue(name, harness, pane, found, previous, frame)
     except (config.Error, OSError):
         return False
     reading = word_from(found, asks)
@@ -10856,6 +10887,7 @@ HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of th
 LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
+DISCOVERY_SECONDS = 5  # a tick starts no question about a late deployment after these
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
 # The spaces str.strip strips beyond ASCII, in UTF-8: those of three bytes, and all of them.
 WIDE_SPACE_3 = rb"\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
@@ -11176,10 +11208,10 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     with run_record.record(run_dir) as current:
         if not same_merge(st, current):
             return None
-        current["deployed_passed"] = probes[probe][0]
+        current["deployed_passed"], current["deployed_asked"] = probes[probe][0], now
         if current["deployed_passed"]:
             current.setdefault("deployed_at", probes.get((*probe, "at"), now))
-        st.update({key: current[key] for key in ("deployed_passed", "deployed_at") if key in current})
+        st.update({key: current[key] for key in ("deployed_passed", "deployed_asked", "deployed_at") if key in current})
     return probes[probe][0]
 
 
@@ -11527,8 +11559,11 @@ def broke_after_merge(run_id, log):
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
-    deployment check tell which release is live."""
-    if dry_run:
+    deployment check tell which release is live.  Newer merges are asked only once a release that
+    failed often enough has answered in this tick that it is live: a silent site is asked nothing."""
+    if dry_run or not any(st.get("health_failures", 0) >= REVERT_FAILURES
+                          and probes.get((key, sha, "deployed"), (False,))[0]
+                          for _, _, _, st, sha, *_ in statuses):
         return None
     for release in reversed(statuses):
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
@@ -11576,6 +11611,33 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     if name:
         return release, f"Live health fails; revert run {name}."
     return None
+
+
+def discover_deployments(projects, probes, now, log):
+    """Ask merges past their window whether they are live by now, so a late one is followed again
+    (`after_merge_window`): only those newer than every merge seen deployed.  The project, then the
+    merge, asked longest ago goes first, for DISCOVERY_SECONDS in all: asking every merge on record
+    of a site out of reach held one tick for 4.4 hours."""
+    waiting = []
+    for key, statuses in projects.items():
+        merges = []
+        for _, _, directory, st, sha, _, verdict, _, _ in reversed(statuses):
+            if st.get("deployed_at"):
+                break
+            if sha and st.get("deployed") and verdict != "unknown" and (key, sha, "deployed") not in probes:
+                merges.append((st.get("deployed_asked") or 0, directory, st, sha))
+        if merges:
+            waiting.append((max(asked for asked, *_ in merges), key, merges))
+    until = time.monotonic() + DISCOVERY_SECONDS
+    for _, key, merges in sorted(waiting, key=lambda project: project[:2]):
+        for _, directory, st, sha in sorted(merges, key=lambda merge: merge[0]):
+            if time.monotonic() >= until:
+                return
+            try:
+                if after_merge_deployed(directory, st, key, sha, now, probes):
+                    break
+            except PASS_ERRORS as exc:
+                log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
 
 
 def undone_line(run_dir, run_state, mark, *, save=True):
@@ -11691,9 +11753,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
+    projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
-        statuses = []
+        statuses = projects[key] = []
         expired_health = []
 
         def close_health():
@@ -11868,6 +11931,8 @@ def after_merge_checks(state, dry_run, log, now=None):
         else:
             log(f"run {run_name}'s after-merge notice waits for a live seat at its prompt")
         close_health()
+    if not dry_run:
+        discover_deployments(projects, probes, now + (time.time() - started), log)
 
 
 def runs_health(runs, now):

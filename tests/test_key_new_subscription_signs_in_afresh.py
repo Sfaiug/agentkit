@@ -80,12 +80,13 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
         for _ in range(20):
             # a whole frame: one the terminal has only begun to read shows its first lines
             # over the last screen's, with the row missing or a highlight too many or too few
+            lit = lambda line: line.startswith("› ") or line.endswith(" ›")    # a harness's too
             screen = self.term.wait(lambda screen: row_at(screen, row) is not None and sum(
-                line.startswith("› ") for line in lines(screen)) == 1)
+                map(lit, lines(screen))) == 1)
             if row_at(screen, row, "›") is not None:
                 return
             shown = lines(screen)
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+            now = next(n for n, line in enumerate(shown) if lit(line))
             self.term.keys("Down" if row_at(screen, row) > now else "Up")
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")

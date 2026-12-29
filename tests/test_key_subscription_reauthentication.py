@@ -48,7 +48,7 @@ class SubscriptionReauthentication(unittest.TestCase):
                      else measured_menu(self, self.home, env=env))
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
-        self.term.keys("Down", "Down", "Down")
+        self.term.keys("Down", "Down", "Down", "Down")    # past Codex, 6 Astra and `Models`
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait(lambda s: acts(s, "Claude") == ["remove"])

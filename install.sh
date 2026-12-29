@@ -733,13 +733,16 @@ python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from agentkit import gu
 # --- (3b) the shared browser: the stack and MCP servers on the server only ----
 # Two halves with two homes.  The stack is the machine's -- apt packages, systemd units, a
 # Chromium holding real logins -- so it is stood up on the server only, never under a sandbox
-# HOME. The bootstrap checks ownership before touching the machine's shared stack.
+# HOME, and stopped on a Linux client: a machine that takes over starts it again. The bootstrap
+# checks ownership before touching the machine's shared stack.
 # Registration writes this HOME's harness configs, sandbox HOME included on a server.
 # The shared browser MCP server is the machine's too: one pinned install and one unit for
 # every seat, set up here once rather than fetched per session.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   bash "$REPO/browser/install.sh" || note "browser step did not finish; continuing install; \`ak browser status\` says what is missing"
   ak browser install || note "ak browser install did not finish; the browser tool has no shared server"
+elif [ "$SANDBOX" = 0 ] && [ "$OS" = Linux ]; then
+  bash "$REPO/browser/install.sh" --client || note "the shared browser still runs here, on a client of ak's home"
 fi
 if [ "$ROLE" = server ] && { have claude || have codex || have agy; }; then
   ak browser mcp-register || note "ak browser mcp-register did not finish; a harness it names has no browser tool"
@@ -1432,6 +1435,25 @@ elif { sudo -n true && sudo -n mkdir -p -- "${LIMA_CLOCK%/*}" &&
   echo "clock: NTP keeps the clock alone; Lima's guest agent may not set it"
 else
   note "clock: Lima's guest agent may still set the clock; run \`sudo -v\` and re-run $INSTALL_RERUN"
+fi
+
+# --- (g2d) a damaged disk is repaired as the machine starts ------------------
+# Debian's start repairs only what loses nothing, and opens a shell on the console for the rest.
+# Nobody sits at the console of a Mac's Linux machine: after the full Mac had refused one a write,
+# it stood there for six hours with its network down (28 Dec 2026).  With `fsck.repair=yes` the
+# start repairs the rest too, keeps in lost+found what lost its folder, and goes on.  The start line
+# update-grub made is what counts, so the next install finishes one that failed or was cut short.
+GRUB_REPAIR="${AK_GRUB_D:-/etc/default/grub.d}/agentkit-repair.cfg"
+if [ "$ROLE" != server ] || [ "$SANDBOX" = 1 ] || [ ! -e "$LIMA_UNIT" ] ||
+   grep -qs 'fsck\.repair=yes' "${AK_GRUB_CFG:-/boot/grub/grub.cfg}"; then
+  :
+elif { printf '%s\n' "# Written by agentkit's install.sh: a damaged disk is repaired at start" \
+         'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX fsck.repair=yes"' |
+         sudo -n tee "$GRUB_REPAIR" >/dev/null && sudo -n chmod 644 "$GRUB_REPAIR" &&
+       sudo -n update-grub; } >/dev/null 2>&1; then
+  echo "disk: this machine repairs a damaged disk as it starts"
+else
+  note "disk: this machine waits at its console if it starts with a damaged disk; run \`sudo -v\` and re-run $INSTALL_RERUN"
 fi
 
 # --- (g3) the ceiling for everything the toolkit starts ---------------------

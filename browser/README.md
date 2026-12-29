@@ -17,10 +17,10 @@ when using those clients, or configure the clients' endpoint separately.
 
 Existing units and browser sessions are preserved during bootstrap, including partial
 installs and units with drop-ins. A matching owner's rerun installs missing browser
-packages, including ImageMagick for the desktop tool, and checks that the units are
-running. Stopped units are reported without restarting the browser. A different owner
-or host produces a warning and skips only the browser step. Value differences identify
-the systemd key and its expected value. Review those values
+packages, including ImageMagick for the desktop tool, and checks the units are
+running. Disabled units (`--client` disables them) are started; other stopped ones are
+reported. A different owner or host warns and skips only the browser step. Value
+differences identify the systemd key and its expected value. Review those
 before maintaining the installed units. If an installed stack has only the VNC rfbauth
 file remaining, bootstrap preserves authentication and continues package repair and unit
 checks; run `ak browser login` as its owner to generate a new password. When

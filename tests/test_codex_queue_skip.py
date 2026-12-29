@@ -36,6 +36,11 @@ class CodexQueueSkip(Sandbox):
             action = codex.skip_observer(seat, lambda: None if rows is None else "\n".join(rows) + "\n")()
         return (action(), action)[1] if run and action else action
 
+    def test_a_card_beside_a_side_chat_may_be_that_chat_s(self):
+        self.seat(unasked=UNASKED, queued_questions=[Q_SHAPE, Q_COLOR])
+        self.assertIsNone(self.observe([" This only … ×                 +  ›", *FULL], run=False))
+        self.assertIsNotNone(self.observe(FULL, run=False))
+
     def test_origin(self):
         native = ["acme", "first"]
         latch = config.stop_path(SEAT)

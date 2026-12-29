@@ -9,12 +9,17 @@ import re
 from contextlib import suppress
 
 
-def pending(name, typed=0):
-    """What that seat asks its owner, less each question said before a message they `typed`."""
+def pending(name, typed=0, dialogs=None):
+    """What that seat asks its owner, less each question said before a message they `typed`, and each
+    an answer their `dialogs` tell of settles, on record yet or not (`notify.dialog_takes`)."""
     from . import notify, watch
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+    for dialog in dialogs(name) if dialogs and (standing or kept) else ():
+        took, settled = notify.dialog_takes(kept, notice if standing else {}, *dialog)
+        kept = [q for q in kept if q not in took]
+        standing = [q for q in standing if q not in settled]
     return list(dict.fromkeys([*(q for q in standing if notify.said(notice, q) >= typed),
                                *(q["text"] for q in kept if q.get("at", typed) >= typed)]))
 
