@@ -9,6 +9,7 @@ to a merge to the target.
 from contextlib import ExitStack, nullcontext
 import json
 import os
+import resource
 import subprocess
 from pathlib import Path
 import sys
@@ -913,6 +914,20 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         newest = advance()
         self.assertEqual(transitions.upstream_sha(wt, ref), newest)
 
+    def test_upstream_sha_can_read_more_config_files_than_open_descriptors(self):
+        origin, _, wt = make_repos(self.root)
+        expected = run.git(origin, "rev-parse", "HEAD")
+        with (wt / ".git/config").open("a") as out:
+            print("[include]", file=out)
+            for i in range(65):
+                path = wt / ".git" / f"team-{i}.config"
+                path.write_text(f'[remote "team{i}"]\n    url = ../team{i}.git\n')
+                print(f"    path = {path.name}", file=out)
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
     def test_upstream_sha_reads_exact_origin_advertisement_in_narrow_clone(self):
         origin, owner, _ = make_repos(self.root)
         run.git(owner, "push", "origin", "HEAD:refs/heads/dev")
@@ -966,7 +981,35 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.dict(os.environ, GIT_DIR=str(owner / ".git")):
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
-        run.git(narrow, "remote", "add", "origin", "origin")
+        # A slashless URL (including an empty one) would turn on this mirror.
+        rules = self.root / "mirror.config"
+        run.git(narrow, "config", "--file", str(rules), f"url.{nested}.insteadOf", str(origin))
+        run.git(narrow, "config", "includeIf.hasconfig:remote.*.url:*.path", str(rules))
+        real_run = gitcall.run_capped
+
+        # Both URL checks see the project even if the whole advertisement
+        # falls between a script's unset-all and add of the URL or its include.
+        def between_writes(cmd, *args, **kwargs):
+            if "ls-remote" not in cmd:
+                return real_run(cmd, *args, **kwargs)
+            run.git(narrow, "config", "--unset-all", key)
+            try:
+                return real_run(cmd, *args, **kwargs)
+            finally:
+                run.git(narrow, "config", "--add", key, value)
+
+        urls = str(self.root / "remotes.config")
+        run.git(narrow, "config", "--file", urls, "remote.origin.url", str(origin))
+        run.git(narrow, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        for key, value in (("remote.origin.url", str(origin)), ("include.path", urls)):
+            run.git(narrow, "config", "--add", key, value)
+            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+            with patch.object(gitcall, "run_capped", side_effect=between_writes):
+                self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"), key)
+            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+            run.git(narrow, "config", "--unset-all", key)
+
+        run.git(narrow, "remote", "set-url", "origin", "origin")
         fetch = run.git(narrow, "config", "--get", "remote.origin.fetch")
         self.assertEqual(transitions.upstream_sha(narrow, "origin/main"),
                          run.git(nested, "rev-parse", "HEAD"))
@@ -985,8 +1028,6 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             run.git(narrow, "config", "remote.origin.url", "")
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
         self.assertEqual(run.git(narrow, "config", "--get", "remote.origin.fetch"), fetch)
-
-        real_run = gitcall.run_capped
 
         def change_on_timeout(cmd, *args, **kwargs):
             if "ls-remote" in cmd:

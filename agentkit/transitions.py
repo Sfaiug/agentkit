@@ -1558,14 +1558,24 @@ def parkable_conflict(state, run_dir=None, now=None):
     return _integration_fail_guards(state, run_dir)
 
 
-def _origin_url(wt, env):
+def _origin_settings(wt, env):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-    configured = gitcall.git(wt, "config", "--get", "remote.origin.url", env=env, decode=bytes)
-    if not configured.strip() or not url.strip():
+    entries = gitcall.git(wt, "config", "--null", "--show-origin", "--list",
+                          env=env, decode=bytes).split(b"\0")[:-1]
+    configured = [entry.partition(b"\n")[2] for entry in entries[1::2]
+                  if entry.startswith(b"remote.origin.url\n")]
+    if not configured or not configured[-1].strip() or not url.strip():
         raise config.Error(f"origin URL is empty in {wt}")
-    return url
+    # Git replaces files on write. Check their identities and change times so
+    # an unset/add of the same URL or its include still invalidates the read.
+    files = {}
+    for source in set(entries[::2]):
+        if source.startswith(b"file:"):
+            path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
+            files[path] = gitcall._stat_id(path.stat())
+    return url, configured, files
 
 
 def origin_branch_sha(wt, ref):
@@ -1580,10 +1590,10 @@ def origin_branch_sha(wt, ref):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
     env = gitcall.base_env(wt)
-    url = _origin_url(wt, env)
+    origin = _origin_settings(wt, env)
 
     def same_origin():
-        if _origin_url(wt, env) != url:
+        if _origin_settings(wt, env) != origin:
             raise config.Error("origin changed")
 
     rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
