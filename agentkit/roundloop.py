@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from bisect import insort
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -902,14 +903,17 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 lp.log(message)
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
+        # why each group is not there, and those that ran there once: here decides them
+        reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
         def try_away(index, group_checked, say):
             asked, group, path = time.time(), groups[index], logs[index]
             with gate.selected_piece(lp.wt, command, group, times, cost) as (alias, why, piece):
                 if not alias:
-                    say(f"runs here: {why}")
+                    reasons[index] = why
                     return
                 who = machines.label(alias)
                 say(f"on {who}")
+                ran_there.add(index)
                 stop_check()
                 with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
                     try:
@@ -918,7 +922,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             activity=path, output=out, silence=lp.turn_limit,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
                     except OSError as exc:
-                        say(f"runs here: {who} could not start it ({exc})")
+                        reasons[index] = f"{who} could not start it ({exc})"
                         return
                     stop_check()
                     if not killed:
@@ -929,7 +933,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         ended["exit"] = code or 1
                     why = ("stopped at its limit" if killed else helper.failure(code) if code else
                            "did not report every test cleanly")
-                    say(f"runs here: {who} {why}")
+                    reasons[index] = f"{who} {why}"
 
         def run_group(index, there=False):
             gitcall._RUN_CONTEXT.state = state
@@ -943,8 +947,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     log_fn(f"chosen tests {index + 1}/{len(groups)} {message}")
             if there:
                 return try_away(index, group_checked, say)
-            if not away:
-                say("runs here: no place on a suite helper")
+            say(f"runs here: {reasons[index]}")
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
                 gitcall._RUN_CONTEXT.check = quick
@@ -985,6 +988,12 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
                             next_fit = time.monotonic() + gate.GATE_POLL
+                            # A helper full as the review began has room minutes later: asked only
+                            # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
+                            index = next((i for i in pending if i not in ran_there), None)
+                            if index is not None:
+                                pending.remove(index)
+                                running[pool.submit(run_group, index, True)] = index
                             break
                         index = pending.popleft()
                         future = pool.submit(run_group, index)
@@ -1003,7 +1012,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             # A lost piece can spend its whole limit. Only the local run and
                             # its wait for room count against the budget for checking it here.
                             deadlines[index] = clock() + budget
-                            pending.append(index)
+                            insort(pending, index)
                 stop_check()
             except BaseException:
                 for future in running:

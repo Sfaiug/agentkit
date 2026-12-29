@@ -349,6 +349,24 @@ class ElsewhereToo(Groups):
                 here.assert_called_once()
                 self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
 
+    def test_a_group_refused_there_during_the_review_asks_at_each_look_until_it_has_run_there(self):
+        self.machine()
+        room = self.start.side_effect
+        for exits in ("true", "false"):
+            quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+            approve = lambda *_: quick.promoted.done() or quick.promoted.set_result(time.monotonic())    # noqa: E731
+            refusals = [(None, "machine full")] * 3
+            self.start.side_effect = lambda *args, **kw: refusals.pop() if refusals else room(*args, **kw)
+            self.start.reset_mock()
+            self.piece.side_effect, self.finish.side_effect = lambda *_: [exits], approve
+            unasked = threading.Timer(10, approve)
+            self.addCleanup(unasked.cancel)
+            unasked.start()
+            with self.subTest(exits=exits), patch.object(gate, "GATE_POLL", 0.01), \
+                    patch.object(gate, "run_done_when", return_value=(True, "here")) as here:
+                self.assertTrue(self.run_chosen(["a"], fits=False)[0])
+                self.assertEqual((self.start.call_count, here.call_count), (4, exits == "false"))
+
     def test_stop_during_send_and_review_cancel_during_run(self):
         self.machine()
         quick = roundloop._QuickTests(self.lp, None, self.head)
