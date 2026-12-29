@@ -995,20 +995,20 @@ def title_command(name):
 
 
 def sync_title(name, record):
-    """Name its main thread over its own server: a typed name goes to whichever chat its pane has
-    open, a side chat too. None where it is typed all the same: a launch its keyboard alone
-    reaches (`result_thread`), or one whose last typed name may still stand there (`pending`)."""
-    thread = result_thread(record)
-    if thread is False or (record.get("title_sync") or {}).get("pending"):
+    """Name the verified main thread even when a side chat has the keyboard. A partial append
+    can leave session_index.jsonl showing an old name after Codex generates a new one."""
+    thread = _server_thread(record)
+    if thread is False:
         return None
 
-    def named(client, _target):
-        read = client.call("thread/read", {"threadId": thread, "includeTurns": False})
-        if read["thread"].get("name") != name:
-            client.call("thread/name/set", {"threadId": thread, "name": name})
+    def named(client, _target, title):
+        if title != name:
+            try:
+                client.call("thread/name/set", {"threadId": thread, "name": name})
+            except InvalidRequest:
+                return "refused"
         return True
-    return bool(thread) and (session_title(record) == name
-                             or _with_main(name, thread, time.monotonic() + 1, on_known=named) is True)
+    return thread and _with_main(name, thread, time.monotonic() + 1, on_known=named) or False
 
 
 def title_ready(record, state):
@@ -1442,6 +1442,10 @@ class Refused(config.Error):
     """The server's own answer that it took none of a request."""
 
 
+class InvalidRequest(Refused):
+    """The request or its parameters were invalid."""
+
+
 class Client:
     """The Unix transport is WebSocket, including its HTTP upgrade and masking."""
     @staticmethod
@@ -1587,15 +1591,16 @@ class Client:
             error = message.get("error")
             if isinstance(error, dict) and isinstance(error.get("message"), str):
                 # Overloaded or invalid: never begun, as an internal error's (-32603) may have been.
-                refused = error.get("code") in (-32001, -32600, -32602)
-                raise (Refused if refused else config.Error)(error["message"])
+                if error.get("code") in (-32600, -32602):
+                    raise InvalidRequest(error["message"])
+                raise (Refused if error.get("code") == -32001 else config.Error)(error["message"])
             if "error" in message or not isinstance(message.get("result"), dict):
                 raise config.Error("Invalid Codex app server reply")
             _remaining(self.deadline)
             return message["result"]
 
     def thread_activity(self, thread, rollout):
-        """Activity of `thread` on its canonical regular `rollout`, or None when unknown."""
+        """Activity and name of `thread` on its canonical regular `rollout`, or None when unknown."""
         try:
             with self._budget():
                 _remaining(self.deadline)
@@ -1624,7 +1629,8 @@ class Client:
                     return None
                 _remaining(self.deadline)
                 # `systemError` stands from a failed turn's end until the next one starts
-                return "idle" if kind == "systemError" else "asking" if "waitingOn" in str(status.get("activeFlags")) else kind
+                activity = "idle" if kind == "systemError" else "asking" if "waitingOn" in str(status.get("activeFlags")) else kind
+                return activity, info.get("name")
         except (OSError, ValueError, RuntimeError, struct.error, config.Error):
             return None
 
@@ -1836,13 +1842,13 @@ def _with_main(name, expected, deadline, on_idle=None, on_known=None):
             with contextlib.closing(Client(target.socket, deadline=deadline)) as client:
                 if observe() != target:
                     return None
-                status = client.thread_activity(expected, target.rollout)
+                status, title = client.thread_activity(expected, target.rollout) or (None, None)
                 if on_idle and status == "idle":
-                    return on_idle(client, target)
+                    return on_idle(client, target, title)
                 if on_known:
                     if not status or observe() != target:
                         return None
-                    result = on_known(client, target)
+                    result = on_known(client, target, title)
                 else:
                     result = status
             if observe() != target:
@@ -1878,14 +1884,16 @@ def result_thread(record):
     that has no thread (Codex refuses `/side` there until an older chat is picked with `/resume`)
     or no server on record, where it stands before its TUI opens: an older Codex has none.  Never
     its rollout, which a FIFO would hold up."""
-    if not record.get("codex_queues"):
-        return False
+    return _server_thread(record) if record.get("codex_queues") else False
 
+
+def _server_thread(record):
+    """Launches before queued delivery can still have a proven server for naming."""
     def opened(receipt, fh):
         found = _open_thread(record, receipt)
-        if not receipt.keys() & {"event", "ambiguous"} and not (found and _launch_socket(
-                receipt, fh, read=lambda path: config.read_regular(path, 1 << 20))):
-            return False
+        if not record.get("codex_queues") or not receipt.keys() & {"event", "ambiguous"}:
+            if not (found and _launch_socket(receipt, fh, read=lambda path: config.read_regular(path, 1 << 20))):
+                return False
         return found[0] if found else None
 
     try:    # it raises inside `harness.strictly`; a route only waits
@@ -1907,7 +1915,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
 
-    def offer(client, target):
+    def offer(client, target, _title):
         nonlocal outcome
         instead = goal(client, target) if goal else None
         if instead is False or beside and not instead:
@@ -2090,7 +2098,7 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
                         and type(thread.get("updatedAt")) is int and old(thread["updatedAt"]))
         return False
 
-    def read(client, target):
+    def read(client, target, _title):
         absent = False if unqueued(client) else None
         found = pages(client, params, absent)
         # A summary gives a turn's first message alone: one that went into a turn its owner had

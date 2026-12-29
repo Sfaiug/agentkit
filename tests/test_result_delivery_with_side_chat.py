@@ -413,6 +413,7 @@ class SideChat(MainResult):
             self.queued.clear()
 
     def test_main_is_named_once_in_a_turn_too(self):
+        self.pane = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
         for self.status, taken in ("notLoaded", False), ("active", True), ("idle", True):
             self.title = "Fix the API"      # as Codex names a thread itself
             config.update_session("acme", session_title=None)
@@ -421,6 +422,61 @@ class SideChat(MainResult):
             self.assertEqual((self.named, config.session_record("acme").get("session_title")),
                              ([{"threadId": "main", "name": "acme"}] * taken, "acme" if taken else None))
             self.named.clear()
+
+    def test_title_uses_the_one_verified_read(self):
+        orch.records()
+        with patch.object(self, "after_read") as reads:
+            self.assertTrue(watch.sync_title(self.seats[0]))
+            reads.assert_called_once_with()
+        self.title = "Prior work"
+        self.after_read = lambda: self.goes_on_in("next")
+        self.assertFalse(watch.sync_title(self.seats[0]))
+        self.assertEqual(self.title, "Prior work")
+
+    def test_server_name_wins_over_an_old_index_receipt(self):
+        with codex._locked_receipt(self.receipt) as receipt:
+            receipt["home"] = str(self.root)
+        index = self.root / "session_index.jsonl"
+        self.title = "acme"
+        index.write_text('{"id":"main","thread_name":"acme"}\n')
+        self.assertTrue(watch.sync_title(self.seats[0]))
+        self.title, self.status = "Fix the API", "active"
+        with index.open("a") as out:
+            out.write('{"id":"other"{"id":"main","thread_name":"Fix the API"}\n')
+        self.assertTrue(watch.sync_title(self.seats[0]))
+        self.assertEqual(self.named, [{"threadId": "main", "name": "acme"}])
+
+    def test_a_server_before_queueing_or_after_a_typed_attempt(self):
+        self.pane = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        orch.records()
+        for marked, attempt in ((None, None), (True, {"name": "acme", "tries": 1, "pending": True})):
+            config.update_session("acme", codex_queues=marked, title_conversation="main",
+                                  title_sync=attempt, session_title=None)
+            self.title = "Fix the API"
+            for _ in range(2):
+                self.assertTrue(watch.sync_title(self.seats[0]))
+            self.assertEqual(self.named, [{"threadId": "main", "name": "acme"}])
+            self.assertNotIn("title_sync", config.session_record("acme"))
+            self.named.clear()
+
+    def test_only_refused_names_spend_the_three_tries(self):
+        calls, warnings, answer = [], [], self.answer
+
+        def refuse(method, **kw):
+            if method != "thread/name/set":
+                return answer(method, **kw)
+            calls.append(code)
+            error = {"code": code, "message": "refused"}
+            self.chunks.append(frame({"id": kw["id"], "error": error}))
+
+        self.answer = refuse
+        self.title = "Fix the API"
+        config.update_session("acme", session_title="acme")
+        for code in [-32001] * 4 + [-32602] * 8:
+            self.assertFalse(watch.sync_title(self.seats[0], warnings.append))
+        self.assertEqual(calls, [-32001] * 4 + [-32602] * 3)
+        self.assertTrue(config.session_record("acme")["title_sync"]["failed"])
+        self.assertEqual(len(warnings), 1)
 
     def test_a_go_on_line_reaches_main_once(self):
         self.pane, stall = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text(), {"since": 9000}

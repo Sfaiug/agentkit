@@ -269,7 +269,7 @@ class Deadline(LocalPeer, unittest.TestCase):
         sent = len(self.sent)
         self.chunks += [frame({"method": "event"}), b"\x89\x00"]
         answer({"result": {"thread": base}})
-        self.assertEqual(client.thread_activity("main", rollout), "idle")
+        self.assertEqual(client.thread_activity("main", rollout), ("idle", None))
         self.assertEqual(unframe(self.sent[sent]), {
             "id": 2, "method": "thread/read", "params": {"threadId": "main", "includeTurns": False}})
         self.assertEqual(len(self.sent), sent + 2)  # request + pong
@@ -278,7 +278,7 @@ class Deadline(LocalPeer, unittest.TestCase):
             sent = len(self.sent)
             answer({"result": {"thread": base | {
                 "path": str(path), "status": {"type": "active", "activeFlags": ["waiting"]}}}})
-            self.assertEqual(client.thread_activity("main", rollout), "active")
+            self.assertEqual(client.thread_activity("main", rollout), ("active", None))
             self.assertEqual(len(self.sent), sent + 1)
             self.assertEqual(unframe(self.sent[-1]), {
                 "id": client.serial, "method": "thread/read",
@@ -289,7 +289,7 @@ class Deadline(LocalPeer, unittest.TestCase):
         answer({"result": {"thread": same_id_other_file}})
         self.assertIsNone(client.thread_activity("main", rollout))
         answer({"result": {"thread": same_id_other_file}})
-        self.assertEqual(client.thread_activity("main", other), "active")
+        self.assertEqual(client.thread_activity("main", other), ("active", None))
         answer({"result": {"thread": base | {"path": str(hardlink)}}})
         self.assertIsNone(client.thread_activity("main", rollout))
 

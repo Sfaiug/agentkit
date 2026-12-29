@@ -75,7 +75,7 @@ class MainActivity(LocalPeer, FreshStart):
                 config.session_record("acme")
                 client = connect.return_value
                 read = client.thread_activity
-                read.return_value = "active"
+                read.return_value = ("active", None)
                 transition = connect if stage == "connect" else read
                 transition.side_effect = changed
                 self.assertEqual(self.activity("acme", "main", deadline=112), expected)

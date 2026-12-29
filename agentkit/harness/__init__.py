@@ -897,7 +897,7 @@ class Harness:
         return hook(name) if hook else None
 
     def sync_title(self, name, record):
-        """Set a title without typing: True once confirmed, False pending, None unsupported."""
+        """Set a title without typing: True confirmed, False pending, 'refused' costs a try, None unsupported."""
         hook = self._hook("sync_title")
         return hook(name, record) if hook else None
 

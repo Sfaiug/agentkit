@@ -6056,24 +6056,38 @@ def sync_title(session, log=lambda _: None, *, force=False):
         session = dict(session, name=name)
         record = title_record(name)
         plugin = orch.seat_plugin(record)
-        synced = plugin.sync_title(name, record)
-        if synced is not None:
-            if synced:
-                config.update_session(name, session_title=name, title_sync=None)
-            return synced
-        line = plugin.title_command(name)
         attempt = record.get("title_sync")
         tries = (attempt or {}).get("tries", 0) if (attempt or {}).get("name") == name else 0
-        if not line:
+        if tries and attempt.get("failed"):
             return False
+
+        def refused(count):
+            mark = {"name": name, "tries": count, "pending": False}
+            if count >= 3:
+                log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
+                mark["failed"] = True
+            config.update_session(name, title_sync=mark, title_conversation=record.get("conversation"))
+            return False
+
         pending = (plugin.title_command(attempt["name"])
                    if attempt and attempt.get("tries") and attempt.get("pending", True) else None)
+        composed = []
         if pending:
             session = _harness_session(session)
-        composed = [True] if pending and composer_draft(
-            plugin.name, pane_text(session)) == re.sub(r"\s+", "", pending) else []
-        if composed:
-            line = pending    # our line still needs Enter, even after its seat changes name
+            pane = pane_text(session)
+            if not side_chat(plugin.name, pane) and composer_draft(plugin.name, pane) == re.sub(r"\s+", "", pending):
+                composed.append(True)    # our line still needs Enter, even after its seat changes name
+        if not composed:
+            synced = plugin.sync_title(name, record)
+            if synced == "refused":
+                return refused(tries + 1)
+            if synced is not None:
+                if synced:
+                    config.update_session(name, session_title=name, title_sync=None)
+                return synced
+        line = pending if composed else plugin.title_command(name)
+        if not line:
+            return False
         title = plugin.session_title(record)
         # A harness whose own naming can replace an acknowledged name restores it: an
         # empty receipt means our name is absent again, so repair it with the same cap.
@@ -6086,10 +6100,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
             config.update_session(name, session_title=name, title_sync=None)
             return True
         if tries >= 3 and not composed:
-            if not attempt.get("failed"):
-                log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
-                config.update_session(name, title_sync=dict(attempt, failed=True))
-            return False
+            return refused(tries)
 
     session = _harness_session(session)
 
