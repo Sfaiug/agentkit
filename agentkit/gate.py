@@ -3572,7 +3572,8 @@ def tidy_suite_run(directory, state, command, cwd, path, log):
         if not names_shard(command) or not suite_times.at_ceiling(cwd, "HEAD"):
             return
         had, today = tidied(path)
-        times = suite_times.recorded(cwd, "HEAD")
+        times = {name: took for name, took in suite_times.recorded(cwd, "HEAD").items()
+                 if suite_times.runner_path(name)}
         fresh = times.keys() - {file for each in had for file in each["files"]}
         if today or not fresh:
             return
@@ -3894,7 +3895,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              clean_start=None, git_env=None, **kwargs):
+              clean_start=None, git_env=None, append_summary=True, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -5083,8 +5084,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                               "tests having failed again alone: "
                               + " ".join(f"AK_SHARD={index + 1}/{count}" for index in unrun))
             text = "\n\n".join(chunks + red + flakes)
-            output.write(("\n" + text + "\n").encode())
-            output.flush()
+            if append_summary:
+                output.write(("\n" + text + "\n").encode())
+                output.flush()
             if pieces is not None:
                 for share, (code, _, killed, _, _) in started.items():
                     pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
@@ -5461,8 +5463,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                    and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
+                    # The summary loses raw filename bytes. Write it only after timing the log.
                     code, piece_text, killed = run_suite(
-                        cmd, left, activity=log_path, later=window and rest,
+                        cmd, left, activity=log_path, later=window and rest, append_summary=False,
                         silence=rest if first_span is not None else window or silence,
                         on_timeout=stopped, cwd=str(cwd), output=progress,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

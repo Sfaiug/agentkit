@@ -272,6 +272,11 @@ def inventory(paths):
         return None
 
 
+def shown(name):
+    """Keep literal backslashes distinct from the bytes displayed as escapes."""
+    return gitcall.shown(name.replace("\\", "\\\\"))
+
+
 def refusal(cwd, base, command, timings):
     """A test file the change adds owes each declared suite's own passing piece target, never
     earlier times, where that pass took it over the target.  So does one it edits -- a move or a
@@ -302,8 +307,7 @@ def refusal(cwd, base, command, timings):
             if old and not (old in then and name in now and then[old] <= target < now[name]):
                 continue
             said = f"{now[name]:g}s, up from {then[old]:g}s on {base}," if old else f"{seconds:g}s"
-            shown = name.encode(errors="surrogateescape").decode(errors="backslashreplace")
-            slow.append(f"FAIL  {shown}: {said} exceeds the piece target {target:g}s; "
+            slow.append(f"FAIL  {shown(name)}: {said} exceeds the piece target {target:g}s; "
                         "split the test file or make it faster.")
         if slow:
             failures.append(f"$ {command}\n[test file over piece target]\n" + "\n".join(slow))
@@ -327,7 +331,7 @@ def origins(cwd, base):
 
 
 def runner_path(name):
-    """AK_ONLY takes one UTF-8 path per line. Surrogates preserve Git bytes only in memory."""
+    """AK_ONLY takes one UTF-8 path per line."""
     return not re.search(r"[\n\ud800-\udfff]", name)
 
 

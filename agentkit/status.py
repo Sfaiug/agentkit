@@ -1076,6 +1076,7 @@ def tests_status():
     narrow = room < 60 or widths[0] < 10
     lines = [] if narrow else [terminal.table_row(heads, widths, kinds=["dim"] * 6)]
     for row in rows:
+        row[0] = suite_times.shown(row[0])
         if narrow:
             lines.extend(terminal.wrap(row[0], room))
             detail = (f"{row[1]}  {row[2]} flakes  {row[3]} catches  {row[4]} main red"

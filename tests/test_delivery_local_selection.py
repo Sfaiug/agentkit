@@ -92,6 +92,15 @@ class LocalSelection(LiveRuns):
         self.git(self.repo, "commit", "-qm", "new tests")
         changed = suite_times.origins(self.repo, self.base)
         self.assertEqual({name.encode("utf-8", "surrogateescape") for name in changed}, set(paths))
+        lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=self.base,
+                             state=dict(repo=str(self.repo), worktree=str(self.repo), target_sha=self.base))
+        log = self.root / "suite.log"
+        log.write_bytes(b"".join(b"PASS  " + path + b" (2s)\n" for path in paths[:3]))
+        suite_times.keep(self.repo, log)
+        with patch.object(round_tests.gitcall, "declared_suite", return_value=LINE):
+            self.assertEqual(round_tests.chosen(lp), (LINE, ["test_\ufffd.py"]))
+            lp.base_sha = "HEAD"    # the same tests now compete for spare time
+            self.assertEqual(round_tests.chosen(lp), (LINE, ["test_\ufffd.py"]))
 
     def test_exact_lock_names(self):
         for url, upstream, name in (

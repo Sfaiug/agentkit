@@ -101,6 +101,28 @@ class DeliveryCleanSample(unittest.TestCase):
             self.assertTrue(self.landing([SUITE])[0])
             inv.assert_not_called()
 
+    def test_split_timings_and_saved_times_use_only_the_raw_reports(self):
+        literal = "test_\ufffd.py"
+        times = {literal: 2, "test_\udcfe.py": 3, "test_\udcff.py": 90, r"test_\xff.py": 70}
+        for name in times:
+            (self.root / name).touch()
+        _, fake = _fake_boxed({"1/4": suite_times.passed(literal, 2).encode() + b"\n",
+                               "2/4": b"PASS  test_\xfe.py (3s)\nPASS  test_\xff.py (90s)\n",
+                               "3/4": b"PASS  test_\\xff.py (70s)\n"})
+        room = dict(ROOM, free_mb=1640, slice_memory_high_mb=1640)
+        timings = {}
+        with fake, patch.dict(os.environ, AK_HOST_READINGS=json.dumps(room)):
+            ok, text = self.landing([SUITE], timings=timings)
+        self.assertTrue(ok, text)
+        self.assertEqual(timings[SUITE], (times, 4))
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)), times)
+        with (patch.object(suite_times, "origins", return_value=dict.fromkeys(times)),
+              patch.object(gitcall, "declared", return_value=SUITE)):
+            reason = suite_times.refusal(self.root, "base", SUITE, timings)
+        self.assertIn(r"FAIL  test_\xff.py: 90s", reason)
+        self.assertIn(r"FAIL  test_\\xff.py: 70s", reason)
+        self.assertNotIn(literal, reason)
+
     def test_two_commands_prices_separate_flake_and_failed_list(self):
         old, new, flk = 'echo old "$AK_SHARD"', 'echo new "$AK_SHARD"', 'echo f "$AK_SHARD"'
         table = {(old, "1/2"): b"PASS  o1 (100.0s)\n", (old, "2/2"): b"PASS  o2 (80.0s)\n",

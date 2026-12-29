@@ -416,10 +416,9 @@ def chosen(lp):
     moved = set(renamed.values())
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
-    edited_renamed = {new for new in renamed_tests
-                      if renamed[new] not in held and suite_times.runner_path(new)}
+    edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
     remaining = Decimal(LONGEST)
-    tests = sorted(edited_in_place | edited_renamed)
+    tests = sorted(filter(suite_times.runner_path, edited_in_place | edited_renamed))
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
@@ -435,7 +434,7 @@ def chosen(lp):
             cost = Decimal(str(times[name]))
             # A compatibility symlink can leave a renamed file's old path on disk.
             if (cost <= remaining and name not in held and renamed.get(file) not in held
-                    and file not in tests and file not in moved
+                    and file not in tests and file not in moved and suite_times.runner_path(name)
                     and os.path.isfile(os.path.join(lp.wt, file))):
                 taken[name] = reason
                 remaining -= cost
