@@ -517,6 +517,9 @@ class Cards(unittest.TestCase):
             all_rows = record.runs()
         self.assertEqual(scans.call_count, 1)
         self.assertTrue(all(isinstance(d, Path) for d, _ in seat_rows + all_rows))
+        with patch.object(record, "run_dirs", return_value=[]):
+            self.assertEqual(menu.run_records(seat="seat"), [])
+            self.assertEqual(self.tick_decision("seat", menu.run_records)[2], [])
 
 
 if __name__ == "__main__":

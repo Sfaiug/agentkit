@@ -281,8 +281,9 @@ def _run_paths(strict=False):
         return []
 
 
-def run_dirs(strict=False):
-    return [Path(name) for name in _run_paths(strict)]
+def run_dirs(strict=False, *, paths=True):
+    names = _run_paths(strict)
+    return [Path(name) for name in names] if paths else names
 
 
 def named_runs(exclude=None):
@@ -309,7 +310,8 @@ def runs_now(strict=False, *, paths=True):
     raises, whether its listing or its record failed.  With `paths=False`, directory stays the
     text path `_run_paths` returned, so a caller narrowing first builds `Path`s only for what it
     keeps."""
-    return [(directory, state) for directory in (run_dirs(strict) if paths else _run_paths(strict))
+    directories = run_dirs(strict) if paths else run_dirs(strict, paths=False)
+    return [(directory, state) for directory in directories
             if (state := read_state(directory, shared=True, strict=strict)) is not None]
 
 
