@@ -3845,7 +3845,7 @@ def unfinished(given, activity, failed, start=0):
     those it named as `failed` and those it timed as passing (`suite_times.passed`) in what it
     wrote to `activity` from byte `start`.  A hang is a red of what hung: these are its failed
     tests."""
-    timed = suite_times.measured(activity, start)
+    timed = suite_times.reported(activity, start)
     return [test for test in given if test not in timed and test not in failed]
 
 

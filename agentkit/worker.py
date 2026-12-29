@@ -723,7 +723,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
         env = {**env, **{key: str(path) for key, (path, _) in named.items()}}
         listed = Path(out_dir) / "only-tests"
         if only is not None:
-            listed.write_text("".join(f"{test}\n" for test in only))
+            listed.write_text("".join(f"{test}\n" for test in only), encoding="utf-8")
             env = {**env, "AK_ONLY": str(listed)}
         if times is not None:
             timed = Path(out_dir) / "AK_TIMES"
@@ -773,11 +773,16 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
                     detail = said.read_text(errors="replace").strip() or f"exit {code}"
                     raise config.Error(f"could not prepare a copy of {cwd}: {detail}")
         for path, into in named.values():
-            into.extend(names(path))
+            if killed:
+                # Only names AK_ONLY can carry can be retried after a silence stop.
+                from . import suite_times
+                into.extend(filter(suite_times.runner_path, names(path)))
+            else:
+                into.extend(names(path, errors="replace"))
     return code, text, killed
 
 
-def names(path):
+def names(path, *, errors="surrogateescape"):
     """The tests a suite named in the file one of ak's variables names it (`AK_RAN` and its
     kin), one a line, each once and as written, since ak hands them back in `AK_ONLY`; none where
     it wrote none there.  Read outside the box, a link could reach a file the box masked, a
@@ -785,7 +790,7 @@ def names(path):
     if not path.is_file() or path.is_symlink():
         return []
     return list(dict.fromkeys(line for line in path.read_text(
-        errors="replace").splitlines() if line.strip()))
+        encoding="utf-8", errors=errors).splitlines() if line.strip()))
 
 
 def recovered_session(out_dir):
