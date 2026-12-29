@@ -117,6 +117,9 @@ kinds = ["question_prompt", "permission_prompt"]
 name = "PostToolBatch"
 state = "working"
 kinds = ["request_user_input"]
+# Muse does not wait for this hook, so on a busy machine it can report one card's answer after the
+# next has gone up: Muse's own log says how its newest card stands (`muse.card`)
+queued = true
 
 # an Esc fires this and no Stop: the turn is over, and a question it had up is down with it;
 # the owner stopped it, so the seat rests whatever its plan still owes
