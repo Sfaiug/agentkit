@@ -15,8 +15,8 @@ COMMITS = 384
 BROAD = 128     # paths: a commit of more, such as an import, would relate everything
 FADE = 64       # commits back at which one counts half
 SECONDS = 2     # the window took 0.1 to 0.26 CPU seconds, and no round waits longer for it
-_REGULAR = (b"100644", b"100755")
-_MODES = (b"000000", b"100644", b"100755", b"120000", b"160000")
+_REGULAR = (0o100644, 0o100755)
+_MODES = (0, *_REGULAR, 0o120000, 0o160000)
 _RAW_FLAGS = ("--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv")
 _UNSAFE_NAME = re.compile(r"[\s:\\]")
 # Ordered adjacent ASCII punctuation marks except underscore; only spaces and tabs may intervene.
@@ -91,9 +91,10 @@ def _raw_entries(raw, width):
             return None
         pos = match.end()
         om, nm, oo, no, st, raw_path = match.groups()
-        if (om not in _MODES or nm not in _MODES or (om == b"000000") != (oo == zeros)
-                or (nm == b"000000") != (no == zeros) or (st == b"A" and om != b"000000")
-                or (st == b"D" and nm != b"000000") or (st in (b"M", b"T") and b"000000" in (om, nm))):
+        om, nm = int(om, 8), int(nm, 8)
+        if (om not in _MODES or nm not in _MODES or (om == 0) != (oo == zeros)
+                or (nm == 0) != (no == zeros) or (st == b"A" and om != 0)
+                or (st == b"D" and nm != 0) or (st in (b"M", b"T") and 0 in (om, nm))):
             return None
         path = raw_path.decode("utf-8", "surrogateescape")
         if path in found or not verification_delta._path(path):

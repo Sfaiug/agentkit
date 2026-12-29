@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import account_home
-from agentkit import config, gate, record, worker
+from agentkit import config, gate, gitcall, record, worker
 
 ROOM = {"cpus": 4, "load": 0, "free_mb": 820,
         "slice_cpu_quota": 4, "slice_cpu_used": 0,
@@ -47,6 +47,9 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.run_dir = config.RUNS / "fixture"
         self.run_dir.mkdir()
         record.save_state(self.run_dir, {"run_id": "fixture", "state": "running"})
+        # The fixture has no checkout of its own. Don't rediscover the enclosing one on every split.
+        stack.enter_context(patch.multiple(gitcall, main_checkout=lambda repo: repo,
+                                           repository_ids=lambda repo, **_kw: ("acme", "acme")))
 
     def suite(self, piece, *, ran_on_only=None, **kw):
         """The suite in two pieces, `piece(shard, only, failed)` giving each attempt's exit;
