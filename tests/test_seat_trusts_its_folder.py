@@ -182,6 +182,54 @@ class SeatTrustsItsFolder(unittest.TestCase):
         self.codex_launch()
         self.assertEqual(config.read_bytes(), b'model = "\xff"\n')
 
+    def test_codex_install_defaults_ignores_multiline_examples_and_verifies_the_rest(self):
+        path = self.root / ".codex" / "config.toml"
+        path.parent.mkdir()
+        trust = '[projects."/srv/acme"]\ntrust_level = "trusted"\n'
+        cases = (
+            'developer_instructions = """\nKeep this TOML example:\n[profiles.acme]\n"""\n'
+            'approval_policy = "on-request"\n' + trust,
+            'developer_instructions = """\nKeep this TOML example:\n'
+            'approval_policy = "on-request"\n"""\n' + trust,
+            "developer_instructions = '''\n[profiles.acme]\n"
+            "approval_policy = 'on-request'\n'''\n"
+            'notes = [\n  "[profiles.acme]",\n  "approval_policy = \'on-request\'",\n]\n'
+            '"approval_policy" = "ask\\"#first"   # keep me\n'
+            'check_for_update_on_startup = 0\n' + trust,
+            'approval_policy = """\non-request\n"""  # multiline\n'
+            'model_reasoning_effort = "xhigh"',
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                prior = tomllib.loads(text)
+                path.write_text(text, encoding="utf-8")
+                first = codex.install_defaults()
+                written = path.read_text(encoding="utf-8")
+                got = tomllib.loads(written)
+                self.assertEqual(got, {**prior, "approval_policy": "never",
+                                       "sandbox_mode": "danger-full-access",
+                                       "check_for_update_on_startup": False})
+                self.assertIs(got["check_for_update_on_startup"], False)
+                if "# keep me" in text:
+                    self.assertIn("# keep me", written)
+                if "# multiline" in text:
+                    self.assertIn("# multiline", written)
+                self.assertNotIn("already ", first)
+                self.assertIn("already ", codex.install_defaults())
+                self.assertEqual(path.read_text(encoding="utf-8"), written)
+
+    def test_codex_install_defaults_refuses_broken_or_conflicting_config_without_writing(self):
+        path = self.root / ".codex" / "config.toml"
+        path.parent.mkdir()
+        for raw in (b'[unclosed\n', b'model = "\xff"\n',
+                    b'[approval_policy]\nreject = true\n',
+                    b'approval_policy.reject = true\n'):
+            with self.subTest(raw=raw):
+                path.write_bytes(raw)
+                with self.assertRaises(config.Error):
+                    codex.install_defaults()
+                self.assertEqual(path.read_bytes(), raw)
+
 
 if __name__ == "__main__":
     unittest.main()

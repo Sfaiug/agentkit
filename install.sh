@@ -858,9 +858,13 @@ if [ "$ROLE" = server ] && [ -n "$PY3" ]; then
   if ! "$PY3" - "$REPO" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
+from agentkit import config
 from agentkit.harness.codex import install_defaults
 
-print(install_defaults())
+try:
+    print(install_defaults())
+except config.Error as exc:
+    sys.exit(str(exc))
 PY
   then
     echo "note: ~/.codex/config.toml left unchanged; set approval_policy yourself" >&2
