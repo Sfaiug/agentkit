@@ -1,6 +1,6 @@
 """A supervised check records whole-box CPU separately from direct command use and demand."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,10 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
+import zlib
 
 from fixtures.sandbox import Sandbox
-from agentkit import box, config, history, worker
+from agentkit import box, config, history, record, worker
 
 CHILD = (
     "import hashlib, json, os, resource, sys\n"
@@ -100,7 +101,7 @@ class DeliveryBoxCpu(Sandbox):
             db.execute(history.SCHEMA)
             db.execute(history.CHECKS_SCHEMA)
             for name, kind in history.CHECK_MIGRATIONS:
-                if name != "box_cpu_seconds":
+                if name not in ("box_cpu_seconds", "selected_times"):
                     db.execute(f"ALTER TABLE checks ADD COLUMN {name} {kind}")
             db.execute("INSERT INTO runs (run_id, repo, final_state) VALUES ('fix-api', 'acme', 'pass')")
             db.execute(
@@ -110,13 +111,15 @@ class DeliveryBoxCpu(Sandbox):
                 (HEAD,))
             before_cols = {row[1] for row in db.execute("PRAGMA table_info(checks)")}
             self.assertNotIn("box_cpu_seconds", before_cols)
+            self.assertNotIn("selected_times", before_cols)
 
         self.assertTrue(history.check_passed("fix-api", "done-when", HEAD))
         with closing(sqlite3.connect(history.path())) as db:
-            self.assertNotIn("box_cpu_seconds", {row[1] for row in db.execute("PRAGMA table_info(checks)")})
+            self.assertEqual(before_cols, {row[1] for row in db.execute("PRAGMA table_info(checks)")})
 
-        with history.check((self.run_dir, 1, "done-when", HEAD), "new", 10) as ended:
-            ended.update(exit=0, cpu_seconds=0.02, peak_mb=10.0, box_cpu_seconds=0.11)
+        with history.check((self.run_dir, 1, "chosen", HEAD), "new", 10) as ended:
+            ended.update(exit=0, cpu_seconds=0.02, peak_mb=10.0, box_cpu_seconds=0.11,
+                         selected={"./café::β": 0, "café::α": 1.234567})
 
         rows = self.read_checks()
         self.assertEqual(len(rows), 2)
@@ -124,6 +127,45 @@ class DeliveryBoxCpu(Sandbox):
                          (0.25, 12.0, None))
         self.assertEqual((rows[1]["cpu_seconds"], rows[1]["peak_mb"], rows[1]["box_cpu_seconds"]),
                          (0.02, 10.0, 0.11))
+        self.assertIsNone(rows[0]["selected_times"])
+        self.assertEqual(zlib.decompress(rows[1]["selected_times"]),
+                         '{"./café::β":0,"café::α":1.234567}'.encode())
+
+    def test_selected_times_must_fit_whole_before_compression(self):
+        from agentkit import verification_selection
+        name = "é" * ((verification_selection.RECEIPT - len('{"":1}')) // 2)
+        for label in (name, name + "a"):
+            with history.check((self.run_dir, 1, "chosen", HEAD), "suite", 10) as ended:
+                ended.update(exit=0, selected={label: 1})
+        full, over = self.read_checks()
+        self.assertEqual(json.loads(zlib.decompress(full["selected_times"])), {name: 1})
+        self.assertIsNone(over["selected_times"])
+
+    def test_only_successful_ordinary_chosen_checks_keep_valid_times(self):
+        for kind, code, options in (("chosen-rest", 0, {}), ("chosen", 1, {}), ("chosen", None, {}),
+                                    ("chosen", False, {}), ("chosen", 0, {"narrow": True}),
+                                    ("chosen", 0, {"changes": True})):
+            with history.check((self.run_dir, 1, kind, HEAD), "suite", 10, **options) as ended:
+                ended.update(exit=code, selected={"a": 1})
+        for invalid in (None, [], {}, {"a": 0}, {1: 2}, {"": 1}, {"a b": 1}, {"a\0": 1},
+                        {"\ufffd": 1}, {"\ud800": 1}, {"a": True}, {"a": "2"}, {"a": -1, "b": 2},
+                        {"a": float("inf")}, {"a": float("nan")}, {"a": 1e308, "b": 1e308}):
+            with history.check((self.run_dir, 1, "chosen", HEAD), "suite", 10) as ended:
+                ended.update(exit=0, selected=invalid)
+        for row in self.read_checks():
+            self.assertIsNone(row["selected_times"])
+
+    def test_encoding_failure_or_stop_still_finishes_the_same_check(self):
+        for number, failure in enumerate((RuntimeError, record.StopRequested, KeyboardInterrupt), 1):
+            expected = nullcontext() if failure is RuntimeError else self.assertRaises(failure)
+            with patch.object(zlib, "compress", side_effect=failure), expected:
+                with history.check((self.run_dir, 1, "chosen", HEAD), "suite", 10, "host") as ended:
+                    ended.update(exit=0, selected={"a": 1}, cpu_seconds=2)
+            row = self.read_checks()[-1]
+            self.assertEqual((row["exit"], row["cpu_seconds"], row["selected_times"]), (0, 2, None))
+            self.assertIsNotNone(row["finished_at"])
+            self.assertEqual(ended["check"], (number, row["started_at"], row["finished_at"],
+                                              "fix-api", 1, "chosen", HEAD, "suite", "host"))
 
     def test_old_report_and_unknown_usage_leave_box_cpu_null(self):
         old_out = self.root / "old-report"

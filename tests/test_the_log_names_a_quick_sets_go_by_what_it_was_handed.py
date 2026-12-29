@@ -7,12 +7,14 @@ Offline: Sandbox HOME, a stand-in shell command driven through real `gate.run_do
 go also leaves what each of its tests took.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import json
 import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+import zlib
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
@@ -107,8 +109,12 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
     CLEAN = RAN + A + "printf '%42000s\\n' .\n" + B
 
     def test_each_clean_first_go_leaves_what_its_tests_took(self):
-        for _ in range(2):      # the same tree and command again is another check
-            self.assertEqual(self.measured(self.CLEAN), (True, [{"a": 2, "b": 5.4}]))
+        self.assertEqual(self.measured(self.CLEAN), (True, [{"a": 2, "b": 5.4}]))
+        self.assertEqual(self.measured(self.RAN + self.B, only=("b",)), (True, [{"b": 5.4}]))
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("SELECT rerun, selected_times FROM checks ORDER BY rowid")
+            self.assertEqual([(rerun, json.loads(zlib.decompress(blob))) for rerun, blob in rows],
+                             [(0, {"a": 2, "b": 5.4}), (1, {"b": 5.4})])
         # the command's own header is no report
         command = "exec bash suite.sh\n" + suite_times.passed("a", 9)
         self.assertEqual(self.measured(self.CLEAN, cmds=[command]), (True, [{"a": 2, "b": 5.4}]))

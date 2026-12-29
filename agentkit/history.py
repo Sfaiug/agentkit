@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS checks (
 CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
                     ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"),
                     ("box_cpu_seconds", "REAL"), ("helper_cpu_seconds", "REAL"),
-                    ("helper_peak_mb", "INTEGER"))
+                    ("helper_peak_mb", "INTEGER"), ("selected_times", "BLOB"))
 _SHARD_TIMES = "command GLOB 'AK_SHARD=*' AND finished_at>=started_at"
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
@@ -881,6 +881,32 @@ def gate_holds():
         return {}
 
 
+def _selected_times(times):
+    """Keep a clean group's exact test labels and seconds together or none of them."""
+    try:
+        if type(times) is not dict or not times:
+            return None
+        import zlib
+        from .verification_selection import RECEIPT
+
+        # Bound the input before making a JSON copy, then count the actual UTF-8 bytes.
+        remaining = RECEIPT
+        for name, seconds in times.items():
+            if (type(name) is not str or len(name) > remaining
+                    or not re.fullmatch(r"[^\s\0\ufffd]+", name)
+                    or type(seconds) not in (int, float) or seconds < 0):
+                return None
+            remaining -= len(name)
+        if not 0 < math.fsum(times.values()) < math.inf:
+            return None
+        raw = json.dumps(times, ensure_ascii=False, separators=(",", ":")).encode()
+        return zlib.compress(raw) if len(raw) <= RECEIPT else None
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return None
+
+
 @contextlib.contextmanager
 def check(checked, command, requested_at, place=None, narrow=False, changes=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
@@ -906,8 +932,13 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
         values = (*identity, requested_at, started, int(bool(narrow)), split_id)
         if not changes:
             row = _write(lambda connection: _started(connection, values))
+    selected_times = None
     try:
         yield ended
+        # A change-only check has no row yet. Distinct chosen groups can each look like a rerun.
+        if (row and "selected" in ended and not narrow and identity[2] == "chosen"
+                and type(ended.get("exit")) is int and ended["exit"] == 0):
+            selected_times = _selected_times(ended["selected"])
     finally:
         if checked is not None and changes:
             row = _write(lambda connection: _changed(connection, values, ended.get("exit")))
@@ -916,10 +947,11 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
                 finished = time.time()
                 saved = connection.execute(
                     "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
-                    "repository_id=?, split_id=?, box_cpu_seconds=?, finished_at=? WHERE rowid=?",
+                    "repository_id=?, split_id=?, box_cpu_seconds=?, selected_times=?, "
+                    "finished_at=? WHERE rowid=?",
                     (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
                                       "repository_id", "split_id", "box_cpu_seconds")),
-                     finished, row))
+                     selected_times, finished, row))
                 if saved.rowcount:
                     return row, started, finished, *identity
             ended["check"] = _write(finish)
