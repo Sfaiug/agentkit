@@ -29,7 +29,10 @@ def sample(run_id, start, end, first=None, last=None, merged=None, live=None):
 class MergeObservation(Sandbox):
     def setUp(self):
         super().setUp()
-        self.directory = config.RUNS / "fix-api"
+        self.start("fix-api")
+
+    def start(self, name):
+        self.directory = config.RUNS / name
         self.directory.mkdir()
         history.start_run(self.directory.name, repo="acme", started_at=1)
         self.state = dict(run_id=self.directory.name, repo="acme", state="running",
@@ -40,11 +43,80 @@ class MergeObservation(Sandbox):
             return db.execute("SELECT merge_observed_at, live_at FROM runs WHERE run_id=?",
                               (self.directory.name,)).fetchone()
 
+    def join(self, at=10):
+        with patch.object(record.time, "time", return_value=at):
+            record.save_state(self.directory, dict(self.state, state="waiting",
+                                                   waiting_on={"line": "line", "joined": 10}))
+
+    @contextmanager
+    def one_write(self, at):
+        with patch.object(record.time, "time", return_value=at), \
+                patch.object(history, "_write", wraps=history._write) as writer:
+            yield
+        writer.assert_called_once()
+
+    def assert_merge(self, observed, seconds, phases):
+        self.assertEqual(self.saved(), (observed, None))
+        self.assertEqual(history.get(self.directory.name)["merge_wait_seconds"], seconds)
+        self.assertEqual(history.phases(self.directory.name),
+                         [dict(phase="merge wait", started_at=a, ended_at=b) for a, b in phases])
+
+    def test_interruption_after_the_wait_commit_keeps_the_observation(self):
+        self.join()
+        write = history._write
+
+        def interrupt(*args, **kwargs):
+            write(*args, **kwargs)
+            raise record.StopRequested("interrupted after history commit")
+
+        with patch.object(record.time, "time", return_value=25), \
+                patch.object(history, "_write", side_effect=interrupt) as writer, \
+                self.assertRaises(record.StopRequested):
+            record.save_state(self.directory, dict(self.state, merged=True))
+        writer.assert_called_once()
+        self.assertTrue(record.read_state(self.directory)["merged"])
+        self.assert_merge(25, 15, [(10, 25)])
+
+    def test_reviewed_line_exit_writes_once_even_when_saved_again(self):
+        self.join()
+        merged = dict(self.state, merged=True)
+        with self.one_write(25):
+            record.save_state(self.directory, merged)
+        with patch.object(history, "_write", wraps=history._write) as writer:
+            record.save_state(self.directory, merged)
+        writer.assert_not_called()
+        self.assert_merge(25, 15, [(10, 25)])
+
+    def test_unreviewed_exit_and_failed_review_check_still_count_the_wait(self):
+        self.join()
+        with self.one_write(25):
+            record.save_state(self.directory, dict(self.state, merged=True, review=None))
+        self.assert_merge(None, 15, [(10, 25)])
+        self.join(30)
+        with self.one_write(35), patch.object(delivery_intervals, "reviewed_merge", side_effect=RuntimeError):
+            record.save_state(self.directory, dict(self.state, merged=True))
+        self.assert_merge(None, 20, [(10, 25), (30, 35)])
+
+    def test_bad_line_start_cannot_cost_a_reviewed_merge(self):
+        for i, start in enumerate(("bad", True, float("nan"), -2**63, 2**63, 10**400)):
+            with self.subTest(start=start):
+                self.start(f"fix-{i}")
+                self.join(start)
+                with self.one_write(25):
+                    record.save_state(self.directory, dict(self.state, merged=True))
+                self.assert_merge(25, 0, [])
+
+    def test_clock_reversal_keeps_the_line_start_and_counts_zero_seconds(self):
+        self.join(30)
+        with self.one_write(25):
+            record.save_state(self.directory, dict(self.state, merged=True))
+        self.assert_merge(25, 0, [(30, 30)])
+
     def test_only_first_save_of_reviewed_merge_counts(self):
         record.save_state(self.directory, self.state)
-        with patch.object(record.time, "time", return_value=25), record.record(self.directory) as state:
+        with self.one_write(25), record.record(self.directory) as state:
             state["merged"] = True
-        self.assertEqual(self.saved(), (25, None))
+        self.assert_merge(25, 0, [])
         with patch.object(history, "_write", wraps=history._write) as write:
             record.save_state(self.directory, state)
             write.assert_not_called()

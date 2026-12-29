@@ -782,11 +782,16 @@ def approved(run_id, at, head, *, log=None):
         "WHERE run_id=? AND first_approved_at IS NULL", (at, head, run_id)), log)
 
 
-def observed_merge(run_id, at):
-    """Keep the first local save of a reviewed merge. The server's merge time is unknown."""
-    _write(lambda connection: connection.execute(
-        "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
-        (at, run_id)))
+def observed_merge(run_id, at, *, line_since=None):
+    """Keep the first local save of a reviewed merge together with any wait it closes.
+    Once run.json says merged, a later save cannot recover either measurement."""
+    def keep(connection):
+        if line_since is not None:
+            waiter.add_wait(connection, run_id, "merge", max(0.0, at - line_since), line_since, at)
+        connection.execute(
+            "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
+            (at, run_id))
+    _write(keep)
 
 
 def rolled_back(repo, sha, restored, at, *, log=None):
