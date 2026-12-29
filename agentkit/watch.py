@@ -11558,9 +11558,13 @@ def after_merge_deliver(run_dir, run_state, repo_key, line, log, cfg=None, typed
             return None
         if state and state.get("merged") and transitions.launched_session(state) == seat["name"]:
             # Its NOT LIVE decision also settles the merge held for that decision.
-            handback.mark_delivery(run_dir, state, handed_back=time.time(), reported=True,
-                                  handback_pending=None, handback_typed=None, handback_note=None,
-                                  handback_wait_reason=None)
+            try:
+                handback.mark_delivery(run_dir, state, existing_merge=True, handed_back=time.time(),
+                                      reported=True, handback_pending=None, handback_typed=None,
+                                      handback_note=None, handback_wait_reason=None)
+            except FileNotFoundError:
+                if run_dir.exists():   # only an archived run can lose its mark
+                    raise
         return seat["name"]
 
 
