@@ -532,16 +532,7 @@ def answered(session, at, typed=None, replies=None, asked=()):
                 matched_keys = {question_key(q) for q in matched}
                 waited(session, {"asked_at": {k: v for k, v in (previous.get("asked_at") or {}).items()
                                              if k in matched_keys}}, at)
-                previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
-                    if field in previous:
-                        previous[field] = {k: v for k, v in (previous.get(field) or {}).items()
-                                           if k not in matched_keys}
-                card = _card_read(session)
-                if card.get("word") == "needs you" and _replaced(
-                        session, card, {"question_source": "chat"}, notice=previous):
-                    _retire(card)
-                    previous["earlier_answer_at"] = at      # its alert stands for none that is left
+                _keep_only(session, previous, remaining, at)
                 record_answer()
                 return True
             if at <= previous["time"]:      # its turn's end asked it since: answered now, after that
@@ -565,6 +556,19 @@ def answered(session, at, typed=None, replies=None, asked=()):
         record_answer()
     watch.forget(session, acknowledge=False)    # after the notice lock: forget takes the state lock
     return True
+
+
+def _keep_only(session, notice, remaining, at):
+    """Those alone are left on that notice, each with its dates, from `at` on."""
+    keys = {question_key(q) for q in remaining}
+    notice.update({field: {k: v for k, v in (notice[field] or {}).items() if k in keys} for field in (
+        "asked_at", "question_times", "question_ids", "card_times") if field in notice})
+    notice.update(text=ALSO.join(remaining), questions=remaining)
+    with suppress(OSError, ValueError, KeyError, TypeError, AttributeError):      # an alert nobody can read is left as it is
+        if (card := _card_read(session)).get("word") == "needs you" and _replaced(
+                session, card, {"question_source": "chat"}, notice=notice):
+            _retire(card)
+            notice["earlier_answer_at"] = at      # its alert stands for none that is left
 
 
 def replied(replies, question, card):
@@ -894,7 +898,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                     remaining = [q for q in kept if not q["text"].startswith(prefix)]
                     if remaining != kept:
                         watch._seat_put(session, data, {"unasked": watch._kept(remaining)})
-        previous = dict(last(session, include_seen=True) or {})
+        previous = dict(last(session, include_seen=prefix is None) or {})
         if not previous or previous.get("seen"):
             return
         if notice is not None and previous["text"] != notice:
@@ -904,11 +908,7 @@ def clear(session, *, notice=None, prefix=None, wait=True):
             if remaining == questions(previous):
                 return
             if remaining:
-                keys = {question_key(q) for q in remaining}
-                previous.update(text=ALSO.join(remaining), questions=remaining)
-                for field in ("asked_at", "question_times", "question_ids", "card_times"):
-                    if field in previous:
-                        previous[field] = {k: v for k, v in previous[field].items() if k in keys}
+                _keep_only(session, previous, remaining, time.time())
                 record(session, previous["kind"], previous["text"],
                        **{k: v for k, v in previous.items() if k not in ("session", "kind", "text")})
                 return
@@ -924,8 +924,8 @@ def clear(session, *, notice=None, prefix=None, wait=True):
                seen=True)
 
 
-def settled():
-    """`ak notify settled`: the seat it runs in takes back every question it asks, standing or
+def settled(words=""):
+    """`ak notify settled`: the seat it runs in takes back every question it asks, or those `words` begin, standing or
     kept back for its turn's end, as the owner's stop ends them (`clear`); a watcher's alert
     is no question of the seat's, and with none asked it stays.  Only the seat's own word: a
     question over without the owner is the asker's to know."""
@@ -937,9 +937,13 @@ def settled():
         raise config.Error("notify settled takes back the questions of the seat it runs in: "
                            "run it inside that seat")
     with session_lock(name) as name:
-        taken = questions.pending(name)
+        asked, begins = questions.pending(name), question_key(words).casefold()
+        taken = [q for q in asked if question_key(q).casefold().startswith(begins)]
+        if asked and not taken:
+            raise config.Error(f"{name} asks no question beginning so; it asks: {ALSO.join(asked)}")
         if taken:
-            clear(name)
+            for question in taken if words else [None]:
+                clear(name, prefix=question)
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
@@ -2427,8 +2431,8 @@ def main(argv):
         return 0
     if argv == ["--check"]:
         return channels.check()
-    if argv == ["settled"]:
-        return settled()
+    if argv[:1] == ["settled"] and (len(argv) == 1 or len(argv) == 2 and argv[1].strip()):
+        return settled(*argv[1:])
     kind = argv[0] if argv[:1] == ["needs"] else None
     rest, session, dry_run, i = [], None, False, 1 if kind else 0
     while i < len(argv):

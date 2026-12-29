@@ -85,6 +85,14 @@ class SecondQuestion(unittest.TestCase):
                 self.assertEqual(self.paged("fix-web"), 1)
         self.assertEqual(len(events(self.home, "fix-web")), 1)
 
+    def test_one_taken_back_by_its_words_leaves_the_other_and_its_page(self):
+        dated = self.opened("fix-app") and state(self.home, "notify-fix-app.json")["asked_at"][FIRST]
+        self.ask("fix-app", SECOND)
+        for words, gone in (("", ""), ("I also", ""), ("should  I ALSO", SECOND), (SECOND, "")):    # asked no more
+            done = self.home.ak("notify", "settled", words, env={"AGENTKIT_SESSION": "fix-app"})
+            self.assertEqual((done.code == 0, done.out), (bool(gone), gone and f"fix-app: took back {gone}\n"), done.err)
+        self.assertEqual([FIRST in done.err, *map(state(self.home, "notify-fix-app.json").get, ("text", "asked_at"))], [True, FIRST, {FIRST: dated}])
+
 
 if __name__ == "__main__":
     unittest.main()

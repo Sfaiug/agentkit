@@ -156,12 +156,22 @@ class QuestionsDuringWork(Sandbox):
         self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])
         with self.clock(1):
             notify.answered(SEAT, self.now)
+        card = notify._card_read(SEAT)
+        with self.clock(1):         # its words, taken back once it is answered, touch no card
+            notify.clear(SEAT, prefix=FIRST)
+        self.assertEqual(notify._card_read(SEAT), card)
         with self.clock(1), patch.dict(os.environ, {"AGENTKIT_SESSION": "inbox"}):
             self.assertEqual(notify.main(["needs", "--session", SEAT, FIRST]), 0)
         self.assertEqual(len(self.posts), 4)
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+        self.asks(FIRST)            # it joins the one alerted, which alone is taken back
+        with self.clock(1), self.sees("working", self.fact("working")):
+            notify.settled(SECOND.upper())
+        self.assertEqual([len(self.carded()) for _ in range(2)], [6, 6])
+        self.asks(SECOND), next(notify.outbox().glob(notify._card_key(notify._card_read(SEAT)["episode"]) + "*")).write_text("")
+        self.assertEqual((notify.clear(SEAT, prefix=SECOND), notify.last(SEAT)["text"]), (None, FIRST))   # its alert's file lost
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
