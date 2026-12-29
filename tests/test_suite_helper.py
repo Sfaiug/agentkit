@@ -280,6 +280,90 @@ class SuiteHelper(unittest.TestCase):
         self.check({})
         self.assertIn("suite on acme-mac: 3 pieces, 2 CPUs and 1640 MiB each", self.logs)
 
+    def test_a_selected_helper_piece_that_runs_short_prices_the_next_one(self):
+        sizes, calls = self.fake / "sizes", self.fake / "calls"
+        code_file = self.fake / "code-1"
+        repo = gitcall.repository_id(self.repo)
+        floor = config.STATE / f"helper-memory-{repo}"
+        empty = {"ran": [], "failed": [], "absent": []}
+
+        def select(cwd=self.repo, command="true", *, code=None, here=False, before_run=None):
+            for path in (sizes, calls, code_file):
+                path.unlink(missing_ok=True)
+            if code is not None:
+                code_file.write_text(str(code))
+            with gate.selected_piece(cwd, command, ["tests/test_acme.py"], "", (1, 109),
+                                     here=here) as (alias, _why, run):
+                if before_run:
+                    before_run()
+                outcome = run(30, {}, cwd=str(cwd), activity=self.root / "live.log",
+                              output=io.BytesIO(), stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL)
+            sent = sizes.read_text().splitlines() if sizes.exists() else []
+            verbs = calls.read_text().split() if calls.exists() else []
+            return alias, outcome, sent, verbs
+
+        # First 218 MiB VM runs short -> next fresh offer gets 436 MiB, which if short raises to 872.
+        alias, outcome, sent, verbs = select(code=helper.SHORT)
+        self.assertEqual((alias, outcome, sent, verbs[-1]),
+                         ("acme-mac", (helper.SHORT, False, empty), ["2 218 1/1"], "finish"))
+        self.assertEqual(floor.read_text(), "436\n")
+        alias, outcome, sent, verbs = select(code=helper.SHORT)
+        self.assertEqual((alias, outcome, sent, verbs[-1]),
+                         ("acme-mac", (helper.SHORT, False, empty), ["2 436 1/1"], "finish"))
+        self.assertEqual(floor.read_text(), "872\n")
+
+        # Cross-machine and ordinary sharded suites share the same per-repository floor.
+        (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-box"\n')
+        alias, outcome, sent, verbs = select()
+        self.assertEqual((alias, outcome, sent, verbs[-1]),
+                         ("acme-box", (0, False, empty), ["2 872 1/1"], "finish"))
+        (config.HOME / config.CONFIG_NAME).write_text('suite_helper = "acme-mac"\n')
+        self.check({})
+        self.assertIn("suite on acme-mac: 3 pieces, 2 CPUs and 872 MiB each", self.logs)
+
+        # Another repository stays independent.
+        other = self.root / "other"
+        git = ["git", "-C", str(other), "-c", "user.name=acme", "-c", "user.email=a@acme.test"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(other)], check=True)
+        (other / helper.RECIPE).parent.mkdir(parents=True)
+        (other / helper.RECIPE).write_text("FROM acme/base\n")
+        subprocess.run([*git, "add", helper.RECIPE], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "start"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "remote", "set-head", "origin", "main"], check=True)
+        self.assertEqual(select(other)[2], ["2 218 1/1"])
+        self.assertEqual(helper._least(gitcall.repository_id(other)), 0)
+
+        # Expiry returns to 218 MiB; a smaller VM running short never lowers a larger floor.
+        os.utime(floor, (0, 0))
+        self.assertEqual(select()[2], ["2 218 1/1"])
+        floor.unlink(missing_ok=True)
+        self.assertEqual(select(code=helper.SHORT,
+                                before_run=lambda: floor.write_text("2000\n"))[2], ["2 218 1/1"])
+        self.assertEqual(floor.read_text(), "2000\n")
+
+        # False positives never raise the floor: ordinary failure, lost, full, killed, local.
+        for label, want_code, how in (
+                ("fail", 1, {"code": 1}), ("lost", helper.LOST, {"code": helper.LOST}),
+                ("full", helper.FULL, {"code": helper.FULL}),
+                ("local", helper.SHORT, {"here": True, "command": f"exit {helper.SHORT}"})):
+            with self.subTest(case=label):
+                floor.unlink(missing_ok=True)
+                _, outcome, _, _ = select(**how)
+                self.assertEqual((outcome[:2], floor.exists()), ((want_code, False), False))
+        floor.unlink(missing_ok=True)
+        with patch.object(worker, "limited", return_value=(helper.SHORT, "", True)):
+            _, outcome, _, verbs = select()
+        self.assertEqual((outcome, verbs[-1], floor.exists()),
+                         ((helper.SHORT, True, empty), "finish", False))
+
+        # Saving the hint failing with an I/O error still returns the original result and cleans up.
+        with patch.object(helper, "short", side_effect=OSError("disk full")):
+            alias, outcome, sent, verbs = select(code=helper.SHORT)
+        self.assertEqual((alias, outcome, sent, verbs[-1], floor.exists()),
+                         ("acme-mac", (helper.SHORT, False, empty), ["2 218 1/1"], "finish", False))
+
     def test_a_prepared_suite_uses_the_larger_floor_on_its_next_piece(self):
         limited, sizes, images = worker.limited, self.fake / "sizes", self.fake / "images"
         floor = config.STATE / f"helper-memory-{gitcall.repository_id(self.repo)}"
