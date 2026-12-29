@@ -2292,7 +2292,8 @@ def _log_disk_writes(run_id, pid, log):
         writes = _parse_io_wbytes(text)
         if writes:
             pairs = " ".join(f"{device}={value}" for device, value in writes.items())
-            log(f"disk writes ({unit.name}, cumulative bytes written): {pairs}")
+            getattr(log, "file_only", log)(
+                f"disk writes ({unit.name}, cumulative bytes written): {pairs}")
 
 
 def sample_rss(run_id, pid=None, *, log=None):

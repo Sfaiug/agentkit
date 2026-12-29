@@ -306,26 +306,26 @@ class SamplerDiskWrites(unittest.TestCase):
         env["AK_CGROUP_ROOT"] = str(root)
         script = (
             "import os, sys; from pathlib import Path; from agentkit import gitcall, history, host\n"
-            "run = Path(sys.argv[1]); gitcall.run_streams(run); assert gitcall.log_is_stdout(run)\n"
+            "run = Path(sys.argv[1]); gitcall.run_streams(run)\n"
+            "assert gitcall.log_is_stdout(run) == (sys.argv[2] == '1')\n"
             "host.PROC = run / 'proc'; proc = host.PROC / str(os.getpid()); proc.mkdir(parents=True)\n"
             "(proc / 'cgroup').write_text('0::/agentkit-run-acme.scope\\n')\n"
             "s = history.Sampler('acme', log=gitcall.logger(run)); s.start(); s.stop(); s.join(3)\n"
             "assert not s.is_alive()\n")
+        expected = "disk writes (agentkit-run-acme.scope, cumulative bytes written): 8:0=4096"
         log_file = root / "log.txt"
-        with log_file.open("wb") as out:
-            ok = subprocess.run([sys.executable, "-B", "-c", script, str(root)],
-                                cwd=Path(__file__).resolve().parents[1], env=env,
-                                stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
-        self.assertEqual((ok.returncode, ok.stderr), (0, ""))
-        self.assertIn("disk writes (agentkit-run-acme.scope, cumulative bytes written): 8:0=4096",
-                      log_file.read_text())
-        log_file.unlink()
-        log_file.symlink_to("/dev/full")
-        with open("/dev/full", "wb") as full:
-            done = subprocess.run([sys.executable, "-B", "-c", script, str(root)],
-                                  cwd=Path(__file__).resolve().parents[1], env=env,
-                                  stdout=full, stderr=subprocess.PIPE, text=True, timeout=30)
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        for flag, setup, stdout_path, check_file in (
+                ("1", lambda: None, log_file, True),
+                ("1", lambda: (log_file.unlink(), log_file.symlink_to("/dev/full")), "/dev/full", False),
+                ("0", lambda: (log_file.unlink(), log_file.touch()), "/dev/full", True)):
+            setup()
+            with open(stdout_path, "wb") as out:
+                done = subprocess.run([sys.executable, "-B", "-c", script, str(root), flag],
+                                      cwd=Path(__file__).resolve().parents[1], env=env,
+                                      stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            if check_file:
+                self.assertIn(expected, log_file.read_text())
 
 
 if __name__ == "__main__":

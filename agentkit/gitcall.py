@@ -2010,9 +2010,6 @@ def shown(text):
     return re.sub("[\udc80-\udcff]", lambda byte: f"\\x{ord(byte[0]) - 0xDC00:02x}", text)
 
 
-_LOG_LOCK = threading.Lock()
-
-
 def tell(line, flush=False):
     """Print `line`, spelling out what a strict stream refuses: neither a file's name nor a reader
     that left ends the work told of.  It waits in the buffer unless `flush`, as `print`'s does."""
@@ -2039,23 +2036,26 @@ def say(message):
 
 def logger(run_dir):
     def log(message):
-        if log_is_stdout(run_dir):
-            # Where stdout is the log, write through an unshared wrapper on stdout's fd so a
-            # suppressed ENOSPC never leaves bytes in sys.stdout's buffer for shutdown (exit 120).
-            line = f"[{datetime.now():%H:%M:%S}] {message}"
-            try:
-                with _LOG_LOCK:
-                    sys.stdout.flush()
-                    with open(sys.stdout.fileno(), "a", closefd=False,
-                              encoding="utf-8", errors="backslashreplace") as fh:
-                        fh.write(line + "\n")
-            except BrokenPipeError:
-                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-                discarded(sys.stdout)
-            return
         line = say(message)
-        with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
-            fh.write(line + "\n")
+        if not log_is_stdout(run_dir):
+            with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
+                fh.write(line + "\n")
+
+    def file_only(message):
+        # Write directly to the run log without buffering into sys.stdout so a suppressed
+        # ENOSPC on stdout or log.txt never leaves buffered bytes for shutdown (exit 120).
+        line = f"[{datetime.now():%H:%M:%S}] {message}\n"
+        if log_is_stdout(run_dir):
+            sys.stdout.flush()
+            with open(sys.stdout.fileno(), "a", closefd=False,
+                      encoding="utf-8", errors="backslashreplace") as fh:
+                fh.write(line)
+        else:
+            with (Path(run_dir) / "log.txt").open("a", encoding="utf-8",
+                                                  errors="backslashreplace") as fh:
+                fh.write(line)
+
+    log.file_only = file_only
     return log
 
 
