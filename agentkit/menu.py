@@ -4409,6 +4409,7 @@ def _your_runs(cfg, hub):
 
     top, past = 0, 0
     while True:
+        terminal.rows_are({row: model(mine, row) for row in rows if row})
         was = bool(past)
         # laid out with `␣ mark`'s room on a row offered it, named or not: laid out without it,
         # the row's mark could come onto the page and need the room back
@@ -5915,6 +5916,7 @@ def config_add(cfg, keyboard, through):
                                     and choices[at][0][1].get("older"))
         keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
                              else "log in" if choices[at][0][1] is None else "open")
+        terminal.rows_are({number: choice for number, (choice, _) in enumerate(choices)})
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
         said = ["", *(terminal.styled("  " + part, "dim")
@@ -6901,7 +6903,6 @@ def _config_page(name, page, move, hub):
         if _held[0] is not reading:   # config.toml read again (_reread): a list of the read before
             opened = None             # closes, its marks and picks with it
         now, now_seen = who(rows), seen(rows)
-        terminal.rows_are({("row", number): row for number, row in enumerate(now)})
         if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
             if gone := alone(now_seen, was_seen):
                 fade_placed(clock, placed, ("row", was_seen.index(gone)))
@@ -6923,9 +6924,13 @@ def _config_page(name, page, move, hub):
         # the pointed row's own note and lines, while a row is lit
         note, under = ((*rows[here[1]][3:], ())[:2] if len(rows[here[1]]) > 3
                        and not terminal.away() else (note, ()))
+        names = {("row", number): row for number, row in enumerate(now)}
         if opened:
             drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
                                                   for number, (value, _, _) in enumerate(listed)]
+            names |= {("row", opened[0], number): choice for number, choice in enumerate(who(
+                [next(part for part in value if part[0] not in MARKS) for value, _, _ in listed]))}
+        terminal.rows_are(names)
         # with a list open its choices are what the keys move through, else the rows
         ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
         moves = []

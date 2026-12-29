@@ -869,12 +869,13 @@ class Key(namedtuple("Key", "name char col row notches", defaults=("", 0, 0, 1))
     __slots__ = ()
 
 
-class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0))):
+class Spot(namedtuple("Spot", "what cell first last name", defaults=(None, None, 0, 0, None))):
     """What a click or the pointer is on (`under`): `what`, the row's -- a seat, a model's row, a
     choice -- or None off every row and on the key line; `cell`, the one of that row whose
-    columns `first` to `last` hold it -- a mark, an arrow, a key-line item -- or None.  A cell
-    that is a tuple -- a state word, a usage row, a provider's name -- is never lit (`lit`): its
-    screen lights it where a click on it acts, as on a meter (menu.meter_spots)."""
+    columns `first` to `last` hold it -- a mark, an arrow, a key-line item -- or None; `name`,
+    what a cell its page numbers is, where the page says (table.laid).  A cell that is a tuple --
+    a state word, a usage row, a provider's name -- is never lit (`lit`): its screen lights it
+    where a click on it acts, as on a meter (menu.meter_spots)."""
     __slots__ = ()
 
 
@@ -1348,15 +1349,21 @@ def _click(key, fd):
     """The click that `key`, the left button going down, begins, read until the button is up.
     Nothing is drawn meanwhile, so it acts on what was there when the button went down.  Let go
     on another spot or held for CLICK it is none: the pointer's last move meanwhile, or no key.
+    One begun within MEANT of a draw that put what it is on there (`_rest`) is the pointer's move
+    onto that: a double click's second press, or one meant for what stood there before.
     Any other key ends it and is the one read, on that same draw."""
-    global _HELD
+    global _HELD, _POINTER
     at = Key("answer")
     while True:
         if key.name == "press":
             press, until = key, time.monotonic() + CLICK
+            early = _thing(key) == _LAID[0] and 0 <= motion.moment() - _LAID[1] < MEANT
         elif key.name == "release":
-            same = under(key, _SPOTS)[:2] == under(press, _SPOTS)[:2]
-            return key._replace(name="click") if same else at
+            if under(key, _SPOTS)[:2] != under(press, _SPOTS)[:2]:
+                return at
+            if early:
+                _POINTER = None      # told, though what is there now may have the last's number
+            return key._replace(name="point" if early else "click")
         elif key.name == "point":
             at = key
         elif key.name != "answer":
@@ -1380,8 +1387,8 @@ def read_key(timeout=None, wake=None):
     more, as crossterm and Bubble Tea answer it.  A click is read whole, the button down and up
     again (`_click`), whatever `timeout` and `wake` say meanwhile, so no draw comes between and
     what it opens is never handed the rest of it.  What a draw has just put under the pointer in
-    another's place (`_rest`) it only lights, for MEANT: so the second press of a double click
-    never answers what the first one asked, nor picks what came in as the button went down.
+    another's place it only lights: so the second press of a double click never answers what the
+    first one asked, nor picks what came in as the button went down.
 
     The pointer is answered, `point`, only once it is on another spot of the screen up than it
     was when that was drawn (`lit`): another row, another cell, off what it was on, or off rows
@@ -1401,7 +1408,7 @@ def read_key(timeout=None, wake=None):
     global _RESIZES, _STALE
     _rest()
     (key, on), _NEXT = _NEXT or (None, None), None
-    if key is not None and key.name == "click" and under(key, _SPOTS)[:2] != on:
+    if key is not None and key.name == "click" and _thing(key) != on:
         # the draw of the move before it put something else there: the pointer's move onto that
         key, _HELD = None, (key._replace(name="point"), time.monotonic())
     fd = sys.stdin.fileno()
@@ -1457,7 +1464,7 @@ def read_key(timeout=None, wake=None):
         elif _HELD is not None:
             on, at = (under(which, _SPOTS)[:2] for which in (key, _HELD[0]))
             if key.name != "click" or on != at or on[1] is None or isinstance(on[1], tuple):
-                key, _NEXT = None, (key, on)
+                key, _NEXT = None, (key, _thing(key))
                 break
             _point(_HELD[0])       # a cell that acts is drawn there: no draw comes before it
             _HELD = None
@@ -1467,12 +1474,7 @@ def read_key(timeout=None, wake=None):
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
     if key.name == "click":
-        early = _thing(key) == _LAID[0] and 0 <= motion.moment() - _LAID[1] < MEANT
-        key = key._replace(name="point") if early else key
         _rest(key)
-        if early:       # a double click's second press, or one meant for what stood there before
-            _point(key)
-            return key
     _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
     if key.name == "click" and spot == Spot():
         # on nothing: one the keys hold stays theirs, so the next move takes it wherever it goes;
@@ -1622,9 +1624,13 @@ def _point(key):
 
 def _thing(key):
     """What `key`, a click or the pointer, is on of the screen up, as `_rest` knows it again: that
-    screen, the row (`rows_are`) and its cell, one that only explains being the row; or None."""
-    what, cell, *_ = under(key, _SPOTS)
-    cell = None if isinstance(cell, tuple) else cell
+    screen, the row (`rows_are`) and its cell, by its name where it has one, a key-line item by
+    its words, as one key does another thing under others, and one that only explains being the
+    row; or None."""
+    what, cell, first, last, name = under(key, _SPOTS)
+    if what is None and cell is not None:
+        cell = ANSI.sub("", columns(_SHOWN[key.row - 1], first, last)).strip()
+    cell = None if isinstance(cell, tuple) else cell if name is None else name
     return None if what is cell is None else (_PAGE, _ROWS.get(what, what), cell)
 
 
@@ -1841,8 +1847,8 @@ def under(key, spots):
     """The `Spot` a click or the pointer at `key` is on, of a screen's `spots`: {screen row:
     (what, [(first, last, cell)])}, rows and columns counted from 1 as the terminal counts; a
     cell that is a row of its own, one of several on its line (a meter on `c`), is (first, last,
-    cell, its row).  A row drawn on more lines than one says after its cells which of them the
-    line is, from 0 (`held`).
+    cell, its row), and its name where it has one.  A row drawn on more lines than one says after
+    its cells which of them the line is, from 0 (`held`).
 
     The one place a position is read back to what a screen drew there, for a click and for the
     pointer alike, so what is lit is what a click there acts on, all of it and nothing else: a
@@ -1854,7 +1860,7 @@ def under(key, spots):
     what, places, *_ = spots.get(key.row, (None, ()))
     for first, last, cell, *own in places:
         if first <= key.col <= last:
-            return Spot(own[0] if own else what, cell, first, last)
+            return Spot(own[0] if own else what, cell, first, last, *own[1:])
     whole = what is not None and all(isinstance(cell, tuple) for _, _, cell, *_ in places)
     if whole and 1 <= key.col <= (_SPOT_WIDTH if spots is _SPOTS else layout_width()):
         return Spot(what)

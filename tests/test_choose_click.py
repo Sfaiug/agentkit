@@ -39,6 +39,7 @@ def keyboard():
                            _KEYED=b"", _POINTER=None, _SPOTS={},
                            _POINTED=terminal.Spot(), _NEXT=None, _HELD=None, _RESTS=None, _ROWS={},
                            _MOVED=0.0, _AWAY=False, _UNSEEN=False, _ASKED=False), \
+            patch.object(terminal.motion, "moment", return_value=100.0), \
             patch.object(terminal, "width", return_value=100), \
             patch.object(terminal, "colour_depth", return_value=0), \
             patch.object(terminal, "utf8", return_value=True):
@@ -112,6 +113,12 @@ class ChooseClick(unittest.TestCase):
         def to(col):
             return f"\x1b[<35;{col};3M".encode()
 
+        def held(fd, read=terminal._key):
+            """A key, the button of a click up MEANT after it went down."""
+            key = read(fd)
+            now[0] += terminal.MEANT * (key.name == "release")
+            return key
+
         def waited():
             """A save's wait over the page, the pointer trembling in it (`menu._saving`)."""
             with terminal.put_back():
@@ -122,6 +129,8 @@ class ChooseClick(unittest.TestCase):
         with keyboard() as writer, patch.object(terminal.motion, "moment", lambda: now[0]):
             self.assertEqual(answers(remove, "click", asked, "click", "click", terminal.MEANT,
                                      "click"), ["click", "point", "point", "click"])
+            with patch.object(terminal, "_key", held):
+                self.assertEqual(answers(remove, "click", asked, "click"), ["click", "point"])
             # a name come in where the pointer rests on another; the row's own words as it is lit;
             # what was there before a draw that had nothing there
             self.assertEqual(answers(looking, "point", looking, 9.0, found, "click"),
@@ -143,9 +152,18 @@ class ChooseClick(unittest.TestCase):
                 self.assertEqual(answers(remove, "click", *between, "click"), ["click", "click"])
             state = [[(1, 6, ("state", word))] for word in ("working", "done")]
             self.assertEqual(answers(state[0], "click", state[1], "click"), ["click", "click"])
+            login, spend = ([(1, 6, 0, "acme", act)] for act in ("login", "spend"))
+            self.assertEqual(answers(login, "click", spend, "click"), ["click", "point"])
             self.assertEqual(answers(lambda: terminal.rows_are({"acme": "studio"}), row, "click",
                                      lambda: terminal.rows_are({"acme": "example"}), row, "click"),
                              ["click", "point"])
+
+    def test_a_key_that_does_another_thing_takes_no_second_press(self):
+        with keyboard() as writer:
+            for says, name in ("⏎ open", "click"), ("⏎ add", "point"):
+                terminal.frame("acme", keyline=f"{says}   esc back")
+                writer.write(click(4, 4))
+                self.assertEqual(terminal.read_key(1).name, name)
 
     def test_a_list_a_click_opened_takes_no_second_press_of_it(self):
         def around(lines, _):

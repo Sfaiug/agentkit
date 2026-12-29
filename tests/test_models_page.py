@@ -9,6 +9,8 @@ for.  `c` runs on a pty (tests/test_config_matrix.py's Screen) in a temporary HO
 and OpenCode's providers faked.
 """
 
+from pathlib import Path
+import tempfile
 import tomllib
 import unittest
 
@@ -144,6 +146,23 @@ class ModelsPage(unittest.TestCase):
         self.assertEqual(screen.saved(), tomllib.loads(TWO))
         screen.press(ESC + ESC, lambda lines: lines[0].startswith("agentkit · config  "))
         screen.leave()
+
+    def test_a_double_click_on_an_older_release_takes_out_that_one_alone(self):
+        clock = Path(self.enterContext(tempfile.TemporaryDirectory())) / "clock"
+        clock.write_text("1000")        # held: no time passes between the two presses
+        older = 'older = {harness = "claude", model = "claude-opus-5-4", provider = "acme"}\n'
+        screen = Screen(self, child=CHILD, session=None, env={"AK_MOTION_CLOCK": str(clock)},
+                        text=TWO.replace("[models.flash]", older + older.replace("older", "oldest")
+                                         .replace("5-4", "5-3") + "[models.flash]"))
+        models_page(screen)
+        shown = lambda lines: [line for line in lines if "■" in line]
+        lines = screen.press(ENTER, lambda lines: len(shown(lines)) == 3)
+        row = lines.index(shown(lines)[1]) + 1
+        left = screen.click(6, row, lambda lines: len(shown(lines)) == 2)
+        self.assertEqual(left.index(shown(left)[1]) + 1, row)      # the next has come up there
+        screen.click(6, row)
+        screen.press(ESC, lambda lines: "■" not in "".join(lines))
+        self.assertEqual(len(screen.saved()["models"]), 3)
 
     def test_the_last_model_stays(self):
         screen = Screen(self, child=CHILD, text=ONE, session=None)
