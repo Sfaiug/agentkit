@@ -950,7 +950,8 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_a
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
         if log_allocation:
             size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
-            log(f"review inputs: {size}")
+            with suppress(OSError):     # The copy is complete even if its measurement cannot be logged.
+                log(f"review inputs: {size}")
         prepare(checkout)
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
