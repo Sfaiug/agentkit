@@ -1421,8 +1421,8 @@ def live_tick(log, now, fetched, pushes=None):
     """Check the installed commit against the last pass. A follower checks the published
     commit against its install. Keep a check running across moves, up to LIVE_CAP, then
     count it red even if its script later writes success. Only a second consecutive red
-    warrants a put-back, and faults shared with the baseline count as a pass. Where a harness
-    was upgraded between the two, neither tells of the other, and both are made again.
+    warrants a put-back, and faults shared with the baseline count as a pass. A harness
+    upgrade during a red check or its comparison calls for a retry.
     """
     from . import release_batch, watch
     began = time.monotonic()
@@ -1458,31 +1458,36 @@ def live_tick(log, now, fetched, pushes=None):
         else:
             done.append((started, commit, check, _exit(check, started)))   # read once it ended
     mine = [(started, check, code) for started, commit, check, code in done if commit == tip]
-    base, needs_base, swapped = [], False, False
+    needs_base = swapped = False
     candidates = [(s, c, rc) for s, commit, c, rc in done if not had[commit]]
     if candidates and candidates[-1][2] != 0:
         started, check, code = candidates[-1]
-        failed = _live_failed(check)
-        base = [(s, c, rc) for s, commit, c, rc in done if commit == head
-                and int(_live_ended(c, rc)) > started]     # the tick that stops one can start the next
+        # A swap can stop the check itself, even when there is no baseline to compare.
+        since, until = started, _live_ended(check, code)
+        shared = None
         # Without an exit code or failed label no comparison could pass this check.
-        needs_base = (head and not base and code is not None and bool(failed)
-                      and not _git("cat-file", "-e", f"{head}:tests/live.sh")[0])
-        if base and code is not None and failed:
-            s, other, rc = base[-1]
-            # Upgrades between the two checks make them incomparable, even after a revert.
-            try:
-                swapped = any(began <= max(_live_ended(check, code), _live_ended(other, rc))
-                              and (ended or began + STEP_CAP) > min(started, s)
-                              for _, began, ended in json.loads((config.STATE / SWAPS).read_text()))
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, TypeError):
-                rc = 0      # unread, it excuses no red
-            if rc and not swapped and failed <= _live_failed(other):
-                _put(check / "baseline", other.name + "\n")
-                _note_live(check, started)
-                passes.append((started, check))
+        if code is not None and (failed := _live_failed(check)):
+            # The tick that stops one can start the next.
+            base = [(s, c, rc) for s, commit, c, rc in done if commit == head
+                    and int(_live_ended(c, rc)) > started]
+            if base:
+                s, other, rc = base[-1]
+                since, until = min(since, s), max(until, _live_ended(other, rc))
+                if rc and failed <= _live_failed(other):
+                    shared = other
+            elif head:
+                needs_base = not _git("cat-file", "-e", f"{head}:tests/live.sh")[0]
+        try:
+            swapped = any(began <= until and (ended or began + STEP_CAP) > since
+                          for _, began, ended in json.loads((config.STATE / SWAPS).read_text()))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError):
+            shared = None      # unread, it excuses no red
+        if shared and not swapped:
+            _put(check / "baseline", shared.name + "\n")
+            _note_live(check, started)
+            passes.append((started, check))
     live_standing(passes, now, log)
     for check in over:
         shutil.rmtree(check, ignore_errors=True)
