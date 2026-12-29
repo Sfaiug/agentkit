@@ -465,24 +465,25 @@ def _still(starting):
             if runs else "")
 
 
+_SLOT_POSITION = "waiting for a slot · "
+
+
 def slot_line(ahead):
     """The queue wait's sentence: "ahead" is only the runs queued before this one.
     A paused seat's is in none."""
     if ahead is None:
         return "waiting · its session is paused"
-    return f"waiting for a slot · {ahead} ahead"
+    return f"{_SLOT_POSITION}{ahead} ahead"
 
 
 def slot_note(state):
-    # A run behind the first polls nothing that refreshes its own reason: its place is the queue's.
+    # The queue can move a waiter to the front before its next poll replaces the old count.
     _, _, queue, *_ = slot_queue()
-    if state.get("run_id") in queue[1:]:
-        ahead = queue.index(state["run_id"])
-    elif state.get("slot_wait_reason"):
-        return state["slot_wait_reason"]
-    else:
-        ahead = slot_counts(state)[1]
-    return slot_line(ahead)
+    run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
+    counted = isinstance(reason, str) and reason.startswith(_SLOT_POSITION)
+    if run_id in queue and (queue[0] != run_id or counted):
+        return slot_line(queue.index(run_id))
+    return reason or slot_line(slot_counts(state)[1])
 
 
 def _in_swap(memory):
