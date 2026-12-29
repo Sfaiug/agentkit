@@ -32,13 +32,14 @@ class TestFileDistinctLandingRanking(Sandbox):
         self.clock.write_text(str(NOW))
         self.enterContext(patch.dict(os.environ, {"AK_ROUND_CLOCK": str(self.clock)}))
 
-    def _record(self, repo, tests, *, run_id=None, kind="landing", flaky=(), at=NOW - DAY):
+    def _record(self, repo, tests, *, run_id=None, kind="landing", flaky=(), at=NOW - DAY,
+                task_files=None, round_no=1):
         if run_id is None:
             self._seq += 1
             run_id = f"20261210-2100-run-{self._seq}"
-        history.start_run(run_id, repo=repo, started_at=at)
+        history.start_run(run_id, repo=repo, started_at=at, task_files=task_files)
         with patch.object(history.time, "time", return_value=at):
-            history.test_reds((Path("/runs") / run_id, 1, kind, "tree"),
+            history.test_reds((Path("/runs") / run_id, round_no, kind, "tree"),
                               {"suite": list(tests)}, list(flaky))
         return run_id
 
@@ -125,6 +126,93 @@ class TestFileDistinctLandingRanking(Sandbox):
             self._record("spell", ["./t/f.sh::test_a"])
         self._record("spell", ["t/g.sh::test_b"])
         self.assertEqual(self._handed("spell", {"t/f.sh": 10.0, "t/g.sh": 10.0}), ["t/g.sh", "t/f.sh"])
+
+    def test_one_file_set_per_run(self):
+        since = NOW - round_tests.WINDOW
+        r1 = self._record("dedup", ["t/a.py::one", "t/a.py::two", "t/b.py::three"],
+                          task_files='["src/a.py", "src/shared.py"]')
+        self._record("dedup", ["t/a.py::one"], run_id=r1, kind="chosen", at=NOW - DAY + 1, round_no=2)
+        self._record("dedup", ["t/a.py::two", "t/b.py::three"], run_id=r1, at=NOW - DAY + 2, round_no=3)
+        r2 = self._record("dedup", ["t/a.py::one", "t/c.py::four"], task_files='["src/b.py"]')
+        r_old = self._record("dedup", ["t/old.py::x", "t/old.py::y"],
+                             at=since - 1, task_files='["src/old.py"]')
+        r_empty = self._record("dedup", ["t/e.py::one", "t/e.py::two"], task_files="[]")
+        r_none = self._record("dedup", ["t/n.py::one", "t/n.py::two"], task_files=None)
+        r_blank = self._record("dedup", ["t/k.py::one", "t/k.py::two"], task_files="")
+        r_bad = self._record("dedup", ["t/m.py::one", "t/m.py::two"], task_files="{broken")
+        r_nonlist = self._record("dedup", ["t/o.py::one", "t/o.py::two"],
+                                 task_files='{"src/a.py": 1}')
+        r_mixed = self._record("dedup", ["t/p.py::one", "t/p.py::two"],
+                               task_files='["src/a.py", 1]')
+        r_curr = self._record("dedup", ["t/curr.py::one"], task_files='["src/curr.py"]')
+
+        expected_stops = {
+            "t/a.py::one": {r1, r2}, "t/a.py::two": {r1}, "t/b.py::three": {r1},
+            "t/c.py::four": {r2}, "t/e.py::one": {r_empty}, "t/e.py::two": {r_empty},
+            "t/n.py::one": {r_none}, "t/n.py::two": {r_none},
+            "t/k.py::one": {r_blank}, "t/k.py::two": {r_blank},
+            "t/m.py::one": {r_bad}, "t/m.py::two": {r_bad},
+            "t/o.py::one": {r_nonlist}, "t/o.py::two": {r_nonlist},
+            "t/p.py::one": {r_mixed}, "t/p.py::two": {r_mixed},
+        }
+        expected_past = {
+            (r1, "t/a.py::one"): (frozenset({"src/a.py", "src/shared.py"}), 1),
+            (r1, "t/a.py::two"): (frozenset({"src/a.py", "src/shared.py"}), 2),
+            (r1, "t/b.py::three"): (frozenset({"src/a.py", "src/shared.py"}), 2),
+            (r2, "t/a.py::one"): (frozenset({"src/b.py"}), 2),
+            (r2, "t/c.py::four"): (frozenset({"src/b.py"}), 2),
+            (r_old, "t/old.py::x"): (frozenset({"src/old.py"}), 2),
+            (r_old, "t/old.py::y"): (frozenset({"src/old.py"}), 2),
+            (r_empty, "t/e.py::one"): (frozenset(), 2),
+            (r_empty, "t/e.py::two"): (frozenset(), 2),
+        }
+
+        def check_audit(interleave=False):
+            real_connect = history._connect
+
+            def connect(**kw):
+                db = real_connect(**kw)
+                # Separate rows of each run to verify decoding does not depend on query ordering.
+                return SimpleNamespace(
+                    execute=lambda sql, params: sorted(
+                        db.execute(sql, params).fetchall(), key=lambda row: (row[1], row[0])),
+                    close=db.close,
+                )
+
+            with patch.object(history.json, "loads", wraps=json.loads) as loads:
+                if interleave:
+                    with patch.object(history, "_connect", side_effect=connect):
+                        stops, past = history.round_audit("dedup", since, current=r_curr)
+                else:
+                    stops, past = history.round_audit("dedup", since, current=r_curr)
+            self.assertEqual(stops, expected_stops)
+            self.assertEqual(len(past), len(expected_past))
+            self.assertEqual({(run, test): (paths, named) for run, test, paths, named in past},
+                             expected_past)
+            self.assertEqual(loads.call_count, 7)
+            by_run = {}
+            for run, _, paths, _ in past:
+                self.assertIsInstance(paths, frozenset)
+                by_run.setdefault(run, []).append(paths)
+            for sets in by_run.values():
+                self.assertEqual(len({id(s) for s in sets}), 1)
+            self.assertIsNot(by_run[r1][0], by_run[r2][0])
+            self.assertIsNot(by_run[r1][0], by_run[r_old][0])
+            return by_run
+
+        first = check_audit(interleave=False)
+        check_audit(interleave=True)
+        with self.assertRaises(AttributeError):
+            first[r1][0].add("src/mutated.py")
+
+        # Subsequent calls see updated task_files because the cache stays local to each read.
+        history.update_run(r1, task_files='["src/updated.py"]')
+        _, updated = history.round_audit("dedup", since, current=r_curr)
+        r1_updated = [paths for run, _, paths, _ in updated if run == r1]
+        self.assertEqual(len(r1_updated), 3)
+        self.assertEqual(r1_updated[0], frozenset({"src/updated.py"}))
+        self.assertEqual(len({id(s) for s in r1_updated}), 1)
+        self.assertIsNot(r1_updated[0], first[r1][0])
 
 
 if __name__ == "__main__":

@@ -1147,7 +1147,7 @@ def round_audit(repo, since, current=None):
     Count a run once per test, using the narrowest check that named it. A check stopped
     for silence can name its whole set. Only the file evidence ages out after 2,000 runs.
     """
-    stops, past = {}, []
+    stops, past, files = {}, [], {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             rows = db.execute("""
@@ -1170,13 +1170,19 @@ def round_audit(repo, since, current=None):
             for run, test, stopped, named, raw in rows:
                 if stopped:
                     stops.setdefault(test, set()).add(run)
-                if raw:
+                if not raw:
+                    continue
+                if run not in files:
+                    # runs.run_id is a primary key, so one immutable set serves every test in a run.
                     try:
-                        paths = json.loads(raw)
+                        decoded = json.loads(raw)
                     except (ValueError, TypeError, RecursionError):
-                        continue
-                    if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
-                        past.append((run, test, set(paths), named))
+                        decoded = None
+                    files[run] = (frozenset(decoded)
+                                  if isinstance(decoded, list) and all(isinstance(p, str) for p in decoded)
+                                  else None)
+                if (paths := files[run]) is not None:
+                    past.append((run, test, paths, named))
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         pass
     return stops, past
