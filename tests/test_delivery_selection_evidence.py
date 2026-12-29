@@ -487,6 +487,23 @@ class SelectionEvidence(Selection):
         self._commit({"fixture.t": "old"}, "revert fixture too")
         check(cover, "fixture.t", "tests/clock.t", ["full.t"])
 
+    def test_call_matches_recognize_timed_modules_and_chosen_readers_by_normalized_path(self):
+        common = "fixture\nclock.start()\n"
+        self._commit({"tests/fixture.t": "old", "tests/clock.t": "old",
+                      "small.t": common, "tests/full.t": common + "clock.stop()"}, "base")
+        self.base = self.head()
+        self._commit({"tests/fixture.t": "new", "tests/clock.t": "new"}, "review")
+        head = self.head()
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=[]))
+        for alias in ("tests//clock.t", "tests/./clock.t", "tests//full.t", "tests/./full.t::case"):
+            with self.subTest(alias=alias):
+                self.times = {"tests/fixture.t": 2, "small.t": 301, "tests/full.t": 302, alias: 3}
+                chosen, saved = self._receipt(head)
+                self.assertIn(alias, chosen)
+                self.assertEqual(saved["reference_matches"], ["small.t", "tests/full.t"])
+                self.assertNotIn("call_matches", saved)
+            (self.round_dir / f"selection-{head}.json").unlink()
+
     def test_call_references_need_a_unique_cover_of_distinct_qualified_pairs(self):
         first = "fixture\nclock.start()\n"
         second = "fixture\ntimer::start \t()\n"
