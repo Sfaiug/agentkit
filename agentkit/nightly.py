@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
 import time
 
 from . import config, gate, gitcall, handback, orch, record, run, task as taskfile
@@ -151,5 +150,5 @@ def _write_task(checkout, started, names, tests):
                     f"The night {started} failed these tests:\n\n{listed}\n"
                     f"The command below runs the first {FIRST} at most; the next night names what "
                     f"is left.\n\n{taskfile.FIX_THE_COMMAND}\n\n## Done when\n```bash\n"
-                    f"export AK_ONLY={shlex.quote(str(only))}; {tests}\n```\n")
+                    f"{gate.exporting(only, tests)}\n```\n")
     return task
