@@ -620,8 +620,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                f"Done-when commands, all must exit 0 (run them in {wt}):\n"
                + "\n".join(f"  $ {c}" for c in every))
     if once:
-        context += ("\nThe loop runs these once at landing on the commit to be merged; "
-                    "do not run them yourself:\n"
+        context += ("\nThe loop runs these once your work is done; do not run them yourself:\n"
                     + "\n".join(f"  $ {c}" for c in once))
     lp.body, lp.cmds, lp.context = body, cmds, context
     lp.every, lp.once = every, once
@@ -3765,8 +3764,6 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     ok = None
     if not tests:
         dw_log = "(AGENTS.md declares no `tests:` command; nothing was run)"
-    elif is_own or lp.once:
-        dw_log = "(the repository suite runs once at landing; nothing was run before this review)"
     else:
         dw_log = "(the repository suite runs after a passing review; nothing was run before this review)"
     log(dw_log)

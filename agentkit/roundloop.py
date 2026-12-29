@@ -122,7 +122,7 @@ class Loop:
         """The preamble this run's workers get: a scratch run has no commits to talk about.
 
         A seat's own PR is reviewed as a task is: its writer is named in the task, and its
-        suite runs once at landing, which only the task reviewer's preamble says.
+        suite runs after a passing review, which only the task reviewer's preamble says.
         """
         if self.scratch:
             return f"{name}-scratch"
@@ -2065,14 +2065,12 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     else:
         heading = (f"## Done-when output (run by the loop on commit "
                    f"{identity.get('head_sha', '')[:12]}; {passed} of {total} commands exited 0)")
+    # before the merge or behind it, as `deliver._merges_ahead` decides on the change that passed
+    later = getattr(lp, "once", ()) or (getattr(lp, "every", ()) if lp.state.get("review_pr")
+                                        and not lp.state.get("own_pr") else ())
     deferred = ""
-    if getattr(lp, "once", ()):
-        deferred = ("\n".join(f"runs once at landing on the commit to be merged: {cmd}"
-                               for cmd in lp.once)
-                    + "\nThese run at landing; their absence here is by design "
-                      "and is never a finding.")
-    elif lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "every", ()):
-        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in lp.every)
+    if later:
+        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in later)
                     + "\nThese run after a passing review; their absence here is by design "
                       "and is never a finding.")
     if deferred and gitcall.declared(lp.wt, "tests") in (*getattr(lp, "once", ()),
