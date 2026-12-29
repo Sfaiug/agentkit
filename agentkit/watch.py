@@ -5287,8 +5287,8 @@ def stuck_notice(name, harness):
 
 def observe(entry, pane, harness, now, name=None):
     """Age the last error and conversation change separately. Did either change?"""
-    if name and side_chat(harness, pane):
-        # Only main's turn and recorded error can show progress behind a side chat.
+    side = name and side_chat(harness, pane)
+    if side:
         line, ended = recorded_error_at(harness, name)
         said = {"hooked_at": hook_facts(name).get("at"), "ended": ended}
     else:
@@ -5298,7 +5298,9 @@ def observe(entry, pane, harness, now, name=None):
                      if any(says(line, mark) for mark in stalls(harness))), "")
     changed = entry.get("pane") != said
     if changed:
-        entry.update(pane=said, changed_at=now, since=now)
+        entry.update(pane=said, changed_at=now)
+        if not side:    # a newer turn ending on the same recorded error restarts only the quiet wait
+            entry["since"] = now
     if "stall_line" not in entry or entry["stall_line"] != line:
         entry.update(stall_line=line, stall_at=now, since=now)
         entry.pop("reset_nudged_at", None)
@@ -9005,7 +9007,7 @@ def health(cfg, state, dry_run, log, names=None):
             if not quota:
                 for key in ("resets_at", "status", "reset_nudged_at"):
                     entry.pop(key, None)
-            if quiet < STALL_WAIT:
+            if quiet < STALL_WAIT and now - entry["since"] < GIVE_UP:
                 log(f"{name}: {mark} for {orch.span(quiet)}; nothing is typed until it has stood "
                     f"for {STALL_WAIT // 60} minutes")
                 continue
@@ -9059,7 +9061,7 @@ def health(cfg, state, dry_run, log, names=None):
                         _write_state(state)     # its row is drawn before this pass has ended, too
                     log(f"{name}: stalled on {mark} for {orch.span(stood)}; asked the user")
                     continue
-                if (continued or (entry.get("reset_nudged_at") and not after_reset) or
+                if (quiet < STALL_WAIT or continued or (entry.get("reset_nudged_at") and not after_reset) or
                         now - entry.get("nudged_at", 0) < NUDGE_EVERY):
                     continue
                 if dry_run:
