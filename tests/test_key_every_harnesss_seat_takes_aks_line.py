@@ -161,7 +161,7 @@ class EveryHarnesssSeatTakesAksLine(SeatCheck, unittest.TestCase):
     def test_a_line_ak_puts_off_is_asked_of_one_more_new_seat(self):
         for off, entered, verdict in (
                 (1, 5, "PASS  6h claude: fable's seat took ak's longest line"),
-                (2, 2, "FAIL  6h claude: step 4: type_checked returned None (exit 75)")):
+                (2, 2, "FAIL  6h claude: step 4: could not read the composer (exit 75)")):
             with self.subTest(put_off=off), Home() as home:
                 adapters = str(self.adapters(home, {"claude": PROMPT}))
                 # a working screen with no composer to read, where ak puts a line off
