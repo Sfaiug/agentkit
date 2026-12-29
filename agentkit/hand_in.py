@@ -352,11 +352,11 @@ def checked_site(site, workspace, quote=None, masked=(), commit=None):
 def site_proof(row):
     """A finding's or follow-up's site and the proof it was handed in with."""
     evidence = row.get("evidence") or {}
-    return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
+    return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote"), row.get("replay_index")
 
 
 def disputed(row):
-    """The finding a dispute or its answer is about, by the proof another on that line has not."""
+    """The finding a dispute or its answer is about, as handed to the fixer."""
     return site_proof(row.get("finding") or row)
 
 
@@ -501,7 +501,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
                    and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
                    or (row["what"], row["why"]) == (what, why))
-    same = name, line, flags.get("--run"), flags.get("--quote")
+    same = name, line, flags.get("--run"), flags.get("--quote"), None
     if kind != "dispute" and any(site_proof(row) == same and not (
             upholds and row.get("kind") == "follow-up") for row in records):
         raise config.Error(f"{name}:{line} with that proof is handed in already")
@@ -537,16 +537,44 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
 
 
 def dispute_answers(disputes, records, handed=()):
-    """An answer belongs to one disputed finding: an explicit concession, or else a finding on a line the
-    fix left there, its own proof before another, and never that of a `handed` one nobody disputed."""
-    answers = {disputed(row): row for row in records if row["kind"] == "concede"}
-    others = {row["evidence"].get("run") for row in handed} - {disputed(row)[2] for row in disputes}
-    for own, dispute in ((own, each) for own in (True, False) for each in disputes):
-        if answers.get(key := disputed(dispute)) is None:
-            answers[key] = next(
-                (row for row in records if row["kind"] == "finding" and row not in answers.values()
-                 and (run := row["evidence"].get("run")) not in (None, *others) and (run == key[2] or not own)
-                 and row["path"] == dispute["path"] and row["line"] in dispute["lines"]), None)
+    """A concession stands. A known proof can only uphold its own dispute, even after it
+    was answered. A new proof can uphold any remaining dispute where the fix left it."""
+    def covers(dispute, row):
+        return row["path"] == dispute["path"] and row["line"] in dispute["lines"]
+
+    # Old headers and concessions named only a site. Infer a target only if unique.
+    answers = dict.fromkeys(map(disputed, disputes))
+    for row in records:
+        if row["kind"] != "concede":
+            continue
+        key = disputed(row)
+        if not row.get("finding"):
+            matches = [d for d in disputes if (d["path"], d["line"]) == key[:2]]
+            if len(matches) != 1:
+                continue
+            key = disputed(matches[0])
+        if key in answers:
+            answers[key] = row
+
+    known = {site_proof(row)[:3] for row in handed}
+    findings = [row for row in records if row["kind"] == "finding" and "run" in row["evidence"]]
+    for dispute in disputes:
+        key = disputed(dispute)
+        run = key[2]
+        if not dispute.get("finding"):
+            matches = [row for row in handed if covers(dispute, row)]
+            if len(matches) == 1:
+                run = site_proof(matches[0])[2]
+        for row in findings:
+            if covers(dispute, row) and row["evidence"]["run"] == run:
+                known.add(site_proof(row)[:3])
+                if answers[key] is None and row not in answers.values():
+                    answers[key] = row
+
+    fresh = [row for row in findings if site_proof(row)[:3] not in known]
+    for dispute in disputes:
+        if answers[key := disputed(dispute)] is None:
+            answers[key] = next((row for row in fresh if covers(dispute, row) and row not in answers.values()), None)
     return answers
 
 
@@ -599,11 +627,12 @@ def failed_checks(turn, commands):
 
 
 def check_fixer_proofs(turn, records):
+    skipped = {disputed(row) for row in records if row["kind"] == "dispute"}
     failed = failed_checks(turn, [
         (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
         for finding in turn.get("findings", [])
         if (command := finding["evidence"].get("run"))
-        and site_proof(finding) not in [disputed(row) for row in records if row["kind"] == "dispute"]])
+        and site_proof(finding) not in skipped])
     if failed:
         raise config.Error("done refused: earlier findings still fail:\n" + "\n".join(failed)
                            + '\nFix the code or dispute the finding with '

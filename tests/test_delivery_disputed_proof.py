@@ -126,6 +126,10 @@ class DisputeIdentity(unittest.TestCase):
             self.assertEqual([*hand_in.dispute_answers([dispute], records).values()], [concede])
         self.assertEqual([*hand_in.dispute_answers([dispute], [replaced]).values()], [replaced])
         self.assertEqual([*hand_in.dispute_answers([dispute, other], [concede, replaced]).values()], [concede, None])
+        # A concession carried over from a site-only header needs a unique target.
+        flag, mode = [dict(dispute, finding=row) for row in (same_line, replaced)]
+        self.assertEqual(list(hand_in.dispute_answers([flag], [concede]).values()), [concede])
+        self.assertEqual(list(hand_in.dispute_answers([flag, mode], [concede]).values()), [None, None])
 
 
 class DisputedProof(unittest.TestCase):
@@ -161,17 +165,21 @@ class DisputedProof(unittest.TestCase):
         self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", self.prompt())
         self.assertFalse((self.lp.round_dir / "replay-1.log").exists())
 
+    def fixer(self):
+        fixer = self.directory / f"round-{self.lp.rnd + 1}/executor"
+        fixer.mkdir(parents=True)
+        channel = hand_in.start(fixer, self.wt, role="fixer",
+                                findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
+        self.lp.state["dispute_files"] = [channel]
+        return channel
+
     def test_selecting_the_second_finding_keeps_the_first_replayed(self):
         self.assertEqual(self.review(
             gate.finding("api.py:2", "flag is wrong", self.flag_fixed),
             gate.finding("api.py:2", "flag needs fixed mode", self.mode_fixed)), "FAIL")
-        fixer = self.directory / "round-2/executor"
-        fixer.mkdir(parents=True)
-        channel = hand_in.start(fixer, self.wt, role="fixer",
-                                findings=self.lp.round_dir / "reviewer" / hand_in.FINDINGS_FILE)
+        channel = self.fixer()
         chosen = cli(self.wt, channel, "dispute", "api.py:2@2", "Mode is intentional", "--run", "true")
         self.assertEqual(chosen.returncode, 0, chosen.stderr)
-        self.lp.state.setdefault("dispute_files", []).append(channel)
         self.assertEqual(self.review(CONCEDE), "FAIL")
         [blocker] = [row for row in self.lp.state["review_records"] if row["kind"] == "finding"]
         self.assertEqual(blocker["evidence"]["run"], self.flag_fixed)
@@ -181,6 +189,23 @@ class DisputedProof(unittest.TestCase):
         self.assertNotIn("flag is wrong - disputed", prompt)
         [conceded] = self.lp.state["disputes"]
         self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag needs fixed mode"), conceded)
+
+    def test_two_replays_on_one_line_keep_separate_answers_even_with_one_command(self):
+        self.assertEqual(self.review(gate.finding("api.py:1", "wrong mode", self.never),
+                                     gate.finding("api.py:2", "wrong flag", self.never)), "FAIL")
+        self.write('mode = "branch"; flag = "branch"\nextra = 1\n', "Combine the settings")
+        self.assertEqual(self.review(), "FAIL")
+        channel = self.fixer()
+        self.assertEqual(cli(self.wt, channel, "dispute", "api.py:1@1", "Mode is right", "--run", "true").returncode, 0)
+        refused = cli(self.wt, channel, "done")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("api.py:1 - wrong flag", refused.stderr)
+        self.assertEqual(cli(self.wt, channel, "dispute", "api.py:1@2", "Flag is right", "--run", "true").returncode, 0)
+        self.assertEqual(cli(self.wt, channel, "done").returncode, 0)
+        self.assertEqual(self.review(["concede", "api.py:1@1", "Mode is right"],
+                                     gate.finding("api.py:1", "wrong flag", self.never)), "FAIL")
+        [conceded] = self.lp.state["disputes"]
+        self.assertIn("wrong mode", conceded)
 
 
 if __name__ == "__main__":

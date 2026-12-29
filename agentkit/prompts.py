@@ -871,7 +871,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     if replayed:
         handed = [row for row in records if isinstance(row.get("evidence"), dict)]
         extra = []
-        for row, now, failing in replayed:
+        for index, (row, now, failing) in enumerate(replayed, 1):
             # where the fix left its line, whatever base has there: git's diff tells neither a
             # moved line nor one the change added from one it put back as base has it
             line, touched, sites = placed(lp, row, since, head)
@@ -889,7 +889,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
-            extra.append({**row, "kind": "finding", "evidence": now, "replayed": (
+            # A rewrite can put separate findings with the same command on one line.
+            extra.append({**row, "kind": "finding", "evidence": now, "replay_index": index, "replayed": (
                 "still failing; it blocks until its proof passes"
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
