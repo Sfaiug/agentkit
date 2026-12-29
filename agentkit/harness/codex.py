@@ -1954,15 +1954,16 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
-def _sources(client):
+def _sources(client, skip=None):
     """Who opened each thread that server has loaded: "user", "tui_side_chat", ..., or None where it
     does not say, as of one unloaded since it was listed."""
-    found = {}
     for thread in client.call("thread/loaded/list", {})["data"]:
-        found[thread] = None
+        if thread == skip:
+            continue
+        source = None
         with contextlib.suppress(config.Error):
-            found[thread] = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
-    return found
+            source = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
+        yield source
 
 
 def switch_main(name, thread, model, effort):
@@ -1974,8 +1975,7 @@ def switch_main(name, thread, model, effort):
         listed = client.call("model/list", {}).get("data") or []     # hidden ones, which its screen refuses, left out
         efforts = [at.get("reasoningEffort") for each in listed if each.get("model") == model
                    for at in each.get("supportedReasoningEfforts") or ()]
-        if effort not in efforts or any(source in (None, "user") for each, source in _sources(client).items()
-                                        if each != thread):
+        if effort not in efforts or any(source in (None, "user") for source in _sources(client, skip=thread)):
             return False
         return client.call("thread/settings/update", {
             "threadId": thread, "model": model, "effort": effort}) is not None
@@ -2166,7 +2166,7 @@ def holds(record):
 
 def side_chat_open(record):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
-    return _asked(record, lambda client, _: "tui_side_chat" in _sources(client).values(), own=False)
+    return _asked(record, lambda client, _: "tui_side_chat" in _sources(client), own=False)
 
 
 def goal(record):

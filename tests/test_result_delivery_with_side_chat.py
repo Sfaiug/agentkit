@@ -397,7 +397,7 @@ class SideChat(MainResult):
             self.assertIs(watch.tell_parked("20260101-0900-api", "review", "acme", QUIET), told)
 
     def test_a_move_switches_main_in_a_turn_too(self):
-        models, typed = self.cfg["models"], self.enterContext(patch.object(watch, "type_at_prompt", return_value=0))
+        models, typed = self.cfg["models"], self.enterContext(patch.object(watch, "type_at_prompt"))
         cfg = self.cfg | {"models": models | {"next": models["astra"] | {"model": "next"}}}
         side, new = {"side": "tui_side_chat", "named": "thread_title"}, {"new": "user"}
         for self.status, effort, self.loaded, taken, keyed in (
@@ -405,10 +405,15 @@ class SideChat(MainResult):
                 ("idle", "max", {}, False, 1),      # not on its list
                 ("idle", "high", new, False, 1), ("idle", "high", {"unsaid": -32600}, False, 1)):   # `/new`, no prompt yet
             typed.reset_mock()
+            typed.side_effect = [False, True]     # the pane takes keys on the next pass
             watch.seat_write("acme", owed_lines=orch.switch_lines(cfg, "acme", "next", effort, lambda _name: "%7"))
             watch.tell_owed("acme", QUIET, cfg)
             self.assertEqual((self.queued, not watch.seat_read("acme").get("owed_lines"), typed.call_count),
                              ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken, keyed))
+            if keyed:
+                watch.tell_owed("acme", QUIET, cfg)
+                self.assertEqual([call.args[1] for call in typed.call_args_list], [f"/model next --reasoning={effort}"] * 2)
+                self.assertFalse(self.queued or watch.seat_read("acme").get("owed_lines"))
             self.queued.clear()
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
