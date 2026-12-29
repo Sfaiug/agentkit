@@ -20,9 +20,9 @@ class MissedMachine(Sandbox):
         self.clock = self.enterContext(patch.object(machines.time, "time", return_value=100))
 
     def tick(self, answer):
-        def ask(names):
-            self.assertEqual(names, [machines.HERE, "peer", "acme"])
-            return [(ANSWER, ""), (ANSWER, ""), (answer, None)]
+        def ask(commands):
+            self.assertEqual(commands, [machines.HERE, "peer", "acme", machines.BACKING_PROBE])
+            return [(ANSWER, ""), (ANSWER, ""), (answer, None), (None, None)]
 
         with patch.object(machines, "_probe", lambda name: name), patch.object(machines, "ask", ask):
             machines.check()

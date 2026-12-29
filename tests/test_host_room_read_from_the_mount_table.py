@@ -68,6 +68,26 @@ class MountTable(unittest.TestCase):
     def test_no_share_leaves_the_disk_its_own_room(self):
         self.assertEqual(self.disk_use(b"/dev/vda1 / ext4 rw 0 0\n", {}), (400, 1000))
 
+    def test_backing_alone_skips_unreadable_mounts_and_keeps_fractional_mib(self):
+        with tempfile.TemporaryDirectory() as proc, patch.object(host, "PROC", Path(proc)), \
+                patch.object(host, "HOST_DRIVE", Path(proc) / "ak-host-drive"), \
+                patch.dict(os.environ, {"AK_HOST_READINGS": ""}):
+            (host.PROC / "self").mkdir()
+            mounts = host.PROC / "self/mounts"
+            mounts.write_bytes(b"share /gone virtiofs rw 0 0\n")
+            with patch.object(os, "statvfs", side_effect=OSError):
+                self.assertIsNone(host.backing_free_mb())
+            host.HOST_DRIVE.write_text("/mnt/d")
+            mounts.write_bytes(mounts.read_bytes() + WINDOWS)
+            with patch.object(os, "statvfs", side_effect=[OSError, statvfs(123.75)]) as read:
+                self.assertEqual(host.backing_free_mb(), 123.75)
+                self.assertEqual([call.args for call in read.call_args_list], [("/gone",), ("/mnt/d",)])
+            with patch.object(os, "statvfs", side_effect=[statvfs(600), OSError, statvfs(123.75)]):
+                self.assertEqual(host.disk_use("/home/acme"), (400, 523.75))
+            with patch.dict(os.environ, {"AK_HOST_READINGS": "{}"}), \
+                    patch.object(os, "statvfs", side_effect=AssertionError):
+                self.assertIsNone(host.backing_free_mb())
+
     def test_wsl2_s_room_is_the_windows_drive_its_disk_grows_on(self):
         self.assertEqual(self.disk_use(WINDOWS, FREE), (400, 500))
         self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt/d/\n")), (400, 600))

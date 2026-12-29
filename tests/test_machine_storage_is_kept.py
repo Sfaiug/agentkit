@@ -1,7 +1,8 @@
 """`tools/machine.sh` prints `disk_mb` beside `disk_free_mb`, `machines.MAY` reads it while still
 accepting older probes without it, and `Hour` carries `storage` and `storage_free_mb`."""
 
-import calendar, json, socket, subprocess, sys, tempfile, unittest
+import calendar, json, os, socket, subprocess, sys, tempfile, unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +26,37 @@ class MachineStorageIsKept(unittest.TestCase):
             self.assertTrue(said and isinstance(said["disk_mb"], int) and 0 <= said["disk_free_mb"] <= said["disk_mb"] > 0)
             old_said = machines._said("\n".join(line for line in lines if not line.startswith("disk_mb ")))
             self.assertTrue(old_said is not None and "disk_mb" not in old_said)
+
+    def test_only_the_home_records_its_current_backing_space(self):
+        guest = dict(BASE, disk_mb=1000, disk_free_mb=600)
+        probe = ["printf", "".join(f"{key} {value}\n" for key, value in guest.items())]
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(config, "HOME", Path.cwd()), \
+                patch.dict(os.environ, {"HOME": tmp, "PYTHONPATH": tmp}), \
+                patch.object(machines, "_listed", return_value=["peer"]), \
+                patch.object(machines, "_probe", return_value=probe), \
+                patch.object(machines.time, "time", return_value=M):
+            config.STATE.mkdir()
+            Path("sitecustomize.py").write_text("raise SystemExit(1)\n")
+            Path("agentkit.py").write_text("raise SystemExit(1)\n")
+            bad = [False, True, -1, float("nan"), float("inf"), "2", None]
+            for shares, want in (([42, 0], 0), ([], None), ([*bad, 12.75, 7.9], 7),
+                                 ([900], 900), (bad, None), (17, None)):
+                os.environ["AK_HOST_READINGS"] = json.dumps({"virtiofs_free_mb": shares})
+                machines.check()
+                record = json.loads((config.STATE / "machines.json").read_text())
+                lines = (config.STATE / "readings/2026-11-26.jsonl").read_text().splitlines()
+                home, peer = map(json.loads, lines[-2:])
+                self.assertEqual(home.pop("home"), socket.gethostname())
+                self.assertEqual(peer.pop("machine"), "peer")
+                for name, row in ((machines.HERE, home), ("peer", peer)):
+                    expected = dict(guest, at=M)
+                    if name == machines.HERE and want is not None:
+                        expected["host_free_mb"] = want
+                        self.assertIs(type(row["host_free_mb"]), int)
+                    self.assertEqual(record[name]["said"], expected)
+                    self.assertEqual(row, expected)
+                self.assertEqual(machines.hours(machines.HERE, M + 1, 1)[0].storage_free_mb,
+                                 600 if want is None else min(600, want))
 
     def test_hour_storage_and_free_mb(self):
         with tempfile.TemporaryDirectory(prefix="ak-storage-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):

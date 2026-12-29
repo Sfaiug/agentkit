@@ -17,6 +17,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.parse
 
@@ -26,6 +27,10 @@ from . import record as run_record
 HERE = "this one"
 NAMES, MAX_NAME = "machine_names", 24
 PROBE = config.REPO / "tools" / "machine.sh"
+BACKING_PROBE = (sys.executable, "-ISB", "-c",
+                 "import sys; sys.path.insert(0, sys.argv[1])\n"
+                 "from agentkit.host import backing_free_mb\n"
+                 "if (room := backing_free_mb()) is not None: print(int(room))", str(config.REPO))
 TIMEOUT = 10        # the seconds a machine that does not answer holds the tick, all of them
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
@@ -299,8 +304,14 @@ def check():
     one `add` asked meanwhile.  Each answer is kept over time first (readings), so a record
     that cannot be written loses none of them."""
     now, names = time.time(), [machine.name for machine in known()]
-    answers = {name: _said(answer)
-               for name, (answer, _) in zip(names, ask([_probe(name) for name in names]))}
+    commands = [_probe(name) for name in names]
+    # A stalled share gets the same deadline as the machines, without costing the home its answer.
+    *replies, (room, _) = ask([*commands, BACKING_PROBE])
+    answers = {name: _said(answer) for name, (answer, _) in zip(names, replies)}
+    if room and (home := answers.get(HERE)):
+        with suppress(ValueError):
+            if (free := int(room)) >= 0:
+                home["host_free_mb"] = free
     readings.keep(now, {name: said for name, said in answers.items() if said})
 
     def change(record):
