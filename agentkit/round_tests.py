@@ -491,8 +491,6 @@ def chosen(lp):
 
         @cache
         def reviewed_edits():
-            if len(call_readers()) < 2:
-                return
             before, after = trees()
             # HEAD may already have reverted a reviewed edit.
             if after:
@@ -500,7 +498,7 @@ def chosen(lp):
 
         @cache
         def calls():
-            if not (reviewed := reviewed_edits()) or not reviewed.content:
+            if len(call_readers()) < 2 or not (reviewed := reviewed_edits()) or not reviewed.content:
                 return
             readers = call_readers()
             priced = set(map(path_of, times))
@@ -509,6 +507,25 @@ def chosen(lp):
             found = _observed(verification_patterns.call_references,
                               lp.wt, *trees(), reviewed.content, priced, peers)
             if found and len(found) == 1 and found[0] not in map(path_of, excluded):
+                return [readers[found[0]]]
+
+        def modules(coedits):
+            if not coedits:
+                return
+            readers = {}
+            for name in coedits:
+                if isinstance(name, str) and len(name) <= 4096:
+                    path = verification_patterns._DOT.sub("", name)
+                    if landing_history._label(path):
+                        readers.setdefault(path, name)
+            if not readers or not (reviewed := reviewed_edits()) or not reviewed.content:
+                return
+            peers = [path for path in readers if path not in reviewed.in_place and path not in reviewed.unavailable]
+            if not peers:
+                return
+            found = verification_patterns.module_references(
+                lp.wt, *trees(), reviewed.content, set(map(path_of, times)), peers)
+            if found and len(found) == 1:
                 return [readers[found[0]]]
 
         def additional():
@@ -542,7 +559,7 @@ def chosen(lp):
 
             # A later checkout can revert the review's shortest edit. Both limits must hold.
             eligible.intersection_update(call_readers().values())
-            if not eligible or not (reviewed := reviewed_edits()):
+            if not eligible or len(call_readers()) < 2 or not (reviewed := reviewed_edits()):
                 return
             limit = shortest(timed_edits(reviewed.in_place))
             eligible.difference_update(reviewed.in_place, reviewed.unavailable)
@@ -557,13 +574,15 @@ def chosen(lp):
             excluded.add(name)
 
         def observe():
+            coedits = _observed(verification_coedit.matches,
+                                lp.wt, lp.base_sha, times, files, excluded)
             return {
                 **patterns(),
                 "call_matches": _observed(calls),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
-                "coedit_matches": _observed(verification_coedit.matches,
-                                            lp.wt, lp.base_sha, times, files, excluded)}
+                "coedit_matches": coedits,
+                "module_matches": _observed(modules, coedits)}
         _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
