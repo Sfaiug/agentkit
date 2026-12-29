@@ -156,6 +156,15 @@ class CheckoutRemoval(unittest.TestCase):
         with ExitStack() as case.stack, self.assertRaises(AssertionError):
             private_sweep(case)
 
+        root = self.root.resolve()
+        for base in (gc.TMP_BASE, gc.VAR_TMP_BASE):
+            self.assertIsInstance(base, Path)
+            self.assertFalse(base.is_symlink())
+            self.assertTrue(base.is_dir())
+            resolved = base.resolve()
+            self.assertTrue(resolved.is_relative_to(root))
+            self.assertNotEqual(resolved, root)
+
         unrelated = tempfile.TemporaryDirectory(prefix=".ak-test-sentinel-", dir=REPO)
         self.addCleanup(unrelated.cleanup)
         outside = Path(unrelated.name)
