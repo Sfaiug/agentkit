@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, gate, history, record, stuck, worker  # noqa: E402
+from agentkit import config, gate, history, launch_memory, memory_forecast, record, stuck, worker  # noqa: E402
 
 NOW = 10 * 86400
 OWNER = {"pid": 999999, "process_identity": {"boot": "test", "ticks": 1}}
@@ -67,6 +67,75 @@ class CapacityBurstRoom(Sandbox):
         path = config.RUNS / name / worker.LAUNCHED
         path.touch()
         os.utime(path, (mtime, mtime))
+
+    def test_trial_prices_first_and_later_launches_separately(self):
+        a, b = "/team-a/acme", "/team-b/acme"
+        for i, peak in enumerate((400, 400, 500, 500, 400)):
+            self.queued(f"m{i}", NOW - 300, repo=a if i < 4 else b)
+            self.measured(peak, run_id=f"m{i}")
+        slot = NOW - 240
+        stamp = (NOW - 5) * 10**9 + 1
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+
+            def sample(name, first, peak, at=stamp, observed=7):
+                db.execute("INSERT INTO launch_memory VALUES (?, 'test', ?, ?, ?, ?, ?, 100, ?)",
+                           (name, slot, at, observed, "executor" if first else "reviewer", first, peak))
+
+            for i in range(4):
+                sample(f"m{i}", 1, 180, (NOW - 200 + i) * 10**9)
+                sample("m4", 0, 120, (NOW - 150 + i) * 10**9)
+            sample("m4", 1, 300, (NOW - 200) * 10**9)
+            sample("partial", 1, 200)
+            sample("bad", 0, "unknown")
+            sample("future", 0, 200, NOW * 10**9 + 1)
+            # The sampler has raised both launch peaks since the gate read memory.
+            sample("first", 1, 600)
+            sample("retry", 0, 900)
+            sample("tie", 0, 150)
+            sample("tie", 0, 200, observed=8)
+            sample("old", 0, 200, stamp - 1)
+
+        prices = history.PeakPrices()
+        self.assertEqual(history.recent_peak_rss_mb(prices), 400)
+        self.assertEqual(prices, {a: 500})
+        first = dict(OWNER, run_id="first", repo=a, slot_started_at=slot, step="executor", step_at=NOW - 10)
+        retry = dict(first, run_id="retry", repo=b, step="reviewer")
+        starters = [(first, stamp, 150, 350), (retry, stamp, 700, 0),
+                    (dict(retry, run_id="tie"), stamp, 300, 100),
+                    (dict(retry, run_id="old"), stamp, 350, 50),
+                    (dict(first, run_id="missing"), stamp, 200, 300),
+                    (dict(first, run_id="waiting"), None, 0, 500)]
+        self.now += 8 * 86400
+        with patch.object(history, "forecast_inputs", wraps=history.forecast_inputs) as inputs:
+            trial = memory_forecast.project(prices, {"repo": a}, 500, starters)
+        inputs.assert_called_once_with(prices, {a, b})
+        # Four starts at 180 from 500, four increases of 20 from the original median of 400.
+        key = dict(boot="test", launched_ns=stamp, observed_ns=7)
+        self.assertEqual(trial, (281.25, (131.25 + 140.234375 + 950, 6), {
+            "startup_mb": 281.25, "starters": [
+                dict(key, run_id="first", startup_mb=281.25),
+                dict(key, run_id="retry", growth_mb=140.234375),
+                None, None, None, None]}))
+
+        # Only one start on b. A first worker on a can already be past its forecast.
+        partial = dict(first, run_id="partial", repo=b)
+        self.assertEqual(memory_forecast.project(prices, {"repo": b}, 400, [
+            (first, stamp, 300, 200), (partial, stamp, 150, 250)])[:2], (400, (250, 1)))
+        for holder, at in ((dict(retry, run_id="bad"), stamp),
+                           (dict(retry, run_id="future"), NOW * 10**9 + 1),
+                           (dict(retry, slot_started_at=slot + 1), stamp),
+                           (dict(retry, process_identity={"boot": "prior"}), stamp),
+                           (dict(retry, step="executor"), stamp),
+                           (dict(retry, step_at=NOW), stamp)):
+            with self.subTest(holder=holder):
+                self.assertEqual(memory_forecast.project(prices, {}, 400, [(holder, at, 300, 100)]),
+                                 (400, (100, 1), {"startup_mb": None, "starters": [None]}))
+
+        history.path().unlink()
+        self.assertEqual(memory_forecast.project(prices, {"repo": a}, 500, starters),
+                         (500, (1300, 5), {"startup_mb": None, "starters": [None] * 6}))
+        self.assertFalse(history.path().exists())
 
     def test_burst_leaves_reserve_after_next_peak_and_admits_after_release(self):
         self.measured(500)

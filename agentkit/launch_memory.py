@@ -40,6 +40,36 @@ def _ns(seconds, *, round_up=False):
     return (num * NS_PER_SECOND + (den - 1 if round_up else 0)) // den
 
 
+def _measured(baseline, peak):
+    # SQLite arithmetic can turn a malformed baseline into a plausible increase.
+    return record.finite_number(baseline) and baseline > 0 and record.finite_number(peak) and peak > 0
+
+
+def current(db, state, launched, since, until):
+    """The first-worker flag and exact observation key for a sampled local launch, if unique."""
+    run_id = record.text(state, "run_id")
+    owner = state.get("process_identity")
+    boot = record.text(owner, "boot") if isinstance(owner, dict) else None
+    slot, role = state.get("slot_started_at"), state.get("step")
+    step_at = state.get("step_at", slot)
+    if not (run_id and boot and role in ("executor", "reviewer")
+            and type(launched) is int and launched > 0
+            and record.finite_number(slot) and slot > 0
+            and record.finite_number(step_at) and step_at > 0
+            and _ns(max(slot, step_at, since), round_up=True) <= launched <= _ns(until)):
+        return None
+
+    # A retry can touch the stamp twice at the same nanosecond. The gate has no observed_ns.
+    rows = db.execute(
+        "SELECT observed_ns, first, baseline_mb, peak_mb FROM launch_memory "
+        "WHERE launched_ns=? AND run_id=? AND boot=? AND slot_started_at=? AND role=? LIMIT 2",
+        (launched, run_id, boot, slot, role)).fetchall()
+    if len(rows) == 1:
+        observed, first, baseline, peak = rows[0]
+        if type(observed) is int and observed >= 0 and first in (0, 1) and _measured(baseline, peak):
+            return first, dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
+
+
 def readings(db, since, until, runs):
     """Yield measured starts and increases in primary key order, including tied launch stamps."""
     rows = db.execute(
@@ -55,8 +85,7 @@ def readings(db, since, until, runs):
         repo, finished = runs[run_id]
         if not (record.finite_number(slot) and _ns(slot, round_up=True) <= launched <= _ns(finished)):
             continue
-        # SQLite arithmetic can turn a malformed baseline into a plausible increase.
-        if not (record.finite_number(baseline) and baseline > 0 and record.finite_number(peak) and peak > 0):
+        if not _measured(baseline, peak):
             continue
         if first:
             yield repo, first, peak

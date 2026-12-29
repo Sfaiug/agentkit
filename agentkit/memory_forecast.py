@@ -1,8 +1,10 @@
 """Comparison estimates for one checkout's first-worker size and later growth in MiB."""
 
 from collections import deque
+from contextlib import closing, suppress
+import sqlite3
 
-from . import record
+from . import history, launch_memory, record
 
 
 def forecast(lifetime_mb, k, starts, growth):
@@ -31,3 +33,44 @@ def forecast(lifetime_mb, k, starts, growth):
         return estimate_mb
 
     return estimate(starts), estimate(growth, allow_zero=True)
+
+
+def _launches(prices, starters):
+    if not starters or not prices.runs:
+        return
+    with suppress(OSError, sqlite3.Error), closing(history._connect(readonly=True)) as db:
+        for i, (holder, stamp, measured, _) in enumerate(starters):
+            repo = history._checkout_path(holder.get("repo"))
+            if not repo or stamp is None or not record.finite_number(measured) or measured < 0:
+                continue
+            with suppress(sqlite3.Error, UnicodeError, OverflowError):
+                launch = launch_memory.current(db, holder, stamp, prices.since, prices.until)
+                if launch:
+                    yield i, repo, measured, *launch
+
+
+def project(prices, state, peak, starters):
+    """Trial incoming peak and remaining reservations. None in the details marks a live price."""
+    incoming = history._checkout_path(state.get("repo"))
+    launches = list(_launches(prices, starters))
+    wanted = {repo for _, repo, *_ in launches}
+    if incoming:
+        wanted.add(incoming)
+    inputs = history.forecast_inputs(prices, wanted)
+    predictions = {repo: forecast(prices.get(repo, prices.global_peak), prices.k, *streams)
+                   for repo, streams in inputs.items()}
+    startup = predictions.get(incoming, (None, None))[0]
+    remaining = [live for _, _, _, live in starters]
+    details = [None] * len(starters)
+    for i, repo, measured, first, key in launches:
+        start, growth = predictions.get(repo, (None, None))
+        if first and start is not None:
+            remaining[i] = max(0, start - measured)
+            details[i] = dict(key, startup_mb=start)
+        elif not first and growth is not None:
+            # The stored launch peak may already be newer than the gate's memory reading.
+            remaining[i] = growth
+            details[i] = dict(key, growth_mb=growth)
+
+    starting = sum(remaining), sum(mb > 0 for mb in remaining)
+    return peak if startup is None else startup, starting, dict(startup_mb=startup, starters=details)

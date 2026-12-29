@@ -2794,6 +2794,7 @@ class PeakPrices(dict):
         self.runs = {}
         self.k = 0
         self.since = self.until = None
+        self.global_peak = None
 
 
 def recent_peak_rss_mb(by_repo=None):
@@ -2844,16 +2845,18 @@ def recent_peak_rss_mb(by_repo=None):
                     prices.runs[run_id] = checkout, finished_at
     if not peaks:
         return None
+    global_peak = median(peaks)
     if by_repo is not None:
         window = max(4, math.ceil(math.sqrt(len(peaks))))
         if prices is not None:
             prices.k, prices.since, prices.until = window, since, now
+            prices.global_peak = global_peak
         rank = (3 * window - 1) // 4    # 0-based index for nearest-rank ceil(3*k/4)
         for checkout, samples in by_checkout.items():
             if len(samples) >= window:
                 samples.sort(key=lambda item: (item[0], item[1]), reverse=True)
                 by_repo[checkout] = sorted(peak for _, _, peak in samples[:window])[rank]
-    return median(peaks)
+    return global_peak
 
 
 def forecast_inputs(prices, wanted):
