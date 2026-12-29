@@ -154,13 +154,22 @@ def _lines(log, offset=0):
 
 def measured(log, offset=0):
     """The file times in this command's whole output, before the gate caps it."""
-    found = {}
+    found, fallback = {}, {}
     try:
         for part in _lines(log, offset):
-            if part and (match := PASSED.match(part.decode(errors="replace"))):
-                found[match[1]] = float(match[2])
+            if part and (match := PASSED.match(part.decode(errors="surrogateescape"))):
+                name = match[1]
+                found[name] = float(match[2])
+                if not runner_path(name):
+                    label = name.encode(errors="surrogateescape").decode(errors="replace")
+                    fallback.setdefault(label, set()).add(name)
     except OSError:
         pass
+    # Keep the replacement spelling only when it names a single report label.
+    for label, names in fallback.items():
+        if label not in found and len(names) == 1:
+            name, = names
+            found[label] = found.pop(name)
     return found
 
 
@@ -293,7 +302,8 @@ def refusal(cwd, base, command, timings):
             if old and not (old in then and name in now and then[old] <= target < now[name]):
                 continue
             said = f"{now[name]:g}s, up from {then[old]:g}s on {base}," if old else f"{seconds:g}s"
-            slow.append(f"FAIL  {name}: {said} exceeds the piece target {target:g}s; "
+            shown = name.encode(errors="surrogateescape").decode(errors="backslashreplace")
+            slow.append(f"FAIL  {shown}: {said} exceeds the piece target {target:g}s; "
                         "split the test file or make it faster.")
         if slow:
             failures.append(f"$ {command}\n[test file over piece target]\n" + "\n".join(slow))
