@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS launch_memory (
 ) WITHOUT ROWID
 """
 
+# Older samplers still insert positional values into launch_memory.
+_RETRIES = """
+CREATE TABLE IF NOT EXISTS retry_launches (
+    run_id TEXT, boot TEXT, slot_started_at REAL NOT NULL,
+    launched_ns INTEGER, observed_ns INTEGER,
+    PRIMARY KEY (launched_ns, run_id, boot, observed_ns)
+) WITHOUT ROWID
+"""
+
 
 def _ns(seconds, *, round_up=False):
     # Scaling epoch seconds as a float loses low bits of the launch stamp. Round inward
@@ -144,6 +153,23 @@ def completed(db, since):
     return {key: value for key, value in first_by_slot.items() if value is not None}, by_key
 
 
+def completed_retries(db, since, by_key):
+    """Resolve unique slot links against the same snapshot's completed measurements."""
+    retries = {}
+    with suppress(sqlite3.Error):
+        rows = db.execute(
+            "SELECT run_id, boot, slot_started_at, launched_ns, observed_ns FROM retry_launches "
+            "WHERE slot_started_at >= ? GROUP BY run_id, boot, slot_started_at HAVING COUNT(*)=1",
+            (float(since),))
+        for run, boot, slot, launched, observed in rows:
+            if type(launched) is not int or type(observed) is not int:
+                continue
+            launch = by_key.get((run, boot, launched, observed))
+            if launch and not launch["first"] and launch["slot_started_at"] == slot:
+                retries[run, boot, slot] = launch
+    return retries
+
+
 class Identity(NamedTuple):
     run_dir: Path
     pid: int
@@ -175,6 +201,7 @@ class Observation:
     stamp: tuple[int, int]
     mb: float
     first: bool
+    starts_retry_slot: bool
     # Two touches of the same stamp may have the same filesystem timestamp.
     observed_ns: int = field(default_factory=time.monotonic_ns)
 
@@ -184,13 +211,18 @@ class Observation:
 
     def keep(self, db, peak_mb, since):
         owner = self.identity
+        key = owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns
+        cutoff = (int(since * NS_PER_SECOND),)
         db.execute(SCHEMA)
         db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                    "ON CONFLICT(launched_ns, run_id, boot, observed_ns) "
                    "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
-                   (owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns,
-                    owner.step, self.first, self.mb, peak_mb))
-        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * NS_PER_SECOND),))
+                   (*key, owner.step, self.first, self.mb, peak_mb))
+        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", cutoff)
+        db.execute(_RETRIES)
+        if self.starts_retry_slot:
+            db.execute("INSERT OR IGNORE INTO retry_launches VALUES (?, ?, ?, ?, ?)", key)
+        db.execute("DELETE FROM retry_launches WHERE launched_ns < ?", cutoff)
 
 
 _current = None
@@ -296,9 +328,13 @@ def _baseline(path, role):
         return None
     same_slot = previous == key and attempt_scope in (None, scope) and (
         prior_slot == slot if prior_slot is not None else at >= slot)
-    first = not (prior_scope == scope or same_slot
-                 or prior and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot)
-    return owner, mb, first
+    stamped = prior is not None and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot
+    first = not (prior_scope == scope or same_slot or stamped)
+    # Only the attempt crossing from a known earlier slot can use the grant. Even
+    # an unsampled or unreadable attempt consumes it before the next worker.
+    retry = (attempt_scope == scope and prior_slot is not None and 0 < prior_slot <= at < slot
+             and not stamped)
+    return owner, mb, first, retry
 
 
 def launch(run_dir, role):
@@ -314,7 +350,7 @@ def launch(run_dir, role):
         baseline = _baseline(path, role)
     path.touch()
     if baseline:
-        owner, mb, first = baseline
+        owner, mb, first, retry = baseline
         with suppress(Exception):
             if launched := owner.stamp(path.lstat()):
-                _current = Observation(owner, launched, mb, first)
+                _current = Observation(owner, launched, mb, first, retry)

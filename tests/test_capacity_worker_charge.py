@@ -303,6 +303,11 @@ class WorkerCharge(Sandbox):
             (RUN, self.boot, slot3, slot3 * 10**9, "executor", 1, 90, 210, 120)])
         with closing(sqlite3.connect(history.path())) as db:
             readings = list(launch_memory.readings(db, slot1, slot3 + 1, {RUN: ("acme", slot3 + 1)}))
+            self.assertEqual(db.execute("SELECT observed_ns FROM retry_launches").fetchall(),
+                             [(retry.observed_ns,)])
+            with patch.object(history, "READINGS_KEPT_FOR", 5):
+                self.sample()
+            self.assertEqual(db.execute("SELECT * FROM retry_launches").fetchall(), [])
         self.assertEqual(readings, [("acme", 1, 200), ("acme", 0, 25), ("acme", 0, 20), ("acme", 1, 210)])
 
     def test_only_the_launch_still_current_across_the_read_gets_the_peak(self):
