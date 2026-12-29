@@ -197,6 +197,26 @@ class Join(JoinBench):
         self.assertTrue(deliver.join_line(lp, lp.upstream, lambda: True))
         self.assertEqual(lp.state["final_check"], {"where": "behind"})
 
+    def test_five_broken_of_the_last_fifty_merges_make_the_next_wait_for_the_suite(self):
+        lp = self.passed()
+
+        def merged(at, broke=""):
+            history.start_run(f"run-{at}", repo=lp.state["repo"], started_at=at)
+            history.observed_merge(f"run-{at}", at)
+            history.update_run(f"run-{at}", broke_after_merge=broke)
+
+        for at in range(1, 52):     # the first is one too old to count
+            merged(at, "tip" if at in (1, 10, 20, 30, 40) else "")
+        self.assertEqual(deliver._merges_ahead(lp, lp.base_sha), (True, ""))
+        merged(52, "health")
+        self.assertEqual(deliver._merges_ahead(lp, lp.base_sha, checked=True), (True, ""))
+        lp.state["repair"] = {"command": "true"}
+        self.assertEqual(deliver._merges_ahead(lp, lp.base_sha), (True, ""))
+        del lp.state["repair"]
+        self.parked(lp)
+        self.assertEqual(lp.state["error"],
+                         "waiting for the whole suite: 5 of this project's last 50 merges broke it")
+
     def test_a_merge_that_finishes_during_the_retry_still_owes_its_suite(self):
         lp = self.passed()
         merges = []

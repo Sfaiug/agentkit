@@ -714,6 +714,19 @@ def blame_merge(sha, source, *, log=None):
     return _write(blame, log)
 
 
+def broken_lately(repo):
+    """How many of the last 50 merges in `repo`'s project turned out to have broken it, by the
+    suite behind them or their live health; 0 where the history cannot be read."""
+    try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            return connection.execute(
+                "SELECT COUNT(NULLIF(broke_after_merge, '')) FROM (SELECT broke_after_merge FROM runs "
+                "WHERE repo=? AND merge_observed_at IS NOT NULL ORDER BY merge_observed_at DESC LIMIT 50)",
+                (_repo_name(repo),)).fetchone()[0]
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return 0
+
+
 def merged_runs(shas, *, log=None):
     """Each `(merge_sha, run_id)` in `runs` for the commits named in `shas`."""
     wanted = list(dict.fromkeys(shas))

@@ -1323,7 +1323,8 @@ def _approval(state):
 
 
 def _merges_ahead(lp, tip, *, checked=False):
-    """Whether to merge ahead of the suite on `tip`, and why to wait if risky.
+    """Whether to merge ahead of the suite on `tip`, and why to wait if risky or if the merges
+    before this one broke the project too often.
 
     The owner: every new project gets the fastest deployment automatically (25 Dec 2026); where
     real people use one, "Yes, except risky ones" (25 Dec, again 28 Dec)."""
@@ -1341,8 +1342,15 @@ def _merges_ahead(lp, tip, *, checked=False):
         if not grep("Suite-Follows-Tree") and grep("Suite-Passed-Tree"):
             return False, ""
         passed = lp.state.get("line_pass")
-        if users == "real" and not checked and not (passed and passed == _approval(lp.state)):
-            if reason := _risk(lp):
+        if not checked and not (passed and passed == _approval(lp.state)):
+            reason = users == "real" and _risk(lp)
+            # Quick tests that let one change in ten through are no proof: 4 to 6 in a hundred broke
+            # a suite in early December 2026, 2 late in it. A repair waits for nothing: the target
+            # stays red without it. Merges that hold push the broken ones out of the count.
+            if not reason and not lp.state.get("repair"):
+                if (broken := history.broken_lately(lp.state.get("repo"))) >= 5:
+                    reason = f"{broken} of this project's last 50 merges broke it"
+            if reason:
                 return False, "waiting for the whole suite: " + gitcall.shown(reason)
         # Only the line runs task # once checks.
         suite = gitcall.declared_suite(lp.wt, ref=tip)
