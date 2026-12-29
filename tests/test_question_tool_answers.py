@@ -15,10 +15,11 @@ from unittest.mock import patch
 
 from fixtures.left import pipe
 from fixtures.sandbox import REPO, Sandbox
-from test_answer_closes_question import PYTHON   # records how the hook's look ended, unbounded
-from agentkit import config, notify, questions, turn_end, watch
+from test_answer_closes_question import PROMPT, PYTHON   # records how the hook's look ended, unbounded
+from agentkit import config, looker, notify, orch, questions, turn_end, watch
 
 SEAT = "acme"
+PANE = {"TMUX": "/fake/agentkit-test,1,0", "TMUX_PANE": "%7"}
 QUESTION = "Which schema should acme use?"
 # What Claude Code 2.1.292 hands PostToolUse as the owner answers, cut to the fields ak reads.
 ASKED = {"tool_name": "AskUserQuestion", "tool_input": {
@@ -73,7 +74,7 @@ class QuestionToolAnswers(Sandbox):
         env = {"HOME": str(self.root), "PATH": f"{self.bin}:{os.environ['PATH']}",
                "AGENTKIT_SESSION": SEAT, "AK_RUN_ROLE": "orchestrator",
                "AGENTKIT_TMUX_SOCKET": "agentkit-test", "AK_NOTIFY_SINK": "dry-run",
-               "TMUX": "/fake/agentkit-test,1,0", "TMUX_PANE": "%7",
+               **PANE,
                "FAKE_CAPTURE": str(REPO / "tests/fixtures/claude-prompt-pane.txt"),
                "TEST_PYTHON": sys.executable, "LOOK_FINISHED": str(finished)}
         done = subprocess.run(["bash", str(REPO / "hooks/seat-state.sh")], text=True,
@@ -103,10 +104,17 @@ class QuestionToolAnswers(Sandbox):
     def test_a_card_answered_in_grok_build_is_asked_no_more(self):
         """Its gate keeps each question for the end of the turn, which would ask it once more.  One left
         unanswered stays, kept or standing already, however like an answered one it reads."""
-        # Keep the owner flag and a copy of the hook's input to the looker for replay.
+        # Replay the looker's arguments and stdin without starting the fake tmux for every look.
+        def tmux(command, *_args, **_kw):
+            if command == "display-message":
+                return 0, f"/fake/agentkit-test\t{SEAT}"
+            return (0, PROMPT) if command == "capture-pane" else (1, "")
+
+        self.stack.enter_context(patch.dict(os.environ, PANE))
+        self.stack.enter_context(patch.object(orch, "tmux_out", tmux))
         (self.bin / "python3").write_text(r"""#!/bin/bash
 if [[ $1 = */agentkit/looker.py ]]; then
-  printf '%s\0' "$3" >"$HOME/card"
+  printf '%s\0' "${@:2}" >"$HOME/card"
   exec < <(tee -a "$HOME/card")
 fi
 """ + PYTHON)
@@ -129,7 +137,7 @@ fi
                 self.hook(**call)
                 self.assertEqual(questions.pending(SEAT), left)
 
-                owner, said, _ = (self.root / "card").read_text().split("\0")
+                seat, owner, event, kind, said, text = (self.root / "card").read_text().split("\0")
                 card = json.loads(said) if said else None
                 replies = [[title, "Red", "Blue"] for title, given in answers if given != blank]
                 self.assertEqual(owner, "true" if replies else "false")
@@ -147,8 +155,7 @@ fi
                             for row in rows:
                                 notify.keep_back(SEAT, row)
                         self.assertEqual(questions.pending(SEAT), rows)
-                        if owner == "true":
-                            notify.answered(SEAT, time.time() + 1, replies=card["said"], asked=card["asked"])
+                        looker.take(seat, owner, event, said, (kind, text), None, lambda: None)
                         self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
