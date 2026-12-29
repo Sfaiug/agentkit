@@ -463,15 +463,15 @@ def paused(red):
             and 0 < red.get("probes", 0) <= len(turns.TRANSIENT_BACKOFF))
 
 
-def _scratch(repo, commit, opened):
+def _scratch(repo, commit, opened, *, env=None):
     """A scratch checkout of `commit`, removed when `opened` closes, or None with why not."""
     from . import run
     config.WT.mkdir(parents=True, exist_ok=True)
     scratch = Path(opened.enter_context(tempfile.TemporaryDirectory(dir=config.WT, prefix="land-")))
     opened.callback(os.close, os.open(scratch, os.O_RDONLY))
-    code, out = gitcall.add_worktree(repo, scratch, "--detach", commit, mark=SCRATCH_MARK)
+    code, out = gitcall.add_worktree(repo, scratch, "--detach", commit, mark=SCRATCH_MARK, env=env)
     opened.callback(run.git_out, repo, "worktree", "remove", "--force", str(scratch),
-                    env=gitcall.project_env(repo))
+                    env=gitcall.project_env(repo) if env is None else env)
     return (scratch, "") if not code else (None, f"[exit {code}]\nERROR: checkout of {commit} failed\n{out}")
 
 
@@ -588,29 +588,33 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
         branch = upstream.removeprefix("origin/")
         if not branch:
             return None
-        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-        newer = gitcall.upstream_tip(repo, upstream)
-        new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}")
+        repo_env = gitcall.base_env(repo)
+        run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True,
+                  env=repo_env)
+        newer = gitcall.upstream_tip(repo, upstream, env=repo_env)
+        new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}", env=repo_env)
         if (newer == tip or new_tree == tree
-                or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
+                or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer, env=repo_env)[0] != 0):
             return None
         for commit in (tip, newer):
-            code, rules = run.git_out(repo, "show", f"{commit}:AGENTS.md")
+            code, rules = run.git_out(repo, "show", f"{commit}:AGENTS.md", env=repo_env)
             if code != 0 or gitcall.front_value(rules, "tests") != suite:
                 return None
         expected = {"head_sha": newer, "tree_sha": new_tree}
         with ExitStack() as opened:
-            fresh, _ = _scratch(repo, newer, opened)
+            fresh, _ = _scratch(repo, newer, opened, env=repo_env)
             if fresh is None:
                 return None
+            fresh_env = {**repo_env, **gitcall._worktree_env(fresh)}
             marks, exits, flaky, absent, seen, missing, failed = [], [], [], [], [], [], []
             ok, _, fresh_red = _check(
                 directory, state, fresh, [suite], directory / f"target-probe-{newer[:12]}.log",
                 log, suite=suite, shard="1/1", only=list(again), kind="tip",
                 marks=marks, exits=exits, flaky=flaky, absent=absent,
-                seen=seen, missing=missing, failed=failed, night=True, identity=expected)
-            still_pinned = (gitcall.commit_identity(fresh) == expected
-                            and run.git_out(fresh, "diff", "--quiet", "HEAD")[0] == 0)
+                seen=seen, missing=missing, failed=failed, night=True, identity=expected,
+                git_env=fresh_env)
+            still_pinned = (gitcall.commit_identity(fresh, env=fresh_env) == expected
+                            and run.git_out(fresh, "diff", "--quiet", "HEAD", env=fresh_env)[0] == 0)
         if (ok is True and still_pinned
                 and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
                 and len(exits) == 1 and len(exits[0]) == 1
@@ -1449,7 +1453,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
-           marks=None, night=False, seen=None, missing=None, failed=None, identity=None):
+           marks=None, night=False, seen=None, missing=None, failed=None, identity=None,
+           git_env=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1469,10 +1474,11 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         log(f"waiting for {Path(repo).name}'s setup on this machine")
         while machine_setup.pending(repo):
             time.sleep(gate.GATE_POLL)
+    id_env = {"env": git_env} if git_env is not None else {}
     pinned = identity is not None
-    identity = identity if pinned else (attempt.identity if attempt else gitcall.commit_identity(scratch))
-    clean = ((not pinned or gitcall.commit_identity(scratch) == identity)
-             and run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0)
+    identity = identity if pinned else (attempt.identity if attempt else gitcall.commit_identity(scratch, **id_env))
+    clean = ((not pinned or gitcall.commit_identity(scratch, **id_env) == identity)
+             and run.git_out(scratch, "diff", "--quiet", "HEAD", env=git_env)[0] == 0)
     if pinned and not clean:
         text = (f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n"
                 "Checkout changed during the final check; these commands do not verify the pinned commit.")
@@ -1533,7 +1539,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             **({"night": True} if night else {}),
             **({"seen": seen} if seen is not None else {}),
             **({"missing": missing} if missing is not None else {}),
-            **({"failed": failed} if failed is not None else {}))
+            **({"failed": failed} if failed is not None else {}),
+            **({"git_env": git_env} if git_env is not None else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         base = (checked_target[2] if checked_target and checked_target[2]
@@ -1541,8 +1548,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
         if failure := suite_times.refusal(scratch, base, suite, timings):
             ok = False
             text += "\n\n" + failure
-    moved = (not clean or gitcall.commit_identity(scratch) != identity
-             or run.git_out(scratch, "diff", "--quiet", "HEAD")[0])
+    moved = (not clean or gitcall.commit_identity(scratch, **id_env) != identity
+             or run.git_out(scratch, "diff", "--quiet", "HEAD", env=git_env)[0])
     if moved:
         ok = False
         for items in (exits, seen, missing, failed):

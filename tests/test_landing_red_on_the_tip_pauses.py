@@ -12,6 +12,7 @@ and the piece runs.  Offline: local Git, the fixture's shell
 suites, fake launches and wakes, a stopped clock.
 """
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -652,6 +653,111 @@ class RedOnTheTip(unittest.TestCase):
         state = record.read_state(first)
         self.assertEqual(land._fetch_target(state)[2], branch)
         self.assertEqual(land._fetch_target(state, merged=True)[2], branch)
+        self.assert_cleaned()
+
+    def test_newer_target_probe_uses_own_checkout_despite_inherited_git_env(self):
+        self.declare(NAMING)
+        first = self.member()
+        state = record.read_state(first)
+        wrong = self.root / "wrong"
+        run.git(self.root, "clone", str(self.remote), str(wrong))
+        (wrong / "base.txt").write_text("sibling local edit\n")
+        other_tip = run.git(wrong, "rev-parse", "refs/remotes/origin/main")
+        other_index = (wrong / ".git" / "index").read_bytes()
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        old = run.git(self.repo, "rev-parse", "HEAD")
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.advance(**{"test_tax.sh": (
+            'test "$(git rev-parse HEAD:test_tax.sh)" = "$(git hash-object test_tax.sh)" || exit 1\n')})
+        expected = run.git(self.repo, "rev-parse", "HEAD")
+        inherited = {
+            "GIT_DIR": str(wrong / ".git"),
+            "GIT_COMMON_DIR": str(wrong / ".git"),
+            "GIT_WORK_TREE": str(wrong),
+            "GIT_INDEX_FILE": str(wrong / ".git" / "index"),
+            "GIT_OBJECT_DIRECTORY": str(wrong / ".git" / "objects"),
+        }
+        seen_env, real_gate = [], self.gate_run
+
+        def observe(*args, **kw):
+            seen_env.append({k: os.environ.get(k) for k in inherited})
+            return real_gate(*args, **kw)
+
+        self.gate_run = observe
+        with patch.dict(os.environ, **inherited):
+            actual = land._passed_on_newer_target(
+                first, state, old, "origin/main", tree, NAMING, ["test_tax.sh"], lambda _: None)
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, inherited)
+        self.assertEqual(actual, expected)
+        self.assertEqual(seen_env, [inherited])
+        self.assertEqual(len(self.checks), 1)
+        self.assertNotEqual(self.checks[0][1], wrong)
+        self.assertEqual(run.git(wrong, "rev-parse", "refs/remotes/origin/main"), other_tip)
+        self.assertEqual((wrong / ".git" / "index").read_bytes(), other_index)
+        self.assertEqual((wrong / "base.txt").read_text(), "sibling local edit\n")
+        self.assert_cleaned()
+
+    def test_newer_target_probe_rejects_dirty_test_and_repairs_under_inherited_git_env(self):
+        self.declare(NAMING)
+        first = self.member()
+        state = record.read_state(first)
+        wrong = self.root / "wrong"
+        run.git(self.root, "clone", str(self.remote), str(wrong))
+        other_tip = run.git(wrong, "rev-parse", "refs/remotes/origin/main")
+        other_index = (wrong / ".git" / "index").read_bytes()
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        old = run.git(self.repo, "rev-parse", "HEAD")
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.advance(**{"test_tax.sh": (
+            'test "$(git rev-parse HEAD:test_tax.sh)" = "$(git hash-object test_tax.sh)" || exit 1\n'
+            'echo changed >> test_tax.sh\nexit 0\n')})
+        inherited = {
+            "GIT_DIR": str(wrong / ".git"),
+            "GIT_WORK_TREE": str(wrong),
+            "GIT_INDEX_FILE": str(wrong / ".git" / "index"),
+        }
+        with patch.dict(os.environ, **inherited), patch.object(land, "_blame_tip"):
+            self.assertFalse(land._red_tip(
+                self.turn, first, state, self.repo, old, "origin/main", tree, NAMING,
+                "2/2", "fail", ["test_tax.sh"], lambda _: None, recheck=True))
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, inherited)
+        self.assertEqual(len(self.checks), 1)
+        self.assertEqual(len(self.prepared), 1)
+        self.assertEqual(run.git(wrong, "rev-parse", "refs/remotes/origin/main"), other_tip)
+        self.assertEqual((wrong / ".git" / "index").read_bytes(), other_index)
+        self.assert_cleaned()
+
+    def test_newer_target_probe_keeps_url_rewrites_and_no_replace_objects(self):
+        self.declare(NAMING)
+        first = self.member()
+        state = record.read_state(first)
+        wrong = self.root / "wrong"
+        run.git(self.root, "clone", str(self.remote), str(wrong))
+        other_tip = run.git(wrong, "rev-parse", "refs/remotes/origin/main")
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        old = run.git(self.repo, "rev-parse", "HEAD")
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.advance(**{"test_tax.sh": (
+            'test "$GIT_NO_REPLACE_OBJECTS" = "1" || exit 1\n'
+            'test "$(git rev-parse HEAD:test_tax.sh)" = "$(git hash-object test_tax.sh)" || exit 1\n')})
+        expected = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "replace", expected, old)
+        run.git(self.repo, "remote", "set-url", "origin", "https://acme.invalid/app.git")
+        inherited = {
+            "GIT_DIR": str(wrong / ".git"),
+            "GIT_WORK_TREE": str(wrong),
+            "GIT_INDEX_FILE": str(wrong / ".git" / "index"),
+            "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{self.remote}.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://acme.invalid/app.git",
+        }
+        with patch.dict(os.environ, **inherited):
+            actual = land._passed_on_newer_target(
+                first, state, old, "origin/main", tree, NAMING, ["test_tax.sh"], lambda _: None)
+            self.assertEqual({k: os.environ.get(k) for k in inherited}, inherited)
+        self.assertEqual(actual, expected)
+        self.assertEqual(run.git(wrong, "rev-parse", "refs/remotes/origin/main"), other_tip)
         self.assert_cleaned()
 
 
