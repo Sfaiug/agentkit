@@ -92,7 +92,12 @@ def _call(argv):
     return words[4], words[5:]
 
 
-def _recipe(cwd, repo, ref="HEAD"):
+def _tip(ref):
+    # Peeling even HEAD can select a different commit if a local tag replaces it.
+    return f"{ref}^{{commit}}" if ref else "HEAD"
+
+
+def _recipe(cwd, repo, ref=None):
     """(image, {name in the parcel: (mode, bytes)}) the suite's pieces run in, or None: the
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
@@ -106,8 +111,8 @@ def _recipe(cwd, repo, ref="HEAD"):
         except config.Error as exc:
             raise ValueError(str(exc)) from exc
 
-    # Resolve tags and parents as _parcel does, then ignore replacement refs the bundle omits.
-    commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    commit = git("rev-parse", "--verify", "--end-of-options", _tip(ref))
+    # Local replacement refs do not travel in the bundle.
     env.update(gitcall.EXACT_PATHS, GIT_NO_REPLACE_OBJECTS="1")
 
     def tracked(path, optional=False):
@@ -118,7 +123,7 @@ def _recipe(cwd, repo, ref="HEAD"):
         info, _, name = entry.partition("\t")
         mode, _, blob = info.partition(" blob ")
         if name != os.path.normpath(path) + "\0" or mode not in ("100644", "100755"):
-            raise ValueError(f"{path} is not a file {ref} tracks")
+            raise ValueError(f"{path} is not a file {ref or 'HEAD'} tracks")
         return int(mode[3:], 8), git("cat-file", "blob", blob, decode=bytes)
 
     rules = tracked("AGENTS.md", optional=True)
@@ -205,7 +210,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     clean.pop("GIT_ATTR_SOURCE", None)
     child = {**clean, "GIT_DIR": env["GIT_DIR"]}
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
-    tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
+    tips = [_tip(commit), *revs[1:]]
     heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
                            text=True, check=True, env=child).stdout.split()
     with tarfile.open(fileobj=parcel, mode="w") as tar, tempfile.TemporaryFile() as bundle:
@@ -299,7 +304,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         return None, f"cannot read commit {commit}"
     repo = gitcall.repository_id(cwd, env=env)
     try:
-        image, recipe = _recipe(cwd, repo, commit or "HEAD") or (None, None)
+        image, recipe = _recipe(cwd, repo, commit) or (None, None)
     except ValueError as exc:
         log(f"WARN the suite helper cannot build suite_image: {exc}; the suite runs here")
         return None, f"the suite helper cannot build suite_image: {exc}"
