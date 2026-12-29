@@ -496,16 +496,9 @@ class CheckoutRemoval(unittest.TestCase):
         # Expiry retries saving, never forces away work whose commit still fails.
         self.assertNotIn(str(wt), gc.gc(lambda _: None))
         self.assertEqual((wt / "tracked.txt").read_text(), "fixed\n")
-        state["finished_at"] = state["started_at"] = time.time() - 31 * DAY
-        state["launched_session"] = None
-        record.save_state(directory, state)
         lock.unlink()
         self.assertIn(str(wt), gc.gc(lambda _: None))
         self.assert_saved(wt, state)
-        tip = self.git(self.repo, "rev-parse", state["branch"])
-        self.assertIn(str(directory), self._auto_gc())
-        self.assertFalse(directory.exists())
-        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
 
     def test_expiry_respects_a_save_failure_after_planning(self):
         when = time.time() - 31 * DAY
@@ -528,6 +521,38 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertEqual(self.git(wt, "show", ":tracked.txt"), "only in index")
         self.assertEqual((wt / "tracked.txt").read_text(), "only on disk\n")
         self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+        (wt / "tracked.txt").write_text("resolved\n")
+        self.git(wt, "add", "tracked.txt")
+        self.assertIn(str(wt), gc.gc(lambda _: None))
+        self.assertFalse(wt.exists())
+        tip = self.git(self.repo, "rev-parse", state["branch"])
+        self.assertEqual(self.git(self.repo, "show", f"{tip}:tracked.txt"), "resolved")
+        self.assertIn(str(directory), gc.gc(lambda _: None))
+        self.assertFalse(directory.exists())
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
+
+    def test_uncertain_flags_cannot_release_a_kept_checkout(self):
+        when = time.time() - 31 * DAY
+        directory, wt, state = self.checkout(started_at=when, finished_at=when, launched_session=None)
+        old = [item for item in gc.gc_plan() if item.get("run") == str(directory)]
+        state["checkout_kept"] = True
+        record.save_state(directory, state)
+        retry = [item for item in gc.gc_plan() if item.get("run") == str(directory)]
+        self.assertEqual([item["kind"] for item in old + retry], ["old-run", "ended-worktree"])
+        (wt / "tracked.txt").write_text("unsaved\n")
+        for flag in ("merged", "scratch"):
+            with self.subTest(flag):
+                record.save_state(directory, {**state, flag: "false"})
+                for plan in (old, retry):
+                    with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+                        self.assertEqual(gc.gc(lambda _: None), [])
+                for ending in ("blocked", "pass"):
+                    record.save_state(directory, {**state, "state": ending, flag: "false"})
+                    self.assertFalse(any(item.get("run") == str(directory)
+                                         for item in gc.gc_plan() + gc.sweep_plan()))
+                self.assertEqual((wt / "tracked.txt").read_text(), "unsaved\n")
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
 
     def test_expiry_needs_proof_the_kept_checkout_is_gone(self):
         when = time.time() - 31 * DAY
