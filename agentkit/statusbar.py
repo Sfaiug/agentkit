@@ -82,8 +82,9 @@ WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`
                                             # what is beside it
 # Line two: all explanations, then the first two or one; without them, every task's squares
 # with the seat's reason and alone, again cut to six, then to one (`whys`).
-DETAILS = {WHY: None, "@ak_why_two": 2, "@ak_why_one": 1}
-COMPACT = ("@ak_why_plain", *(f"{WHY}{n}" for n in range(1, 6)))
+DETAILS = {"@ak_why_all": None, "@ak_why_two": 2, "@ak_why_one": 1}
+# Keep the names an older session already has when the new layout arrives before its text.
+COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 WHYS = (*DETAILS, *COMPACT)
 
 

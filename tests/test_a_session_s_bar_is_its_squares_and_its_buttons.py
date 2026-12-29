@@ -43,6 +43,7 @@ class SquaresAndButtons(Sandbox):
         # the mark ak's own start leaves on a seat: no bar names a session without it
         self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", orch.MARK, "1")[0], 0)
         watch.seat_write("fix-api", word="working", reason="", word_since=None)
+        self.picks = dict(statusbar.layout())[statusbar.LEFT]
 
     def dress(self, tasks, word="needs you", paused=False, first=False):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
@@ -52,7 +53,6 @@ class SquaresAndButtons(Sandbox):
                 patch.object(config, "marks", return_value={"paused": paused, "first": first}):
             statusbar.redress({"name": "fix-api"}, {"word": word, "reason": REASON})
         buttons.assert_called_once()
-        self.picks = dict(statusbar.layout())[statusbar.LEFT]
 
     def line(self, width, version="3.4", utf8="version"):
         """(left, right) of line two on a client `width` cells wide of a tmux `version`, which draws
@@ -128,11 +128,17 @@ class SquaresAndButtons(Sandbox):
             left += extra
             self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
 
+    def test_the_first_redraw_can_read_an_older_sessions_squares_and_question(self):
+        # The new layout can arrive before any of its text on a long write.
+        old = "  ■■□   Choose a branch?"
+        self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", "@ak_why", old)[0], 0)
+        self.assertEqual(self.line(119)[0], old)
+
     def test_a_redraw_between_options_keeps_explanations_off_until_the_write_finishes(self):
         self.dress([menu.Task(1, "moving", "acme", "reviewing")], "working")
         self.assertIn("reviewing", self.left(100))
         # A long write clears the digest before replacing any of the options, one by one.
-        for option, text in ((statusbar.TOLD, ""), (statusbar.WHY, "  ■■■   merging")):
+        for option, text in ((statusbar.TOLD, ""), (statusbar.WHYS[0], "  ■■■   merging")):
             self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", option, text)[0], 0)
             self.assertEqual(self.line(100), ("  ■■□", BUTTONS))
 
