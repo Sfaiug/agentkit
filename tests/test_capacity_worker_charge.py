@@ -278,6 +278,79 @@ class WorkerCharge(Sandbox):
         self.assertEqual(self.launches(), [
             (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "reviewer", 0, 100, 200, 100)])
 
+    def test_only_completed_launches_match_their_run_and_slot(self):
+        start = 1_800_000_000
+        since, finished, now = start + .375, start + 2.125, start + 3
+        self.enterContext(patch.object(launch_memory.time, "time", return_value=now))
+        stamp = start * 10**9 + 375_000_000
+        end = start * 10**9 + 2_125_000_000
+        db = self.enterContext(closing(sqlite3.connect(history.path())))
+        db.execute("PRAGMA journal_mode=WAL")
+        self.assertEqual(launch_memory.completed(db, since), ({}, {}))
+        db.execute(launch_memory.SCHEMA)
+
+        def launch(observed, run=RUN, *, boot=self.boot, slot=start, at=stamp, role="executor",
+                   first=1, baseline=100, peak=150):
+            db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (run, boot, slot, at, observed, role, first, baseline, peak))
+
+        db.execute("UPDATE runs SET started_at=?, finished_at=?, final_state='stopped'", (start, finished))
+        launch(0)
+        launch(1, role="reviewer", first=0, peak=90)
+        for observed in range(3):
+            launch(observed, boot="boot-b")
+        launch(2, at=stamp - 1)
+        launch(3, at=end + 1)
+        launch(4, slot=since + 1, at=stamp + 10**9 - 1)
+        launch(5, slot=start - 1)
+        launch(6, boot=" \t")
+        launch(7, first=2)
+        launch(8, role="merge")
+        launch(9, baseline="bad")
+        launch(10, peak=float("inf"))
+        launch(11, peak=0)
+        launch(12)
+        launch(13, at=end, slot=finished, first=0)
+        launch(-1)
+        launch(1.5)
+        db.execute("UPDATE launch_memory SET boot=CAST(X'FF' AS TEXT) WHERE observed_ns=12")
+        for run, started, ended, state in (
+                ("pending", start, None, "running"), ("active", start, now, "running"),
+                ("missing", start, None, "pass"), ("late", now, now, "pass"),
+                ("future", start, now + 1, "pass"), ("bad", 0, now, "pass")):
+            db.execute("INSERT INTO runs (run_id, started_at, finished_at, final_state) VALUES (?, ?, ?, ?)",
+                       (run, started, ended, state))
+            launch(0, run)
+        db.commit()
+
+        first = dict(run_id=RUN, boot=self.boot, launched_ns=stamp, observed_ns=0, role="executor",
+                     first=1, slot_started_at=start, peak_mb=150, growth_mb=50)
+        retry = dict(first, observed_ns=1, first=0, role="reviewer", peak_mb=90, growth_mb=0)
+        slots = {(RUN, self.boot, start): first}
+        keys = {(RUN, self.boot, stamp, 0): first, (RUN, self.boot, stamp, 1): retry}
+        keys[RUN, self.boot, end, 13] = dict(first, launched_ns=end, observed_ns=13, first=0,
+                                             slot_started_at=finished)
+        for observed in range(3):
+            keys[RUN, "boot-b", stamp, observed] = dict(first, boot="boot-b", observed_ns=observed)
+
+        reader = self.enterContext(closing(sqlite3.connect(history.path())))
+        reader.row_factory = sqlite3.Row
+        reader.execute("PRAGMA query_only=ON")
+        reader.execute("BEGIN")
+        queries = []
+        reader.set_trace_callback(queries.append)
+        self.assertEqual(launch_memory.completed(reader, since), (slots, keys))
+        self.assertEqual(len(queries), 1)
+        with db:
+            db.execute("UPDATE launch_memory SET peak_mb=300 WHERE run_id='pending'")
+            db.execute("UPDATE runs SET finished_at=?, final_state='pass' WHERE run_id='pending'", (now,))
+        self.assertEqual(launch_memory.completed(reader, since), (slots, keys))
+        reader.rollback()
+        final = dict(first, run_id="pending", peak_mb=300, growth_mb=200)
+        slots["pending", self.boot, start] = keys["pending", self.boot, stamp, 0] = final
+        self.assertEqual(launch_memory.completed(reader, since), (slots, keys))
+        self.assertEqual(launch_memory.completed(reader, 1e30), ({}, {}))
+
     def test_each_step_keeps_its_own_maximum_until_another_boot(self):
         self.assertEqual(self.sample(), (100, None, "boot-a"))
         self.holds(250)

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import time
 from typing import NamedTuple
@@ -69,14 +70,18 @@ def current(db, state, launched, since, until):
             return first, dict(run_id=run_id, boot=boot, launched_ns=launched, observed_ns=observed)
 
 
+_LAUNCH_RANGE = (
+    "launched_ns BETWEEN ? AND ? "
+    "AND typeof(launched_ns)='integer' AND typeof(observed_ns)='integer' AND observed_ns >= 0 "
+    "AND role IN ('executor', 'reviewer') AND first IN (0, 1)")
+_ENCODINGS = {b"a": "utf-8", b"a\0": "utf-16-le", b"\0a": "utf-16-be"}
+
+
 def readings(db, since, until, runs):
     """Yield measured starts and increases in primary key order, including tied launch stamps."""
     rows = db.execute(
         "SELECT run_id, boot, launched_ns, slot_started_at, first, baseline_mb, peak_mb, growth_mb "
-        "FROM launch_memory WHERE launched_ns BETWEEN ? AND ? "
-        "AND typeof(launched_ns)='integer' AND typeof(observed_ns)='integer' AND observed_ns >= 0 "
-        "AND role IN ('executor', 'reviewer') "
-        "AND first IN (0, 1) ORDER BY launched_ns, run_id, boot, observed_ns",
+        f"FROM launch_memory WHERE {_LAUNCH_RANGE} ORDER BY launched_ns, run_id, boot, observed_ns",
         (_ns(since, round_up=True), _ns(until)))
     for run_id, boot, launched, slot, first, baseline, peak, growth in rows:
         if run_id not in runs or not isinstance(boot, str) or not boot.strip():
@@ -90,6 +95,52 @@ def readings(db, since, until, runs):
             yield repo, first, peak
         elif record.finite_number(growth) and growth >= 0:
             yield repo, first, growth
+
+
+def completed(db, since):
+    """Final measurements by unique first worker in a slot and by exact launch key."""
+    now = time.time()
+    if not record.finite_number(since) or not record.finite_number(now):
+        return {}, {}
+    lower = max(1, _ns(since, round_up=True))
+    upper = min(2**63 - 1, _ns(now))
+    if lower > upper:
+        return {}, {}
+
+    # Peaks grow in place. Only a finish in the very same snapshot makes one final.
+    # Decode names per row so damaged TEXT can't stop the cursor. The bytes of 'a'
+    # give the store's encoding without a separate query or changing db.text_factory.
+    try:
+        rows = db.execute(
+            "SELECT CAST('a' AS BLOB), CAST(run_id AS BLOB), CAST(boot AS BLOB), CAST(role AS BLOB), "
+            "launched_ns, observed_ns, first, slot_started_at, finished_at, baseline_mb, peak_mb, growth_mb "
+            f"FROM launch_memory JOIN runs USING (run_id) WHERE {_LAUNCH_RANGE} "
+            f"AND final_state IN ({','.join('?' * len(record.ENDED))}) "
+            "AND started_at > 0 AND slot_started_at BETWEEN started_at AND finished_at AND finished_at <= ? "
+            "AND typeof(run_id)='text' AND typeof(boot)='text' "
+            "AND typeof(baseline_mb) IN ('integer','real') AND typeof(peak_mb) IN ('integer','real') "
+            "AND typeof(growth_mb) IN ('integer','real')",
+            (lower, upper, *record.ENDED, float(now)))
+    except sqlite3.OperationalError:    # older stores may lack either table
+        return {}, {}
+
+    first_by_slot, by_key = {}, {}
+    for probe, run, boot, role, launched, observed, first, slot, finished, baseline, peak, growth in rows:
+        encoding = _ENCODINGS[probe]
+        try:
+            run, boot, role = run.decode(encoding), boot.decode(encoding), role.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if not (run.strip() and boot.strip() and _ns(slot, round_up=True) <= launched <= _ns(finished)
+                and _measured(baseline, peak) and record.finite_number(growth) and growth >= 0):
+            continue
+        reading = dict(run_id=run, boot=boot, launched_ns=launched, observed_ns=observed,
+                       role=role, first=first, slot_started_at=slot, peak_mb=peak, growth_mb=growth)
+        by_key[run, boot, launched, observed] = reading
+        if first:
+            key = run, boot, slot
+            first_by_slot[key] = None if key in first_by_slot else reading
+    return {key: value for key, value in first_by_slot.items() if value is not None}, by_key
 
 
 class Identity(NamedTuple):
