@@ -4,9 +4,9 @@ home's firings take no turn at ak's lease while the stand-in is steady, the stan
 lease and becomes home, and the old home, stepping down, becomes its client and is told `yes`.  A
 line naming a third host, or a value that is no host, leaves the stand-in telling `yes`, as does
 a config.toml it cannot read, such as a link to a named pipe there, which no pass waits on.
-The stand-in takes no lease from a copy the home worked on after: where its passes fail from then
-on, the home takes its lease again, and only a home that has stopped loses it, once that copy is 25
-minutes old.
+The stand-in takes no lease from a copy the home worked on after, whatever the config.toml its
+failing passes copied says since: the home takes its lease again and carries on.  A home that stops
+while it hands over loses its lease once it has asked the stand-in nothing for 10 minutes.
 
 Black-box: the program `AK_BIN` names runs on the machines of tests/fixtures/twohomes.py, acme-mini
 and acme-vm, walked as tests/test_key_home_goes_there_and_back.py walks them, acme-vm the home
@@ -84,13 +84,16 @@ class AHomeIsHandedOverOnRequest(Walk, unittest.TestCase):
         self.copies(vm, mini, 31)
         self.assertEqual(self.records(mini), {"acme-vm": f"{now(31)}\nyes\n".encode()})
 
-    def test_a_stand_in_whose_copy_the_home_worked_on_after_takes_no_lease_till_it_stops(self):
+    def test_a_stand_in_whose_copy_the_home_worked_on_after_takes_no_lease(self):
         self.pair('"acme-mini"')
         mini, vm = self.mini, self.vm
-        # unreadable in a .git folder there, so every pass after acme-mini's of minute 4 fails
-        vm.write("code/acme/.git/index", "x")
-        (vm.path / "code/acme/.git/index").chmod(0)
+        # unreadable there, so every pass after acme-mini's of minute 4 copies the rest and fails
+        vm.write(".agentkit/acme", "x")
+        (vm.path / ".agentkit/acme").chmod(0)
         for minute in range(7, 26, 3):
+            if minute == 10:    # the pick is taken back, acme-vm's record saying `back` still
+                (vm.path / CONFIG).write_text(
+                    (vm.path / CONFIG).read_text().replace('home = "acme-mini"\n', ""))
             self.passes(mini, minute, code=1)
             self.stays()
             if minute < 25:
@@ -104,15 +107,16 @@ class AHomeIsHandedOverOnRequest(Walk, unittest.TestCase):
         self.runs(vm, self.clock(vm, 29))
         self.swapped()
 
-        # a pass ends well, and acme-vm stops for good: its lease, read unchanged since minute 31,
-        # is swapped at 56, the copy of minute 31 then 25 minutes old
-        (vm.path / "code/acme/.git/index").chmod(0o600)
-        self.passes(mini, 31)
+    def test_a_home_that_stops_while_it_hands_over_loses_its_lease(self):
+        self.pair('"acme-mini"')
+        mini, vm = self.mini, self.vm
+        for minute in (8, 11, 14, 17):
+            self.fire(vm, self.clock(vm, minute))
+        self.stays()
         vm.silence()
-        for minute in (52, 55):
-            self.passes(mini, minute, code=1)
-            self.stays()
-        self.passes(mini, 56, code=1)
+        self.passes(mini, 26, code=1)
+        self.stays()
+        self.passes(mini, 27, code=1)
         self.swapped()
 
     def test_a_line_naming_a_third_host_or_no_host_leaves_the_stand_in_telling_yes(self):

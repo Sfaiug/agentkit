@@ -331,9 +331,15 @@ def proof_age():
     makes next, so this machine's lease on the remote, its swap taken or not, was made no earlier
     than the oldest kept, and a standby has seen it stand still for no longer than that value's age.
     The youngest is no proof: a turn makes a value right after its read, so on a remote that answers
-    reads and refuses pushes it stays young while the lease stands still.  None for no proof: none
-    kept, or a read that raises, as a git that does not exit 0 and a clock that cannot be read do;
-    a name holding no stamp is none.  It asks no remote."""
+    reads and refuses pushes it stays young while the lease stands still.  None for no proof
+    (`ages`)."""
+    return max(ages(), default=None)
+
+
+def ages():
+    """Seconds since each value this machine keeps was made, by `age_at_most`: none for none kept,
+    or a read that raises, as a git that does not exit 0 and a clock that cannot be read do; a name
+    holding no stamp is none.  It asks no remote."""
     try:
         # the variables git keeps for one repository dropped, as `gitcall.project_env` drops them
         local = _git("rev-parse", "--local-env-vars").split()
@@ -342,9 +348,9 @@ def proof_age():
         # one name a line, as git forbids a control character in one, read as the turn's git was
         # given it: a name may hold any other byte
         stamps = (_stamp(os.fsdecode(name)) for name in names.split(b"\n"))
-        return max((stamp.age_at_most() for stamp in stamps if stamp), default=None)
+        return [stamp.age_at_most() for stamp in stamps if stamp]
     except Exception:
-        return None
+        return []
 
 
 def watching():

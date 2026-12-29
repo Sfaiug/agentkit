@@ -2,8 +2,9 @@
 (`back`) asks that machine whether it is steady (`ak standby --steady`) before it would take its
 turn at ak's lease, and takes none where it says so: the lease on the origin stays as its last turn
 left it, the firings going on as any till the home's proof is 10 minutes old, and standing still
-from then.  The firing after that machine stops saying so takes its turn again, and two firings
-later the home goes on as any.  A record saying `yes` asks nobody, a machine that does not answer
+from then.  The firing after that machine stops saying so takes its turn again, and so does the one
+after it, which goes on as any, whatever that machine says by then; the next takes none again where
+it says it is steady.  A record saying `yes` asks nobody, a machine that does not answer
 is no machine saying it is steady, and a dry run, which takes no turn, asks nobody.
 
 Black-box: the program `AK_BIN` names runs on the machines of tests/fixtures/twohomes.py, whose
@@ -52,9 +53,16 @@ class AHomeHandsBack(Firings, unittest.TestCase):
             self.assertEqual(vm.install.refs(), {REF: held[-1]})
         self.paused(vm, now(15))
         self.assertEqual(vm.install.refs(), {REF: held[-1]})
+        copied = (mini.path / STAMP).read_bytes()
         (mini.path / STAMP).unlink()
         self.swaps(vm, 18, held)
+        again = vm.install.refs().get(REF)
+        (mini.path / STAMP).write_bytes(copied)
+        self.runs(vm, now(21))
+        last = vm.install.refs()
+        self.assertNotIn(last.get(REF), (None, *held, again))
         self.runs(vm, now(24))
+        self.assertEqual(vm.install.refs(), last)
 
     def test_a_record_saying_yes_or_a_silent_machine_leaves_the_turn_taken(self):
         for takes, silent in (("yes", False), ("back", True)):

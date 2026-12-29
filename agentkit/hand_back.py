@@ -10,7 +10,7 @@ Steady is all of these, read here and never asked of another machine or the remo
   the clock calling it older: its passes end well.  A copy is as old as two passes before the next
   one ends, and home is given only while each firing finds it steady: held to `pause.STALE`, one
   whose passes took over five minutes never was (29 Dec 2026).  Passes of over nine minutes would
-  need more;
+  need more, and leave the home at work (`due`);
 - it only watches the lease (`lease.watching`).  It keeps no value it made: one given home sends a
   swap keeping the value it sent, so where the remote did not take it, this machine is never steady
   again and home is tried back once, not again and again.  And its watch holds a record of the
@@ -34,31 +34,41 @@ STEADY = 30 * 60    # seconds up: a floor, as a machine up longer is as steady
 # seconds a machine has to say it is steady: a ceiling, as one slower is taken as not steady this
 # firing, and each such machine holds the firing up this long
 ASKED = 10
-# seconds in which the home's next firing, made every three minutes, has stood still or ended its
-# turn at the lease, whose two calls to the remote take `lease.REMOTE` each at most
+# seconds from one firing of the home, made every three minutes, till the next has stood still or
+# ended its turn at the lease, whose two calls to the remote take `lease.REMOTE` each at most
 FIRING = 5 * 60
+# the stamp of the last time this machine said it is steady, beside its last pass's: a home asks at
+# each firing while it gives home here, so this alone says one does
+SAID = "steady"
 
 
 def steady():
-    """Whether this machine is steady: no for whatever is raised."""
+    """Whether this machine is steady, a yes kept as SAID: no for whatever is raised, a yes that
+    cannot be kept among it."""
     try:
         alias, now = config.server_alias(), pair_clock.now()
         stamp = alias and standby._copied(alias)[0]
-        return bool(stamp) and stamp.boot == now.boot and now.since >= STEADY \
+        yes = bool(stamp) and stamp.boot == now.boot and now.since >= STEADY \
             and stamp.age_at_most() < lease.STILL and lease.watching()
+        if yes:
+            standby._stamp(config.TMP / standby.FOLDER / SAID, now.line())
+        return yes
     except Exception:
         return False
 
 
 def unchanged(stamp):
     """Seconds the lease must have stood unchanged before this machine, whose last good copy began
-    at `stamp`, takes it: `lease.STILL`, and where home goes back to this machine, no less than
-    makes that copy one begun once the home stood still, as what the home did after it would be
-    lost on both.  The home made the lease before this machine first read it, so its proof is
-    `pause.STALE` old that long after, and its next firing stands still.  Only while the copy is
-    under `lease.STILL` and a firing old: a home that runs has found this machine not steady by
-    then and taken its turn, so one whose lease still stands has stopped."""
-    if standby._told() == "back" and stamp.age_at_least() < lease.STILL + FIRING:
+    at `stamp`, takes it: `lease.STILL`, and while a home gives home here, no less than makes that
+    copy one begun once the home stood still, as what the home did after it would be lost on both.
+    The home made the lease before this machine first read it, so its proof is `pause.STALE` old
+    that long after, and its next firing stands still.  One that has not been told yes for
+    `pause.STALE`, three firings, has taken its lease again or stopped."""
+    said = None
+    with contextlib.suppress(OSError, ValueError):     # none said yet, or no text
+        said = pair_clock.read(config.read_regular(
+            config.TMP / standby.FOLDER / SAID, standby.MOST).decode())
+    if said and said.age_at_least() < pause.STALE:
         return max(lease.STILL, stamp.age_at_most() + pause.STALE + FIRING)
     return lease.STILL
 
@@ -66,7 +76,10 @@ def unchanged(stamp):
 def due():
     """Whether home goes back now: asked in the order of their names, by `ak standby --steady`
     there, a machine a record here that reads as a stamp says home goes back to (`back`) says it is
-    steady within ASKED.  No where none does, so where no record says `back`, nobody asked."""
+    steady within ASKED.  No where none does, so where no record says `back`, nobody asked.  And no
+    where this home, its proof `pause.STALE` old, took its lease again at its last firing: only its
+    next turn's read lets it go on, so one giving home again before it would stand still for good
+    where the machine is steady at most firings but not at all."""
     try:
         for path in sorted(standby._records()):
             # one slower than ASKED is not steady this firing, and the next such machine is asked
@@ -75,7 +88,8 @@ def due():
                         standby._home(path.name, "--steady"), stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         timeout=ASKED).returncode == 0:
-                    return True
+                    ages = lease.ages()
+                    return max(ages, default=0) < pause.STALE or min(ages) >= FIRING
     except Exception:   # whatever is raised is no
         pass
     return False
