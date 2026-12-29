@@ -939,7 +939,13 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
+            card = _card_read(name)
+            event = card.get("sent") and _read_event(_card_key(card["episode"])) or {}
             clear(name)
+            went = event.get("status") in ("delivered", "disabled") and not event.get("error")
+            if told := ALSO.join(q for q in taken if went and _names(event, q)):
+                back = {"at": time.time(), "text": told}
+                _card_write(name, {**_card_read(name), "back": [*(card.get("back") or ()), back][-9:]})
             plan._redress(name)     # its word and its bar with it, as asking showed them
     for question in taken:
         print(f"{name}: took back {question}")
@@ -1365,6 +1371,21 @@ def _asked(session, event, answer):
                for form in (seat and (seat[0].forms(*seat[1:3], "every") or seat[0].forms(*seat[1:]))) or ())
 
 
+def _names(alert, question):
+    """Whether the words of that alert hold that question."""
+    return f"{ALSO}{question_key(question)}{ALSO}".casefold() in f"{ALSO}{question_key(alert['text'])}{ALSO}".casefold()
+
+
+def _goes_on(session, card, notice, since):
+    """Whether that seat asks nothing but what it took back after `since` (`settled`), in the same words, an alert out
+    for it, and its owner wrote and answered nothing there from then on: no news to them."""
+    from . import questions as asked
+    acted = max([since, *(notice.get(at) or 0 for at in ("answered_at", "earlier_answer_at")),
+                 *owner_said(session), *(at for at, *_ in dialog_answers(session))])
+    asks = asked.pending(session)
+    return bool(asks) and all(any(b["at"] > acted and _names(b, q) for b in card["back"]) for q in asks)
+
+
 def _queue_settled(card):
     return isinstance(ep := card.get("episode"), str) and bool(ep) and card.get("settled_episode") == ep
 
@@ -1411,7 +1432,7 @@ def _covered(current, delivered):
 
 def _carry_card(session, card):
     """Retire `card` and return the fields that survive into the next episode."""
-    carried = {"completed": card["completed"]} if card.get("completed") else {}
+    carried = {field: card[field] for field in ("completed", "back") if card.get(field)}
     went = {} if _queue_settled(card) else _retire(card)
     seen = [q for ids in (card.get("delivered_question_ids"), went.get("question_ids")) if isinstance(ids, list)
             for q in ids if isinstance(q, str) and q]
@@ -1628,9 +1649,9 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     chat = answer.get("question_source") == "chat"
     if event and (chat or answer.get("question") and answer.get("question_rule") != QUEUED_RULE):
         notice, went = notice or last(session) or {}, event["created_at"]
-        named, asked = f"{ALSO}{question_key(event['text'])}{ALSO}".casefold(), notice.get("asked_at") or {}
+        asked = notice.get("asked_at") or {}
         return not _queue_card_open(session, card, notice=notice) and not any(
-            f"{ALSO}{key}{ALSO}".casefold() in named or (asked.get(key, went) <= went) != (said(notice, key) <= went)
+            _names(event, key) or (asked.get(key, went) <= went) != (said(notice, key) <= went)
             for key in map(question_key, questions(notice) if watch.owner_question(notice) else ())) and (
             chat or any(at > went for at, *_ in dialog_answers(session)))
     if (not card.get("sent") or not answer.get("question_rule") == event.get("question_rule") == QUEUED_RULE
@@ -1642,9 +1663,10 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     return bool(ids) and delivered.isdisjoint(ids)
 
 
-def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False):
+def _send_card(session, kind, card, answer, completion=None, *, hold=False, recheck=False, known=False):
     """Queue once under the session lock; the outbox owns any further attempts.  A done
-    covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed."""
+    covers `completion`.  With `recheck`, a first needs waits while its queue cannot be confirmed.
+    One its owner has already (`known`) is recorded like one that went out, and goes nowhere."""
     from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
@@ -1681,7 +1703,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                      "session": session, "kind": kind, "text": text, "files": [],
                      "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
-                     "status": "pending", "attempts": 0, "next_attempt": 0}
+                     "status": "delivered" if known else "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
                 event["completion"] = completion
             if question_ids:
@@ -1702,10 +1724,11 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         card["sent"] = True
         if kind == "done" and event.get("completion"):
             card["completed"] = event["completion"]
+            card.pop("back", None)      # its owner's last word is done: asked again, it is news
         _card_write(session, card)
         if fresh:
             prior = card.get("terminal_queue")
-            already = terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
+            already = known or terminal_queue and isinstance(prior, list) and all(item in prior for item in terminal_queue)
             enabled = True     # a broken destination blocks delivery, not the seat's own notice
             with suppress(config.Error):
                 enabled = channels.settings()[kind]
@@ -1891,8 +1914,9 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
     displayed = card.get("displayed") or {}
     hold = wait > 0 and (answer.get("unconfirmed")
                          or "replaced_at" in displayed and now - displayed["replaced_at"] < wait)
+    known = chat and card.get("back") and _goes_on(session, card, declared, max(now - 3600, _last_input(session, seat)))
     # A screen can put its queue away between a look and this tick: no page for what is gone.
-    return _send_card(session, "needs", card, answer, hold=hold, recheck=wait > 0)
+    return _send_card(session, "needs", card, answer, hold=hold, recheck=wait > 0, known=known)
 
 
 def done_transition(session, card, answer, now, completion):

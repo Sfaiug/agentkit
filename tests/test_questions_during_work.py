@@ -149,7 +149,7 @@ class QuestionsDuringWork(Sandbox):
         self.asks(FIRST)            # asked again before a tick, it is not the one alerted
         self.assertEqual([len(self.carded()) for _ in range(2)], [2, 2])
         self.asks()                 # taken back, and the next one is new
-        self.asks(FIRST)
+        self.asks("Once more: " + FIRST)
         self.assertEqual([len(self.carded()) for _ in range(2)], [3, 3])
         self.asks(SECOND)           # answered, it leaves the other its alert
         self.assertTrue(notify.answered(SEAT, self.now + 1, replies=[[SECOND]]))
@@ -162,6 +162,23 @@ class QuestionsDuringWork(Sandbox):
         self.asks(SECOND)
         self.assertTrue(notify.answered(SEAT, self.now, replies=[[FIRST]]))
         self.assertEqual(len(self.carded()), 5)     # one minute from the answer, even without a tick
+
+    def test_one_taken_back_and_asked_again_goes_on_with_its_alert(self):
+        self.harness, said, keys = "codex", [], [0]
+        self.asks(FIRST), self.carded()
+        with patch.object(notify, "owner_messages", side_effect=lambda *_a, **_k: list(said)), \
+                patch.object(notify, "_last_input", side_effect=lambda *_a: keys[-1]):
+            for alerts, case in ((1, ""), (1, ""), (2, "they wrote"), (3, "they opened it"), (5, "it was done"), (6, "never out"), (7, "an hour on"),
+                                 (8, "beside another"), (8, "beside another"), (9, "they wrote"), (10, "after another's")):
+                "never" in case and notify._write_event({**notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"])), "status": "pending"})
+                self.asks()
+                "after" in case and [self.asks(SECOND), self.carded(), self.asks()]
+                "done" in case and [self.carded(), notify._send_card(SEAT, "done", notify._card_read(SEAT), {"reason": ""}, "v2")]
+                self.now += 3600 if "hour" in case else 1
+                said.extend([{"at": self.now, "text": "Wait."}] * ("wrote" in case)), keys.extend([self.now] * ("opened" in case))
+                self.asks(FIRST), "beside" in case and self.asks(SECOND)
+                self.carded(), self.clock(3600), self.carded()
+                self.assertEqual((len(self.carded()), notify.terminal_notice.call_count), (alerts, alerts), case)
 
     def test_a_dialog_s_alert_stands_for_its_question_and_no_other(self):
         for beside, alerts in ((False, [1, 1, 1]), (True, [1, 1, 2])):
