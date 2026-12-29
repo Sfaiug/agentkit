@@ -112,6 +112,28 @@ class GcSweep(Sandbox):
             self.assertEqual(gc.cmd_gc(list(argv)), 0)
         return out.getvalue()
 
+    def test_automatic_preview_skips_the_manual_sweep(self):
+        _, dirty, _ = self.receipt("dirty", self.repo, dirty=True)
+        self.assertIn(f"gc: would remove merged-worktree {dirty}", self.gc("--dry-run"))
+        with patch.object(gc, "sweep_plan", side_effect=AssertionError("manual sweep")):
+            self.assertEqual(self.gc("--automatic", "--dry-run"), "gc: no eligible artifacts\n")
+            _, clean, _ = self.receipt("clean", self.other)
+            preview = self.gc("--dry-run", "--automatic")
+            self.assertEqual(self.gc("--automatic", "--dry-run"), preview)
+        self.assertIn(f"gc: would remove merged-worktree {clean}", preview)
+        self.assertNotIn(str(dirty), preview)
+        self.assertTrue(clean.is_dir())
+        self.assertEqual((dirty / "stray.txt").read_text(), "left behind\n")
+
+    def test_invalid_gc_flags_are_refused_before_planning(self):
+        with patch.object(gc, "sweep_plan", side_effect=AssertionError("manual sweep")), \
+                patch.object(gc, "gc_plan", side_effect=AssertionError("collection plan")):
+            for args in (["--automatic"], ["--dry-run", "--dry-run"],
+                         ["--dry-run", "--automatic", "--automatic"],
+                         ["--automatic", "--dry-run", "--bogus"]):
+                with self.subTest(args=args), self.assertRaises(config.Error):
+                    gc.cmd_gc(args)
+
     def test_merged_worktree_in_a_second_repo_is_removed(self):
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
         second, second_wt, second_branch = self.receipt("second", self.other, dirty=True)

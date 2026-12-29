@@ -4205,7 +4205,7 @@ def main(argv):
                            "[--anyway] [--first] [--no-worktree] [--no-merge] [--bg] "
                            "[--parallel N] [--in-order] | ak run --review-pr <url> | "
                            "ak run status [<runid>] | ak run resume <runid> | "
-                           "ak run stop <runid> [--keep] | ak run clean <runid> | ak run gc")
+                           f"ak run stop <runid> [--keep] | ak run clean <runid> | {command_help.RUN_GC}")
     if opts["--rounds"] is not None and not (opts["--rounds"].isdigit() and int(opts["--rounds"]) > 0):
         raise config.Error(f"--rounds must be a positive integer (got {opts['--rounds']!r})")
     queued_child = os.environ.get(config.RUN_DIR_ENV)

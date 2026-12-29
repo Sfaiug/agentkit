@@ -30,7 +30,7 @@ BAD_LINES = {
     ("t.md", "--x"): "unknown flag '--x'; ak run <task.md> …",
     ("t.md", "--parallel", "2"): "…--parallel needs more than one task file",
     ("status", "--bogus"): "usage: ak run status …",
-    ("gc", "--bogus"): "usage: ak run gc [--dry-run]",
+    ("gc", "--bogus"): "usage: ak run gc [--dry-run [--automatic]]",
     ("stop",): "usage: ak run stop ID [--keep]",
     ("resume",): "usage: ak run resume …",
     ("merge",): "usage: ak run merge …",
@@ -46,7 +46,8 @@ LOOKUPS = {
 }
 VERBS = ["TASK", "--review-pr", "status", "resume", "stop", "merge", "clean", "gc"]
 USAGES = ("usage: ak run TASK", "ak run --review-pr URL", "ak run status [ID]", "ak run resume ID",
-          "ak run stop ID [--keep]", "ak run merge ID", "ak run clean ID", "ak run gc [--dry-run]")
+          "ak run stop ID [--keep]", "ak run merge ID", "ak run clean ID",
+          "ak run gc [--dry-run [--automatic]]")
 
 
 def files(home):
