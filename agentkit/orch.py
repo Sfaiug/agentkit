@@ -20,8 +20,8 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-which it is, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
-that menu (`menu_key`).
+which it is, what it is doing, and its buttons, and `Ctrl-b m` bound to go back to
+the menu (`menu_key`).
 """
 
 import atexit

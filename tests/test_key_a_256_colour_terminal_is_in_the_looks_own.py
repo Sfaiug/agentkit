@@ -44,7 +44,7 @@ class LooksOwn(unittest.TestCase):
     def test_the_menu_ak_opens_and_the_one_ctrl_b_m_goes_to_draw_the_looks_own(self):
         whole = Terminal(self.home, env={"TERM": "xterm-256color"})
         seat = Terminal(self.home, "orch", "acme", env={"TERM": "xterm-256color"})
-        seat.wait("Ctrl-b m")               # its bar is up: the seat has the keys
+        seat.wait("↓  menu")              # its bar is up: the seat has the keys
         seat.keys("C-b", "m")
         self.assertEqual([drawn(whole), drawn(seat)], [(KEY, set()), (KEY, set())])
 

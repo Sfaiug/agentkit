@@ -1,5 +1,5 @@
-"""A session's bar names no model: line one is its state, name and progress, who else needs you and
-the options at its right end; line two its tasks' squares and the keys."""
+"""A session's bar names no model: line one is its state, name and progress, who else needs you;
+line two its tasks' squares and its buttons."""
 
 import re
 import sys
@@ -13,8 +13,7 @@ from fixtures.sandbox import Sandbox
 from test_key_a_bar_draws_its_tasks_first import OPENS, WIDE, Attached, line_two
 from agentkit import config, statusbar
 
-TOP = re.compile(r"^ +● working +fix-api   [━╸─]+ 1 of 2 +! 1 other seat needs you   "
-                 r"║ pause  models  □ first   stop$")
+TOP = re.compile(r"^ +● working +fix-api   [━╸─]+ 1 of 2 +! 1 other seat needs you$")
 
 
 class ItsLines(Attached):

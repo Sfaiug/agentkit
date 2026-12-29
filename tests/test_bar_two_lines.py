@@ -2,10 +2,10 @@
 
 Line one: its word as a chip, on its colour in the text that reads on it, bold for `! needs you`
 -- the seat's name in bold, and its progress line.  Line two: each task in flight as its squares,
-then what needs you that no chat shows (an expired login, a parked run), the key at its
-right end, dim, its word muted.  Both, and tmux's message line and prompt, stand on the
-terminal's own colours; tmux's selection is in the theme, each in the one in force as the bar is
-written.
+then what needs you that no chat shows (an expired login, a parked run), its buttons at its
+right end, their signs dim, their words muted.  Both, and tmux's message line and prompt, stand
+on the terminal's own colours; tmux's selection is in the theme, each in the one in force as the
+bar is written.
 A question is the chat's last message or card, so line two never repeats it.
 The height is two on every write, so a seat dressed with one line gets its second at its next
 redraw and no pane resizes after; the bar is statusbar.py's alone, and no `@ak_runs` tally is
@@ -100,8 +100,8 @@ class TwoLines(Sandbox):
         statusbar.dress("fix-api")
         self.assertEqual(self.options["status-style"], "default")
         self.assertEqual(self.options["mode-style"], "fg=#181c22,bg=#dcecff")
-        for keys in (statusbar.KEY, *statusbar.MOVES):
-            self.assertIn("#[fg=#535962]  ", self.options[keys])
+        for option in (statusbar.KEY, statusbar.OPTIONS):
+            self.assertIn("#[fg=#535962]", self.options[option])
 
     def test_b_a_working_seat_draws_its_word_its_line_and_its_tasks(self):
         self.plan(2, 5)
@@ -169,16 +169,16 @@ class TwoLines(Sandbox):
         watch.announce_state(dict(self.seat, legacy=True), cfg=self.cfg)
         self.assertEqual([args for args, _ in self.calls if args[0] == "set-option"], [])
 
-    def test_g_each_line_is_cut_on_the_client_drawing_it_and_the_key_stays_whole(self):
+    def test_g_each_line_is_cut_on_the_client_drawing_it_and_menu_stays_whole(self):
+        statusbar.dress("fix-api")
         top, bottom = statusbar.FORMATS
         self.assertIn("client_width", top)
-        self.assertIn(f"#{{w:{statusbar.KEY}}}", bottom)   # the reason stops short of the key
-        # a space between the reason and the key; each option drawn as it is, never expanded
-        self.assertIn(f"…:{statusbar.WHYS[-1]}}}", bottom)
-        self.assertIn("} #[align=right]", bottom)
-        self.assertIn(f"}}#[range=user|menu]#{{{statusbar.KEY}}}", bottom)    # whatever is before it
-        self.assertNotIn("E:", top + bottom)
-        self.assertNotIn("E;", top + bottom)
+        left = self.options[statusbar.LEFT]
+        self.assertIn(f"…:{statusbar.WHYS[-1]}}}", left)
+        # the one option read as a format is ak's own pick; each text is drawn as it is
+        self.assertNotRegex(top + left, "E[:;]")
+        self.assertEqual(set(re.findall(r"E:(@\w+)", bottom)), {statusbar.LEFT})
+        self.assertLess(len(bottom), 1000)      # short enough to read
 
     def test_h_the_bar_has_one_home_and_no_run_tally(self):
         for module, name in ((orch, "bar"), (orch, "dress"), (orch, "set_runs"),
