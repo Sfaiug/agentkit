@@ -11,6 +11,7 @@ temporary, so no real login, endpoint or state is reached.
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -312,6 +313,40 @@ class GrokAccounts(unittest.TestCase):
                           if not self.under(p, ".grok-second", ".grok/sessions", "fake")], [])
         self.assertEqual(self.adapter("login", account="second").stdout.strip(),
                          "grok: already logged in")
+
+    def test_two_first_launches_racing_on_sessions_leave_no_recursive_link(self):
+        watch, waiting, release = self.second / "sessions", self.home / "waiting", self.home / "release"
+        (self.home / "bin/ln").write_text(
+            "#!/bin/bash\n"
+            'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
+            '  : >"$WAITING"\n'
+            '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
+            "fi\n"
+            f'exec "{shutil.which("ln")}" "$@"\n')
+        (self.home / "bin/ln").chmod(0o755)
+        env = {**self.env, "AGENTKIT_ACCOUNT": "second", "WATCH": str(watch),
+               "WAITING": str(waiting), "RELEASE": str(release)}
+        cmd = [str(ADAPTER), "interactive", "grok-4.7", "xhigh"]
+        first = subprocess.Popen(cmd, cwd=self.work, env={**env, "SIDE": "acme"},
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 15
+            while not waiting.exists() and first.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(waiting.exists(), "first launch did not pause at sessions link")
+            second = subprocess.Popen(cmd, cwd=self.work, env={**env, "SIDE": "quay"},
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            out2, err2 = second.communicate(timeout=30)
+        finally:
+            release.touch()
+        out1, err1 = first.communicate(timeout=30)
+        self.assertEqual((first.returncode, second.returncode), (0, 0), err1 + err2)
+        self.assertTrue(out1.strip() and out2.strip())
+        self.assertEqual((err1, err2), ("", ""))
+        self.assertTrue(watch.is_symlink() and watch.samefile(self.usual / "sessions"))
+        self.assertFalse((self.usual / "sessions/sessions").is_symlink())
 
 
 if __name__ == "__main__":

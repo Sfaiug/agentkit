@@ -92,11 +92,22 @@ if [ -n "$ACCOUNT" ]; then
   unset XAI_API_KEY
 fi
 AUTH="$GROK_HOME/auth.json"
+# Link $2 -> $1 without descending into a directory that appeared in a simultaneous launch,
+# accepting an existing link to the same target.
+share_link() {
+  local target=$1 link=$2 flag=-sn err
+  [ -e "$link" ] && return 0
+  [ "$(uname -s 2>/dev/null || true)" = Linux ] && flag=-sT
+  err=$(ln "$flag" -- "$target" "$link" 2>&1) && return 0
+  [ -L "$link" ] && { [ "$link" -ef "$target" ] || [ "$(readlink -- "$link" 2>/dev/null)" = "$target" ]; } && return 0
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  return 1
+}
 # Conversations and user preferences belong to every login; auth.json stays each one's.
 share() {
   [ -n "$ACCOUNT" ] || return 0
   mkdir -p -- "$USUAL/sessions" "$GROK_HOME" || return 1
-  [ -e "$GROK_HOME/sessions" ] || ln -s -- "$USUAL/sessions" "$GROK_HOME/sessions" || return 1
+  share_link "$USUAL/sessions" "$GROK_HOME/sessions" || return 1
   local repo
   repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
   # -P keeps the workspace's agentkit package from overriding this installation.

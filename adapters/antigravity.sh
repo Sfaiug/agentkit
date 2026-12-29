@@ -66,9 +66,10 @@ if [ -n "$ACCOUNT" ]; then
   SIGNIN="DBUS_SESSION_BUS_ADDRESS=disabled: agy $DATA"
   unset GEMINI_API_KEY GOOGLE_API_KEY AGY_ADC_AUTH
   export DBUS_SESSION_BUS_ADDRESS=disabled:
+  link_flag=-sn; [ "$(uname -s 2>/dev/null || true)" = Linux ] && link_flag=-sT
   for store in conversations brain; do
-    mkdir -p -- "$HOME/.gemini/antigravity-cli/$store" "${TOKEN%/*}" 2>/dev/null
-    [ -e "${TOKEN%/*}/$store" ] || ln -s -- "../antigravity-cli/$store" "${TOKEN%/*}/$store" 2>/dev/null
+    mkdir -p -- "$HOME/.gemini/antigravity-cli/$store" "${TOKEN%/*}" 2>/dev/null || true
+    [ -e "${TOKEN%/*}/$store" ] || ln "$link_flag" -- "../antigravity-cli/$store" "${TOKEN%/*}/$store" 2>/dev/null || true
   done
 fi
 # The plan `usage` last read off `loadCodeAssist`, kept beside the login with whose login it

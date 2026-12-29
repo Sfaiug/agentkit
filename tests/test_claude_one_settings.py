@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -167,6 +168,43 @@ class OneSettings(unittest.TestCase):
         self.assertEqual(os.readlink(own), str(self.usual))
         self.assertEqual(sorted(path.name for path in own.parent.glob("settings.json*")),
                          ["settings.json"])
+
+    def test_two_first_launches_racing_on_projects_leave_no_recursive_link(self):
+        self.usual.write_text("{}")
+        named = self.root / ".claude-harbor"
+        named.mkdir()
+        watch, waiting, release = named / "projects", self.root / "waiting", self.root / "release"
+        (self.root / "bin/ln").write_text(
+            "#!/bin/bash\n"
+            'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
+            '  : >"$WAITING"\n'
+            '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
+            "fi\n"
+            f'exec "{shutil.which("ln")}" "$@"\n')
+        (self.root / "bin/ln").chmod(0o755)
+        env = {**self.env, "AGENTKIT_ACCOUNT": "harbor", "WATCH": str(watch),
+               "WAITING": str(waiting), "RELEASE": str(release)}
+        cmd = [str(REPO / "adapters/claude.sh"), "interactive", "m-1", "high"]
+        first = subprocess.Popen(cmd, cwd=self.root, env={**env, "SIDE": "acme"},
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 15
+            while not waiting.exists() and first.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(waiting.exists(), "first launch did not pause at projects link")
+            second = subprocess.Popen(cmd, cwd=self.root, env={**env, "SIDE": "quay"},
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            out2, err2 = second.communicate(timeout=30)
+        finally:
+            release.touch()
+        out1, err1 = first.communicate(timeout=30)
+        self.assertEqual((first.returncode, second.returncode), (0, 0), err1 + err2)
+        self.assertTrue(out1.strip() and out2.strip())
+        self.assertEqual((err1, err2), ("", ""))
+        self.assertTrue(watch.is_symlink() and watch.samefile(self.root / ".claude/projects"))
+        self.assertFalse((self.root / ".claude/projects/projects").is_symlink())
 
 
 if __name__ == "__main__":
