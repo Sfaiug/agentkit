@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from agentkit import config, deliver, gate, gc, land, record, roundloop, run, turns, watch, worker
 
@@ -697,4 +698,5 @@ class Lander(LanderFixture, unittest.TestCase):
 
 
 if __name__ == "__main__":
+    REPO = rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)
