@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import beside_review, config, gate, history, host, record, run, transitions, turns, update, watch
+from agentkit import beside_review, config, gate, history, host, record, run, transitions, turns, update, waiter, watch
 
 
 class HourlyRetry(Sandbox):
@@ -26,12 +26,16 @@ class HourlyRetry(Sandbox):
         self.addCleanup(history.close_step, self.run_dir.name)
         self.before = record.read_state(self.run_dir)
 
-    def admit(self, name, **details):
+    def queue(self, name, **details):
         directory = config.RUNS / name
         directory.mkdir()
         (directory / "log.txt").touch()
         record.save_state(directory, dict(run_id=name, state="queued", slot_waiting=True,
                                           queued_at=time.time(), **record.process_owner(), **details))
+        return directory
+
+    def admit(self, name, **details):
+        directory = self.queue(name, **details)
         gate.wait_for_slot(directory)
         return directory
 
@@ -43,6 +47,125 @@ class HourlyRetry(Sandbox):
     def retry(self, sleep):
         with patch.object(turns, "time", Clock(sleep)):
             turns.transient_wait(self.out, turns.TRANSIENT_HOURLY)
+
+    def rejoin(self, on_sleep):
+        self.elapsed, self.sleeps, self.attempts = 0, [], []
+        admission = gate.admission
+
+        def backoff(delay):
+            self.peer = self.queue("peer")
+            time.time.return_value += delay
+
+        def sleep(delay):
+            self.sleeps.append(delay)
+            self.elapsed += delay
+            self.assertLessEqual(self.elapsed, 60)
+            time.time.return_value += delay
+            on_sleep(self.elapsed)
+
+        def attempt(directory):
+            if directory == self.run_dir:
+                self.attempts.append(self.elapsed)
+            return admission(directory)
+
+        history.start_run(self.run_dir.name, repo="acme")
+        gate.time.sleep = sleep
+        gate.time.monotonic = lambda: 100 + self.elapsed
+        with patch.object(gate, "SLOT_POLL", 30), patch.object(waiter, "time", gate.time), \
+                patch.object(gate, "admission", attempt):
+            self.retry(backoff)
+        self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
+        self.assertEqual(history.get(self.run_dir.name)["slot_wait_seconds"], self.elapsed)
+        self.assertEqual(history.close_step(self.run_dir.name), "reviewer")
+
+    def test_a_retry_rejoins_on_promotion(self):
+        def promote(_):
+            self.assertEqual(gate.slot_queue()[2], ["peer", "acme"])
+            time.time.return_value += 10    # a wall clock correction is no time waited
+            gate.wait_for_slot(self.peer)
+            self.assertEqual(gate.slot_queue()[2], ["acme"])
+
+        self.rejoin(promote)
+        self.assertEqual(self.attempts, [0, 6])
+
+    def test_invalid_polls_reach_the_timer_before_another_admission(self):
+        def backoff(delay):
+            time.time.return_value += delay
+
+        for i in range(waiter.PROBE_PARTS):
+            self.queue(f"peer-{i}")
+        for poll in (-1, 0, float("nan"), float("inf")):
+            record.save_state(self.run_dir, self.before)
+            with self.subTest(poll=poll), patch.object(gate, "SLOT_POLL", poll), \
+                    patch.object(waiter, "time", gate.time), \
+                    patch.object(gate.time, "sleep", side_effect=RuntimeError) as sleep, \
+                    patch.object(gate, "count_wait", side_effect=AssertionError("no sleep")):
+                with self.assertRaises(RuntimeError):
+                    self.retry(backoff)
+                sleep.assert_called_once_with(poll)
+
+    def test_memory_refusal_after_promotion_keeps_the_poll_deadline(self):
+        def promote(elapsed):
+            if elapsed == 6:
+                gate.wait_for_slot(self.peer)
+                os.environ["AK_MIN_FREE_MB"] = "99999"
+            else:
+                self.assertEqual(record.read_state(self.run_dir)["slot_wait_kind"], "memory")
+                os.environ["AK_MIN_FREE_MB"] = "0"
+
+        self.rejoin(promote)
+        self.assertEqual(self.attempts, [0, 6, 30])
+
+    def test_an_older_arrival_can_take_the_lead_again(self):
+        behind = gate.behind_first
+
+        def promote(elapsed):
+            if elapsed == 6:
+                gate.wait_for_slot(self.peer)
+                for name in ("early", "older"):
+                    with record.record(self.queue(name)) as state:
+                        state["queued_at"] = self.before["slot_started_at"]
+
+        def handoff(run_id):
+            ahead = behind(run_id)
+            if self.elapsed == 30:    # both go in just after this read skipped a poll
+                gate.wait_for_slot(config.RUNS / "early")
+                gate.wait_for_slot(config.RUNS / "older")
+            return ahead
+
+        with patch.object(gate, "behind_first", handoff):
+            self.rejoin(promote)
+        self.assertEqual(self.sleeps, [6, 24, 12])
+        self.assertEqual(self.attempts, [0, 6, 42])
+
+    def test_only_a_fresh_positive_promotion_can_wake_a_retry(self):
+        def damage(elapsed):
+            queue = config.RUNS / ".slots.queue"
+            if elapsed == 6:
+                gate.wait_for_slot(self.peer)
+                queue.unlink()
+            elif elapsed == 12:
+                queue.write_text("{")
+            elif elapsed == 18:
+                gate._save_queue(1, ["acme", "acme"])
+            elif elapsed == 24:
+                queue.write_text('{"at": 1, "queue": ["acme"]}')
+
+        self.rejoin(damage)
+        self.assertEqual(self.sleeps, [6] * 5)
+        self.assertEqual(self.attempts, [0, 30])
+
+    def test_a_replaced_retry_cannot_count_or_claim_on_promotion(self):
+        def replace(_):
+            gate.wait_for_slot(self.peer)
+            self.change(pid=os.getpid() + 1)
+
+        with self.assertRaises(record.StopRequested):
+            self.rejoin(replace)
+        self.assertEqual(self.sleeps, [6])
+        self.assertEqual(self.attempts, [0])
+        self.assertEqual(history.get(self.run_dir.name)["slot_wait_seconds"], 0)
+        self.assertEqual(record.read_state(self.run_dir)["pid"], os.getpid() + 1)
 
     def test_peer_takes_slot_and_wake_waits_for_peer(self):
         wake = time.time() + turns.TRANSIENT_HOURLY
