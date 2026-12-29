@@ -331,6 +331,21 @@ def signed_in(state_dir, account):
         (state_dir / kept).unlink(missing_ok=True)
 
 
+def refusal_meter(name, seconds, same):
+    """Probes call a refusal 'window' and turns call it 'quota'. Both guess five hours
+    for any reset that close, even the week's. Only a reset unique to the week overrides
+    that guess."""
+    if name not in ("window", "quota"):
+        return None
+
+    def weekly(meter, length):
+        return length == 604800 if length is not None else meter == "weekly"
+
+    if seconds > 18000 or (same and all(weekly(*m) for m in same)):
+        return "weekly", 604800
+    return "window", 18000
+
+
 def usage_extra(out, data, state_dir):
     """Muse's adapter answers from its cache and its quota record, so the ask's time is not its
     age: the answer says when it was measured, and one that does not stays unmeasured.

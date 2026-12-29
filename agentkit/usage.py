@@ -406,14 +406,14 @@ def _kept(cached, fresh, now):
         # Keep the past logout cutoff when the clock moved forward; drop it on clock step-back.
         if logout_at is not None and logout_at < now:
             fresh = {**fresh, "logged_out_at": logout_at}
-        retained = _beside(cached.get("meters"), fresh.get("meters"), now)
+        meters, retained = _beside(cached, fresh.get("meters"), now)
         if not retained:
-            return fresh
+            return fresh if meters is fresh.get("meters") else {**fresh, "meters": meters}
         # Clamp retained ages from a faster pre-step-back clock so corrected-time turns can win.
         kept_at = _taken(cached)
         if kept_at is not None and kept_at > now:
             kept_at = now
-        meters = fresh["meters"].copy()
+        meters = meters.copy()
         for meter in retained:
             at = _meter_time(meter, cached, kept_at)
             meters.append({**meter, "retained": True,
@@ -457,8 +457,14 @@ def _kept(cached, fresh, now):
     return out
 
 
-def _beside(old, new, now):
-    """The windows of `old` that stand beside `new` when every meter of it is spent.
+def _same_reset(meters, end):
+    return [(m["name"], _number(m.get("window_secs"))) for m in meters or []
+            if end and isinstance(m, dict) and isinstance(m.get("name"), str)
+            and m.get("resets_at") == end]
+
+
+def _beside(prov, new, now):
+    """The reported windows and those of `prov` that stand beside them.
 
     An answer that is all spent is a refusal: it says when the window it hit opens again and
     nothing about the others.  So the week a 5-hour refusal leaves out keeps the reading it
@@ -469,12 +475,19 @@ def _beside(old, new, now):
     window.
     """
     if not new or any(m["used"] < 100 for m in new):
-        return []
+        return new, []
+    old = [m for m in prov.get("meters") or [] if isinstance(m, dict)
+           and _number(m.get("used")) is not None and not _past(m, now)]
+    # A reset can identify the window before its previous reading is discarded.
+    if old and len(new) == 1 and (seconds := _number(new[0].get("window_secs"))):
+        meter = new[0]
+        window = harness_plugin(prov.get("harness")).refusal_meter(
+            meter.get("name"), seconds, _same_reset(old, meter.get("resets_at")))
+        if window and window[1] != seconds:
+            new = [_normalized({**meter, "window_secs": window[1]}, now)]
     # list, not set: adapter JSON can put unhashable values in window_secs
     named = [m.get("window_secs") for m in new]
-    return [m for m in old or []
-            if isinstance(m, dict) and _number(m.get("used")) is not None
-            and m.get("window_secs") not in named and not _past(m, now)]
+    return new, [m for m in old if m.get("window_secs") not in named]
 
 
 def _meter_time(meter, record, stood):
@@ -777,8 +790,8 @@ def _gate_flags(providers, now, cfg, provider=None):
         recorded = harness_plugin(prov.get("harness")).usage_recorded(config.STATE, now)
         if recorded:
             asked = _meter_asked(prov)
-            fresh = [_normalized(meter, now) for meter in recorded]
-            meters = fresh + _beside(prov.get("meters"), fresh, now)
+            fresh, retained = _beside(prov, [_normalized(meter, now) for meter in recorded], now)
+            meters = fresh + retained
             kept = {m.get("name") for m in meters} - {m.get("name") for m in fresh}
             prov.update(meters=meters, error=None,
                         probed_meters={k: v for k, v in asked.items() if k in kept})
@@ -825,7 +838,7 @@ def _gate_flags(providers, now, cfg, provider=None):
 _WRITES = itertools.count()   # a temporary name of each writer's own; see `_write`
 EARLIER = "exhausted_earlier"     # the refusals in force beside the newest, each its own fields
 MARK = ("exhausted_until", "exhausted_at", "exhausted_ends", "exhausted_used", "exhausted_by",
-        "exhausted_meters", "exhausted_model", EARLIER)
+        "exhausted_window_secs", "exhausted_meters", "exhausted_model", EARLIER)
 SCOPED = "scoped_resets"    # {scope: {"spent_at", "names"}}: the last reset of each one cap
 
 
@@ -1019,7 +1032,8 @@ def _fresh_window(prov, mark, now):
     """Whether the meter that showed the refusal `mark` records now has room again: a later
     reset, or a lower reading asked after the refusal.
 
-    That meter is the one `mark_exhausted` named (`exhausted_by`, as `_names` reads it).  Another
+    That meter is the one `mark_exhausted` named (`exhausted_by`, as `_names` reads it), or
+    the same window under the name its harness reports outside a refusal.  Another
     meter's new window says nothing of the refusal: the 5-hour session rolling over under a weekly
     refusal leaves that week as spent as it was, and neither does Opus's cap of Fable's name.
     A mark that names none ends at its deadline alone, as does one made before marks named
@@ -1033,14 +1047,20 @@ def _fresh_window(prov, mark, now):
     name = by[0] if isinstance(by, list) and len(by) == 2 else by
     if not isinstance(prov, dict) or not isinstance(name, str) or not name:
         return False
+    ends = mark.get("exhausted_ends")
+    old = _number(ends.get(name)) if isinstance(ends, dict) else None
+    at = _number(mark.get("exhausted_at"))
+    seconds = _number(mark.get("exhausted_window_secs"))
+    window = None
+    if seconds and by in (name, [name, None]):
+        window = harness_plugin(prov.get("harness")).refusal_meter(name, seconds)
+        if window:
+            by = [window[0], None]
     matched = [m for m in prov.get("meters") or [] if isinstance(m, dict) and _names(by, m)]
     if len({_key(m) for m in matched}) != 1:
         return False
-    ends = mark.get("exhausted_ends")
-    old = _number(ends.get(name)) if isinstance(ends, dict) else None
+    probed = _meter_asked(prov)
     levels = mark.get("exhausted_used")
-    at = _number(mark.get("exhausted_at"))
-    probed = _meter_asked(prov).get(name)
     # Marks written before `exhausted_used` existed named a meter only at 100%+.
     stood = (_number(levels.get(name)) if isinstance(levels, dict)
              else 100.0 if "exhausted_used" not in mark else None)
@@ -1049,12 +1069,16 @@ def _fresh_window(prov, mark, now):
         used = _number(m.get("used"))
         if used is None or used >= 100 or _past(m, now):
             return False
+        asked = _number(m.get("asked_at", probed.get(m["name"])))
+        fresh = at is not None and asked is not None and asked > at
+        # A refusal and a retained meter can share a name and hence a probe timestamp.
+        # Only a measurement of the inferred window itself can lift the mark.
+        if window and (not fresh or m.get("retained")):
+            return False
         end = _number(m.get("resets_at"))
         if old is not None and end is not None and end > old:
             return True
-        asked = _number(m.get("asked_at", probed))
-        return (at is not None and asked is not None and asked > at
-                and stood is not None and round(stood - used, 6) > 1)
+        return fresh and stood is not None and round(stood - used, 6) > 1
 
     return any(cleared(m) for m in matched)
 
@@ -1065,9 +1089,32 @@ def _marks(record):
     if not isinstance(record, dict):
         return []
     earlier = record.get(EARLIER) if isinstance(record.get(EARLIER), list) else []
-    return [{key: mark[key] for key in MARK if key in mark and key != EARLIER}
-            for mark in [record, *earlier]
-            if isinstance(mark, dict) and _number(mark.get("exhausted_until")) is not None]
+    marks = [{key: mark[key] for key in MARK if key in mark and key != EARLIER}
+             for mark in [record, *earlier]
+             if isinstance(mark, dict) and _number(mark.get("exhausted_until")) is not None]
+    # Older marks kept resets but no length. Resolve them before a new reading replaces
+    # the meters that can still distinguish a shared reset from the end of one window.
+    for mark in marks:
+        if "exhausted_window_secs" in mark:
+            continue
+        by = mark.get("exhausted_by")
+        name = by[0] if isinstance(by, list) and len(by) == 2 else by
+        if not isinstance(name, str) or by not in (name, [name, None]):
+            continue
+        ends = _record(mark.get("exhausted_ends"))
+        end, at = _number(ends.get(name)), _number(mark.get("exhausted_at"))
+        if end is None or at is None:
+            continue
+        # The mark's own name tells us nothing, but a meter of that name with a
+        # recorded length still counts when deciding whether the reset was shared.
+        same = {key: None for key, reset in ends.items() if key != name and reset == end}
+        same.update(_same_reset(record.get("meters"), end))
+        seconds = max(same.get(name) or 0, end - at)
+        window = harness_plugin(record.get("harness")).refusal_meter(
+            name, seconds, same.items())
+        if window:
+            mark["exhausted_window_secs"] = window[1]
+    return marks
 
 
 def _in_force(prov, marks, now):
@@ -1463,6 +1510,7 @@ def _refusal_mark(cfg, provider, prov, until, model, words, now):
     return {"exhausted_until": float(until),
             "exhausted_at": float(now), "exhausted_ends": ends,
             "exhausted_used": levels, "exhausted_by": by,
+            **({"exhausted_window_secs": showed.get("window_secs")} if showed else {}),
             **({"meters": [], "credits": None, "probed_credits": None,
                 "unpaid_at": float(now)} if ended else {}),
             "exhausted_meters": named if (scoped or model) else None,

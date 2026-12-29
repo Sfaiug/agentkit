@@ -1411,6 +1411,12 @@ class Harness:
         hook = self._hook("usage_recorded")
         return hook(state_dir, now) if hook else []
 
+    def refusal_meter(self, name, seconds, same=()):
+        """The live name and length behind a refusal's label, or None for a regular meter.
+        `same` holds (name, length) pairs of meters with the same reset."""
+        hook = self._hook("refusal_meter")
+        return hook(name, seconds, same) if hook else None
+
     def usage_policy(self, entry, effort):
         """Whether that config.toml entry is a probe of this harness's own to run.
 
