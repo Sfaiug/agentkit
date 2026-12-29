@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import box, command_help, config, gitcall, hand_in, host, record
+from . import box, command_help, config, gitcall, hand_in, host, launch_memory, record
 from .harness import load as harness_plugin
 
 # Each role's rules hold only what a worker cannot learn as it acts: a rule ak enforces with a
@@ -922,11 +922,10 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     run_dir = run if os.path.isdir(run) else None
 
     def launch(argv, *, machine=None, **kwargs):
-        if run_dir:
-            Path(run_dir, LAUNCHED).touch()
-            if machine is not None:
-                from . import history     # here, not at the top: history imports gitcall, which imports worker
-                history.note_turn_machine(run_dir, out_dir, machine)
+        launch_memory.launch(run_dir, effort_role if machine is None else None)
+        if run_dir and machine is not None:
+            from . import history     # here, not at the top: history imports gitcall, which imports worker
+            history.note_turn_machine(run_dir, out_dir, machine)
         return limited(argv, None, **watch, **kwargs)
     # here, not at the top: `ak hand-in` imports this module for RUN_MARKER alone, and
     # machine_turn would load orchestration, usage and notifications with it

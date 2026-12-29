@@ -1,6 +1,7 @@
 """A run's row keeps the most its own unit held while each kind of worker was starting."""
 
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, gate, history, host, orch, worker  # noqa: E402
+from agentkit import config, gate, history, host, launch_memory, machine_turn, orch, worker  # noqa: E402
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
 MIB = 1 << 20
@@ -83,6 +84,91 @@ class WorkerCharge(Sandbox):
             self.holds(900)
             self.assertEqual(self.sample(), (None, None, None))
         self.ready()
+
+    def test_unreadable_stamp_keeps_the_existing_peak(self):
+        self.stamp.chmod(0o200)
+        self.assertEqual(self.sample(), (100, None, "boot-a"))
+
+    def test_local_launch_baseline_follows_the_current_worker(self):
+        class Started(Exception):
+            pass
+
+        def call(role="executor", *, remote=False):
+            def machine(*args, **_kw):
+                if remote:
+                    args[-1](["ssh"], machine="away")
+
+            with patch.object(machine_turn, "call", machine), self.assertRaises(Started):
+                worker.call(self.cfg, "opus", "fix it", self.root, self.root / "out", role)
+            return launch_memory.snapshot()
+
+        env = {worker.RUN_MARKER: str(self.run_dir)}
+        for ctx in (patch.object(os, "getpid", return_value=PID),
+                    patch.object(worker.gitcall, "run_child_env", return_value=env),
+                    patch.object(worker, "auth_ok", return_value=(True, "")),
+                    patch.object(worker.box, "command", return_value=nullcontext(([], {}, {}))),
+                    patch.object(worker, "limited", side_effect=Started)):
+            self.enterContext(ctx)
+        connect = self.enterContext(patch.object(sqlite3, "connect", side_effect=AssertionError))
+
+        self.stamp.unlink()
+        initial = call("fixer")
+        self.assertTrue(initial.first)
+        self.assertEqual(initial.mb, 100)
+        self.assertEqual(initial.identity, launch_memory.Identity(
+            self.run_dir, PID, self.boot, 7, "executor", NOW - 100, NOW - 50, self.scope, self.scope.stat().st_ino))
+        stamp = self.stamp.stat()
+        self.assertEqual(initial.stamp, (stamp.st_ino, stamp.st_mtime_ns))
+        self.assertEqual(self.stamp.read_bytes(), b"")
+        with ThreadPoolExecutor(1) as pool:
+            self.assertIs(pool.submit(launch_memory.snapshot).result(), initial)
+        with patch.object(os, "getpid", return_value=PID + 1):
+            self.assertIsNone(launch_memory.snapshot())
+
+        self.stamp.unlink()
+        self.holds(180)
+        held = host.held_mb
+
+        def before(unit, *, swap):
+            self.assertIsNone(launch_memory.snapshot())
+            self.assertFalse(self.stamp.exists())
+            return held(unit, swap=swap)
+
+        with patch.object(host, "held_mb", before):
+            retry = call()
+        self.assertEqual((retry.first, retry.mb), (False, 180))
+        self.assertIsNone(call("reviewer"))
+        self.ready("reviewer", slot_started_at=NOW - 60)
+        self.launch(70)    # a previous slot
+        review = call("reviewer-pr")
+        self.assertTrue(review.first)
+        self.assertEqual(review.identity.step, "reviewer")
+        self.assertIsNone(call("reviewer", remote=True))
+
+        self.ready(slot_started_at=NOW - 40)
+        self.assertFalse(call().first)    # already stamped in this slot
+        with patch.object(host, "held_mb", side_effect=RuntimeError):
+            self.assertIsNone(call())
+        self.ready(slot_started_at=NOW - 30)
+        self.stamp.unlink()
+        with patch.object(host, "held_mb", return_value=None):
+            self.assertIsNone(call())
+        self.stamp.unlink()
+        self.assertFalse(call().first)
+
+        def new_step(_unit, *, swap):
+            self.ready("reviewer", slot_started_at=NOW - 30)
+            return 900
+
+        with patch.object(host, "held_mb", new_step):
+            self.assertIsNone(call())
+        self.assertFalse(call("reviewer").first)
+        self.stamp.unlink()
+        self.stamp.symlink_to(self.run_dir / "missing" / "stamp")
+        with self.assertRaises(OSError):
+            call("reviewer")
+        self.assertIsNone(launch_memory.snapshot())
+        connect.assert_not_called()
 
     def test_each_step_keeps_its_own_maximum_until_another_boot(self):
         self.assertEqual(self.sample(), (100, None, "boot-a"))
