@@ -11518,14 +11518,17 @@ def broke_after_merge(run_id, log):
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
-    deployment check tell which release is live.  None is asked where none failed often enough,
-    nor any at or past a merge that passed, as a break before one is never handed back: with its
-    site out of reach each one asked waits out its timeout, which held a tick for 4.4 hours."""
-    if dry_run or all(entry[3].get("health_failures", 0) < REVERT_FAILURES for entry in statuses):
+    deployment check tell which release is live.  The search ends once it has taken
+    HEALTH_TIMEOUT: with their site out of reach, every merge on record waits out its own
+    timeout, which held a tick for 4.4 hours."""
+    if dry_run:
         return None
+    until = time.monotonic() + HEALTH_TIMEOUT
     for release in reversed(statuses):
+        if time.monotonic() >= until:
+            return None
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
-        if verdict in ("unknown", "passed"):
+        if verdict == "unknown":
             return None
         if not sha or not st.get("deployed"):
             continue

@@ -53,11 +53,11 @@ class ObservedHealth(HealthAfterMerge):
         self.assertEqual(st_a["health"], {"command": health_cmd})
         self.assertEqual(st_a["deployed_at"], NOW)
         self.assertNotIn("live_at", st_a)
-        self.probes.assert_not_called()
+        self.assertEqual([call.args[2] for call in self.probes.call_args_list], [deploy_a])
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assertEqual(history.get("run-a")["broke_after_merge"], "")
 
-        # After another release becomes healthy and deployed, later ticks probe neither.
+        # After another release becomes healthy and deployed, later ticks probe only the current one.
         deploy_b = f'test -e "{self.root}/deployed-b"'
         (self.root / "deployed-b").touch()
         sha_b = self.declare("exit 0", deploy_b)
@@ -70,7 +70,8 @@ class ObservedHealth(HealthAfterMerge):
 
         self.probes.reset_mock()
         self.tick(now=t3 + watch.AFTER_MERGE_WINDOW + 60)
-        self.probes.assert_not_called()
+        self.assertEqual([(call.args[1], call.args[2]) for call in self.probes.call_args_list],
+                         [(sha_b, deploy_b)])
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assertEqual(record.read_state(run_a)["health"], {"command": health_cmd})
 

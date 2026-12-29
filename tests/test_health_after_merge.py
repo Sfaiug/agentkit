@@ -301,25 +301,51 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertTrue(record.read_state(newer)["deployed_passed"])
         self.launch.assert_not_called()
 
-    def test_a_silent_site_is_asked_about_no_release_past_its_window(self):
+    def test_a_silent_site_ends_the_search_for_the_live_release(self):
         """With its site out of reach, one tick asked all 1,950 merges on record, for 4.4 hours."""
-        passed = {"live_at": NOW - 9000, "live_notified": NOW - 9000, "health": {"command": "exit 1"}}
-        broken = {"health_failures": watch.REVERT_FAILURES}
-        for project, health, records in (("never failed", "exit 1", (passed, passed)),
-                                         ("one failed before a later one passed", "exit 1", (broken, passed)),
-                                         ("declares no health", None, ({}, {}))):
-            with self.subTest(project=project):
-                self.setUp()
-                self.declare(None)
-                for n, recorded in enumerate(records, 1):
-                    sha = self.declare(health, f"exit {n}")
-                    with record.record(self.merged(sha, f"run-{n}", watch.AFTER_MERGE_WINDOW + 90 - n)) as current:
-                        current.update(recorded, deployed=f"exit {n}")
-                newest = self.declare("exit 1", "exit 3")
-                self.merged(newest, "run-3")
-                self.tick()
-                self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
-                                 [(newest, "exit 1"), (newest, "exit 3")])
+        self.declare(None)
+        shas = [self.declare(None, f"exit {n}") for n in range(1, 10)]
+        for n, sha in enumerate(shas):
+            with record.record(self.merged(sha, f"run-{n}", watch.AFTER_MERGE_WINDOW + 90 - n)) as current:
+                current.update(deployed="exit 1", health={})
+        watch.time.monotonic = lambda: self.now
+
+        def probe(*_args, **_kw):
+            self.now += 8
+            return False, ""
+
+        self.probes.side_effect = probe
+        self.tick()
+        self.assertEqual([call.args[1] for call in self.probes.call_args_list], shas[:-5:-1])
+
+    def test_a_release_deployed_after_its_window_is_followed_and_reverted(self):
+        up, released = self.root / "up", self.root / "released"
+        up.touch()
+        self.declare(None)
+        self.merged(self.declare(f'test -e "{up}"', f'test -e "{released}"'))
+        self.tick()
+        released.touch()
+        late = NOW + watch.AFTER_MERGE_WINDOW + 600
+        self.tick(late)
+        up.unlink()
+        for elapsed in (60, 220, 380):
+            self.tick(late + elapsed)
+        self.launch.assert_called_once()
+
+    def test_a_newer_healthy_merge_not_deployed_leaves_the_live_release_to_be_reverted(self):
+        up, released = self.root / "up", self.root / "released"
+        up.touch()
+        self.declare(None)
+        sha = self.declare(f'test -e "{up}"', f'test -e "{released}"')
+        self.merged(sha)
+        self.merged(self.declare(f'test -e "{up}"', "exit 1"), name="run-b", age=60)
+        self.tick()
+        released.touch()
+        self.tick(NOW + 7200)
+        up.unlink()
+        for elapsed in (60, 220, 380):
+            self.tick(NOW + watch.AFTER_MERGE_WINDOW + elapsed)
+        self.assertEqual([call.kwargs["repair"]["sha"] for call in self.launch.call_args_list], [sha])
 
     def test_slow_probes_cannot_shorten_the_five_minutes_after_deployment_passes(self):
         self.declare(None)
