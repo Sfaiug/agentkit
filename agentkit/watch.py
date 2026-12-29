@@ -11130,7 +11130,9 @@ def awaiting_live(state, now=None):
             or not isinstance(finished, (int, float)) or isinstance(finished, bool)
             or not 0 <= now - finished <= AFTER_MERGE_WINDOW):
         return False
-    return bool((state.get("health") or {}).get("command"))
+    # A damaged non-dict `health` cannot be awaited for display, though monitoring keeps it unknown.
+    health = state.get("health")
+    return isinstance(health, dict) and bool(health.get("command"))
 
 
 def live_path(repo, kind):
