@@ -244,12 +244,15 @@ class RoundsTestsSideBySide(Groups):
 
 class ElsewhereToo(Groups):
     def machine(self):
-        def start(*args, files, one, **_kw):
+        def start(_cpus, mem_mb, cwd, *_args, files, one, **_kw):
             self.assertTrue(one)
             tests = files["AK_ONLY"].splitlines()
             if tests == ["full"]:
                 return None, "machine full"
-            return SimpleNamespace(alias="acme", tests=tests), ""
+            repo = gitcall.repository_id(cwd)
+            return SimpleNamespace(alias="acme", repo=repo,
+                                   memory_mb=helper.each_mb(mem_mb, helper._least(repo)),
+                                   tests=tests), ""
 
         self.enterContext(patch.object(helper, "places", return_value=2))
         self.start = self.enterContext(patch.object(helper, "start", side_effect=start))

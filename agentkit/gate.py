@@ -2923,6 +2923,10 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
         if away:
             code, _, killed = worker.limited(helper.piece(away, "1/1", script), limit,
                                              env=suite_env(), **how)
+            if not killed and code == helper.SHORT:
+                # Raising the floor is only a scheduling hint; an I/O error never hides the outcome.
+                with suppress(OSError):
+                    helper.short(away)
             if not killed and ran_to_end(code):
                 for key in named:
                     named[key] = helper.failed(away, "1/1", "not-there" if key == "absent" else key)
