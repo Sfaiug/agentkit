@@ -1564,15 +1564,14 @@ def upstream_sha(wt, ref):
     A fetch first, so a merge to main since the last one moves the answer: the
     tick waits on the next merge, not the last fetch.  A fetch that fails, or a
     ref that will not parse, is not a move -- the waiter keeps waiting, silently,
-    exactly as a window that has not refilled.  Only a full oid is an answer:
-    `rev-parse` echoes an unresolved rev on stdout before it exits non-zero, and
-    reading that echo as a sha would park the run on a move that can never come.
-    Either object format counts: sha1 oids are 40 hex chars, sha256 ones 64.
+    exactly as a window that has not refilled.  Reads the remote-tracking ref
+    directly (`upstream_tip`), so a same-named tag cannot hide a moved branch,
+    and accepts only a full oid: sha1 oids are 40 hex chars, sha256 ones 64.
     """
     try:
         if gitcall.fetch(wt, "origin")[0] != 0:
             return None
-        sha = gitcall.git(wt, "rev-parse", f"{ref}^{{commit}}", check=False)
+        sha = gitcall.upstream_tip(wt, ref, check=False)
     except (config.Error, OSError):
         return None
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha or ""):

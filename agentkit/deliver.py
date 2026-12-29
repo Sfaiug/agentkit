@@ -1228,7 +1228,7 @@ def do_merge(lp, url, upstream):
             return roundloop.park_waiting(
                 lp, f"gh pr merge --{method} failed after {GITHUB_RETRIES} retries: {cause}; "
                     f"the PR is open at {url}", upstream,
-                gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}", check=False) or None)
+                gitcall.upstream_tip(lp.wt, upstream, check=False) or None)
         refused = bool(NOT_MERGEABLE.search(out or ""))
         for polled in range(GITHUB_RETRIES + 1):
             if polled:
