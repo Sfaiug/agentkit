@@ -75,6 +75,9 @@ _ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
+CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
+WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
+                                            # what is beside it
 # Line two: every task's squares and what it needs you for, then those squares alone; again
 # with them cut to six, then to one (`whys`).
 WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
@@ -149,14 +152,25 @@ def bindings():
 
 def _line_one():
     """The widest progress line beside who else needs you that fits the client, drawn whole,
-    then beside its short count; else the narrowest cut a space short of that."""
-    room = "#{e|-:#{client_width},#{e|+:#{w:" + FOLD + "},2}}"
-    found = "#[align=left]" + _cut(TOPS[-1], room) + " #[align=right]" + _end(FOLD)
-    for left, right in reversed([(left, right) for right in (NEED, FOLD) for left in TOPS]):
-        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}},#{client_width}}"
-        whole = "#[align=left]#{" + left + "} #[align=right]" + _end(right)
-        found = "#{?" + fits + "," + whole + "," + found + "}"
-    return found
+    then beside its short count; else the narrowest cut a space short of that.  Where that would
+    cut the name too, `CUT` is drawn, so a phone keeps as much of the name as it can: told by the
+    name's own cells, which no state changes."""
+    def room(right):
+        return "#{e|-:#{client_width},#{e|+:#{w:" + right + "},2}}"
+
+    def fits(left, right):
+        return "#{e|<=:#{w:" + left + "}," + room(right) + "}"
+
+    def beside(right, left):
+        for top in reversed(TOPS):
+            left = "#{?" + fits(top, right) + ",#{" + top + "}," + left + "}"
+        return "#[align=left]" + left + " #[align=right]" + _end(right)
+
+    # 6: the blanks `lines` and `chip` put before the name, around the state
+    named = "#{e|<=:#{e|+:#{w:session_name}," + str(WORD + 6) + "}," + room(FOLD) + "}"
+    short = "#{?" + fits(CUT, FOLD) + ",#{" + CUT + "}," + _cut(CUT, room(FOLD)) + "}"
+    cut = "#{?" + named + "," + _cut(TOPS[-1], room(FOLD)) + "," + short + "}"
+    return "#{?" + fits(TOPS[-1], NEED) + "," + beside(NEED, "") + "," + beside(FOLD, cut) + "}"
 
 
 def _left():
@@ -221,22 +235,24 @@ def layout():
             (LEFT, _left()), ("status-format[0]", FORMATS[0]), ("status-format[1]", FORMATS[1]))
 
 
-def chip(word):
-    """The state as its bar opens with it: its glyph and word on its colour in the text that
-    reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar."""
+def chip(word, room=WORD):
+    """The state as its bar opens with it, on `room` cells: its glyph and word on its colour in the
+    text that reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar --
+    and the blanks that fill its cells after it, on no colour."""
     ink, rgb = terminal.colour("on-accent", tmux=True), terminal.colour(word, tmux=True)
     bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
-    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(terminal.state_text(word, beside=True))} #[default]"
+    said = terminal.state_text(word, beside=True)
+    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]" + " " * (room - len(said))
 
 
-def lines(name, word=None, last="", why=""):
+def lines(name, word=None, last="", why="", room=WORD):
     """(line one, line two, its key, the window title): the seat's bar, as tmux text.
 
     Line one is its row on the `ak` screen but for its model: its word, its name,
     and `last`, its last column (`menu.last_column`), tmux text already.  Line two is `why`, the
     one of `whys` it is given.  Before its first word a seat's bar and its title are its name.
     """
-    top = f" {chip(word)}   " if word else " "
+    top = f" {chip(word, room)}   " if word else " "
     top += f"#[bold]{orch.tmux_text(name)}#[nobold]"
     if last:
         top += f"   {last}"
@@ -542,6 +558,7 @@ def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0
     lasts = lasts or [""] * len(BARS)
     versions = list(versions) or [""] * len(WHYS)
     tops = [lines(name, word, last)[0] for last in lasts]
+    cut = lines(name, word, lasts[-1], room=0)[0]
     _, _, key, title = lines(name, word, lasts[0])
     whys_drawn = [lines(name, word, "", version)[1] for version in versions]
     # With line one's right end, in one call, where a call per option made a seat's start wait
@@ -550,6 +567,6 @@ def _write(name, word=None, lasts=None, versions=(), every=False, progress=(0, 0
     # (`orch.tmux_set`).
     _tell(None if every else name,
           [(f"={name}:", option, value)
-           for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
-                                 _options(name, word), *zip(ASKS, asks(name, progress)),
-                                 ("set-titles-string", title))])
+           for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), *zip(WHYS, whys_drawn),
+                                 (KEY, key), _options(name, word),
+                                 *zip(ASKS, asks(name, progress)), ("set-titles-string", title))])

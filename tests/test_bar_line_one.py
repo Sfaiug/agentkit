@@ -7,11 +7,12 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import menu, orch, statusbar, watch
+from agentkit import menu, orch, statusbar, terminal, watch
 
 NEEDING = "! 1 other seat needs you"     # orbit-proxies, the other seat, needs you
 
@@ -42,11 +43,12 @@ class LineOne(Sandbox):
         watch.seat_write("fix-api", word="working", reason="", word_since=None)
         self.dress(1, 4, [(0, "moving")])
 
-    def dress(self, done, total, tasks):
+    def dress(self, done, total, tasks, word="working"):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
         with patch.object(menu, "seat_progress", return_value=(done, total)), \
                 patch.object(menu, "seat_tasks", return_value=tasks):
-            statusbar.redress({"name": "fix-api"}, {"word": "working", "reason": ""})
+            statusbar.redress({"name": "fix-api"}, {"word": word, "reason": "",
+                                                       "resumes_at": time.time() + 3 * 86400})
         self.lasts = [orch.tmux_out("show-options", "-v", "-t", "=fix-api:", top)[1]
                       for top in statusbar.TOPS]
 
@@ -61,12 +63,12 @@ class LineOne(Sandbox):
         bar = drawn(self.lasts[0]).split("fix-api   ")[1]
         self.assertEqual(len(bar), 36, bar)
         shown = self.line(200)
-        self.assertTrue(shown.startswith("  ● working    fix-api   " + bar), shown)
+        self.assertTrue(shown.startswith("  ● working         fix-api   " + bar), shown)
         self.assertTrue(shown.endswith(NEEDING), shown)
 
     def test_b_line_one_narrows_its_tasks_bar_before_anything_is_cut(self):
         lefts = []
-        for width in (88, 78, 65):
+        for width in (93, 83, 70):
             shown = self.line(width)
             self.assertNotIn("…", shown, width)
             self.assertTrue(shown.rstrip().endswith(NEEDING), shown)
@@ -98,6 +100,20 @@ class LineOne(Sandbox):
             shown = self.line(width)
             self.assertEqual("…" in shown, width < least, (width, shown))
             self.assertLessEqual(len(shown.rstrip()), width, width)
+
+    def test_e_no_state_moves_what_stands_beside_it(self):
+        """The owner, 25 Dec 2026, of a press: "sometimes everything moves a bit to the right"."""
+        found = {}
+        for word in terminal.STATES:
+            self.dress(1, 4, [], word)
+            for width in range(40, 121):
+                shown = self.line(width)
+                self.assertLess(len(shown.rstrip()), width, shown)     # a blank at the edge
+                found.setdefault(width, {})[word] = shown.index("fix-")
+        for width, columns in found.items():
+            if width < 43:      # the longest word's cells would cut the name: each its own
+                columns = {word: columns[word] for word in ("working", "done", "idle", "paused")}
+            self.assertEqual(len(set(columns.values())), 1, (width, columns))
 
 
 if __name__ == "__main__":
