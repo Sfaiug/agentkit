@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
-INTERNAL = "internal:  orch  worker  hand-in  watch  update  macbridge  attach  doctor  move  standby"
+INTERNAL = "internal:  orch  worker  hand-in  watch  update  macbridge  attach  doctor  standby"
 DIM = "\x1b[2m"
 RESET = "\x1b[0m"
 COLOURED = "\x1b[39m"   # the terminal ends a line in a colour alone by ending the colour alone

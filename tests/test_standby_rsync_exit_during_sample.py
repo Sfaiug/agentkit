@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import host, move, standby, worker
+from agentkit import host, standby, worker
 
 
 class StandbyRsyncWatch(unittest.TestCase):
@@ -72,12 +72,12 @@ class StandbyRsyncWatch(unittest.TestCase):
             os.close(writer)
 
     def test_exit_during_last_work_ticks_keeps_exit_code(self):
-        for code, expected in ((0, None), (move.VANISHED, None), (23, "rsync exited 23")):
+        for code, expected in ((0, None), (standby.VANISHED, None), (23, "rsync exited 23")):
             with self.subTest(code=code):
                 self.assertEqual(self._exit_on(code, "ticks"), expected)
 
     def test_exit_before_terminate_keeps_exit_code(self):
-        for code, expected in ((0, None), (move.VANISHED, None), (23, "rsync exited 23")):
+        for code, expected in ((0, None), (standby.VANISHED, None), (23, "rsync exited 23")):
             with self.subTest(code=code):
                 self.assertEqual(self._exit_on(code, "terminate"), expected)
 

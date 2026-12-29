@@ -1030,7 +1030,6 @@ CRON_TAG="# agentkit watch"
 # A reinstall owns the one live line: every crontab line carrying the tag goes first, whether
 # it is the live one or a copy somebody commented out to pause the tick by hand. The match is
 # the tag with its `#`s and spacing loose, so a retyped or re-commented pause is still ours.
-# `ak move` reads this line to see a tick on the machine it would copy to.
 CRON_MATCH='#+[[:space:]]*agentkit[[:space:]]+watch([[:space:]]|$)'
 # cron reads a backslash and the next character as a pair, makes \% a % and ends the command at
 # any other %, then hands it to sh: a path goes in as one single-quoted word, each % stepping out
