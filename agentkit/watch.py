@@ -8092,6 +8092,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                          and refusal and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
                                                                 pane=pane, end=True)))):
+            # closed for this too, for good where its program restarts
+            if _beside(harness, pane) and not asking(name, harness, pane):
+                with notify.session_lock(name):
+                    aside = _beside(harness, pane_text(current_seat))
+                    gone = not aside or _put_away(current_seat, harness, aside)
+                    return "redrawn" if gone else "deferred"
             if (waiting and target == current and not moving and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
@@ -9530,8 +9536,9 @@ def tell_parked(run_id, step, seat, log):
                     f"run {run_id} stalled three times; parked.",
                     f"Resume: ak run resume {run_id}.")
                 told = type_into(found, line, log)
-                if (told or marked_line(found["name"])
-                        or told is None and _main_route(found["name"], None)[1]):
+                harness = orch.seat_plugin(config.session_record(found["name"]) or {}).name
+                if (told or marked_line(found["name"]) or told is None and (
+                        _main_route(found["name"], None)[1] or _beside(harness, pane_text(found)))):
                     return bool(told)   # not yet: the seat takes it on a later tick
             except (config.Error, OSError):
                 pass

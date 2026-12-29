@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.editor_seat import PANE, EditorSeat
-from fixtures.seats import LINE, REPO
+from fixtures.seats import LINE, NOW, REPO
 from agentkit import aside_editor, config, notify, watch
 
 DRAFT = "and add these posts"
@@ -108,6 +108,28 @@ class LinePastOwnersText(EditorSeat):
                 self.pane = drawn[before]
                 self.assertFalse(send())
                 self.assertEqual((self.keys, self.typed), ([], []))
+
+    def test_an_open_answer_keeps_no_seat_from_the_usage_that_is_back(self):
+        """It closes as for any line, and the seat goes on: its owner is asked to clear no screen."""
+        press, seat = self.press, self.seat["name"]
+        config.record_hook_fact(seat, {"event": "StopFailure", "at": NOW - 300})
+        spent = {"since": NOW - 600, "continue": True, "until": NOW - 1, "reason": "spent"}
+        watch.seat_write(seat, state="at_prompt", usage_wait=spent)
+        self.show(""), setattr(self, "pane", ANSWER)
+        with patch.object(self, "press", side_effect=lambda *key: (press(*key), setattr(self, "pane", self.base))), \
+                patch.object(watch.usage, "collect", return_value={"anthropic": {"meters": [], "resets": 0}}), \
+                patch.object(watch, "_resume_on") as resumed, patch.object(watch, "_announce_health"):
+            for early, moves in (1, 0), (0, 1):
+                self.untouched(watch.DRAFT_STILL - early)
+                watch.usage_waits(self.cfg, watch.load_state(), lambda _: None)
+                self.assertEqual((resumed.call_count, self.keys), (moves, ["Space"] * moves))
+                moves or self.assertEqual(watch.seat_read(seat)["usage_wait"], spent)
+
+    def test_an_open_answer_makes_no_card_of_a_parked_run(self):
+        self.show(""), setattr(self, "pane", ANSWER), self.untouched(1)
+        with patch.object(notify, "shaped") as card:
+            self.assertIs(watch.tell_parked("20260101-0900-api", "review", self.seat["name"], lambda _: None), False)
+        card.assert_not_called()    # the seat's own chat hears it once its owner is done
 
     def test_text_comes_back_at_once_though_the_line_s_enter_was_the_last_key_its_terminal_took(self):
         press = self.press
