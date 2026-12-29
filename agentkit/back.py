@@ -133,6 +133,7 @@ def _restored(live, moved, said, titles=(), output=""):
     versions.keep_link().unlink(missing_ok=True)
     code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
     if code:
+        pending.write_bytes(b"")    # an ordinary install retry: a later merge can fix it
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)
         return 1
     pending.unlink()

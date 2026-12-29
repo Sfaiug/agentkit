@@ -48,6 +48,13 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
         self.assertEqual((self.head(), versions.keep_link().is_symlink()), (self.new, True))
         return before
 
+    def advance(self):
+        seed = self.root / "seed"
+        retries.git(seed, "commit", "--allow-empty", "-m", "third")
+        retries.git(seed, "push", "origin", "main")
+        self.assertEqual(self.move(), 0)
+        return retries.git(seed, "rev-parse", "HEAD")
+
     def test_a_move_chosen_before_the_put_back_goes_nowhere(self):
         before = self.moved()
         with patch.dict(os.environ, QUIET):
@@ -123,11 +130,21 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
         self.assertIsNone(update._hold())
         update.put_back_hand_back(self.new, "went back", ["FAIL  3: smoke"], config.STATE / "output")
         self.assertIn("FAIL  3: smoke", update._hold()["line"])
-        seed = self.root / "seed"
-        retries.git(seed, "commit", "--allow-empty", "-m", "notes only")
-        retries.git(seed, "push", "origin", "main")
-        self.assertEqual(self.move(), 0)
+        self.advance()
         self.assertEqual(self.head(), before)
+
+    def test_a_later_merge_can_fix_the_restored_installer(self):
+        before = self.moved()
+        (self.root / "broken").touch()
+        with patch.dict(os.environ, QUIET):
+            self.assertEqual(back.main([]), 1)
+        self.assertEqual(self.head(), before)
+        self.assertTrue((config.STATE / update.PENDING).exists())
+        (self.root / "broken").unlink()
+        self.assertIsNone(versions.relink(self.clone))
+        third = self.advance()
+        self.assertEqual(self.head(), third)
+        self.assertEqual(retries.git(versions.kept(), "rev-parse", "HEAD"), before)
 
     def test_a_regression_keeps_the_receipt_of_the_line_already_in_the_composer(self):
         def typed(_run, _state, _key, line, _log, receipt, **_kw):

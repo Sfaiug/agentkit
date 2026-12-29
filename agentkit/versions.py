@@ -467,7 +467,9 @@ def switch(live, commit, *, rollback=False):
     intermediate = not rollback and kept()
     if not intermediate:
         tidy(live)
-    new = Path(tempfile.mkdtemp(prefix=f"{commit[:12]}.", dir=config.HOME / VERSIONS))
+    # A client retrying an install must never relink the rejected version as its fallback.
+    prefix = "back." if rollback else f"{commit[:12]}."
+    new = Path(tempfile.mkdtemp(prefix=prefix, dir=config.HOME / VERSIONS))
     code, said = git(repository(), "worktree", "add", "--quiet", "--detach", "--lock", "--reason",
                      LOCKED, str(new), commit)
     if code:

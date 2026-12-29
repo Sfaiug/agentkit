@@ -709,7 +709,7 @@ def startup():
 
 
 def restoring():
-    """The commit being put back, saved before the exchange until its install passes."""
+    """The commit being put back, saved before the exchange until the install is tried."""
     try:
         return (config.STATE / PENDING).read_text()
     except FileNotFoundError:
@@ -802,7 +802,7 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             if cmd is install:
                 # here until install.sh passes: the pull has already moved HEAD, so origin/main
                 # is no longer ahead of it, and only this tells the tick to run it again (go_live)
-                pending.touch()
+                pending.write_bytes(b"")
             say(f"update: $ {shlex.join(cmd)}")
             try:
                 proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
