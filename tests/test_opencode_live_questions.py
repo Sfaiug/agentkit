@@ -91,9 +91,7 @@ class OpencodeLiveQuestions(Sandbox):
             return 0
 
         self.stack.enter_context(patch.dict(os.environ, {
-            "XDG_DATA_HOME": str(self.root / ".local/share"),
             "AGENTKIT_DISCORD_WEBHOOK": "off", "AK_NOTIFY_SINK": "off", "AK_RUN_ROLE": ""}))
-        os.environ.pop("OPENCODE_DB", None)
         self.stack.enter_context(patch.object(notify, "post", side_effect=post))
         self.stack.enter_context(patch.object(notify, "terminal_notice"))
         self.stack.enter_context(patch.object(orch, "tmux_out", return_value=(0, "")))

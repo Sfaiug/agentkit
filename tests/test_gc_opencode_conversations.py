@@ -35,7 +35,7 @@ class GcOpenCodeConversations(Sandbox):
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
         self.stack.enter_context(patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "100",
                                                         "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
-        for name in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "XDG_DATA_HOME", "OPENCODE_DB"):
+        for name in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG"):
             os.environ.pop(name, None)
         proc = self.root / "proc"
         proc.mkdir()
