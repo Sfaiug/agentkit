@@ -108,17 +108,21 @@ class QuestionToolAnswers(Sandbox):
                 ([QUESTION], [(QUESTION, {"picked": [], "typed": " "})], [QUESTION]),
                 (["Drop `cache`?", "Drop `*cache*`?"], [("Drop `cache`?", red)], ["Drop `*cache*`?"]),
                 (["Use README?", "Use readme?"], [("Use readme?", red)], ["Use README?"]),
+                (["Drop cache?", "Drop cache?*"], [("Drop cache?*", red)], ["Drop cache?"]),
                 ([QUESTION, QUESTION], [(QUESTION, red)], [QUESTION]), ([QUESTION, QUESTION], [(QUESTION, red)] * 2, [])):
             call = GROK(*answers, asked=asked)
             gate = json.dumps({**call, "hook_event_name": "PreToolUse", "tool_response": None})
-            for asks in (lambda: turn_end.judge(SEAT, gate),
-                         lambda: notify.record(SEAT, "needs", notify.ALSO.join(asked), questions=list(dict.fromkeys(asked)))):
-                with self.subTest(asked=asked, answers=answers):
+            stands = lambda rows: notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
+            keeps = lambda rows: [notify.keep_back(SEAT, row) for row in rows]
+            for asks, choices in ((lambda rows: turn_end.judge(SEAT, gate), ""), (stands, ""),
+                                  (stands, " Options: Red, Blue."), (keeps, " Options: Red, Blue.")):
+                with self.subTest(asked=asked, answers=answers, choices=choices):
                     notify.clear(SEAT)
-                    asks()
-                    self.assertEqual(questions.pending(SEAT), list(dict.fromkeys(asked)))
+                    rows = [title + choices for title in dict.fromkeys(asked)]
+                    asks(rows)
+                    self.assertEqual(questions.pending(SEAT), rows)
                     self.hook(**call)
-                    self.assertEqual(questions.pending(SEAT), left)
+                    self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)
