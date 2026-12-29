@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import activity, config, deliver as delivery, gitcall, record, run, watch
+from agentkit import activity, config, deliver as delivery, gitcall, host, record, run, watch
 
 PID = 999999991
 
@@ -35,6 +35,7 @@ class DeliveryWait(unittest.TestCase):
             "AGENTKIT_RUN_DIR": ""}))
         self.stack.enter_context(patch.object(run.os, "getpid", return_value=PID))
         self.stack.enter_context(patch.object(record, "process_active", return_value=True))
+        self.stack.enter_context(patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, 1, 1)))
         self.stack.enter_context(patch.object(gitcall, "git", return_value="base"))
         config.ensure_dirs()
         directory = config.RUNS / "acme-waiter"
