@@ -420,6 +420,67 @@ class SelectionEvidence(Selection):
                     self.assertRaises(type(stop), self._receipt, head)
                 self.assertFalse(path.exists())
 
+    def _call_review(self):
+        first = "fixture\nclock.start()\n"
+        second = "fixture\nclock::stop()\n"
+        self._commit({"fixture.t": "LOST", "clock.lib": "old", "one.t": first, "two.t": second,
+                      "both.t": first + second, "lost.t": "fixture LOST", "alert.t": "pass"}, "readers")
+        self.base = self.head()
+        self._commit({"fixture.t": "NEXT", "clock.lib": "new"}, "review")
+        self.times = {"fixture.t": 5, "one.t": round_tests.LONGEST - 1, "two.t": 6,
+                      "part.py": 1, "both.t": 5}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["one.t"]))
+        return self.head()
+
+    def test_call_reference_keeps_fill_and_retries_with_fresh_evidence_and_the_first_receipt(self):
+        head = self._call_review()
+        ordinary = ["fixture.t", "one.t", "part.py"]
+        v = verification_patterns
+        with (patch.object(v, "call_references", wraps=v.call_references) as calls,
+              patch.object(verification_coedit, "edits", wraps=verification_coedit.edits) as edits):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "both.t"], {"part.py"}))
+            self.assertEqual(saved["call_matches"], ["both.t"])
+            self.assertEqual(saved["tests"][-1],
+                             dict(name="both.t", reason="call_reference", estimated_seconds=5))
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertEqual((edits.call_count, calls.call_count), (2, 2))
+            self.times["both.t"] = 5.001
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            self.assertEqual((edits.call_count, calls.call_count), (2, 2))
+        self.times["both.t"] = 5
+        with patch.object(v, "call_references", side_effect=RuntimeError):
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+        for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
+            with patch.object(v, "call_references", side_effect=stop):
+                self.assertRaises(type(stop), self._receipt, head)
+
+    def test_removed_reference_has_priority_and_a_missing_signal_leaves_the_other_usable(self):
+        head = self._call_review()
+        self.times["lost.t"] = 5
+        v = verification_patterns
+        with patch.object(v, "call_references", wraps=v.call_references) as calls:
+            chosen, saved = self._receipt(head)
+            self.assertEqual(chosen, ["fixture.t", "one.t", "part.py", "lost.t"])
+            self.assertEqual(saved["tests"][-1]["reason"], "removed_reference")
+            self.assertEqual(saved["call_matches"], ["both.t"])
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            calls.assert_called_once()
+        with patch.object(v, "removed_references", side_effect=RuntimeError):
+            self.assertEqual(self._receipt(head), ([*chosen[:-1], "both.t"], saved))
+
+    def test_call_reference_retry_can_publish_missing_repair_alerts(self):
+        head = self._call_review()
+        self.times["alert.t"] = 1
+        first, saved = self._receipt(head)
+        self.assertEqual(first, ["fixture.t", "one.t", "alert.t", "both.t"])
+        self.assertEqual(saved["tests"][2]["reason"], "fill")
+        chosen, updated = self._receipt(head, waiting_on={"fixed": True})
+        self.assertEqual(chosen, first)
+        self.assertEqual(updated["tests"][2]["reason"], "repair_batch_alert")
+        self.assertEqual(updated["tests"][-1], saved["tests"][-1])
+        self.assertEqual(updated["call_matches"], ["both.t"])
+
     def test_call_matches_include_chosen_peers_but_only_observe_an_extra_winner_once(self):
         common = "import fixture\nclock.start()\n"
         full = common + "clock::stop()\nfixture LOST\n"

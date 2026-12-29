@@ -1,6 +1,6 @@
 """Indirect test candidates from filename patterns, file names and changed identifiers in Git trees.
 
-`round_tests.chosen` can require a single cheap match from `removed_references` on a sharded review.
+`round_tests.chosen` can require one cheap match from `removed_references` or `call_references` on a sharded review.
 """
 
 from collections import Counter, defaultdict
