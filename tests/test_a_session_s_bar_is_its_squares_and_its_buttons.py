@@ -124,8 +124,14 @@ class SquaresAndButtons(Sandbox):
         tasks.append(menu.Task(1, "waiting", "fix-api", "stalled"))
         self.dress(tasks, "working")
         left = "  ■□□  ■□□  ■□□  ■■□"
-        for extra in ("", "   1-2 building 2m", "   3 building 1m", "   4 stalled"):
-            left += extra
+        for extra in ("", "   4 stalled", "   1-2 building 2m   4 stalled",
+                      "   1-2 building 2m   3 building 1m   4 stalled"):
+            self.assertEqual(self.line(len(left + extra + BUTTONS)), (left + extra, BUTTONS))
+
+    def test_a_wait_too_long_to_explain_leaves_room_for_a_shorter_label(self):
+        self.dress([menu.Task(0, "moving", "acme", "building", 910, 1000),
+                    menu.Task(2, "waiting", "fix-api", "waiting for tests", 810, 1000)], "working")
+        for left in ("  ■□□  ■■■   1 building 1m", "  ■□□  ■■■   2 waiting for tests 3m"):
             self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
 
     def test_the_first_redraw_can_read_an_older_sessions_squares_and_question(self):

@@ -80,9 +80,10 @@ TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left pa
 CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
-# Line two: all explanations, then the first two or one; without them, every task's squares
+# Line two: all explanations, then two or one favouring waits, then the shortest.
+# Without explanations, every task's squares
 # with the seat's reason and alone, again cut to six, then to one (`whys`).
-DETAILS = {"@ak_why_all": None, "@ak_why_two": 2, "@ak_why_one": 1}
+DETAILS = ("@ak_why_all", "@ak_why_two", "@ak_why_one", "@ak_why_short")
 # Keep the names an older session already has when the new layout arrives before its text.
 COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 WHYS = (*DETAILS, *COMPACT)
@@ -312,7 +313,7 @@ def _details(tasks):
         end = start + sum(1 for _ in group) - 1
         if text:
             number = str(start) if start == end else f"{start}-{end}"
-            yield f"{number} {text}" if len(tasks) > 1 else text
+            yield tasks[start - 1][1], f"{number} {text}" if len(tasks) > 1 else text
         start = end + 1
 
 
@@ -338,7 +339,13 @@ def whys(info):
     # Each choice carries its own squares: even a redraw between two set-options on a
     # long write cannot put an old explanation beside new squares.
     details = list(_details(tasks))
-    return ["   ".join([compact[0], *details[:limit]]) for limit in DETAILS.values()] + compact
+    # A grey square alone cannot tell a queue from a stall. When space runs out,
+    # keep the waits first, still printing the selected labels in square order.
+    order = range(len(details))
+    priority = sorted(order, key=lambda i: details[i][0] == "moving")
+    shortest = min(priority, key=lambda i: terminal.cells(details[i][1]), default=None)
+    choices = (order, sorted(priority[:2]), priority[:1], [] if shortest is None else [shortest])
+    return ["   ".join([compact[0], *(details[i][1] for i in pick)]) for pick in choices] + compact
 
 
 def sessions():
