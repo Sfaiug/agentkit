@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from functools import partial
 
 from . import command_help, config
 
@@ -586,7 +587,9 @@ def check_disputes(turn, records):
                            + '\nor concede with `ak hand-in concede path:line "why"`.')
 
 
-def failed_checks(turn, commands):
+def failed_checks(turn, commands, *, thrown=False):
+    """Those of the named `commands` that fail in the turn's checkout, each with its last lines.  With
+    `thrown` each runs in a copy of it as it stands, which goes with whatever the command did there."""
     from . import record, worker
     timeout = shutil.which("timeout")
     if not timeout:
@@ -597,6 +600,7 @@ def failed_checks(turn, commands):
     for key in (ENV, CONTINUE, FINDINGS_ENV, CHECKS_ENV):
         env.pop(key, None)
     failed = []
+    run = partial(worker.boxed, first="true") if thrown else worker.limited
     for name, command in commands:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -609,15 +613,15 @@ def failed_checks(turn, commands):
             env["PYTHONPYCACHEPREFIX"] = cache
             try:
                 # A timeout kills the group, distinct from a check that itself exits 124.
-                code, _, killed = worker.limited(
+                code, _, killed = run(
                     [timeout, "-s", "KILL", str(left), "bash", "-c", command], left,
                     silence=checks.get("silence", record.SILENCE_MINUTES * 60),
                     # The declared bound holds off the turn's silence, not this check's.
                     declared=lambda pid: False, activity=output.name, output=output,
                     cwd=turn["workspace"], env=env, stdin=subprocess.DEVNULL,
                     stderr=subprocess.STDOUT)
-            except (FileNotFoundError, PermissionError):
-                continue
+            except (OSError, subprocess.SubprocessError, config.Error):
+                continue    # it could not run here, or not in a copy: ak runs it again after the turn
             if proof_failed({"returncode": code, "killed": killed}):
                 tail = "\n".join(output_excerpt(output).splitlines()[-10:])
                 failed.append(f"{name} [exit {code}]\n{tail}")
@@ -630,7 +634,7 @@ def check_fixer_proofs(turn, records):
         (f"{finding['path']}:{finding['line']} - {finding['what']}", command)
         for finding in turn.get("findings", [])
         if (command := finding["evidence"].get("run"))
-        and (finding["path"], finding["line"]) not in disputed])
+        and (finding["path"], finding["line"]) not in disputed], thrown=True)
     if failed:
         raise config.Error("done refused: earlier findings still fail:\n" + "\n".join(failed)
                            + '\nFix the code or dispute the finding with '

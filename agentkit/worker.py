@@ -749,7 +749,8 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             began, kills = time.monotonic(), oom_kills()
             if check:
                 cmd = check.launch(cmd)
-            code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
+            # what the caller says of a bound goes before the box's own word
+            code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **{**spawn, **kwargs})
             if oom_kills() > kills:
                 box.spilled(cwd).touch()
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:

@@ -66,31 +66,53 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.assertEqual((self.workspace / "api.py").read_text(), "answer = 1\n")
 
     def test_a_dispute_must_pass_and_then_skips_every_proof_at_its_site(self):
-        self.findings.append(self.finding("touch replayed; exit 1"))
+        self.findings.append(self.finding("exit 1"))
         self.start()
         result = self.cli("dispute", "api.py:1@1", "The proof uses an obsolete API.", "--run", "false")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self.cli("done").returncode, 2)
-        (self.workspace / "replayed").unlink()
         result = self.cli("dispute", "api.py:1@1", "The proof uses an obsolete API.", "--run", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         # A resumed fixer keeps the dispute that its previous turn handed in.
         self.start(previous=self.file)
         result = self.cli("done")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.workspace / "replayed").exists())
         self.assertEqual(len(hand_in.read(self.file).disputes), 1)
 
     def test_every_undisputed_proof_runs_and_reports_its_last_lines(self):
         self.findings = [self.finding("printf 'start\\n'; seq 1 30; exit 1"),
-                         self.finding("touch second-proof; echo last failure; exit 7", line=2)]
+                         self.finding("echo last failure; exit 7", line=2)]
         self.start()
         result = self.cli("done")
         self.assertEqual(result.returncode, 2, result.stderr)
         for message in ("api.py:1", "api.py:2", "exit 1", "exit 7", "29\n30", "last failure"):
             self.assertIn(message, result.stderr)
         self.assertNotIn("\nstart\n", result.stderr)
-        self.assertTrue((self.workspace / "second-proof").exists())
+
+    def test_a_proof_runs_in_a_copy_that_goes_with_it(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@localhost", *args],
+                                  cwd=self.workspace, check=True, capture_output=True, text=True).stdout
+
+        def found():
+            return (git("status", "--short", "--ignored"), git("branch", "-v"),
+                    {path.name: path.read_text() for path in self.workspace.iterdir() if path.is_file()})
+        (self.workspace / ".gitignore").write_text("local.env\n")
+        git("init", "-q"), git("add", "."), git("commit", "-qm", "base")
+        for name in ("local.env", "new.py"):
+            (self.workspace / name).write_text("mine\n")
+        # it needs all the fixer has, then writes, deletes, commits and moves on to another branch
+        self.findings = [self.finding(f"cat local.env new.py && {self.command} || exit 1; "
+                                      "echo 'answer = 2' | tee api.py > junk.py; rm local.env .gitignore; mkdir -m 555 "
+                                      "shut; git init -q demo; git add api.py junk.py; git switch -qc probe")]
+        for answer, code in ((0, 2), (1, 0)):
+            with self.subTest(answer=answer):
+                (self.workspace / "api.py").write_text(f"answer = {answer}\n")
+                self.start()
+                before = found()
+                result = self.cli("done")
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(found(), before)
 
     def test_a_proof_reads_the_working_file_even_with_stale_bytecode(self):
         path = self.workspace / "api.py"
@@ -170,12 +192,14 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
                                      2 if fails and not role.startswith("reviewer") else 0, result.stderr)
 
     def test_a_check_stopped_at_either_recorded_limit_allows_done(self):
-        for limits in ({"silence": 0.05}, {"limit": 0.05}):
-            with self.subTest(limits=limits):
-                self.start("executor", checks={"commands": ["exec sleep 30"], **limits})
-                result = self.cli("done")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(hand_in.read(self.file).done)
+        self.findings = [self.finding("sleep 8; exit 1")]
+        for role in ("executor", "fixer"):
+            for limits in ({"silence": 2}, {"limit": 0.05}):
+                with self.subTest(role=role, limits=limits):
+                    self.start(role, checks={"commands": ["sleep 8; exit 1"], **limits})
+                    result = self.cli("done")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(hand_in.read(self.file).done)
 
     def test_without_timeout_on_path_no_check_runs(self):
         bindir = self.root / "check-bin"
