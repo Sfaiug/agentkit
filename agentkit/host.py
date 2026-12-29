@@ -400,8 +400,9 @@ def _read_number(path, *, bytes_to_mb=False):
     return value / (1024 * 1024) if bytes_to_mb else value
 
 
-def _swap_mb(cgroup):
-    """A cgroup's memory in swap in MB, 0 where none is accounted.
+def _swap_mb(cgroup, *, missing=0.0):
+    """A cgroup's memory in swap in MB. An early wake needs to distinguish an unread counter
+    (`missing=None`) from a measured zero. Ordinary readings charge zero for either.
 
     Named beside RAM, never added to it: a cap bounds RAM alone, the kernel moves cold pages
     to swap to make room, and what paging them back costs shows as memory pressure, which the
@@ -409,7 +410,8 @@ def _swap_mb(cgroup):
     slice for a day (25 Oct 2026); only the runs slice's swap past `swap_allowance_mb` takes a
     run's room.
     """
-    return _read_number(Path(cgroup) / "memory.swap.current", bytes_to_mb=True) or 0.0
+    value = _read_number(Path(cgroup) / "memory.swap.current", bytes_to_mb=True)
+    return missing if value is None else value
 
 
 def swap_allowance_mb(cap_mb):

@@ -96,7 +96,8 @@ RULES = [
     {"name": "host readings",
      "flags": (),
      "pattern": r"/proc/meminfo|/proc/loadavg|/sys/fs/cgroup|cgroup\.freeze|"
-                r"\b(cpu|memory|pids)\.(pressure|stat|max|high|current|events)\b|CGROUP_ROOT",
+                r"\b(cpu|memory|pids)\.(pressure|stat|max|high|current|events)\b|"
+                r"\bmemory\.swap\.current\b|CGROUP_ROOT",
      "names": r"/sys/fs/cgroup/(memory\.(events|peak|max)|cpu\.stat)",
      "home": ("agentkit/host.py", "tools/machine.sh"),
      "max": 0},

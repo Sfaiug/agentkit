@@ -1041,9 +1041,9 @@ def _measured_limits(readings):
 def _group_state(units, limits, minimum, peak, starting):
     with host.pinned_cgroup():
         readings = _run_readings(shared_memory=True, memory_only=True, units=units)
-        # _swap_mb also reports zero on a read error. Confirm any zero in the same slice.
+        # A missing counter can account for the zero. Confirm it in the same slice.
         if (readings.get("runs_memory_swap_mb") == 0
-                and host._read_number(orch.run_slice_cgroup() / "memory.swap.current") != 0):
+                and host._swap_mb(orch.run_slice_cgroup(), missing=None) != 0):
             return None
     if not (now := _measured_limits(readings)) or not limits <= now:
         return None
