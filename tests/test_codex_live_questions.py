@@ -195,28 +195,48 @@ class CodexLiveQuestions(Sandbox):
 
     def test_one_taken_back_asks_no_more_though_codex_still_draws_it(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
-        self.status, launch, calls = "delivered", codex.prepare(SEAT, self.root, None), iter(range(9))
+        self.status, launch, calls = "delivered", codex.prepare(SEAT, self.root, None), iter(range(99))
         prompt = lambda turn: config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", turn]})
-        def ask(title):
-            watch.keep(SEAT, f"{title} Options: 1. Small · 2. Large", question_id=(qid := codex.question_id("call", next(calls))))
+        def ask(title, turn=None, short=False):
+            watch.keep_questions(SEAT, [(f"{title} Options: 1. Small · 2. Large", qid := codex.question_id(f"call{next(calls)}", 0))],
+                                 ask_origin=turn and (["acme", turn], short))
             return qid
-        def skip(*ids):
-            with codex._locked_receipt(launch) as receipt:
-                receipt["skipped_questions"] = list(ids)
+        def skip(title, place, hint=PREV, pane=None):       # Ctrl+] on that card; whether it is recorded
+            pane = pane or [QUEUED[0], f"\x1b[2m  {place}\x1b[0m", f"  \x1b[38;5;75m{title}\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", "    2. Large", "    3. Other", hint]
+            save = codex.skip_observer(SEAT, lambda: "\n".join(pane), launch)()
+            return bool(save and [save()])
         def looked(drawn, word, alerts):
             self.assertEqual(([self.looked(drawn)[0] for _ in "ab"], len(self.posts)), ([word] * 2, alerts), drawn)
 
-        prompt("one"), (way := ask("Which way?")), ask("Which size?"), looked("queued", "needs you", 1)
-        skip(way), notify.settled(), (size := ask("Which size?")), looked("queued", "needs you", 2)     # only the new one is asked
-        pane = [QUEUED[0], "  1 of 2", "  \x1b[38;5;75mWhich size?\x1b[39m", "  \x1b[1;7m› 1. Small\x1b[0m", "    2. Large", "    3. Other", HINT]
-        self.assertIsNone(codex.skip_observer(SEAT, lambda: "\n".join(pane), launch)())     # the old one's skip, though it reads the same
-        skip(size), looked("counting", "working", 2)
+        prompt("one"), ask("Which way?"), ask("Which size?"), looked("queued", "needs you", 1)
+        self.assertTrue(skip("Which way?", "1 of 2", HINT))
+        notify.settled(), ask("Which size?"), looked("queued", "needs you", 1)      # the same words, told of already
+        notify.settled(), looked("queued", "working", 1), ask("Which size?"), looked("queued", "needs you", 1)
+        self.assertFalse(skip("Which size?", "1 of 2", HINT))       # the old one, though it reads the same
+        self.assertTrue(skip("Which size?", "2 of 2"))
+        looked("counting", "working", 1), ask("Which size?"), looked("queued", "needs you", 2)      # skipped since: asked anew
+        notify.settled(), looked("queued", "working", 2), ask("Which color?"), looked("queued", "needs you", 3)     # other words
+        self.assertTrue(skip("Which color?", "2 of 2"))
+        looked("counting", "working", 3)
         ask("Which color?"), notify.settled(), prompt("one")        # as a reply to a card dates the prompt anew
         for drawn in ("queued", "counting", "streaming", "open", "open-last", "open-four-rows"):
-            looked(drawn, "working", 2)
+            looked(drawn, "working", 3)
         self.assertEqual(watch._cut_line(self.cfg, SEAT), watch.MIDTURN_LINE)
         prompt("two"), notify.record(SEAT, "needs", "Which port?"), notify.settled()        # none of the cards drawn now
         self.assertEqual(self.looked("queued")[0], "needs you")
+
+        # a goal's own next turn, which the prompt of a reply in it names first
+        self.looked("worked-on"), self.posts.clear()
+        ask("Which size?", "three"), notify.settled(), looked("counting", "working", 0)
+        color = ask("Which color?", "three")
+        looked("queued", "needs you", 1), prompt("three"), notify.answered(SEAT, self.now, replies=[color]), looked("counting", "working", 1)
+
+        # four rows show no place: a skip there is of the new one only where the old one reads otherwise
+        four = [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small      ", "\x1b[0m "]
+        for turn, old, told in (("four", "Which size?", False), ("five", "Which way?", True)):
+            prompt(turn), ask(old, turn, True), notify.settled(), ask("Which size?", turn, True)
+            self.assertEqual((skip("", "", pane=four), self.looked("", four)[0]), (told, "working" if told else "needs you"), turn)
+            notify.settled()
 
     def card_event(self):
         return notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))

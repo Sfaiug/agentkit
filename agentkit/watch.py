@@ -2915,12 +2915,34 @@ def turn_key(name):
     return turn if native is None else native
 
 
+def taken_back(name):
+    """What `take_back` noted, while that seat's turn is the one it was noted in, else {}."""
+    note = seat_read(name).get("taken_back") or {}
+    return note if turn_key(name) in note.get("turns", ()) else {}
+
+
+def take_back(name, alerted):
+    """Note the cards that seat takes back, which its harness draws until the turn ends: `turns`, the
+    current one and theirs, as no prompt names a goal's own next turn until a reply in it does;
+    `texts`, each with whether its alert, among the ids `alerted`, went out for no question asked
+    since; and `again`, the ids of those asked since that such an alert told of."""
+    from . import questions
+    cards = [q for q in questions.unskipped(name, questions_kept(seat_read(name).get("unasked"))) if q["id"]]
+    if cards:
+        note = taken_back(name)
+        again = note.get("again", [])
+        seat_write(name, taken_back={
+            "turns": [turn_key(name), *note.get("turns", ()), *(q.get("native_turn", q.get("prompted_at")) for q in cards)],
+            "texts": note.get("texts", {}) | {q["text"]: q["id"] in alerted or q["id"] in again for q in cards},
+            "again": again})
+
+
 def cards_left(name, found=None):
     """How many of the cards its harness draws that seat still asks, where it took some back in its current
-    turn (`notify.settled`), as those are drawn until the turn ends; else, or where `found` is no card, all."""
+    turn (`take_back`), as those are drawn until the turn ends; else, or where `found` is no card, all."""
     # a window of four rows cuts an opened card off as it does a dialog that stops the turn
     card = not found or (rule := found.get("rule")) == notify.QUEUED_RULE or (rule, found.get("hooked")) == ("asking.choice", "working")
-    return len(_turn_questions(name)) if card and seat_read(name).get("taken_back") == [turn_key(name)] else math.inf
+    return len(_turn_questions(name)) if card and taken_back(name) else math.inf
 
 
 def _turn_questions(name, data=None):
@@ -3591,6 +3613,11 @@ def keep_questions(name, questions, ask_origin=None):
                 origins = AskOrigins(name, native)
                 fields.update(origins.observe(data, kept, questions, ask_origin[1]))
             native = ask_origin[0] if ask_origin else native
+            note = data.get("taken_back") or {}
+            for text, question_id in questions if (native or turn) in note.get("turns", ()) else ():
+                if question_id and note["texts"].get(text):     # its alert went out: this one takes it over
+                    note = {**note, "texts": {**note["texts"], text: False}, "again": [*note["again"], question_id]}
+                    fields["taken_back"] = note
             kept.extend({"text": text, "at": time.time(), "id": question_id,
                          "asked_again": data.get("asked_again"), "prompted_at": turn,
                          **({"native_turn": native} if native is not None else {})}

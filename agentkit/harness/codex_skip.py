@@ -262,5 +262,9 @@ def observer(seat, capture, receipt=None):
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
+            # one taken back that reads the same is drawn still, and four rows show no place to tell them by
+            back = [{"id": None, "text": text} for text in watch.taken_back(name).get("texts", ()) if _matches_title(text, title)]
+            if back and not (detail and _match_option([*matched, *back], title, detail) == {qid}):
+                return None
         return functools.partial(save, qid)
     return observe
