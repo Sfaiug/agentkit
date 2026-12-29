@@ -966,7 +966,24 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.dict(os.environ, GIT_DIR=str(owner / ".git")):
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
-        run.git(narrow, "remote", "add", "origin", "origin")
+        # Both URL checks see the project even if the whole advertisement
+        # falls between a script's unset-all and add of the same URL.
+        run.git(narrow, "remote", "add", "origin", str(origin))
+        real_run = gitcall.run_capped
+
+        def between_writes(cmd, *args, **kwargs):
+            if "ls-remote" not in cmd:
+                return real_run(cmd, *args, **kwargs)
+            run.git(narrow, "config", "--unset-all", "remote.origin.url")
+            try:
+                return real_run(cmd, *args, **kwargs)
+            finally:
+                run.git(narrow, "config", "--add", "remote.origin.url", str(origin))
+
+        with patch.object(gitcall, "run_capped", side_effect=between_writes):
+            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+
+        run.git(narrow, "remote", "set-url", "origin", "origin")
         fetch = run.git(narrow, "config", "--get", "remote.origin.fetch")
         self.assertEqual(transitions.upstream_sha(narrow, "origin/main"),
                          run.git(nested, "rev-parse", "HEAD"))
@@ -985,8 +1002,6 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             run.git(narrow, "config", "remote.origin.url", "")
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
         self.assertEqual(run.git(narrow, "config", "--get", "remote.origin.fetch"), fetch)
-
-        real_run = gitcall.run_capped
 
         def change_on_timeout(cmd, *args, **kwargs):
             if "ls-remote" in cmd:
