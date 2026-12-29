@@ -421,6 +421,18 @@ class SuitePieces(unittest.TestCase):
 
         class Queue(gate._Pieces):
             def retry(queue, *args):
+                if during == "claim":
+                    # A waiting place woken by done() still owns the queue at the first try.
+                    acquire = queue.cond.acquire
+
+                    def contend(blocking=True):
+                        if not blocking:
+                            return False
+                        self.assertFalse(hold.lock._is_owned())
+                        queue.cond.acquire = acquire
+                        return acquire()
+
+                    queue.cond.acquire = contend
                 with patch.object(queue.cond, "wait_for", poll):
                     return super().retry(*args)
 
@@ -485,7 +497,8 @@ class SuitePieces(unittest.TestCase):
 
     def test_a_late_red_can_take_a_fresh_turn_but_still_owes_confirmation_or_replay(self):
         self.assertEqual(self.late_red(1), (["alone", "end", "alone"], [1, 1, 1]))
-        self.assertEqual(self.late_red(0), (["alone", "end", "3/4"], [1, 0, 0]))
+        for during in (None, "claim"):
+            self.assertEqual(self.late_red(0, during), (["alone", "end", "3/4"], [1, 0, 0]))
         for answer, exits in ((2, [2]), (-15, [-15]), (gate.SUITE_BUSY, [])):
             self.assertEqual(self.late_red(answer),
                              (["alone", "end", "alone", "3/4"], [1, *exits, 0, 0]))

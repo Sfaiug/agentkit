@@ -1671,8 +1671,8 @@ class _GateHold:
 
     def take(self, stopped, wanted=None, claim=lambda: True, claims=None, *, fresh=False):
         """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
-        `give` it back. With `fresh`, try once for a newly admitted turn, never waiting on
-        an idle turn for room or a claim.
+        `give` it back. With `fresh`, try once for a newly admitted turn and give it back
+        if room is lost. A busy claim lock still gets the ordinary retry.
 
         One piece takes at a time, and `claim()`s its turn, under the hold's lock, before the
         next looks: one claimed after read as still waiting, and the next asked the host for a
@@ -1707,7 +1707,7 @@ class _GateHold:
                 freed = ()
                 fits = running_at_check = busy = since = None
                 while not stopped():
-                    if fresh and (busy or fits is False):
+                    if fresh and fits is False:
                         return None
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
