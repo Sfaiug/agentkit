@@ -1,16 +1,22 @@
-"""Only the warm server replaces the hook socket, even across an install."""
+"""Only the warm server, or a tick's looker with none up, replaces the hook socket, even across an
+install."""
 
 from contextlib import chdir, ExitStack
 import errno
 import json
 import os
+from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
+import time
 import unittest
 
 from test_capacity_warm_archive import WarmProcesses
+
+# A tick: it starts that command, and ends before it does
+TICK = "import subprocess, sys; subprocess.Popen(sys.argv[1:]); sys.stdin.read()"
 
 
 class HookSocket(WarmProcesses):
@@ -49,6 +55,32 @@ class HookSocket(WarmProcesses):
         self.assertNotIn(self.looker, self.pids("fork"))
         self.ask(5)
         self.assertEqual(self.pids("unlink"), [first, self.server.pid])
+
+    def test_a_ticks_looker_answers_until_the_server_of_a_menu_in_another_environment_does(self):
+        tick = subprocess.Popen([sys.executable, "-c", TICK, sys.executable, self.script, "look"],
+                                env=self.home.env, stdin=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(self.stop, tick)
+        alone = self.heard("listening")
+        tick.communicate()
+        self.ask()
+        self.start("look")                      # the next tick's, beside it
+        self.assertEqual(self.server.wait(timeout=20), 0)
+        self.ask()
+        self.home.stamp.write_text(str(time.time()))    # installed over, it goes on as the new code
+        with ExitStack() as probes:
+            self.until(lambda: b"warm.py" in Path(f"/proc/{alone}/cmdline").read_bytes()
+                       and not probes.enter_context(socket.socket(socket.AF_UNIX)).connect_ex(
+                           self.look.name), "the new code's looker")
+        self.ask()
+        self.home.env["XDG_CONFIG_HOME"] = str(self.home.root / ".config")   # a shell's, not cron's
+        self.start()
+        self.check_warm()
+        self.exited(alone)
+        self.until(lambda: len(self.pids("listening")) == 2, "the server's looker")
+        self.ask()
+        self.start("look")                      # ... and one beside the server
+        self.assertEqual(self.server.wait(timeout=20), 0)
+        self.assertEqual(len(self.pids("listening")), 2)
 
     def test_installed_looker_wakes_just_before_unlinking(self):
         legacy = self.home.socket.with_suffix(".look")

@@ -121,8 +121,8 @@ class WarmProcesses(unittest.TestCase):
         new.write_text(json.dumps({"state": "pass", "title": title, "repo": str(self.archive)}))
         new.replace(self.archive / "run.json")
 
-    def start(self, **env):
-        self.server = subprocess.Popen([sys.executable, self.script, "serve"],
+    def start(self, what="serve", **env):
+        self.server = subprocess.Popen([sys.executable, self.script, what],
                                        env={**self.home.env, **env}, start_new_session=True,
                                        stdin=subprocess.DEVNULL)
         self.addCleanup(self.stop, self.server)
@@ -254,6 +254,6 @@ class SharedArchive(WarmProcesses):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["serve"]:
+    if sys.argv[1:] in (["serve"], ["look"]):
         serve()
     unittest.main()

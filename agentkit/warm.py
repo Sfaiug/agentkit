@@ -10,7 +10,9 @@ menu back from a seat does (`menu.Live.back`).  An open screen subscribes over t
 (`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
 than poll.  `stop_seat` stops a seat through that socket, under the same rule, in a fork with the
 imports done.  The reader parses the runs before it forks the looker (`looker`), so both reuse
-the same parse of each unchanged run.json (`parsed`).
+the same parse of each unchanged run.json (`parsed`).  A tick starts a looker alone, where there
+are seats: a look runs in its client's environment, but a read in its server's, which only a menu
+can give the menus'.  A server up later binds the hook socket in that looker's place.
 
 Anything amiss goes cold: with no server, or one silent for WAIT, a menu reads for itself, and
 starts a server behind its first frame (`start`) where an install is stamped -- only there can one
@@ -73,11 +75,12 @@ def _exactly(conn, size, deadline=None):
     return data
 
 
-def _start(repo):
-    """A server, unmarked: it outlives whatever `ak` started it.  Beside another it ends at once."""
+def _start(repo, what="serve"):
+    """A server, or for `look` a looker alone, unmarked: it outlives whatever `ak` started it.
+    Beside another it ends at once."""
     import subprocess
     try:
-        subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
+        subprocess.Popen([sys.executable, os.path.join(repo, "agentkit", "warm.py"), what],
                          env={key: value for key, value in os.environ.items() if key not in _STRIP},
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
@@ -85,11 +88,12 @@ def _start(repo):
         pass             # the menu opens all the same, and the next one starts one
 
 
-def start():
-    """A server for the menus to come, by the live checkout alone and where an install is stamped."""
+def start(what="serve"):
+    """A server for the menus to come, or for `look` a looker alone for the seats' events, by the
+    live checkout alone and where an install is stamped."""
     from . import config, notify, update
     if notify.installed_at() and update.publishes():
-        _start(str(config.REPO))
+        _start(str(config.REPO), what)
 
 
 def cross(variable, data):
@@ -656,14 +660,24 @@ def stop_seat(name, dry_run=False, wait=None):
 
 if __name__ == "__main__":
     REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    if sys.argv[1:] == ["serve"]:
+    if sys.argv[1:] in (["serve"], ["look"]):
         import fcntl
         state, base = place(REPO)
+        alone = sys.argv[1] == "look"
         try:
-            lock = os.open(os.path.join(state, base + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            os.chdir(state)
+            if alone:                  # until it leaves: a POSIX lock, which no look it forks holds
+                mine = os.open(base + "-hook.lock", os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.lockf(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock = os.open(base + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             sys.exit(0)                # one is up already
         sys.path[0] = REPO             # the package, not this directory's modules by bare names
+        if alone:
+            hook, ino = _bind(hook_name(base))
+            os.close(lock)             # the server's, held only to bind: a menu's may come up
+            from agentkit import looker
+            looker.serve(hook, ino, reader=0)
         from agentkit import warm
         warm.serve(lock)
