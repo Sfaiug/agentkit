@@ -680,7 +680,10 @@ def answer_written(name, at=None, wait=0):
                 elif past := [q["id"] for q in kept if isinstance(q["id"], str) and q["id"] and q.get("at", math.inf) < message["at"]]:
                     # It replies to no card and puts away each asked before it; what stands is judged by its own date, below.
                     with session_lock(name) as locked, ExitStack() as after:
-                        native_answered = bool(_answered_kept(locked, past, message["at"], {}, {}, after=after)) or native_answered
+                        took = _answered_kept(locked, past, message["at"], {}, {}, after=after)
+                    if took:
+                        native_answered = True
+                        watch.forget(name, acknowledge=False, opening=True)    # they took the seat over, as by opening it
     if watch.seat_read(name).get("unasked"):
         with session_lock(name) as locked:
             ask_kept(locked, ended=True)
