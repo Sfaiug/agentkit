@@ -498,11 +498,16 @@ class Parked(unittest.TestCase):
                     self.assertEqual(env["GIT_DIR"], "/nowhere/.git")
                     self.assertNotIn("GIT_CONFIG_COUNT", env)
                     self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+                    self.assertTrue(callable(read.call_args.kwargs["before_retry"]))
                     self.assertEqual(origin.call_args.args, ("/nowhere", "remote", "get-url", "origin"))
                     self.assertEqual(origin.call_args.kwargs["env"], env)
                 with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
                     # a sha256 repository's 64-char oids count as an answer too
                     self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
+            with patch.object(gitcall, "git_out", side_effect=[
+                    (0, "https://example.invalid/repo.git"), (2, "error: No such remote 'origin'")]), \
+                    patch.object(deliver, "remote_tip", return_value=(0, sha, "")):
+                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,
