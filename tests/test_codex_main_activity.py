@@ -291,7 +291,7 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 (("q1", 40, one, "q1"), (None, 40, works, None), (None, 40, side, None),
                  ("q2", 40, side, "q2"), (None, 40, one, "q1 Also: q2"), (None, 40, side, "q2"),    # one drawn of two
                  (None, 40, two, "q1 Also: q2"), (None, 40, side, "q1 Also: q2")),      # both drawn: q1 is back
-                (("q1", 40, one, "q1"), (None, 40, pager, None), (None, 40, side, "q1")),      # not the chat itself
+                (("q1", 40, one, "q1"), (None, 40, pager, "q1"), (None, 40, side, "q1")),      # not the chat itself
                 (("q1", 4, "\n".join(COMPOSER[:4]), "q1"), (None, 40, works, None), (None, 40, side, None)),
                 (("q1", 40, side, "q1"), (None, 40, works, None), (None, 40, side, None))):
             watch.seat_write("acme", unasked=None, ask_origin=None, queued_questions=None, queued_group=None,

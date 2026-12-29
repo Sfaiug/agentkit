@@ -2896,6 +2896,12 @@ def _pane_frame(pane, server):
     return (height, captured) if height > 0 and strip_sgr(captured).strip() else None
 
 
+def _queue_hidden(harness, frame):
+    """Whether that launch pane has no room for the queue: too few rows, or a card open in it that is
+    taller, which draws its question alone, every row indented, and no composer at the left edge."""
+    return frame[0] < screen(harness)["queue_rows"] or not re.search(rf"(?m)^[{PROMPT}]", strip_sgr(frame[1]))
+
+
 def _launch_frame(name, server):
     return _pane_frame(pane, server) if (pane := orch.launch_pane(name, server)) else None
 
@@ -2954,7 +2960,7 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     cards = dict.fromkeys(hidden, True) | cards
     waits = {qid for qid, waiting in cards.items() if waiting}
     if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
-            and (launch := frame()) and launch[0] >= limit
+            and (launch := frame()) and not _queue_hidden(harness, launch)
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
             and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
         cards = dict.fromkeys(cards, False)
@@ -2981,7 +2987,7 @@ def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False)
     origins, active = AskOrigins.reading(name, seat_read(name)) if retire else (None, ())
     if check or active:
         frame = frame()
-        if active and frame and frame[0] >= limit:
+        if active and frame and not _queue_hidden(harness, frame):
             origins.retire(active)
     if beside:
         cards = previous.get("queue_cards") or {}
@@ -2993,12 +2999,13 @@ def _clipped_queue(name, harness, pane, found, previous, frame, *, retire=False)
         # leave as many of the confirmed ids as were drawn. A count alone never says which went.
         live = {q["id"] for q in _turn_questions(name)}
         try:
-            hidden = frame and frame[0] < limit and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE)
+            hidden = (frame and _queue_hidden(harness, frame)
+                      and screen_state(harness, frame[1])[:2] != ("asking", notify.QUEUED_RULE))
         except config.Error:
             hidden = False
         exact = hidden and live <= set(group) and len(live) == previous["queued_group"]["drawn"]
         return [qid for qid in group if qid in live] if exact else []
-    if frame is None or frame[0] < limit:
+    if frame is None or _queue_hidden(harness, frame):
         return candidates if frame is not None or held else []
     try:
         return candidates if screen_state(harness, frame[1])[:2] == ("asking", notify.QUEUED_RULE) else []
@@ -5307,7 +5314,7 @@ def unseen(launched, harness, pane):
         found = observed(name, harness, pane, previous, time.time())
         limit, asks = screen(harness)["queue_rows"], _first_asks(name, previous)
         frame = _look_frame(name, {"name": name})
-        if asks and limit is not None and frame() and frame()[0] >= limit:
+        if asks and limit is not None and frame() and not _queue_hidden(harness, frame()):
             # hiding none, unlike any reading published: it wakes the look that retires them
             # (`_clipped_queue`), published before them or since
             asks = [asks[0], []]

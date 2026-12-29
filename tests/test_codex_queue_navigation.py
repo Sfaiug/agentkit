@@ -218,7 +218,7 @@ class CodexQueueNavigation(CodexLiveQuestions):
         seat = {"name": SEAT, "pane": "%3", "legacy": True}
         ids = [codex.question_id("call_1", n) for n in range(3)]
         other, queued = WORKING, "\n".join(PANES["recounting"])
-        short, whole = (8, queued), (9, WORKING)
+        short, whole = (8, queued), (9, WORKING + "\n›")
 
         def ask(turn, questions):
             native = ["acme", turn]
@@ -436,6 +436,28 @@ class CodexQueueNavigation(CodexLiveQuestions):
                 prompt(sid, tid, reply_msg(qid, f"Which item {idx}?", "One") if last else "Other")
                 last and notify.answered(SEAT, self.now + 1, typed=self.now + 1, replies=[qid])
                 self.assertEqual((state()["word"], look("clipped", clipped)), ("working", "working"))
+
+    def test_a_card_open_and_taller_than_its_window(self):
+        # Codex 0.180.0 at 40x9 draws its question alone, over the answer begun, if any
+        tall = ["", *(f"  \x1b[38;5;75m{row}\x1b[39m" for row in (
+            "Should the old pages stay up after", "the move?", "", "The new site has every page of the",
+            "old one except the 14 press releases", "from before 2020. Eleven of them")), "  \x1b[2mType your answer\x1b[0m", ""]
+        begun, ids = [*tall[:-2], "  \x1b[1m\x1b[38;5;75m› 3. \x1b[0mq", ""], [codex.question_id("call_1", n) for n in range(2)]
+        config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": self.now, "native_turn": ["acme", "first"]})
+        ask = lambda n, short: watch.keep_questions(SEAT, [(f"Which shape {n}?", ids[n])], (["acme", "first"], short))
+        self.status = "delivered"
+        with patch.object(orch, "launch_pane", return_value="%7"), patch.object(watch, "_pane_frame") as frame:
+            def look(rows, height=9):
+                frame.return_value = height, "\n".join(rows)
+                return self.looked("tall", rows)[0]
+
+            ask(0, False)
+            self.assertEqual([look(rows) for rows in (PANES["counting"], tall, begun, tall)], ["needs you"] * 4)
+            self.assertEqual((self.posts, self.card_event()["question_ids"]), (["🙋 Needs you · " + SEAT], ids[:1]))
+            self.assertEqual(look(COMPOSER), "working")     # gone, with its composer back
+            # asked in a window too short for any queue, which grows with the card open
+            ask(1, True)
+            self.assertEqual([look(COMPOSER[:4], 4), look(tall), look(COMPOSER)], ["needs you", "needs you", "working"])
 
     def test_skip_clipped(self):
         receipt = codex.prepare(SEAT, self.root, None)
