@@ -218,7 +218,8 @@ main() {
                            | select([.value | .. | strings | select(test("\\S"))] != [])
                            | .key as $id | .card | row((.question | strings) // $id)]
                         | select(. != [])
-                        | {said: ., asked: [$call.tool_input.questions[]? | objects | select(.question | strings) | row(.question)]}' <<<"$payload" 2>/dev/null); then
+                        | {said: ., asked: [$call.tool_input.questions[]? | objects
+                                            | select(.question | strings) | row(.question)]}' <<<"$payload" 2>/dev/null); then
     owner=false
   fi
   # A prompt's news is the hook's output; nothing else it hears says anything.
