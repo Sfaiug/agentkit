@@ -93,6 +93,23 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             self.assertEqual(sizes, [2, 1])
             self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
 
+    def test_a_short_last_batch_also_reads_the_listed_blobs(self):
+        self.commit({"shop.py": "cart_total(receipt_lines)\n"})
+        names = [CART, LOGIN, "tests/helper.py", RECEIPT, "tests/gone.py"]
+        args = self.repo, self.base, names, {"shop.py"}, set()
+        expected = alike_tests.scores(*args)
+        read, requests = alike_tests._run, []
+
+        def capture(wt, cmd, *args, data=None):
+            if cmd == "cat-file":
+                requests.append(data.split(b"\0")[:-1])
+            return read(wt, cmd, *args, data=data)
+
+        with patch.object(alike_tests, "_BATCH", 3), patch.object(alike_tests, "_run", capture):
+            self.assertEqual(alike_tests.scores(*args), expected)
+        blob = self.git("rev-parse", f"{self.base}:{RECEIPT}").encode()
+        self.assertEqual(requests[-1], [blob, f"{self.base}:tests/gone.py".encode()])
+
     def test_scoring_keeps_only_the_length_and_matches_of_each_file(self):
         self.commit({"shop.py": "cart_total(receipt_lines)\n"})
         read, kept = alike_tests._file_words, {}
