@@ -10847,6 +10847,7 @@ HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of th
 LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
+DISCOVERY_SECONDS = 5  # a tick starts no question about a late deployment after these
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
 # The spaces str.strip strips beyond ASCII, in UTF-8: those of three bytes, and all of them.
 WIDE_SPACE_3 = rb"\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
@@ -11167,10 +11168,10 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     with run_record.record(run_dir) as current:
         if not same_merge(st, current):
             return None
-        current["deployed_passed"] = probes[probe][0]
+        current["deployed_passed"], current["deployed_asked"] = probes[probe][0], now
         if current["deployed_passed"]:
             current.setdefault("deployed_at", probes.get((*probe, "at"), now))
-        st.update({key: current[key] for key in ("deployed_passed", "deployed_at") if key in current})
+        st.update({key: current[key] for key in ("deployed_passed", "deployed_asked", "deployed_at") if key in current})
     return probes[probe][0]
 
 
@@ -11518,8 +11519,11 @@ def broke_after_merge(run_id, log):
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
-    deployment check tell which release is live."""
-    if dry_run:
+    deployment check tell which release is live.  Newer merges are asked only once a release that
+    failed often enough has answered in this tick that it is live: a silent site is asked nothing."""
+    if dry_run or not any(st.get("health_failures", 0) >= REVERT_FAILURES
+                          and probes.get((key, sha, "deployed"), (False,))[0]
+                          for _, _, _, st, sha, *_ in statuses):
         return None
     for release in reversed(statuses):
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
@@ -11567,6 +11571,33 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     if name:
         return release, f"Live health fails; revert run {name}."
     return None
+
+
+def discover_deployments(projects, probes, now, log):
+    """Ask merges past their window whether they are live by now, so a late one is followed again
+    (`after_merge_window`): only those newer than every merge seen deployed.  The project, then the
+    merge, asked longest ago goes first, for DISCOVERY_SECONDS in all: asking every merge on record
+    of a site out of reach held one tick for 4.4 hours."""
+    waiting = []
+    for key, statuses in projects.items():
+        merges = []
+        for _, _, directory, st, sha, _, verdict, _, _ in reversed(statuses):
+            if st.get("deployed_at"):
+                break
+            if sha and st.get("deployed") and verdict != "unknown" and (key, sha, "deployed") not in probes:
+                merges.append((st.get("deployed_asked") or 0, directory, st, sha))
+        if merges:
+            waiting.append((max(asked for asked, *_ in merges), key, merges))
+    until = time.monotonic() + DISCOVERY_SECONDS
+    for _, key, merges in sorted(waiting, key=lambda project: project[:2]):
+        for _, directory, st, sha in sorted(merges, key=lambda merge: merge[0]):
+            if time.monotonic() >= until:
+                return
+            try:
+                if after_merge_deployed(directory, st, key, sha, now, probes):
+                    break
+            except PASS_ERRORS as exc:
+                log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
 
 
 def undone_line(run_dir, run_state, mark, *, save=True):
@@ -11682,9 +11713,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
+    projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
-        statuses = []
+        statuses = projects[key] = []
         expired_health = []
 
         def close_health():
@@ -11859,6 +11891,8 @@ def after_merge_checks(state, dry_run, log, now=None):
         else:
             log(f"run {run_name}'s after-merge notice waits for a live seat at its prompt")
         close_health()
+    if not dry_run:
+        discover_deployments(projects, probes, now + (time.time() - started), log)
 
 
 def runs_health(runs, now):
