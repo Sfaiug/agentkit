@@ -1218,7 +1218,7 @@ def commit_leftovers(wt, log, artifacts, state):
     log("WARN committed uncommitted executor changes: " + ", ".join(dict.fromkeys(real + gone)))
 
 
-def committable_paths(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
+def committable_paths(wt, artifacts=(), env=None, check=False):
     """(the dirty paths a commit of the checkout would take, the leftover junk it leaves): the
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), ignored untracked files and what the
@@ -1228,7 +1228,7 @@ def committable_paths(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     behind without a word.  Of a complete file/directory replacement only the new side is
     named: git drops the old one as it takes the new, and naming the old one too would take
     whatever else its directory holds, or reach through the link in its place."""
-    return _sort_dirty(wt, artifacts, env, check, rev=rev)[:2]
+    return _sort_dirty(wt, artifacts, env, check)[:2]
 
 
 def _sort_dirty(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):

@@ -251,10 +251,15 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assert_saved(wt, state)
 
     def test_a_busy_ref_leaves_the_workers_staging_intact(self):
-        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
-        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-        unlink = Path.unlink
+        unlink, sigmask = Path.unlink, signal.pthread_sigmask
+        self.addCleanup(sigmask, signal.SIG_SETMASK, sigmask(signal.SIG_BLOCK, {signal.SIGHUP}))
+        mask = sigmask(signal.SIG_BLOCK, [])
+
+        def interrupt(how, signals):
+            old = sigmask(how, signals)
+            if how == signal.SIG_BLOCK and signals:
+                raise KeyboardInterrupt
+            return old
 
         def refuse_release(path, **kw):
             if path == index_lock:
@@ -273,6 +278,9 @@ class CheckoutRemoval(unittest.TestCase):
                 before = index.read_bytes(), index.stat().st_mtime_ns
                 index_lock = index.with_suffix(".lock")
                 ref_lock = self.repo / ".git/refs/heads" / (state["branch"] + ".lock")
+                with patch.object(signal, "pthread_sigmask", interrupt), self.assertRaises(KeyboardInterrupt):
+                    worktrees.preserve_checkout(state, wt, self.fail)
+                self.assertEqual(sigmask(signal.SIG_SETMASK, mask), mask)
                 for lock in (index_lock, index.parent / "HEAD.lock", ref_lock):
                     lock.write_text("held\n")
                     self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
@@ -280,7 +288,7 @@ class CheckoutRemoval(unittest.TestCase):
                         warnings = []
                         with patch.object(Path, "unlink", refuse_release):
                             self.assertFalse(worktrees.preserve_checkout(state, wt, warnings.append))
-                        self.assertEqual(signal.pthread_sigmask(signal.SIG_SETMASK, mask), mask)
+                        self.assertEqual(sigmask(signal.SIG_SETMASK, mask), mask)
                         self.assertIn("cannot release index.lock", warnings[0])
                         index_lock.unlink()
                     self.assertEqual(lock.read_text(), "held\n")
@@ -332,15 +340,14 @@ class CheckoutRemoval(unittest.TestCase):
 
     def test_a_sparse_index_still_saves_the_edit(self):
         (self.repo / "outside").mkdir()
-        (self.repo / "outside/file").write_text("base\n")
-        self.git(self.repo, "add", "outside")
+        self.git(self.repo, "mv", "deleted.txt", "outside/file")
         self.git(self.repo, "commit", "-qm", "Outside")
         _, wt, state = self.checkout()
         self.git(wt, "sparse-checkout", "set", "--cone", "--sparse-index")
         (wt / "tracked.txt").write_text("edit\n")
         self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
         self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "edit")
-        self.assertEqual(self.git(wt, "show", "HEAD:outside/file"), "base")
+        self.assertEqual(self.git(wt, "show", "HEAD:outside/file"), "delete me")
 
     def test_a_writer_or_same_tip_switch_during_preparation_keeps_its_work(self):
         git = gitcall.git
@@ -383,6 +390,10 @@ class CheckoutRemoval(unittest.TestCase):
         before = index.read_bytes()
         tip = self.git(wt, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Other work")
         locks = []          # still there when the stop sent under them arrives
+        sampler = run.history.Sampler(state["run_id"])
+        sampler.start()
+        self.addCleanup(sampler.join)
+        self.addCleanup(sampler.stop)
         self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(
             signal.SIGTERM, lambda *_: locks.append([*index.parent.glob("*.lock")])))
 
@@ -399,6 +410,7 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertEqual(locks, [[]])
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), tip)
         self.assertEqual(index.read_bytes(), before)
+        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
 
     def test_commit_refusal_keeps_checkout_and_collector_respects_the_clock(self):
         directory, wt, state = self.checkout()
