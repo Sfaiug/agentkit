@@ -1,6 +1,7 @@
 """A reviewer's edits are archived and go with its copy, before any next turn or round."""
 
 from contextlib import ExitStack, chdir, contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -143,6 +145,9 @@ class ReviewerEdits(unittest.TestCase):
         (self.harness / "responses.json").write_text(json.dumps(responses))
         return run.review(self.lp, "Executor work.", True, "$ true\n[exit 0]\n")
 
+    def input_logs(self):
+        return [line for line in self.logs if line.startswith("review inputs: ")]
+
     def assert_restored(self):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
         self.assertEqual(self.git("symbolic-ref", "--short", "HEAD"), "ak/fix-api")
@@ -255,6 +260,7 @@ class ReviewerEdits(unittest.TestCase):
             {"files": {"tracked.txt": "first edit\n"}, "commit": True,
              "code": 1, "text": "", "stderr": "HTTP 503 Service Unavailable"},
             {"files": {"retry.txt": "retry edit\n"}}), "PASS")
+        self.assertEqual(len(self.input_logs()), 2)
         self.assert_restored()
         self.assertIn("+first edit", self.archive.read_text())
         self.assertIn("+retry edit", self.archive.read_text())
@@ -371,12 +377,30 @@ class ReviewerEdits(unittest.TestCase):
                 self.assertFalse(self.archive.exists())
                 self.assertFalse(any("WARN" in line for line in self.logs), self.logs)
 
+    def test_unavailable_allocation_keeps_the_file_and_verdict(self):
+        target = self.lp.round_dir / "review-checkout/tracked.txt"
+        lstat = Path.lstat
+        for missing in (True, False):
+            def unavailable(path):
+                if path != target:
+                    return lstat(path)
+                if missing:
+                    return SimpleNamespace(st_mode=lstat(path).st_mode)
+                raise OSError(errno.ENOSPC, "cannot stat destination")
+
+            with self.subTest(missing=missing), patch.object(Path, "lstat", unavailable):
+                self.logs.clear()
+                self.assertEqual(self.review({}), "PASS")
+                self.assertEqual(self.input_logs(), ["review inputs: allocation unknown"])
+                self.assertFalse(any("WARN" in line for line in self.logs), self.logs)
+
     def test_special_and_unreadable_files_do_not_abort_review(self):
         artifacts = self.wt / "tmp"
         artifacts.mkdir()
         with (self.wt / ".git/info/exclude").open("a") as excluded:
             excluded.write("\ntmp/\n")
         (artifacts / "input.txt").write_text("review input\n")
+        os.link(artifacts / "input.txt", artifacts / "second.txt")
         for name, target in (("file.link", "input.txt"), ("dir.link", "."),
                              ("broken.link", "missing")):
             (artifacts / name).symlink_to(target)
@@ -384,6 +408,7 @@ class ReviewerEdits(unittest.TestCase):
 
         for name in ("server.sock", "events.fifo", "private.txt"):
             with self.subTest(name=name):
+                self.logs.clear()
                 skipped = artifacts / name
                 if name.endswith(".sock"):
                     # A relative bind stays under the UNIX socket pathname limit.
@@ -402,6 +427,9 @@ class ReviewerEdits(unittest.TestCase):
                     return real_copyfile(src, dst, *args, **kwargs)
 
                 def check_input(cfg, model, body, workspace, out, role, session, **kwargs):
+                    files = ("tracked.txt", "keep/existing.txt", "tmp/input.txt", "tmp/second.txt")
+                    size = sum((Path(workspace) / f).lstat().st_blocks * 512 for f in files)
+                    self.assertEqual(self.input_logs(), [f"review inputs: {size} bytes allocated"])
                     copied = Path(workspace) / "tmp"
                     self.assertFalse((copied / name).exists())
                     self.assertEqual((copied / "input.txt").read_text(), "review input\n")
@@ -649,6 +677,7 @@ class ReviewerEdits(unittest.TestCase):
                 self.assertEqual(turns.call_retrying(
                     self.lp.cfg, "astra", "Review.", self.root, self.lp.dir(role), role,
                     None, self.logs.append)[0], 0)
+        self.assertEqual(self.input_logs(), [])
 
 
 if __name__ == "__main__":

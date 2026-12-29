@@ -852,7 +852,7 @@ def base_rules(checkout, names, commit):
 
 
 @contextmanager
-def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
+def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None, *, log_allocation=False):
     """Keep the reviewer's files and refs apart from the suite running in the task checkout.
     `prepare` changes the private copy before its first look, so nothing it does there reads as
     the reviewer's edit; a plain workspace is no copy and is never prepared."""
@@ -864,6 +864,18 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
         return
     checkout = Path(out_dir).parent / "review-checkout"
     checkout.parent.mkdir(parents=True, exist_ok=True)
+    allocated = 0 if log_allocation else None
+
+    def measure(target):
+        nonlocal allocated
+        if allocated is None:
+            return
+        try:
+            info = target.lstat()
+            if stat.S_ISREG(info.st_mode):
+                allocated += info.st_blocks * 512
+        except (OSError, AttributeError, TypeError):
+            allocated = None
 
     def copy_files(source, destination):
         destination.mkdir(exist_ok=True)
@@ -893,6 +905,7 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
                                             f"could not remove partial review file {target}: {exc}"
                                         ) from exc
                             raise
+                        measure(target)
                     else:
                         log(f"WARN skipped {entry.path} in review checkout: not a regular file or link")
                 except FileNotFoundError:
@@ -932,6 +945,9 @@ def reviewer_checkout(wt, out_dir, log, prepare=lambda _checkout: None):
         if exclude.is_file():
             (checkout / ".git/info").mkdir(exist_ok=True)
             shutil.copyfile(exclude, checkout / ".git/info/exclude")
+        if log_allocation:
+            size = "allocation unknown" if allocated is None else f"{allocated} bytes allocated"
+            log(f"review inputs: {size}")
         prepare(checkout)
         with reviewer_changes(checkout, out_dir, log):
             yield checkout
