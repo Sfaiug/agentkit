@@ -13,11 +13,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, home_of
+from test_key_models_own_tables import home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import CRUX_40, ECHO_40
-from test_key_your_runs_space_marks import MARKED_NOTE_100
+from test_key_your_runs_screen import CRUX_40, ECHO_40, counted
 
 
 def settled(term, rows, body, *keys, tail=KEYS):
@@ -60,14 +59,7 @@ class YourRunsHiddenRow(unittest.TestCase):
         self.space_ignored(settled(self.term, [], [], tail=ORCH_KEYS), [])
         self.term.resize(100, 30)
         settled(self.term, AT_100[11:12], AT_100)
-        crux = "□" + AT_100[11][1:]
-        rested(self.term, [crux], [
-            "Marked together: 23 of 74 tasks merged, 4.8 h of work and 4.0 h of wait per merged task",
-            *AT_100[1:3],
-            f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
-            *AT_100[4:7],
-            f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
-            *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
+        counted(self.term, "Marked together: 23 of 74", "●54 ○20 ■74 □20 □44 □30", "Space")
 
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)

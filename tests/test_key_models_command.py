@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
-from test_key_models_own_tables import HEADS, NOTE_100
+from test_key_models_own_tables import HEADS
 
 # On 100 cells the three tables fit as columns
 OWN = ["Your team now has no task yet", "",
@@ -24,7 +24,7 @@ OWN = ["Your team now has no task yet", "",
        f"BUILDER           {HEADS['BUILDER']}",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
        f"REVIEWER          {HEADS['REVIEWER']}",
-       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "", *NOTE_100]
+       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0"]
 
 
 class ModelsCommand(unittest.TestCase):

@@ -32,10 +32,11 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         self.assertEqual(public, {"points": {"acme": {"Max": 20}}, "unrated": 100_000})
 
         term, _ = screen.YourRunsScreen.open_c(self, size=(120, 45))
-        term.keys(*["Down"] * 20, "Enter")
+        term.keys("Escape")
+        term.open("Your runs")
 
         def page():
-            return lines(term.wait(lambda s: "REVIEWER" in s and "adds its own changes" in s))
+            return lines(term.wait(lambda s: "REVIEWER" in s and "esc back" in s))
 
         def builder(shown):
             return next(line for line in shown if line.startswith("■ Anvil high"))

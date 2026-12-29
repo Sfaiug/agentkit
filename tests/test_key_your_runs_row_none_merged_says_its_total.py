@@ -24,7 +24,7 @@ TEAM = ["Your team now: 0 of 20 tasks merged, 30.0 h of work and 25.0 h of wait 
         "  orchestrating  ━━━━━━╸────  $3.23 · 7.0% in all",
         "  building       ━━━━━━━━━━━  $5.54 · 12.0% in all",
         "  reviewing      ━━━━━━━━━──  $4.62 · 4.0% in all"]
-ROWS = [f"● {NOVA} high 20 0% 0–16 - - - 30.0 h 25.0 h $3.23 · 7.0% in all",
+ROWS = [f"● {NOVA} high 20 0% 0–16 - - 30.0 h 25.0 h $3.23 · 7.0% in all",
         "■ Bolt 3 max 20 0% 0–16 0% 3.0 30.0 h 25.0 h $5.54 · 12.0% in all",
         "■ Crux 2[ medium 20 0% 0–16 4.0 - - 30.0 h 25.0 h $4.62 · 4.0% in all"]
 

@@ -1,7 +1,7 @@
 """Before any run `config · your runs` turns its page at both ends: on 100 by 9 cells (three body
 lines, where the first row opens under its heading with the team line above the pane) ↑ on the
 first row brings the team line with the highlight out and ↓ brings the first row back, lit, and ↓
-on the last row turns on to the note's last line, the highlight out, and ↑ back; while turned off
+on the last row leaves it lit; while turned off
 the highlighted row a key that changes the row does nothing, and on 40 by 10 cells (11 under a
 team line of two), where the folded first row's first line stays on screen while turned up,
 pointing onto its mark stays blank while it is the orchestrator drawn in use (↓ bringing it back)
@@ -18,17 +18,15 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, NOTE_100, NOVA, home_of
+from test_key_models_own_tables import HEADS, NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import HEAD, KEYS, ORCH_KEYS, body_lines, last_line
-from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 WHOLE = [
     "Your team now has no task yet", "",
     f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
     f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
-    f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0", "",
-    *NOTE_100,
+    f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
 ]
 FOLDED_TOP = ["Your team now has no task yet", "", "ORCHESTRATOR", f"● {NOVA} high", "  tasks 0"]
 
@@ -55,10 +53,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term = Terminal(self.home, size=size, env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait("agentkit · config")
-        self.term.keys(*["Down"] * 30, "Enter")
+        self.term.open("Your runs")
 
     def point_esc(self, shown, body, tail=KEYS, head=HEAD):
         """Move the pointer onto `esc back` on `shown` and wait for its light, so the next key's
@@ -66,7 +61,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term.type(f"\x1b[<35;{tail.index('esc back') + 1};{shown.index(tail) + 1}M")
         settled(self.term, [tail], body, tail, head=head)
 
-    def test_on_100_by_9_up_on_the_first_row_brings_the_team_line_and_down_on_the_last_the_note(self):
+    def test_on_100_by_9_up_on_the_first_row_brings_the_team_line(self):
         self.open((100, 9))
         settled(self.term, WHOLE[3:4], WHOLE[1:4], ORCH_KEYS, head=HEAD)
         shown = settled(self.term, [], WHOLE[:3], ORCH_KEYS, "Up", head=HEAD)
@@ -89,17 +84,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term.resize(100, 9)
         settled(self.term, WHOLE[3:4], WHOLE[1:4], ORCH_KEYS, head=HEAD)
         settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Down", head=HEAD)
-        settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Down", head=HEAD)
-        settled(self.term, [], WHOLE[12:15], ORCH_KEYS, "Down", head=HEAD)
-        settled(self.term, [], WHOLE[15:18], ORCH_KEYS, "Down", head=HEAD)
-        shown = settled(self.term, [], WHOLE[-3:], ORCH_KEYS, "Down", head=HEAD)
-        written = self.config.read_bytes()
-        self.point_esc(shown, WHOLE[-3:], ORCH_KEYS)
-        settled(self.term, [], WHOLE[-3:], ORCH_KEYS, "Space", head=HEAD)
-        self.assertEqual(self.config.read_bytes(), written)
-        settled(self.term, [], WHOLE[-6:-3], ORCH_KEYS, "Up", head=HEAD)
-        settled(self.term, [], WHOLE[-9:-6], ORCH_KEYS, "Up", head=HEAD)
-        settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up", head=HEAD)
+        settled(self.term, WHOLE[9:10], WHOLE[7:10], KEYS, "Down", head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         # the frame after ↑ or ↓ there is the one before it: the key after it says where it
@@ -110,7 +95,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
         crux = "□" + WHOLE[9][1:]
-        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux, "", *MARKED_NOTE_100]
+        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux]
         settled(self.term, [crux], unmarked, KEYS, "Down", "Space", head=HEAD)
         settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
 
