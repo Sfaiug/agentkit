@@ -20,8 +20,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+from fixtures.sandbox import REPO, SHM
 from agentkit import config, handback, notify, orch, run, watch
 from agentkit import record
 
@@ -50,7 +49,7 @@ true
 
 class Rule(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5d-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5d-", dir=SHM)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -520,7 +519,6 @@ class Rule(unittest.TestCase):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
         srv.listen(8)
-        srv.settimeout(5)
         port = srv.getsockname()[1]
 
         def serve():
@@ -528,7 +526,6 @@ class Rule(unittest.TestCase):
                 for reply in responses:
                     conn, _ = srv.accept()
                     with conn:
-                        conn.settimeout(5)
                         buf = b""
                         while b"\r\n\r\n" not in buf:
                             chunk = conn.recv(4096)
@@ -553,6 +550,8 @@ class Rule(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 5)
         self.addCleanup(srv.close)
+        # A fresh interpreter may still be starting. Its subprocess timeout bounds the wait.
+        self.addCleanup(srv.shutdown, socket.SHUT_RDWR)
         return f"http://127.0.0.1:{port}/hook"
 
     def _fresh_python(self, code):

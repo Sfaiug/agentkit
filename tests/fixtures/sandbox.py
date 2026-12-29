@@ -22,6 +22,9 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
+# Replacing hundreds of small records can block on the checkout disk's writeback.
+# A nested box sees only the parts of /dev/shm explicitly mounted into it.
+SHM = "/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None
 sys.path.insert(0, str(REPO))
 from agentkit import box, host, config, gc, menu, orch, terminal, watch
 from agentkit import record as run_record
