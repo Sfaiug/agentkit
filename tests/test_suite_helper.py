@@ -716,6 +716,7 @@ class HelperMac(unittest.TestCase):
         for known in ([], [base]):
             clone = self.fake / ("incremental" if known else "cold")
             self.git("clone", "-q", "--filter=blob:none", self.repo.as_uri(), str(clone))
+            self.git("-C", str(clone), "replace", "--graft", head)   # locally hides the old file
             parcel = io.BytesIO()
             helper._parcel(clone, "main", known, {}, parcel)
             self.assertEqual(self.parcel_tips(parcel, [head, head]),

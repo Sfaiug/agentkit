@@ -209,11 +209,12 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             turn(tar)
         if warm:
             return
-        # Only the checkout knows where to fetch a partial clone's missing objects.
+        # Fetch missing objects in the checkout, walking the original history the bundle packs.
         partial = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
         if not gitcall.git_out(cwd, "config", "--get-regexp", partial, env=env)[0]:
-            subprocess.run(["git", "-C", str(cwd), "rev-list", "--objects", "--quiet",
-                            *heads, "--not", *have, "--"], check=True, env=child)
+            subprocess.run(["git", "-C", str(cwd), "--no-replace-objects", "rev-list",
+                            "--objects", "--quiet", *heads, "--not", *have, "--"],
+                           check=True, env=child)
         # Git bundles named refs. Give the recorded commits their own names while ours can move.
         with tempfile.TemporaryDirectory() as source:
             fmt, _, objects = subprocess.run(
