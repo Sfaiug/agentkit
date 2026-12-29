@@ -497,7 +497,8 @@ class SuitePieces(unittest.TestCase):
 
     def test_only_one_repeat_gets_a_turn_ahead_of_waiting_pieces(self):
         # Another suite holds the second turn for the entire split.
-        hold = gate._GateHold(ExitStack(), [object()], pieces=2)
+        slot = self.stack.enter_context((self.root / "0").open("a"))
+        hold = gate._GateHold(ExitStack(), [slot], pieces=2)
         calls, confirmed = [], {}
 
         def boxed(*_args, env, only, ran, failed, **_kw):
