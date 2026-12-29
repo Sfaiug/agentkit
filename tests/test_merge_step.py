@@ -9,6 +9,7 @@ to a merge to the target.
 from contextlib import ExitStack, nullcontext
 import json
 import os
+import resource
 import subprocess
 from pathlib import Path
 import sys
@@ -912,6 +913,20 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(wt, "tag", "-f", ref, base)
         newest = advance()
         self.assertEqual(transitions.upstream_sha(wt, ref), newest)
+
+    def test_upstream_sha_can_read_more_config_files_than_open_descriptors(self):
+        origin, _, wt = make_repos(self.root)
+        expected = run.git(origin, "rev-parse", "HEAD")
+        with (wt / ".git/config").open("a") as out:
+            print("[include]", file=out)
+            for i in range(65):
+                path = wt / ".git" / f"team-{i}.config"
+                path.write_text(f'[remote "team{i}"]\n    url = ../team{i}.git\n')
+                print(f"    path = {path.name}", file=out)
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
 
     def test_upstream_sha_reads_exact_origin_advertisement_in_narrow_clone(self):
         origin, owner, _ = make_repos(self.root)

@@ -9,7 +9,6 @@ spent across its runs and may still spend.
 
 from bisect import bisect_left
 from collections import Counter
-from contextlib import ExitStack
 import json
 import os
 import re
@@ -1559,7 +1558,7 @@ def parkable_conflict(state, run_dir=None, now=None):
     return _integration_fail_guards(state, run_dir)
 
 
-def _origin_settings(wt, env, stack):
+def _origin_settings(wt, env):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
@@ -1569,15 +1568,13 @@ def _origin_settings(wt, env, stack):
                   if entry.startswith(b"remote.origin.url\n")]
     if not configured or not configured[-1].strip() or not url.strip():
         raise config.Error(f"origin URL is empty in {wt}")
-    # Git replaces files on write. Hold the originals open to prevent inode
-    # reuse across unset/add, including files that only include the URL's file.
+    # Git replaces files on write. Check their identities and change times so
+    # an unset/add of the same URL or its include still invalidates the read.
     files = {}
     for source in set(entries[::2]):
         if source.startswith(b"file:"):
             path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-            stack.callback(os.close, fd)
-            files[path] = gitcall._stat_id(os.fstat(fd))
+            files[path] = gitcall._stat_id(path.stat())
     return url, configured, files
 
 
@@ -1593,16 +1590,15 @@ def origin_branch_sha(wt, ref):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
     env = gitcall.base_env(wt)
-    with ExitStack() as stack:
-        origin = _origin_settings(wt, env, stack)
+    origin = _origin_settings(wt, env)
 
-        def same_origin():
-            if _origin_settings(wt, env, stack) != origin:
-                raise config.Error("origin changed")
+    def same_origin():
+        if _origin_settings(wt, env) != origin:
+            raise config.Error("origin changed")
 
-        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
-                                        env=env, before_retry=same_origin)
-        same_origin()
+    rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
+                                    env=env, before_retry=same_origin)
+    same_origin()
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         raise config.Error(f"cannot read a commit for {ref} from origin")
     return sha
