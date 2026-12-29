@@ -795,6 +795,6 @@ class RestoredWaiter(WorkingResume):
 
 
 if __name__ == "__main__":
-    # A scratch run must have no checkout above it.
-    sandbox.REPO = rerun_on_tmpfs()
+    # A scratch run must have no checkout above it, even with TMPDIR in the repo.
+    sandbox.REPO = rerun_on_tmpfs(Path("/tmp"))
     unittest.main(verbosity=2)
