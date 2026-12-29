@@ -349,6 +349,32 @@ class SeatTrustsItsFolder(unittest.TestCase):
         self.assertEqual(data["model"], "acme")
         self.assertEqual(data["projects"][self.here], {"trust_level": "trusted"})
 
+        # A dangling directory link (ending in / or /.) must never create a regular file.
+        for suffix in ("/", "/."):
+            with self.subTest(suffix=suffix):
+                cfg.unlink()
+                dir_target = self.root / "dotfiles" / "codex-dir"
+                cfg.symlink_to("../dotfiles/codex-dir" + suffix)
+                self.codex_launch()
+                self.assertFalse(dir_target.exists())
+
+        # Symlink chains up to the OS-supported depth still create the final target.
+        cfg.unlink()
+        link = cfg
+        for i in range(40):
+            link.symlink_to(f"version-{i}")
+            link = link.with_name(f"version-{i}")
+        try:
+            with cfg.open("a+"):
+                pass
+        except OSError:
+            pass
+        else:
+            link.unlink()
+            self.codex_launch()
+            self.assertEqual(tomllib.loads(cfg.read_text())["projects"][self.here],
+                             {"trust_level": "trusted"})
+
 
 if __name__ == "__main__":
     unittest.main()

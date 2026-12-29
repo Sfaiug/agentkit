@@ -2574,8 +2574,8 @@ def _open_append(path):
     Only a file created exclusively with O_CREAT|O_EXCL returns created=True, so a racing
     writer's existing permissions are never overwritten.
     """
-    target = Path(path)
-    for _ in range(40):
+    target = os.fspath(path)
+    for _ in range(128):
         try:
             return os.open(target, os.O_RDWR | os.O_APPEND), False
         except FileNotFoundError:
@@ -2587,7 +2587,7 @@ def _open_append(path):
                 link = os.readlink(target)
             except OSError:
                 continue
-            target = Path(link) if os.path.isabs(link) else target.parent / link
+            target = link if os.path.isabs(link) else os.path.join(os.path.dirname(target), link)
     raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
 
 
