@@ -436,9 +436,9 @@ def fails_on_base(lp, head=None):
     neither the other nor the run's checkout.  What goes over base is the branch's
     test-shaped paths, never a file a check merely names, or a check reading the changed file
     would pass on base too.  The replay with every change runs only once a check did not pass
-    on base, and once every check on base ran to its end (`gate.ran_to_end`) it stops after
-    base's last failing check: later checks already passed on base and cannot establish the
-    proof.  A check finishes failing as a reviewer's proof does.  A proof is kept across
+    on base.  If every base check ran to its end (`gate.ran_to_end`), the replay stops at
+    the first proof or base's last failing check, whichever comes first.  A check finishes
+    failing as a reviewer's proof does.  A proof is kept across
     rounds and resumes.  Scratch runs have no base, and a PR review owes none: its own checks
     are its plan's lines, which fail on the default branch when written.
     """
@@ -453,39 +453,42 @@ def fails_on_base(lp, head=None):
     if len(tests) == len(changed):
         return "the branch changes nothing but tests"
 
-    def replay(paths, log_name, selected=cmds):
+    def replay(paths, log_name, selected=cmds, stop_after=None):
         """Each check's exit as the gate's runner saw it, in order."""
         log_path = lp.run_dir / log_name
         with replay_checkout(lp, head, paths) as checkout:
             marks = []
             _, text = gate.run_done_when(selected, checkout, log_path, set(), lp.done_when_limit,
                                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
-                                         marks=marks,
+                                         marks=marks, stop_after=stop_after,
                                          checked=(lp.run_dir, lp.rnd, "base-proof", base))
         laid = f", with {len(paths)} files of {head} laid over" if paths else ""
         log_path.write_text(f"Commit: {base}{laid}\n\n{text}")
-        return marks + [None] * (len(selected) - len(marks))      # none past a kill ran
+        return marks + [None] * (len(selected) - len(marks))
 
     lp.log(f"--- base proof: the task's own checks on {base[:12]}")
     on_base = replay(tests, "base.log")
     if all(code == 0 for code in on_base):
         return (f"every check passes on base {base[:12]} with the branch's tests laid over: none "
                 "shows the change, or its test lives where ak does not look for one")
-    # the control: the same replay with the branch's changes, so only they turn a check;
-    # once base ran every check normally, trailing passes cannot prove a regression
+
+    def proves(before, after):
+        return after == 0 and before is not None and hand_in.proof_failed({"returncode": before})
+
     control = cmds
-    if len(on_base) == len(cmds) and all(type(code) is int and gate.ran_to_end(code)
-                                         for code in on_base):
+    normal = len(on_base) == len(cmds) and all(type(code) is int and gate.ran_to_end(code)
+                                              for code in on_base)
+    if normal:
         last_failure = max(i for i, code in enumerate(on_base) if code != 0)
         control = cmds[:last_failure + 1]
     which = ("the same checks" if len(control) == len(cmds) else
              f"the first check of {len(cmds)}" if len(control) == 1 else
              f"the first {len(control)} of {len(cmds)} checks")
-    lp.log(f"--- base proof: {which} with {head[:12]}'s changes")
-    on_head = replay(changed, "head.log", control)
-    # a check finishes failing as a reviewer's proof does (`hand_in.proof_failed`)
-    if any(after == 0 and before is not None and hand_in.proof_failed({"returncode": before})
-           for before, after in zip(on_base, on_head)):
+    until = ", stopping when a check that failed on base passes" if normal else ""
+    lp.log(f"--- base proof: {which} with {head[:12]}'s changes{until}")
+    on_head = replay(changed, "head.log", control,
+                     stop_after=(lambda i, code: proves(on_base[i], code)) if normal else None)
+    if any(map(proves, on_base, on_head)):
         return ""
     if any(after != 0 for after in on_head):
         return ("a check fails in a checkout made from git alone even with the branch's changes: "

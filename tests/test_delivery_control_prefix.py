@@ -1,4 +1,4 @@
-"""The base proof's control replay stops after base's last normal failure."""
+"""The control stops at the first proof, at latest the last failure on a normal base run."""
 
 from contextlib import nullcontext
 from itertools import product
@@ -76,20 +76,23 @@ class ControlPrefix(unittest.TestCase):
                             for line in self.logs), self.logs)
         self.assert_restored(head)
 
-    def test_control_keeps_through_last_eligible_failure_not_first(self):
+    def test_control_stops_at_first_proof_matching_repeated_checks_by_position(self):
         self.fixed()
         head = run.git(self.wt, "rev-parse", "HEAD")
         in_gate = f'test "$PWD" = {shlex.quote(str(self.wt))}'
-        cmds = [in_gate, "PYTHONPATH=. python3 tests/check.py", "echo trailing-after-last"]
+        check = "test ! -f setup.tmp || PYTHONPATH=. python3 tests/check.py"
+        cmds = [in_gate, check, "touch setup.tmp", check,
+                "rm -f setup.tmp && PYTHONPATH=. python3 tests/check.py", "echo trailing-after-last"]
         _, calls, state, head_log = self.run_spied(cmds)
         self.assertEqual(state["base_proof"], "proven")
         self.assertEqual(calls, [("donewhen.log", cmds, None),
-                                 ("base.log", cmds, [1, 1, 0]),
-                                 ("head.log", cmds[:2], [1, 0])])
-        self.assertIn(f"$ {cmds[0]}\n[exit 1]", head_log)
-        self.assertIn(f"$ {cmds[1]}\n[exit 0]", head_log)
-        self.assertNotIn("trailing-after-last", head_log)
-        self.assertTrue(any(f"the first 2 of 3 checks with {head[:12]}'s changes" in line
+                                 ("base.log", cmds, [1, 0, 0, 1, 1, 0]),
+                                 ("head.log", cmds[:5], [1, 0, 0, 0])])
+        self.assertIn(f"$ {in_gate}\n[exit 1]", head_log)
+        self.assertEqual(head_log.count(f"$ {check}\n[exit 0]"), 2)
+        for cmd in cmds[4:]:
+            self.assertNotIn(f"$ {cmd}", head_log)
+        self.assertTrue(any(f"the first 5 of 6 checks with {head[:12]}'s changes, stopping" in line
                             for line in self.logs), self.logs)
         self.assert_restored(head)
 
@@ -148,6 +151,8 @@ class ControlPrefix(unittest.TestCase):
         head = run.git(self.wt, "rev-parse", "HEAD")
         cases = (
             ("not found", ["./probe-tool.sh", "echo trailing-127"], "owed", "did not finish on base"),
+            ("proof before abnormal", ["PYTHONPATH=. python3 tests/check.py", "./probe-tool.sh"],
+             "proven", ""),
             ("signal", [f"{regression.ON_BASE} && kill -TERM $$; true", "echo trailing-sig"],
              "owed", "did not finish on base"),
             ("compound signal",
@@ -225,11 +230,14 @@ class ControlPrefix(unittest.TestCase):
             cmds, lp, state = [f"cmd-{i}" for i in range(count)], self.loop([f"cmd-{i}" for i in range(count)]), {}
             head_codes = (0, 1, 127, -15, None) if count <= 2 else (0, 1, None)
 
-            def fake_gate(selected, *_a, marks=None, **_kw):
+            def fake_gate(selected, *_a, marks=None, stop_after=None, **_kw):
                 state["calls"].append(list(selected))
                 source = state["base"] if len(state["calls"]) == 1 else state["head"][:len(selected)]
-                marks.extend(source)
-                return all(c == 0 for c in source), ""
+                for i, code in enumerate(source):
+                    marks.append(code)
+                    if stop_after and stop_after(i, code):
+                        break
+                return all(c == 0 for c in marks), ""
 
             with patch.object(gitcall, "git", return_value="headsha123456"), \
                     patch.object(prompts, "changed_paths", return_value=["broken.py", "tests/check.py"]), \
