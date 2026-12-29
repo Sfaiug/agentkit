@@ -379,6 +379,23 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertIn(CONVERSATION, self.commands[0])
         self.assertIsNone(watch.seat_read(NAME)["usage_wait"])
 
+    def test_a_login_that_ended_holds_its_own_sessions_alone_until_another_takes_them(self):
+        ended = set()
+        self.auth.side_effect = lambda *_a, account=None, **_k: ((account or "default") not in ended, "")
+        for own, other in (("default", "second"), ("second", "default")):
+            ended.update((own, other))
+            self.now += 60
+            self.meters(20, 20)
+            watch.seat_write(NAME, midturn=None)
+            for held in (True, False, False):   # both ended; the other is back; the seat is on it
+                self.pane = "● Login expired · Please run /login\n❯"
+                self.tick()
+                self.assertEqual(("login expired" in self.answer()["reason"],
+                                  notify.last(NAME) is not None), (held, held))
+                ended.discard(other)
+            self.assertEqual(config.session_records()[NAME]["account"], other)
+        self.assertEqual([command[-1] for command in self.commands], [watch.ACCOUNT_LINE] * 2)
+
     def test_unanswered_seat_login_is_skipped_for_another_of_the_same_provider(self):
         self.cfg["providers"]["anthropic"]["accounts"].append("third")
         config.save(self.cfg)

@@ -4462,6 +4462,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     # pane, which a queued input redraws between ticks, and which is how `needs login` and
     # `moving again` used to take turns all night.
     out = logged_out(harness, auth_out)
+    if harness and config.accounts(known := cfg or orch.loaded(), seat_model(known, name)[1]):
+        held = stalls.get(name) or {}   # its own login alone holds it, as `health` latched it
+        out = held.get("kind") == "auth" and held.get("evidence") == "verb" and {"at": held.get("since")}
     if out:
         return {"word": "needs you", "reason": login_reason(harness), "since": out.get("at")}
     last = notify.last(name)
@@ -7679,6 +7682,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if ended:
             refusal, outcome, line = True, SPENT, f"wrap_up {ended}"
     now, listed = time.time(), config.lists(cfg, provider, current)
+    # A turn that failed on a login that is out goes on with another, as one refused for usage does.
+    expired = bool(accounts and not waiting and auth_expired_on(harness, pane_tail(pane), name) and (
+        not listed or orch.harness_plugin(harness).seat_auth(current, provider)[0] is False))
     done = done_unprompted(name, records, cfg=cfg, harness=harness, found=live)
     if done:
         if waiting and not dry_run:
@@ -7700,7 +7706,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         observed = {}
     until = turns.try_again_at(line) if refusal else None
     handled = observed.get("line") == line and observed.get("handled")
-    if not waiting and not listed:
+    if not waiting and not listed and not expired:
         # A removed login is signed out. If no move is safe, the next tick tries again
         # without letting stall recovery type into the old pane.
         between(lambda a: not spent(a))
@@ -7718,7 +7724,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return True
     elif not refusal and observed and not observed.get("handled") and not dry_run:
         seat_write(name, usage_refusal=None)
-    if not waiting and not refusal and not spent(current):
+    if not waiting and not refusal and not expired and not spent(current):
         # An idle seat comes home once home has a window, and leaves credits for any window; a
         # turn the limit ended goes on there, though the meters may not show that limit yet.
         # One whose account runs low moves to one that does not, between turns, so no turn of it
@@ -7733,7 +7739,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     owned = orch.resumable(record)
     eligible = {a: readings[a] for a in (accounts or [current]) if a in readings
                 and not spent(a) and (owned or a == current)
-                and (a != current or waiting or not refusal)}
+                and (a != current or waiting or not (refusal or expired))}
     # A turn begun since the wait and not refused is the owner's, answered by its account:
     # no limit cut it, so it is never continued, reopened under or typed into.
     flight, began = _turn_in_flight(harness, live)
@@ -7775,8 +7781,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             cfg, provider, readings.get(current, {}), until=until, model=model, words=line,
             now=now)} if books else readings)
         marks = [mark for mark, _ in continue_marks(record, True) if ours(mark)]
-        if not any(_continue_in_place(cfg, name, model, provider, current,
-                                      planned.get(current, {}), mark) for mark in marks):
+        if expired or not any(_continue_in_place(cfg, name, model, provider, current,
+                                                 planned.get(current, {}), mark) for mark in marks):
             target, moving = next((
                 (a, mark) for mark in marks
                 for a in orch.account_order(cfg, mark, planned, home)
@@ -7849,7 +7855,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 return True
         # An unrecognized screen can count as in flight with no known start. It does
         # not turn an idle seat's existing wait into a cut-off turn.
-        continuing = bool((waiting or {}).get("continue") or refusal
+        continuing = bool((waiting or {}).get("continue") or refusal or expired
                           or flight and not own_turn and (not waiting or began is not None)
                           or limit_ended(harness, name))
         # A `restores_prompt` harness puts a refused prompt back into its field.  Measured
@@ -7906,6 +7912,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # No login takes the seat's own model: fall through to book the refusal and record
             # its wait, holding the fallback until the field is empty.
             target = moving = None
+        if expired and target is None:
+            return True     # no usage brings it back: `health` asks its owner
         marked = None
         if parks:
             marked = usage.mark_exhausted(cfg, provider, until=until,
@@ -7950,7 +7958,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
                     log(f"WARN {name}: {reason}")
-                if (owned and waiting and not checked and target != current
+                if (expired or owned and waiting and not checked and target != current
                         and current not in (accounts or [config.DEFAULT_ACCOUNT])):
                     # Before the frozen last look no respawn ran: keep the wait on disk intact
                     # so a failed preparation off a removed login never drops its reason or until.
@@ -8726,16 +8734,27 @@ def health(cfg, state, dry_run, log, names=None):
             # A login its provider lists no more was signed out on purpose (menu._signed_out):
             # nobody is asked to log into it, nor are its words the harness's, as seat_account
             # moves the seat off it.
-            listed = config.lists(cfg, provider,
-                                  (config.session_records().get(name) or {}).get("account"))
+            own = (config.session_records().get(name) or {}).get("account")
+            listed = config.lists(cfg, provider, own)
             signature = None if blank or not listed else auth_expired_on(harness, tail, name)
-            if signature or stalls.get(name, {}).get("kind") == "auth":
+            asks = signature or stalls.get(name, {}).get("kind") == "auth"
+            auth_out = state.setdefault("auth_out", {})
+            if config.accounts(cfg, provider):
+                # Of the logins its provider lists, its own alone holds a seat, once a turn failed on it.
+                auth_out = {**auth_out, harness: None}
+                if asks and listed:
+                    ok, why = orch.harness_plugin(harness).seat_auth(own, provider)
+                    if ok is False and signature:
+                        seat_account(cfg, session, harness, provider, pane, dry_run, log)
+                        ok = (config.session_records().get(name) or {}).get("account") != own  # moved
+                    auth_out[harness] = {"ok": ok, "why": why, "at": now}
+            elif asks:
                 record_auth(state, harness, fresh=bool(signature), now=now, answers=answers)
             # And which login is out for this seat: its own harness, as the verb answered it,
             # else the one a run of its own parked on -- the same ladder `session_state`
             # climbs, so the card the tick sends and the word the row shows can never name
             # different harnesses.
-            out = logged_out(harness, state.get("auth_out"))
+            out = logged_out(harness, auth_out)
             blocked, since, why = ((harness, out["at"], out["why"]) if out else
                                    (parked_for.get(name) or [(None, None, "")])[0])
             evidence = "verb" if out else "run"
@@ -8781,8 +8800,8 @@ def health(cfg, state, dry_run, log, names=None):
                 # A latch a run raised has already had its answer -- nothing of this seat's
                 # waits on that login any more (`owed_login`), which is the only thing that
                 # was ever claimed.
-                if (entry.get("evidence") != "run"
-                        and not logged_in(latched, state.get("auth_out"))):
+                if (entry.get("evidence") != "run" and latched == harness
+                        and not logged_in(latched, auth_out)):
                     continue
                 # every login this seat was blocked on passes again: the episode is over
                 if dry_run:
@@ -8821,7 +8840,7 @@ def health(cfg, state, dry_run, log, names=None):
             # Its harness's own login words, that login asked this pass and passing: a login that
             # failed and came back is a passing error, typed past once while the words stand,
             # however the screen around them is redrawn.
-            if signature and logged_in(harness, state.get("auth_out")):
+            if signature and logged_in(harness, auth_out):
                 if entry.get("kind") != "login":
                     entry = stalls[name] = {"kind": "login", "signature": signature, "since": now}
                 if continued or entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
