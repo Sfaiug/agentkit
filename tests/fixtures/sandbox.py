@@ -73,13 +73,14 @@ def in_account_home(argv, home, **kwargs):
 
 
 def private_sweep(case):
-    """Both folders a sweep collects from stand inside `case.root`, checked before a test can sweep:
-    left at /tmp and /var/tmp by a fixture of its own, one removed a folder that was not its."""
+    """Keep conversation stores and both temporary folders inside the fixture's HOME."""
     own = case.root / "system-tmp"
     own.mkdir(exist_ok=True)
     for name in ("TMP_BASE", "VAR_TMP_BASE"):
         case.stack.enter_context(patch.object(gc, name, own))
         case.assertIn(case.root.resolve(), getattr(gc, name).resolve().parents)
+    for name in ("XDG_DATA_HOME", "OPENCODE_DB"):
+        os.environ.pop(name, None)
 
 
 @contextmanager

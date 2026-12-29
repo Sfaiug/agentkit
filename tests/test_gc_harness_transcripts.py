@@ -44,7 +44,6 @@ class GcConversations(Sandbox):
                               'find "$home/sessions" -name "rollout-*-$3.jsonl" -delete\n')
         self.codex.chmod(0o755)
         self.stack.enter_context(patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}))
-        os.environ.pop("XDG_DATA_HOME", None)
         self.muse = Path.home() / ".local/share/muse/sessions"
         self.muse.mkdir(parents=True)
         self.index = self.muse.parent / "session-index.db"
