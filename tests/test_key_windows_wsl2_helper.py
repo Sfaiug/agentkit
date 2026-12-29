@@ -17,7 +17,9 @@ echo "${0##*/} $*" >>"$ROOT/log"
 case ${0##*/} in
 id) [ -e "$ROOT/passwd/$2" ] ;;
 getent) cat "$ROOT/passwd/$2" ;;
-useradd) [ -z "$USERADD_RC" ] || exit "$USERADD_RC"; echo "$6:x:1000:1000::/home/$6:$3" >"$ROOT/passwd/$6" ;;
+useradd) [ -z "$ARRIVAL" ] || printf '%s' "$ARRIVAL" >"$ROOT/passwd/$6"
+  if [ -n "$REPLACE_RULE" ]; then rm "$ROOT/etc/sudoers.d/$6"; printf '%s' "$REPLACE_RULE" >"$ROOT/etc/sudoers.d/$6"; fi
+  [ -z "$USERADD_RC" ] || exit "$USERADD_RC"; echo "$6:x:1000:1000::/home/$6:$3" >"$ROOT/passwd/$6" ;;
 chmod) case $RACE in */) mkdir "$ROOT/etc/$RACE" ;; ?*) echo theirs >"$ROOT/etc/$RACE" ;; esac
   [ -z "$FAIL_CHMOD" ] || case $2 in *"$FAIL_CHMOD"*) exit 1 ;; esac; exec "$REAL_CHMOD" "$@" ;;
 curl) [ -z "$CURL_RC" ] || exit "$CURL_RC"; echo 'echo installed >>"$ROOT/log"' ;;
@@ -74,7 +76,7 @@ class WindowsMachine(unittest.TestCase):
         (root / "log").write_text(""); (root / "standin").write_text(STANDIN); (root / "standin").chmod(0o755)
         for name in ("sudo", "curl", "systemctl", "id", "getent", "useradd", "chmod", "apt-get"):
             (root / "bin" / name).symlink_to(root / "standin")
-        for name in ("mktemp", "mv", "mkdir", "rm", "cat", "sh", "awk"): (root / "bin" / name).symlink_to(shutil.which(name))
+        for name in ("mktemp", "mv", "mkdir", "rm", "cat", "cmp", "sh", "awk"): (root / "bin" / name).symlink_to(shutil.which(name))
         for path, text in dict(files).items():
             if text == []: (root / path).mkdir()
             elif text.startswith("-> "): (root / path).symlink_to(text[3:])
@@ -119,13 +121,18 @@ class WindowsMachine(unittest.TestCase):
 
     def test_what_is_there_stays_and_what_fails_or_finds_its_name_taken_leaves_all_but_another_s_file_as_it_was(self):
         readme, mine, theirs, rule = {"etc/sudoers.d/README": "x\n"}, {"passwd/ak": AK}, "theirs\n", {"etc/sudoers.d/ak": RULE}
+        arrival = AK.replace("1000", "1001")
         rest = {"etc/wsl.conf": "[boot]\nsystemd=true\n", "etc/ak-host-drive": "/mnt/d\n"}
         for files, env, failed, made, other in (
                 # cut off between its rule and its account, the next run goes on
                 (mine, {}, False, False, rest), (rule, {}, False, True, {**mine, **rest}),
-                (readme, {"USERADD_RC": "1"}, True, True, rule), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, False, {}),
+                (readme, {"USERADD_RC": "1"}, True, True, {}), (rule, {"USERADD_RC": "1"}, True, True, {}),
+                (readme, {"USERADD_RC": "9", "ARRIVAL": arrival}, True, True, {"passwd/ak": arrival}),
+                (readme, {"USERADD_RC": "9", "ARRIVAL": arrival, "REPLACE_RULE": RULE}, True, True, {"passwd/ak": arrival, **rule}),
+                (readme, {"USERADD_RC": "137"}, True, True, rule), (readme, {"FAIL_CHMOD": "sudoers.d"}, True, False, {}),
                 (readme, {"RACE": "sudoers.d/ak"}, True, False, {"etc/sudoers.d/ak": theirs}), (readme, {"RACE": "sudoers.d/ak/"}, True, False, {"etc/sudoers.d/ak": []}),
-                ({"etc/sudoers.d/ak": "stale\n"}, {}, True, False, {}), ({"etc/sudoers.d/ak": "-> elsewhere"}, {}, True, False, {}),
+                *(({"etc/sudoers.d/ak": text}, {}, True, False, {}) for text in (
+                    "stale\n", "-> elsewhere", [], RULE.rstrip(), RULE + "\n", RULE.encode("utf-16le").decode("ascii"))),
                 *(({"passwd/ak": f"ak:x:{entry}\n"}, {}, True, False, {}) for entry in (
                     "999:999::/var/lib/ak:/bin/bash", "60000:60000::/home/ak:/bin/sh", "1000:1000::/home/ak:/usr/sbin/nologin", "1000:1000::/home/ak:/bin/false")),
                 (mine, {"FAIL_CHMOD": "wsl.conf"}, True, False, {}),

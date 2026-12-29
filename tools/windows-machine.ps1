@@ -154,10 +154,20 @@ if ! command -v sudo >/dev/null || ! command -v curl >/dev/null || ! command -v 
 fi
 if ! id -u "$1" >/dev/null 2>&1; then
   # Its rule goes first and the account last: one that is there without a rule is somebody's own.
-  rule="/etc/sudoers.d/$1" text="$1 ALL=(ALL:ALL) NOPASSWD: ALL"
-  if [ ! -e "$rule" ] && [ ! -L "$rule" ]; then put "$rule" 0440 "$text\n"
-  elif [ -L "$rule" ] || [ "$(cat "$rule")" != "$text" ]; then echo "windows-machine: $rule has no account $1" >&2; exit 1; fi
-  useradd -m -s /bin/bash -G sudo "$1"
+  rule="/etc/sudoers.d/$1" text="$1 ALL=(ALL:ALL) NOPASSWD: ALL\n"
+  same_rule() { [ ! -L "$rule" ] && [ -f "$rule" ] && printf '%b' "$text" | cmp -s - "$rule"; }
+  published=false
+  if [ ! -e "$rule" ] && [ ! -L "$rule" ]; then
+    put "$rule" 0440 "$text"
+    exec 3<"$rule"
+    published=true
+  elif ! same_rule; then echo "windows-machine: $rule has no account $1" >&2; exit 1; fi
+  useradd -m -s /bin/bash -G sudo "$1" || {
+    rc=$?
+    # A signal leaves creation uncertain. Undo only our own unchanged file on a reported failure.
+    if [ "$rc" -lt 128 ] && $published && same_rule && [ "$rule" -ef /proc/self/fd/3 ]; then rm -f "$rule"; fi
+    exit "$rc"
+  }
 else
   # A uid that is no number fails the test as one out of range does.
   entry=$(getent passwd "$1") && uid=${entry#*:*:} && uid=${uid%%:*}
