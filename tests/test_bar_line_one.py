@@ -66,7 +66,7 @@ class LineOne(Sandbox):
 
     def test_b_line_one_narrows_its_tasks_bar_before_anything_is_cut(self):
         lefts = []
-        for width in (93, 83, 65):
+        for width in (93, 83, 70):
             shown = self.line(width)
             self.assertNotIn("…", shown, width)
             self.assertTrue(shown.rstrip().endswith(NEEDING), shown)
@@ -93,7 +93,7 @@ class LineOne(Sandbox):
         # the narrowest bar beside who needs you folded, whole, in the cells tmux counts
         least = 2 + sum(int(orch.tmux_out("display-message", "-p", "-t", "=fix-api:",
                                           "#{w:" + option + "}")[1])
-                        for option in (statusbar.TOPS[-1], statusbar.FOLD))
+                        for option in (statusbar.CUT, statusbar.FOLD))
         for width in range(least - 3, 200):
             shown = self.line(width)
             self.assertEqual("…" in shown, width < least, (width, shown))
@@ -101,12 +101,15 @@ class LineOne(Sandbox):
 
     def test_e_no_state_moves_what_stands_beside_it(self):
         """The owner, 25 Dec 2026, of a press: "sometimes everything moves a bit to the right"."""
-        for width, words in (200, terminal.STATES), (83, terminal.STATES), (65, ("working", "paused")):
-            found = set()
-            for word in words:
-                self.dress(1, 4, [], word)
-                found.add(self.line(width).split(word)[1].index("fix-api") + len(word))
-            self.assertEqual(len(found), 1, width)
+        found = {}
+        for word in terminal.STATES:
+            self.dress(1, 4, [], word)
+            for width in range(40, 121):
+                found.setdefault(width, {})[word] = self.line(width).index("fix-")
+        for width, columns in found.items():
+            if width < 58:      # too narrow for the longest word beside a progress line: each its own
+                columns = {word: columns[word] for word in ("working", "done", "idle", "paused")}
+            self.assertEqual(len(set(columns.values())), 1, (width, columns))
 
 
 if __name__ == "__main__":

@@ -70,8 +70,9 @@ _ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
-WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state but on the last of those, so
-                                            # that none moves what is beside it
+CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, where none fits
+WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
+                                            # what is beside it
 # Line two: every task's squares and what it needs you for, then those squares alone; again
 # with them cut to six, then to one (`whys`).
 WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
@@ -114,11 +115,17 @@ def _clicks():
 
 def _line_one():
     """The widest progress line beside who else needs you that fits the client, drawn whole,
-    then beside its short count; else the narrowest cut a space short of that."""
+    then beside its short count; else `CUT`, cut a space short of that where it does not fit.
+    What fits is told by the seat's name and the room a progress line has, drawn or not, so every
+    state is drawn from the same one of `TOPS` on a client."""
     room = "#{e|-:#{client_width},#{e|+:#{w:" + FOLD + "},2}}"
-    found = "#[align=left]" + _cut(TOPS[-1], room) + " #[align=right]" + _end(FOLD)
-    for left, right in reversed([(left, right) for right in (NEED, FOLD) for left in TOPS]):
-        fits = "#{e|<=:#{e|+:#{w:" + left + "},#{e|+:#{w:" + right + "},2}},#{client_width}}"
+    short = "#{?#{e|<=:#{w:" + CUT + "}," + room + "},#{" + CUT + "}," + _cut(CUT, room) + "}"
+    found = "#[align=left]" + short + " #[align=right]" + _end(FOLD)
+    # 9: the blanks `lines` and `chip` put around the state, the name and the progress line
+    for left, bar, right in reversed([(left, bar, right) for right in (NEED, FOLD)
+                                      for left, bar in zip(TOPS, BARS)]):
+        fits = ("#{e|<=:#{e|+:#{w:session_name},#{e|+:#{w:" + right + "}," + str(WORD + 9 + bar + 2)
+                + "}},#{client_width}}")
         whole = "#[align=left]#{" + left + "} #[align=right]" + _end(right)
         found = "#{?" + fits + "," + whole + "," + found + "}"
     return found
@@ -478,8 +485,8 @@ def _write(name, word=None, lasts=None, versions=(), every=False):
     count this one again, in the same call."""
     lasts = lasts or [""] * len(BARS)
     versions = list(versions) or [""] * len(WHYS)
-    tops = [lines(name, word, last, room=WORD * (cells > BARS[-1]))[0]
-            for last, cells in zip(lasts, BARS)]
+    tops = [lines(name, word, last)[0] for last in lasts]
+    cut = lines(name, word, lasts[-1], room=0)[0]
     _, _, key, title = lines(name, word, lasts[0])
     whys_drawn = [lines(name, word, "", version)[1] for version in versions]
     # With line one's right end, in one call, where a call per option made a seat's start wait
@@ -488,6 +495,6 @@ def _write(name, word=None, lasts=None, versions=(), every=False):
     # (`orch.tmux_set`).
     _tell(None if every else name,
           [(f"={name}:", option, value)
-           for option, value in (*layout(), *zip(TOPS, tops), *zip(WHYS, whys_drawn), (KEY, key),
-                                 _options(name, word),
+           for option, value in (*layout(), *zip(TOPS, tops), (CUT, cut), *zip(WHYS, whys_drawn),
+                                 (KEY, key), _options(name, word),
                                  ("set-titles-string", title))])
