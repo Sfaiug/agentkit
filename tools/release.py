@@ -48,12 +48,14 @@ Commands run from the release directory with `bash -c`, each in its own process 
 ends with it. Python 3.11 standard library.
 """
 
+import ctypes
 import errno
 import fcntl
 import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -66,6 +68,15 @@ COMMAND_SECONDS = 1800
 HEALTH_PAUSE_SECONDS = 0.5
 RED_PAUSE_SECONDS = 120
 FAILED = "refs/release/failed/"     # a ref per failed commit keeps it, and its history, from gc
+PREV_LINK = "current.previous"
+DONE_LINK = "current.restored"
+_AT_FDCWD = -100
+_RENAME_EXCHANGE = 2
+_renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+if _renameat2 is not None:
+    _renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                           ctypes.c_uint]
+    _renameat2.restype = ctypes.c_int
 
 
 class Failed(Exception):
@@ -236,24 +247,70 @@ def sync_dir(path):
 def link_target(path):
     try:
         return os.readlink(path)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.EINVAL):
+            return None
+        raise
+
+
+def is_kit_link(path):
+    target = link_target(path)
+    return target is not None and target.startswith(("releases/", "restored/"))
+
+
+def ensure_link_slot(path, allow_any_symlink=False):
+    try:
+        st = path.lstat()
     except FileNotFoundError:
-        return None
+        return
+    if stat.S_ISLNK(st.st_mode) and (allow_any_symlink or is_kit_link(path)):
+        return
+    raise Failed(f"{path} exists and is not a release link")
+
+
+def exchange(first, second):
+    """Atomically swap two directory entries; needs no new block, inode or OverlayFS whiteout."""
+    if _renameat2 is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    if _renameat2(_AT_FDCWD, os.fsencode(first), _AT_FDCWD, os.fsencode(second),
+                  _RENAME_EXCHANGE) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(first), None, str(second))
+
+
+def exchange_or_replace(first, second):
+    try:
+        exchange(first, second)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise
+        first.replace(second)
 
 
 def place_link(root, name, target):
-    link = root / "current.new"
+    link, dest = root / "current.new", root / name
+    ensure_link_slot(link)
+    ensure_link_slot(dest, allow_any_symlink=(name == "current"))
     link.unlink(missing_ok=True)
     link.symlink_to(target)
-    link.replace(root / name)
+    link.replace(dest)
     sync_dir(root)
 
 
 def switch(root, sha):
-    target, current, back = f"releases/{sha}", root / "current", root / "current.back"
-    if link_target(current) == target:
+    target, current, back = f"releases/{sha}", root / "current", root / PREV_LINK
+    cur = link_target(current)
+    if cur == target:
         sync_dir(root)
-    elif link_target(back) == target:   # ready before the switch, so rollback needs no free inode
-        back.replace(current)
+        return
+    words = read_words(root / "attempt")
+    if cur and len(words) >= 2 and words[0] == sha and cur == f"releases/{words[1]}":
+        # stage rollback and completion links before switching so rollback needs no free block or inode
+        place_link(root, PREV_LINK, cur)
+        place_link(root, DONE_LINK, f"restored/{sha}")
+        place_link(root, "current", target)
+    elif link_target(back) == target:
+        exchange_or_replace(back, current)
         sync_dir(root)
     else:
         place_link(root, "current", target)
@@ -281,32 +338,30 @@ def live(root):
     return words[0] if words else None
 
 
-def step(root, word):
-    # a word in attempt uses no block or inode on a full disk; on copy-on-write, an empty file
-    # uses no block; either way, a full disk never stops rollback
+def append_step(root, word, backed_by_links=False):
+    # a word in attempt uses no block or inode on an in-place filesystem; on CoW or OverlayFS
+    # full disks, the pre-staged symlink exchanges hold the restoring/restored transitions
     try:
         with open(root / "attempt", "a") as attempt:
             attempt.write(f"{word}\n")
             attempt.flush()
             os.fsync(attempt.fileno())
-        return
     except OSError as exc:
-        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
-            raise
-    try:
-        with open(root / f"attempt.{word}", "a") as marker:
-            os.fsync(marker.fileno())
-        sync_dir(root)
-    except OSError as exc:
-        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+        if not backed_by_links or exc.errno not in (errno.ENOSPC, errno.EDQUOT):
             raise
 
 
 def clear_attempt(root):
     (root / "attempt").unlink(missing_ok=True)
     sync_dir(root)
-    for name in ("attempt.restoring", "attempt.restored", "current.back"):
-        (root / name).unlink(missing_ok=True)
+    removed = False
+    for name in (PREV_LINK, DONE_LINK, "current.new"):
+        path = root / name
+        if is_kit_link(path):
+            path.unlink(missing_ok=True)
+            removed = True
+    if removed:
+        sync_dir(root)
 
 
 def finish_attempt(root, failure):
@@ -317,22 +372,43 @@ def finish_attempt(root, failure):
     if live(root) == sha:
         clear_attempt(root)             # it had finished before a cut-off
         return 0
-    steps = set(recorded) | {w for w in ("restoring", "restored")
-                             if (root / f"attempt.{w}").exists()}
-    if not steps and link_target(root / "current") != f"releases/{sha}":
+    target_sha, target_prev, marker_done = f"releases/{sha}", f"releases/{previous}", f"restored/{sha}"
+    cur = link_target(root / "current")
+    prev_link = link_target(root / PREV_LINK)
+    done_link = link_target(root / DONE_LINK)
+    link_restoring = prev_link == target_sha
+    link_restored = prev_link == marker_done and done_link == target_sha
+    text_state = recorded[-1] if recorded else None
+    started_restoring = bool(recorded) or link_restoring or link_restored
+    if not started_restoring and cur != target_sha:
         clear_attempt(root)             # the next tick tries it again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {failure}")
-    if not steps:
-        step(root, "restoring")
-    if "restored" not in steps or link_target(root / "current") != f"releases/{previous}":
+    restored = link_restored or (text_state == "restored" and not link_restoring)
+    if not restored or cur != target_prev:
         try:
+            if link_restored:
+                exchange(root / PREV_LINK, root / DONE_LINK)
+                sync_dir(root)
+                prev_link, done_link = done_link, prev_link
+                link_restoring, link_restored = True, False
+            if text_state == "restored" or not started_restoring:
+                can_exchange = _renameat2 is not None and (prev_link == target_prev or link_restoring)
+                append_step(root, "restoring", backed_by_links=can_exchange)
             switch(root, previous)
             start(root, previous)
         except Exception as exc:  # noqa: BLE001 - the next tick tries again
             raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
                          f"the next tick tries again: {why(exc)}") from exc
-        if "restored" not in steps:
-            step(root, "restored")
+        if link_target(root / PREV_LINK) == target_sha and link_target(root / DONE_LINK) == marker_done:
+            try:
+                exchange(root / PREV_LINK, root / DONE_LINK)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                    raise
+            else:
+                sync_dir(root)
+                link_restored = True
+        append_step(root, "restored", backed_by_links=link_restored)
     git(root / "repo", "update-ref", FAILED + sha, sha)
     clear_attempt(root)
     raise Failed(f"{sha[:12]} failed and {previous[:12]} is back live: {failure}")
@@ -371,8 +447,6 @@ def tick(root):
         prepare(root, sha)
     except Exception as exc:  # noqa: BLE001 - nothing live changed: the next tick tries again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {why(exc)}") from exc
-    clear_attempt(root)
-    place_link(root, "current.back", f"releases/{previous}")
     write(root / "attempt", f"{sha} {previous}\n")
     try:
         switch(root, sha)

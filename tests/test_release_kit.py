@@ -227,22 +227,24 @@ class ReleaseKit(unittest.TestCase):
             return git(repo, *args)
         with patch.object(release, "write", full(release.write)), \
                 patch.object(Path, "symlink_to", full(Path.symlink_to)), \
+                patch.object(Path, "replace", full(Path.replace)), \
                 patch.object(tempfile, "TemporaryFile", full(tempfile.TemporaryFile)), \
                 patch.object(release, "git", ungit):
             self.assertEqual([self.tick()[0] for _ in range(3)], [1, 1, 1])
         self.assertEqual(self.current(), f"releases/{self.first}")
         self.assertEqual(self.restarted(), [broken, self.first])    # once, however long it is full
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", self.tick()[1])
-        self.assertFalse((self.root / "current.back").exists())
+        self.assertEqual([p.name for p in self.root.glob("current.*")], [])
         self.assertEqual(self.tick(), (0, ""))
 
     def test_a_copy_on_write_full_disk_still_restores_without_appending_attempt(self):
         self.tick("--adopt")
         broken, real_open, git = self.commit(healthy=False), open, release.git
         self.cut_off(broken, switched=True)
+        (self.failing / self.first).touch()     # first restore fails while disk has no blocks or inodes
 
         def cow_full(path, mode="r", *args, **kwargs):
-            if "a" in mode and Path(path) == self.root / "attempt":
+            if any(flag in mode for flag in ("a", "w", "x")) and Path(path) != self.root / "tick.lock":
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real_open(path, mode, *args, **kwargs)
 
@@ -250,13 +252,37 @@ class ReleaseKit(unittest.TestCase):
             if args[0] == "update-ref":
                 raise release.Failed("git update-ref: No space left on device")
             return git(repo, *args)
+        # tick 1 fails restart after switching back; ticks 2-3 succeed restart once while still full
         with patch("builtins.open", cow_full), patch.object(release, "git", ungit):
-            self.assertEqual([self.tick()[0] for _ in range(2)], [1, 1])
+            self.assertEqual([self.tick()[0] for _ in range(3)], [1, 1, 1])
         self.assertEqual(self.current(), f"releases/{self.first}")
         self.assertEqual(self.restarted(), [self.first])
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", self.tick()[1])
         self.assertEqual([p.name for p in self.root.glob("attempt*")], [])
+        self.assertEqual([p.name for p in self.root.glob("current.*")], [])
         self.assertEqual(self.tick(), (0, ""))
+
+    def test_unrelated_files_in_root_are_preserved_and_link_collisions_refused(self):
+        self.tick("--adopt")
+        saved = {"current.back": "restore schema from acme-17.dump\n",
+                 "attempt.restoring": "saved incident note\n",
+                 "attempt.restored": "saved completion note\n"}
+        for name, text in saved.items():
+            (self.root / name).write_text(text)
+        newer = self.commit()
+        self.assertEqual(self.tick()[0], 0)
+        self.assertEqual(self.live(), newer)
+        for name, text in saved.items():
+            self.assertEqual((self.root / name).read_text(), text)
+        # a pre-existing regular file at a staging link slot is refused, never deleted
+        collision = self.root / release.PREV_LINK
+        collision.write_text("operator file\n")
+        self.commit()
+        code, out = self.tick()
+        self.assertEqual(code, 1)
+        self.assertIn("not released, nothing live changed", out)
+        self.assertEqual(collision.read_text(), "operator file\n")
+        self.assertEqual(self.live(), newer)
 
     def test_a_file_s_text_is_on_the_disk_before_its_name_is(self):
         path, synced = self.root / "attempt", []
@@ -315,12 +341,16 @@ class ReleaseKit(unittest.TestCase):
 
         for drop in ("append", "rename"):
             crash(drop)
-        # even if restored is recorded while current still points at the failed release, restore it
+        # even if restored is recorded while current still points at the failed release, invalidate
+        # the stale completion before switching so a failed restart still retries on the next tick
         bad, before = self.commit(healthy=False), len(self.restarted())
         self.cut_off(bad, switched=True)
         (self.root / "attempt").write_text(f"{bad} {self.first}\nrestoring\nrestored\n")
+        (self.failing / self.first).touch()
         self.assertEqual(self.tick()[0], 1)
         self.assertEqual(self.current(), f"releases/{self.first}")
+        self.assertEqual(self.restarted()[before:], [])
+        self.assertEqual(self.tick()[0], 1)
         self.assertEqual(self.restarted()[before:], [self.first])
         self.assertEqual(self.tick(), (0, ""))
 
