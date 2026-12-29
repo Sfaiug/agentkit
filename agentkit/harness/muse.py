@@ -331,16 +331,21 @@ def signed_in(state_dir, account):
         (state_dir / kept).unlink(missing_ok=True)
 
 
-def refusal_meter(name, seconds, end, previous):
-    """muse.sh guesses five hours for any reset that close. The week's reset identifies
-    the week even then, unless the session shares it."""
+def refusal_meter(name, seconds, same):
+    """muse.sh guesses five hours for any reset that close. A reset unique to the week
+    identifies it even then. A probe calls a spent week 'window' and a turn calls a spent
+    session 'quota', so only fall back to names for old marks that kept no lengths."""
+    if name == "window" and seconds == 604800:
+        return "weekly", seconds
     if name != "quota":
         return name, seconds
-    same = [m for m in previous if end and m.get("resets_at") == end]
-    if seconds > 18000 or (any(m.get("window_secs") == 604800 for m in same)
-                           and not any(m.get("name") == "window" for m in same)):
+
+    def weekly(meter, length):
+        return length == 604800 if length is not None else meter == "weekly"
+
+    if seconds > 18000 or (same and all(weekly(*m) for m in same)):
         return "weekly", 604800
-    return "window", seconds
+    return "window", 18000
 
 
 def usage_extra(out, data, state_dir):

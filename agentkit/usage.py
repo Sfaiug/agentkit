@@ -457,6 +457,12 @@ def _kept(cached, fresh, now):
     return out
 
 
+def _same_reset(meters, end):
+    return [(m["name"], _number(m.get("window_secs"))) for m in meters or []
+            if end and isinstance(m, dict) and isinstance(m.get("name"), str)
+            and m.get("resets_at") == end]
+
+
 def _beside(prov, new, now):
     """The reported windows and those of `prov` that stand beside them.
 
@@ -476,7 +482,7 @@ def _beside(prov, new, now):
     if old and len(new) == 1 and (seconds := _number(new[0].get("window_secs"))):
         meter = new[0]
         _, length = harness_plugin(prov.get("harness")).refusal_meter(
-            meter.get("name"), seconds, meter.get("resets_at"), old)
+            meter.get("name"), seconds, _same_reset(old, meter.get("resets_at")))
         if length != seconds:
             new = [_normalized({**meter, "window_secs": length}, now)]
     # list, not set: adapter JSON can put unhashable values in window_secs
@@ -1044,14 +1050,12 @@ def _fresh_window(prov, mark, now):
     ends = mark.get("exhausted_ends")
     old = _number(ends.get(name)) if isinstance(ends, dict) else None
     at = _number(mark.get("exhausted_at"))
-    meters = [m for m in prov.get("meters") or [] if isinstance(m, dict)]
-    matched = [m for m in meters if _names(by, m)]
-    if not matched and by in (name, [name, None]) and old is not None and at is not None:
-        # Older marks kept only the time left in the window, not its length.
-        seconds = _number(mark.get("exhausted_window_secs")) or old - at
-        live, _ = harness_plugin(prov.get("harness")).refusal_meter(name, seconds, old)
+    seconds = _number(mark.get("exhausted_window_secs"))
+    if seconds and by in (name, [name, None]):
+        live, _ = harness_plugin(prov.get("harness")).refusal_meter(name, seconds)
         if live != name:
-            matched = [m for m in meters if _names([live, None], m)]
+            by = [live, None]
+    matched = [m for m in prov.get("meters") or [] if isinstance(m, dict) and _names(by, m)]
     if len({_key(m) for m in matched}) != 1:
         return False
     probed = _meter_asked(prov)
@@ -1083,9 +1087,30 @@ def _marks(record):
     if not isinstance(record, dict):
         return []
     earlier = record.get(EARLIER) if isinstance(record.get(EARLIER), list) else []
-    return [{key: mark[key] for key in MARK if key in mark and key != EARLIER}
-            for mark in [record, *earlier]
-            if isinstance(mark, dict) and _number(mark.get("exhausted_until")) is not None]
+    marks = [{key: mark[key] for key in MARK if key in mark and key != EARLIER}
+             for mark in [record, *earlier]
+             if isinstance(mark, dict) and _number(mark.get("exhausted_until")) is not None]
+    # Older marks kept resets but no length. Resolve them before a new reading replaces
+    # the meters that can still distinguish a shared reset from the end of one window.
+    for mark in marks:
+        if "exhausted_window_secs" in mark:
+            continue
+        by = mark.get("exhausted_by")
+        name = by[0] if isinstance(by, list) and len(by) == 2 else by
+        if not isinstance(name, str) or by not in (name, [name, None]):
+            continue
+        ends = _record(mark.get("exhausted_ends"))
+        end, at = _number(ends.get(name)), _number(mark.get("exhausted_at"))
+        if end is None or at is None:
+            continue
+        same = {key: None for key, reset in ends.items() if reset == end}
+        same.update(_same_reset(record.get("meters"), end))
+        seconds = same.pop(name, None) or end - at
+        live, length = harness_plugin(record.get("harness")).refusal_meter(
+            name, seconds, same.items())
+        if live != name:
+            mark["exhausted_window_secs"] = length
+    return marks
 
 
 def _in_force(prov, marks, now):

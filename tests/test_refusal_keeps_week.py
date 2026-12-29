@@ -161,6 +161,54 @@ class RefusalKeepsWeek(unittest.TestCase):
         usage._probe_gently(self.cfg, "meta")
         self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"]), ["acme"])
 
+    def test_reading_the_same_refusal_twice_keeps_the_week_even_at_a_shared_reset(self):
+        week = {"name": "weekly", "used": 64, "resets_at": self.five_ends, "window_secs": WEEK}
+        self.answer([{**self.spent("window")[0], "used": 99}, week])
+        usage.collect(self.cfg)
+        self.now[0] += usage.CACHE_TTL + 1
+        self.record_quota(self.five_ends)
+        usage.mark_exhausted(self.cfg, "meta", until=self.five_ends, model="acme")
+        self.assert_week_kept()
+        self.now[0] += 1
+        self.answer([week])
+        usage.signed_in(self.cfg, "meta", "default", self.now[0])
+        self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"], quiet=True), [])
+
+    def test_an_old_quota_mark_knows_the_week_by_its_reset_unless_shared(self):
+        end = self.now[0] + 1800
+        week = {"name": "weekly", "used": 98, "resets_at": end, "window_secs": WEEK}
+        cache = config.STATE / "usage.json"
+        for session_end, picked in ((self.five_ends, ["acme"]), (end, [])):
+            with self.subTest(session_end=session_end):
+                blob = json.loads(cache.read_text())
+                blob["providers"]["meta"].update(
+                    meters=[{**self.spent("window")[0], "used": 25, "resets_at": session_end}, week],
+                    exhausted_by=["quota", None], exhausted_until=end, exhausted_at=self.now[0],
+                    exhausted_ends={"quota": end, "weekly": end},
+                    exhausted_used={"quota": 100, "weekly": 98})
+                cache.write_text(json.dumps(blob))
+                self.now[0] += 1
+                self.answer([{**week, "used": 10}])
+                usage.signed_in(self.cfg, "meta", "default", self.now[0])
+                self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"],
+                                                  quiet=True), picked)
+
+    def test_a_probe_and_turn_refused_across_the_five_hour_boundary_hit_one_week(self):
+        for turn in (False, True):
+            with self.subTest(turn=turn):
+                self.now[0] += usage.CACHE_TTL + 1
+                end = self.now[0] + FIVE + 60
+                self.answer([{"name": "window", "used": 100, "resets_at": end, "window_secs": WEEK}])
+                usage.collect(self.cfg)
+                self.now[0] += 120
+                if turn:
+                    self.record_quota(end)
+                usage.mark_exhausted(self.cfg, "meta", until=end, model="acme")
+                self.now[0] += 1
+                self.answer([{"name": "weekly", "used": 10, "resets_at": end, "window_secs": WEEK}])
+                usage.signed_in(self.cfg, "meta", "default", self.now[0])
+                self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"]), ["acme"])
+
     def test_failed_probe_cannot_lift_a_quota_refusal_with_a_cached_later_reset(self):
         usage.collect(self.cfg)
         end = self.now[0] + 1800
