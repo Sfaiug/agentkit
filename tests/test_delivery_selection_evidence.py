@@ -333,6 +333,9 @@ class SelectionEvidence(Selection):
         self.assertEqual(self._receipt(self.head())[0], ordinary)
 
     def test_removed_reference_respects_review_target_repair_and_case_coverage(self):
+        (self.wt / "c#").mkdir()
+        alias = "c#/alias.py"
+        (self.wt / alias).symlink_to("../reader.py")
         self._lost_import("reader.py")
         self.keep_times({"helper.py": 5, "limit.py": round_tests.LONGEST, "reader.py": 2})
         ordinary = ["helper.py", "limit.py"]
@@ -340,7 +343,7 @@ class SelectionEvidence(Selection):
             self.assertEqual(round_tests.chosen(lp), (SHARDED, ordinary))
         with patch.object(gitcall, "declared_suite", return_value=LINE):
             self.assertEqual(round_tests.chosen(self.loop()), (LINE, ordinary))
-        for case in ("reader.py::case", "reader.py#beta"):
+        for case in ("reader.py::case", "reader.py#beta", alias + "::case", alias + "#beta"):
             with patch.object(land, "red_tests", return_value=[case]):
                 self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ordinary))
             lp = self.loop()
@@ -349,9 +352,10 @@ class SelectionEvidence(Selection):
         self.keep_times({"limit.py": round_tests.LONGEST - 2})
         _, got = round_tests.chosen(self.loop())
         self.assertEqual((list(got), got.fill), ([*ordinary, "reader.py"], {"reader.py"}))
-        self.keep_times({"limit.py": round_tests.LONGEST - 1, "reader.py::case": 1})
-        _, got = round_tests.chosen(self.loop())
-        self.assertEqual((list(got), got.fill), ([*ordinary, "reader.py::case"], {"reader.py::case"}))
+        for case in ("reader.py::case", alias + "::case"):
+            self.times = {"helper.py": 5, "limit.py": round_tests.LONGEST - 1, "reader.py": 2, case: 1}
+            got, _ = self._receipt(self.head())
+            self.assertEqual((list(got), got.fill), ([*ordinary, case], {case}))
 
     def test_removed_reference_matches_freeze_extra_readers_in_reference_order(self):
         source = "from helper import TITLE\n"

@@ -484,13 +484,16 @@ def chosen(lp):
             name, = matches
             if not affordable(name) or not _regular(lp.wt, name):
                 return
-            # A selected case can reach the same file under another spelling.
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
-            covered = {land._file(test) for test in (*tests, *red, *excused)}
             root = Path(lp.wt).resolve(strict=True)
-            if all((root / other).resolve() != root / name for other in covered):
-                return name
+            # Each # might start a smoke block or belong to a path linking to the reader.
+            for other in _files((*tests, *red, *excused)):
+                while other:
+                    if (root / other).resolve() == root / name:
+                        return
+                    other = other.rpartition("#")[0]
+            return name
 
         if gate.names_shard(line) and (name := _observed(additional)):
             tests.append(name)
