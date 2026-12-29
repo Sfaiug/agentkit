@@ -430,7 +430,8 @@ def _read(names):
 
 
 def _answered(entry, content, cards):
-    """The answers that line holds to a card `cards` names, the ids of those asked so far."""
+    """The answers that line holds to a card `cards` names, the ids of those asked so far: a blank
+    one to a question the owner left."""
     from . import moment
     if any(entry.get(key) for key in UNSAID) or not isinstance(content, list):
         return []
@@ -452,11 +453,10 @@ def _answered(entry, content, cards):
                                        notes.get(question, {}).get("notes"),
                                        result.get("response"))
                      if isinstance(text, str) and text.strip()]
-            if words:
-                said.append({"at": at, "question": question, "answer": "\n".join(words),
-                             "choices": [{"label": option["label"],
-                                          "description": option.get("description", "")}
-                                         for option in asked.get("options") or ()]})
+            said.append({"at": at, "question": question, "answer": "\n".join(words),
+                         "choices": [{"label": option["label"],
+                                      "description": option.get("description", "")}
+                                     for option in asked.get("options") or ()]})
     except (AttributeError, KeyError, TypeError):
         return []
     return said

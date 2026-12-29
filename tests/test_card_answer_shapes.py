@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, harness, notify, orch, questions, watch
-from agentkit.harness import codex, muse
+from agentkit.harness import claude, codex, grokbuild, muse
 
 QUESTION, CHOICES, ANSWER = "Which layout?", ["Compact", "Tabbed"], "Tabbed"
 READ = [{"question": QUESTION, "answer": ANSWER,
@@ -60,13 +60,13 @@ def changed(**change):
 
 
 class CardAnswerShapes(Sandbox):
-    def read(self, name, module, reader, rows):
+    def read(self, name, module, reader, rows, left=False):
         """`answers` of that harness, its record the JSON lines `rows`, without their times."""
         log = self.root / "record.jsonl"
         log.write_text("".join(json.dumps(row) + "\n" for row in rows))
-        with patch.object(module, reader, return_value=str(log)):
+        with patch.object(module, reader, return_value=[str(log)] if reader == "read_by" else str(log)):
             return [{key: value for key, value in answer.items() if key != "at"}
-                    for answer in harness.load(name).answers({}, None, "acme-thread")]
+                    for answer in harness.load(name).answers({}, None, "acme-thread", left)]
 
     def test_codex_reads_a_card_its_call_names(self):
         self.assertEqual(self.read("codex", codex, "transcript", codex_card("call-acme")), READ)
@@ -114,6 +114,36 @@ class CardAnswerShapes(Sandbox):
                         notify.transition(seat, now=now + tick)
                     self.assertEqual(len(posts), sent, tick)
                 self.assertEqual(questions.pending(seat), [chat["reason"]])     # no dialog's answer is its
+
+    def test_a_question_left_on_an_answered_card_is_told_only_when_asked_for(self):
+        """What a turn's end asks for again; to every other reader the owner said nothing to it."""
+        left, options = "Which colour?", [{"label": label} for label in CHOICES]
+        card = [{"id": "a", "question": QUESTION, "options": options}, {"id": "b", "question": left, "options": options}]
+        plan = {"type": "response_item", "timestamp": "2026-11-05T10:00:00Z"}
+        named = {"name": "request_user_input", "call_id": "acme"}
+        codex_plan = lambda answers: [{**plan, "payload": {**named, **row}} for row in (
+            {"type": "function_call", "arguments": json.dumps({"questions": card})},
+            {"type": "function_call_output", "output": json.dumps({"answers": answers})})]
+        claude_card = [{"type": "assistant", "message": {"content": [
+                            {"type": "tool_use", "id": "acme", "name": "AskUserQuestion", "input": {}}]}},
+                       {"type": "user", "timestamp": "2026-11-05T10:01:00Z",
+                        "message": {"content": [{"type": "tool_result", "tool_use_id": "acme"}]},
+                        "toolUseResult": {"questions": card, "answers": {QUESTION: ANSWER}}}]
+        grok_card = [{"method": "session/update", "timestamp": 1_794_045_600, "params": {
+            "sessionId": "acme-thread", "update": {"toolCallId": "acme", **update}}} for update in (
+                {"sessionUpdate": "tool_call", "rawInput": {"questions": card},
+                 "_meta": {"x.ai/tool": {"name": "ask_user_question"}}},
+                {"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": {"UserAnswered": {
+                    "message": f'"{QUESTION}"="{ANSWER}"'.join(grokbuild.ANSWERED)}}})]
+        picked = {"a": {"answers": [ANSWER]}}
+        for name, module, reader, rows in (
+                ("claude", claude, "read_by", claude_card), ("grokbuild", grokbuild, "read_by", grok_card),
+                ("codex", codex, "transcript", codex_plan(picked)),
+                ("codex", codex, "transcript", codex_plan({**picked, "b": {"answers": []}}))):
+            with self.subTest(name):
+                self.assertEqual(self.read(name, module, reader, rows), READ)
+                self.assertEqual(self.read(name, module, reader, rows, True),
+                                 [*READ, {**READ[0], "question": left, "answer": ""}])
 
     def test_free_text(self):
         self.assertEqual(self.read("codex", codex, "transcript", codex_card("call-acme", None)),
