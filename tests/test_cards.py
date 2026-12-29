@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentkit import config, menu, notify, orch, transitions, watch
+from agentkit import config, look, menu, notify, orch, record, transitions, watch
 
 # a line of a seat's plan it owes: a seat that went on its own is the owner's only while it
 # owes work
@@ -470,6 +470,56 @@ class Cards(unittest.TestCase):
         self.assertEqual(self.decided("first")[1], [("first-run", "twin", "twin")])
         self.run_file("twin", "other", at=5, title="fix-api", state="fail", repo=str(link))
         self.assertEqual(self.decided("second")[1], [("second-run", None, None)])
+
+    def test_a_card_builds_paths_only_for_candidates(self):
+        self.began = time.time() - 200
+        self.run_file("fix-api", "seat", branch="ak/fix-api")
+        self.run_file("again", "other", at=5, **{"from": "ak/fix-api"})
+        for i in range(25):
+            self.run_file(f"other-{i:02d}", "other", at=1, merged=True)
+
+        real = menu.run_records
+
+        def check(candidates, total):
+            built, seen, got = [], [], []
+
+            def make_path(*args, **kwargs):
+                built.append(args[0])
+                return Path(*args, **kwargs)
+
+            def read(**kw):
+                with patch.object(record, "Path", side_effect=make_path), \
+                        patch.object(menu, "Path", side_effect=make_path), \
+                        patch.object(record, "read_state", wraps=record.read_state) as reads:
+                    found = real(**kw)
+                seen.extend(call.args[0] for call in reads.call_args_list)
+                got.extend(found)
+                return found
+
+            decision = self.tick_decision("seat", read)
+            self.assertEqual(self.tick_decision("seat", lambda **_kw: real()), decision)
+            expected = [config.RUNS / name for name in candidates]
+            self.assertEqual(len(seen), total)
+            self.assertTrue(all(type(d) is str for d in seen))
+            self.assertEqual(built, [str(path) for path in expected])
+            self.assertEqual([d for d, _ in got], expected)
+            self.assertTrue(all(isinstance(d, Path) for d, _ in got))
+            self.assertEqual(got, [(d, s) for d, s in real() if d in expected])
+            return decision
+
+        self.assertEqual(check(["again", "fix-api"], 27)[2], [("fix-api", "again", None)])
+        # A fresh change on disk appears on the next card without scanning Paths for unrelated runs.
+        self.run_file("fresh", "other", at=8, title="fix-api", merged=True)
+        self.assertEqual(check(["again", "fix-api", "fresh"], 28)[2],
+                         [("fix-api", "fresh", "fresh")])
+        with look.one_look(), patch.object(record, "run_paths", wraps=record.run_paths) as scans:
+            seat_rows = menu.run_records(seat="seat")
+            all_rows = record.runs()
+        self.assertEqual(scans.call_count, 1)
+        self.assertTrue(all(isinstance(d, Path) for d, _ in seat_rows + all_rows))
+        with patch.object(record, "run_dirs", return_value=[]):
+            self.assertEqual(menu.run_records(seat="seat"), [])
+            self.assertEqual(self.tick_decision("seat", menu.run_records)[2], [])
 
 
 if __name__ == "__main__":

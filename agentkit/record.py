@@ -281,8 +281,9 @@ def _run_paths(strict=False):
         return []
 
 
-def run_dirs(strict=False):
-    return [Path(name) for name in _run_paths(strict)]
+def run_dirs(strict=False, *, paths=True):
+    names = _run_paths(strict)
+    return [Path(name) for name in names] if paths else names
 
 
 def named_runs(exclude=None):
@@ -302,18 +303,22 @@ def sweep_records():
             yield directory, state
 
 
-def runs_now(strict=False):
+def runs_now(strict=False, *, paths=True):
     """Every run's (directory, record), those with a readable one, each every reader's
     (`read_state`), so only read: each record's stat asked now, and parsed again only once its
     file changed since this process last parsed it.  With `strict`, a run that a retry may read
-    raises, whether its listing or its record failed."""
-    return [(directory, state) for directory in run_dirs(strict)
+    raises, whether its listing or its record failed.  With `paths=False`, directory stays the
+    text path `_run_paths` returned, so a caller narrowing first builds `Path`s only for what it
+    keeps."""
+    directories = run_dirs(strict) if paths else run_dirs(strict, paths=False)
+    return [(directory, state) for directory in directories
             if (state := read_state(directory, shared=True, strict=strict)) is not None]
 
 
-def runs():
-    """`runs_now()`; in a pass, as its first ask on this thread found them (`look`)."""
-    return look.once("runs", runs_now)
+def runs(*, paths=True):
+    """`runs_now()`; in a pass, as its first ask on this thread found them (`look`), always with
+    `Path` directories so every reader in the pass shares one list."""
+    return runs_now(paths=False) if not paths and not look.passing() else look.once("runs", runs_now)
 
 
 # A peer still counts for attendance and supersession. Only a whole record can carry
