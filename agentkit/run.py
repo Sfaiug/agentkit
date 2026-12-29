@@ -800,8 +800,11 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
             identity = waiter.launch_identity(state, run_dir.name)
             if not identity or resume and state.get("resume_from") not in _RESUME_ORIGINS:
                 raise run_record.StopRequested
-            if pinned and _resume_child_dir(sys.argv[3:]) != run_dir:
-                return False
+            if pinned:
+                if not _born_as(run_dir, state, {}):
+                    raise run_record.StopRequested
+                if _resume_child_dir(sys.argv[3:]) != run_dir:
+                    return False
             os.environ[waiter.SLOT_LAUNCH_ENV] = json.dumps([str(run_dir / run_record.RECOVERY_LOCK), identity])
             launch = [sys.executable, "-I", "-S", waiter.__file__, str(config.RUNS / ".slots.queue"),
                       str(history.path()), run_dir.name, str(gate.SLOT_POLL), str(config.REPO),
@@ -2895,7 +2898,7 @@ def resume_run(argv, seen=None):
     # past the slot lock: a tick typing the job's line holds the job's lock until it is said
     jobs.answer_job_line(state)
     log = logger(run_dir)
-    notice = _guarded_logger(run_dir, validate) if unstarted and child else log
+    notice = _guarded_logger(run_dir, validate) if (unstarted or returning) and child else log
     try:
         notice(f"resume {run_dir.name}: {run_dir / 'task.md'}")
         if not child:

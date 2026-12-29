@@ -718,8 +718,11 @@ class ReturningResume(WorkingResume):
                         (pinned / "real.json").rename(pinned / "run.json")
 
         # Lost or invalid receipts raise StopRequested without touching replacement or setting env markers.
+        birth = base_state["process_identity"]
         for label, changes, validate in (
             ("replaced pid", self.other_owner, None),
+            ("other boot", {"process_identity": {**birth, "boot": "previous-boot"}}, None),
+            ("other ticks", {"process_identity": {**birth, "ticks": birth["ticks"] + 1}}, None),
             ("running", {"state": "running", "slot_waiting": False}, None),
             ("stopped", {"state": "stopped", "slot_waiting": False}, None),
             ("not slot_waiting", {"slot_waiting": False}, None),
@@ -768,7 +771,25 @@ class ReturningResume(WorkingResume):
                 waiter.main(waiter_argv[4:])
             self.assertEqual(((pinned / "run.json").read_bytes(), history.get(pinned.name)["slot_wait_seconds"]), (replaced, 0))
 
+        # A returning started pinned child taken over during answer_job_line must not append to the successor's log.
+        receipt_path.write_bytes(original_bytes)
+        taken_log = []
+        def takeover(_state):
+            self.assertNotIn(str(pinned), getattr(record._RECOVERY_HELD, "paths", ()))
+            self.replace(pinned)
+            log_path.write_text("replacement log\n")
+            taken_log.append((receipt_path.read_bytes(), log_path.read_bytes()))
+        with log_path.open("a") as out, redirect_stdout(out), \
+                patch.dict(os.environ, {config.RUN_DIR_ENV: str(pinned), waiter.SLOT_WAIT_ENV: self.counted}), \
+                patch.object(sys, "argv", resume_argv), \
+                patch.object(jobs, "answer_job_line", side_effect=takeover), \
+                patch.object(run, "drive", side_effect=AssertionError("work ran")):
+            self.assertTrue(gitcall.log_is_stdout(pinned))
+            self.assertEqual(run.cmd_resume([pinned.name]), 1)
+        self.assertEqual(taken_log, [(receipt_path.read_bytes(), log_path.read_bytes())])
+
         # Unpinned behavior preserved: resume_from="error" with ak_checkout stays unpinned (passes version and picks up head).
+        receipt_path.write_bytes(original_bytes)
         record.save_state(pinned, {**base_state, "resume_from": "error"})
         with patch.dict(os.environ, {config.RUN_DIR_ENV: str(pinned)}), patch.object(sys, "argv", resume_argv), \
                 patch.object(run, "_PICKUP_START", "rev1"):
