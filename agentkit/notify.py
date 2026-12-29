@@ -370,27 +370,59 @@ def resolved(data):
                 for n in stamps) and stamps[0] <= stamps[1] < stamps[2])
 
 
+def _renewed(kept):
+    """({question: id}, {question: when said}) of each question's newest native card among those
+    `kept`: a standing question asked again under one is that card's now, as its turn's end will
+    record it (`_said`)."""
+    renewed, renewed_at = {}, {}
+    for q in kept:
+        if q.get("id"):
+            key = question_key(q["text"])
+            if not renewed.get(key) or q.get("at", math.inf) >= renewed_at.get(key, -math.inf):
+                renewed[key] = q["id"]
+                if "at" in q:
+                    renewed_at[key] = q["at"]
+                else:
+                    renewed_at.pop(key, None)
+    return renewed, renewed_at
+
+
+def _kept_answers(kept, replies, at, renewed, renewed_at):
+    """Those `kept` which a native card's `replies` answer, each exact wording by its latest card even
+    when a trailing plain copy follows it, and those whose place one took (`again`); then, for
+    their waits, the first that took one, whose wait each is, and whether a reply answers one."""
+    latest = {question_key(q["text"]): q.get("id") for q in kept}
+    latest.update(renewed)
+
+    def answers(reply, q):
+        key = question_key(q["text"])
+        cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
+        return q.get("at", at) < at and any(replied([reply], q["text"], card) for card in cards)
+
+    found = [q for q in kept if any(answers(reply, q) for reply in replies)]
+    before = again(found)
+    first = next((q for q in found if q.get("asked_again") == before), None)
+    def lead(q):
+        return first if q.get("asked_again", -math.inf) < before else q
+    return [q for q in kept if q in found or lead(q) is first], first, lead, answers
+
+
+def dialog_takes(kept, notice, reply, at):
+    """Those `kept` and those `notice` asks which that answer in a dialog (`dialog_answers`) settles,
+    as `answered` will record it: only read here."""
+    renewed, renewed_at = _renewed(kept)
+    took = _kept_answers(kept, [reply], at, renewed, renewed_at)[0]
+    return took, card_answered(notice, [reply], at, renewed, again(took), renewed_at)
+
+
 def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
-    """Answer kept questions matching `replies`, keeping each exact wording's latest native card
-    even when a trailing plain copy follows it, and record waits not covered by the notice."""
+    """Answer kept questions matching `replies` (`_kept_answers`), and record waits not covered by
+    the notice."""
     from . import watch
     with watch.seat_lock(name):
         data = watch.seat_read(name)
         kept = watch.questions_kept(data.get("unasked"))
-        latest = {question_key(q["text"]): q.get("id") for q in kept}
-        latest.update(renewed)
-
-        def answers(reply, q):
-            key = question_key(q["text"])
-            cards = [q.get("id"), *([latest[key]] if renewed_at.get(key, -math.inf) < at else ())]
-            return q.get("at", at) < at and any(replied([reply], q["text"], card) for card in cards)
-
-        found = [q for q in kept if any(answers(reply, q) for reply in replies)]
-        before = again(found)
-        first = next((q for q in found if q.get("asked_again") == before), None)
-        def lead(q):
-            return first if q.get("asked_again", -math.inf) < before else q
-        found = [q for q in kept if q in found or lead(q) is first]
+        found, first, lead, answers = _kept_answers(kept, replies, at, renewed, renewed_at)
         if not found:
             return []
         watch._seat_put(name, data, {"unasked": watch._kept([q for q in kept if q not in found])})
@@ -399,7 +431,7 @@ def _answered_kept(name, replies, at, renewed, renewed_at, *, after=None):
         after.callback(_prune_delivered, name, removed)
     notice = last(name)
     noticed = [reply for reply in replies if notice and card_answered(
-        notice, [reply], at, renewed, before if first and answers(reply, first) else -math.inf, renewed_at)]
+        notice, [reply], at, renewed, again(found) if first and answers(reply, first) else -math.inf, renewed_at)]
     asked = {}
     for q in found:
         key = question_key(lead(q)["text"])
@@ -461,18 +493,7 @@ def answered(session, at, typed=None, replies=None):
     """
     from . import watch    # here, not at the top: watch imports this module
     with session_lock(session) as session, ExitStack() as after:
-        # a standing question asked again, kept back under a newer card, is that card's now,
-        # as its turn's end will record it (`_said`)
-        renewed, renewed_at = {}, {}
-        for q in watch.questions_kept(watch.seat_read(session).get("unasked")):
-            if q.get("id"):
-                key = question_key(q["text"])
-                if not renewed.get(key) or q.get("at", math.inf) >= renewed_at.get(key, -math.inf):
-                    renewed[key] = q["id"]
-                    if "at" in q:
-                        renewed_at[key] = q["at"]
-                    else:
-                        renewed_at.pop(key, None)
+        renewed, renewed_at = _renewed(watch.questions_kept(watch.seat_read(session).get("unasked")))
         reply_at = typed or at
         took = _answered_kept(session, replies, reply_at, renewed, renewed_at, after=after) if replies is not None else []
         partial = bool(took)
@@ -564,7 +585,7 @@ def card_answered(notice, replies, at, renewed, before=-math.inf, renewed_at=Non
             if renewed_at and k in renewed_at:
                 cards[k] = renewed_at[k]
     return [q for q in questions(notice) if replied(replies, q, ids.get(question_key(q)))
-            and cards.get(question_key(q), notice["time"]) < at
+            and cards.get(question_key(q), notice.get("time", math.inf)) < at
             or said.get(question_key(q), notice.get("time", math.inf)) < before]
 
 
@@ -2244,14 +2265,15 @@ def owner_messages(name, seat=None):
 
 
 def dialog_answers(name):
-    """(when, question) of each the owner answered in a dialog of that seat's, as its conversation tells
-    and not every hook does. A reply to a queued card, dated as its message is, answers that card alone,
-    and a harness that lists its open dialogs (`forms`) says itself which are left."""
+    """(when, [question, *choices]) of each the owner answered in a dialog of that seat's, as its
+    conversation tells and not every hook does. A reply to a queued card, dated as its message is,
+    answers that card alone, and a harness that lists its open dialogs (`forms`) says itself which are left."""
     seat = conversation_of(name)
     with suppress(OSError, ValueError), harness.one_read():
         if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
             queued = {m["at"] for m in owner_messages(name, seat) if "replies" in m}
-            return [(a["at"], a["question"]) for a in seat[0].answers(*seat[1:]) if a["at"] not in queued]
+            return [(a["at"], [a["question"], *(choice["label"] for choice in a["choices"])])
+                    for a in seat[0].answers(*seat[1:]) if a["at"] not in queued]
     return []
 
 

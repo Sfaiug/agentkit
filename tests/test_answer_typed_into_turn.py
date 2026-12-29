@@ -28,7 +28,8 @@ class Harness:
         return None
 
     def answers(self, record, cwd, conversation):
-        return [{"at": at, "question": question} for at, question in self.dialogs]
+        return [{"at": at, "question": question, "choices": [{"label": "v1"}, {"label": "v2"}]}
+                for at, question in self.dialogs]
 
     def conversation(self, record, cwd):
         return "c1"
@@ -51,10 +52,10 @@ class AnswerTypedIntoTurn(Sandbox):
         self.stack.enter_context(patch.object(orch, "listing", return_value=[
             {"name": SEAT, "attached": False}]))
 
-    def asks_at(self, at, *command):
+    def asks_at(self, at, *command, kept=QUESTION):
         with patch.object(watch.time, "time", return_value=at):
             self.assertTrue(notify.main(["needs", *command]) == 0 if command
-                            else notify.keep_back(SEAT, QUESTION))
+                            else notify.keep_back(SEAT, kept))
 
     def turn_ends_at(self, at):
         """The turn ends, and a look finds it over and asks what it kept back."""
@@ -186,22 +187,35 @@ class AnswerTypedIntoTurn(Sandbox):
                 self.assertEqual(questions.pending(SEAT), [])
 
     def test_a_turn_ends_without_asking_again_what_they_answered_in_a_dialog(self):
-        """The look its answer's hook began may still wait for a lock.  Each answer is one question's,
-        asked before it in its words: of two of one dialog, which nothing tells apart, one stays."""
+        """The look its answer's hook began may still wait for a lock: the stop reads what it will
+        record.  An answer settles each copy asked before it, and what a reopened seat asked first."""
         config.plan_path(SEAT).write_text("- [ ] finish acme\n")
-        for asked, answered, left in (
-                ([1000.0], [990.0], True), ([1000.0], [1200.0], False), ([1000.0, 1250.0], [1200.0], True),
-                ([1000.0, 1100.0], [1050.0, 1200.0], False),
-                ([1000.0, 1000.1], [1200.0], True), ([1000.0, 1000.1], [1200.0, 1200.0], False)):
-            with self.subTest(asked=asked, answered=answered):
-                self.harness.dialogs = [*((at, QUESTION) for at in answered), (1300.0, LATER)]
-                for at in asked:
-                    self.asks_at(at)
-                self.assertEqual(QUESTION in self.stops(), left)
+        stands = lambda at: (self.asks_at(at), self.turn_ends_at(at + 10))
+        command = lambda at: self.asks_at(at, f"{QUESTION} Options: v1, v2.")
+        other = lambda at: self.asks_at(at, kept=LATER)
+        reopened = lambda at: watch.seat_write(SEAT, asked_again=at)
+        for case, asked, answered, left in (
+                ("before", [(self.asks_at, 1000.0)], 990.0, [QUESTION]),
+                ("after", [(self.asks_at, 1000.0)], 1200.0, []),
+                ("asked anew", [(self.asks_at, 1000.0), (self.asks_at, 1250.0)], 1200.0, [QUESTION]),
+                ("shown twice", [(self.asks_at, 1000.0), (self.asks_at, 1100.0)], 1200.0, []),
+                ("standing", [(stands, 1000.0), (self.asks_at, 1100.0)], 1200.0, []),
+                ("by command", [(command, 1000.0), (self.asks_at, 1100.0)], 1200.0, []),
+                ("beside another", [(other, 1000.0), (self.asks_at, 1100.0)], 1200.0, [LATER]),
+                ("reopened", [(other, 1000.0), (reopened, 1050.0), (self.asks_at, 1100.0)], 1200.0, [])):
+            with self.subTest(case):
+                self.harness.dialogs = [(answered, QUESTION)]
+                for ask, at in asked:
+                    ask(at)
+                back = self.stops()
+                self.assertEqual([q for q in (QUESTION, LATER) if q in back], left)
+                notify.answered(SEAT, answered, replies=[[QUESTION, "v1", "v2"]])
+                self.assertEqual(questions.pending(SEAT), left)
                 if left:        # written in the chat it stands, whatever was answered before
                     self.turn_ends_at(1400.0)
-                    self.assertIn(QUESTION, self.stops())
+                    self.assertIn(left[0], self.stops())
                 notify.clear(SEAT)
+                watch.seat_write(SEAT, asked_again=None)
         # one undated may be the newer, and a queued card is answered by its own reply alone
         for kept in ({"text": QUESTION}, {"text": QUESTION, "at": 1000.0, "id": "card"}):
             watch.seat_write(SEAT, unasked={"questions": [kept]})
