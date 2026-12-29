@@ -205,7 +205,7 @@ class V5p(unittest.TestCase):
         self.assertEqual(len(self.sends("Enter")), 2)
 
     def test_v5p_second_sender_waits_for_first_enter(self):
-        read = threading.Event()        # the second sender has read the composer empty
+        waits = threading.Event()       # the second sender has found the lock held
         senders, composer = [], []
 
         def out(*args, **_kw):
@@ -215,8 +215,6 @@ class V5p(unittest.TestCase):
                 composer[:] = [args[-1]] if "-l" in args else []
             if args[0] != "capture-pane":
                 return 0, ""
-            if threading.current_thread() is not threading.main_thread():
-                read.set()
             return 0, " ".join([SENT, *composer])
 
         def second():
@@ -228,15 +226,15 @@ class V5p(unittest.TestCase):
                 else:
                     locked = False
                     fcntl.flock(handle, fcntl.LOCK_UN)
+            waits.set()
             sent = watch.type_checked(self.session, "/rename quay", self.logs.append,
                                       "claude", guard=lambda: notify.session_lock("seat"))
             return locked, sent
 
         def veto(_name):
-            # under the first sender's lock, before its text: the second reads the composer
-            # empty and then waits on that lock
+            # under the first sender's lock, before its text: the second waits on that lock
             senders.append(pool.submit(second))
-            self.assertTrue(read.wait(5), "second sender never read the composer")
+            self.assertTrue(waits.wait(5), "second sender never tried the lock")
             return False
 
         with ThreadPoolExecutor(max_workers=1) as pool, \

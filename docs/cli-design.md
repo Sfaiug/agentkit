@@ -12,7 +12,7 @@ glides along it while a screen waits. Helpers:
 
 ## Width and rhythm
 
-Layout is at most 120 columns, listings 100, at least 40 (owner, 18 Nov
+Layout is 40 to 120 columns, listings to 100 (owner, 18 Nov
 2026): narrower gets no fix. A project's, harness's or company's name is bold, flush left over
 its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
 line parts projects.
@@ -44,8 +44,8 @@ Words are plain and explain themselves.
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
-Hover moves and explains nothing: options replace the lit row's model, its models under usage
-(owner, 9, 17 Nov, 21, 25 Dec 2026).
+Hover moves and explains nothing: options replace the lit row's model, its models under usage,
+window-wide (owner, 9, 17 Nov, 21, 25 Dec 2026).
 
 ## Characters
 

@@ -1332,6 +1332,21 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
     timings, lengths, excluded = {}, {}, []
+    prices = None
+
+    def charge(times, tests):
+        return sum(times.get(test, 0) for test in tests)
+
+    def spare_replay(tests):
+        # The check may end here only if it already took what its parts are charged below, at
+        # these same prices: another check can publish dearer ones before it ends.
+        times = suite_times.read(suite_times.handed(scratch))
+
+        def keep():
+            nonlocal prices
+            prices = times
+        return keep if charge(times, tests) <= time.monotonic() - started - sum(excluded) else None
+
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
@@ -1360,7 +1375,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
             clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
-            helper_free=helper_free)
+            spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
+                shard or only or over) else None, helper_free=helper_free)
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
@@ -1401,8 +1417,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # hours, ahead of a whole check that took one (14 Nov 2026).
     # A tip's parts are only recorded.
     if parts and kind == "landing":
-        times = suite_times.read(suite_times.handed(scratch))
-        if sum(times.get(test, 0) for part in parts for test in part["tests"]) > took:
+        times = prices if prices is not None else suite_times.read(suite_times.handed(scratch))
+        if charge(times, (test for part in parts for test in part["tests"])) > took:
             parts.clear()
     if attempt and not any(map(red.get, ("short", "interrupted", "excused"))):
         attempt.evidence = parts, flaky, exits

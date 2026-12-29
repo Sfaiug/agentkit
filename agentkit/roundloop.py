@@ -910,6 +910,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
         # why each group is not there, and those that ran there once: here decides them
         reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
+        measure = [primary and checked is not None and checked[2] == "chosen"] * len(groups)
         # since when each group is not waiting here, and what broke on a helper (`helper.start`)
         gone, prepared = {}, {}
         def try_away(index, ask, group_checked, say):
@@ -938,9 +939,15 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     stop_check()
                     if code == helper.FULL:    # its room went before anything of it ran
                         ran_there.discard(index)
+                        measure[index] = False
                     if not killed:
                         ran, failed, absent, flaky = named.values()
                         if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
+                            if measure[index] and group and len(ran) == len(group):
+                                costs = suite_times.selected(path, group)
+                                stop_check()
+                                if costs is not None:
+                                    ended["selected"] = costs
                             ended["exit"] = 0
                             return True, f"$ {command}\n[exit 0]\nOn {who}"
                         ended["exit"] = code or 1

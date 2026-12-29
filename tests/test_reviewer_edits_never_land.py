@@ -152,6 +152,79 @@ class ReviewerEdits(unittest.TestCase):
         gitcall.commit_leftovers(self.wt, self.logs.append, self.lp.artifacts, self.lp.state)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
 
+    def test_each_identity_reads_one_commit_and_its_own_tree(self):
+        before = dict(head_sha=self.head, tree_sha=self.git("rev-parse", "HEAD^{tree}"))
+        after = dict(head_sha=self.git("rev-parse", "HEAD^"), tree_sha=self.git("rev-parse", "HEAD^^{tree}"))
+        run_capped = gitcall.run_capped
+
+        def move(*args, **kwargs):
+            result = run_capped(*args, **kwargs)
+            self.git("update-ref", "HEAD", after["head_sha"])
+            return result
+
+        with patch.object(gitcall, "run_capped", side_effect=move) as read:
+            self.assertEqual(gitcall.commit_identity(self.wt), before)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(gitcall.commit_identity(self.wt), after)
+            self.assertEqual(read.call_count, 2)
+
+    def test_identity_requires_exactly_two_full_object_ids(self):
+        head, tree, zero = (digit * 40 + b"\n" for digit in (b"a", b"b", b"0"))
+        pair = head + tree
+        for raw in (b"", head, pair[:-1], pair + b"\n", pair + head, b" " + pair,
+                    pair.replace(b"\n", b"\r\n"), pair.upper(), b"\xff" + pair[1:],
+                    zero + tree, head + zero, b"a" * 24 + pair, head[1:] + tree[1:]):
+            result = subprocess.CompletedProcess([], 0, raw, b"")
+            with self.subTest(raw=raw), patch.object(gitcall, "run_capped", return_value=result):
+                with self.assertRaises(config.Error):
+                    gitcall.commit_identity(self.wt)
+
+    def test_identity_keeps_the_head_id_and_uses_the_replacement_tree(self):
+        parent = self.git("rev-parse", "HEAD^")
+        tree = self.git("rev-parse", "HEAD^^{tree}")
+        self.git("replace", self.head, parent)
+        self.git("tag", "HEAD", parent)
+        self.assertEqual(gitcall.commit_identity(self.wt), dict(head_sha=self.head, tree_sha=tree))
+
+    def test_identity_needs_the_commit_and_root_only_even_from_a_subdirectory(self):
+        self.git("add", "keep")
+        self.git("commit", "-qm", "add subtree")
+        head, tree = self.git("rev-parse", "HEAD"), self.git("rev-parse", "HEAD^{tree}")
+
+        for name in ("HEAD:tracked.txt", "HEAD:keep", "HEAD^"):
+            self.remove_object(self.git("rev-parse", name))
+        with patch.dict(os.environ, GIT_LITERAL_PATHSPECS="1"):
+            self.assertEqual(gitcall.commit_identity(self.wt / "keep"), dict(head_sha=head, tree_sha=tree))
+        self.remove_object(tree)
+        with self.assertRaises(config.Error):
+            gitcall.commit_identity(self.wt)
+
+    def remove_object(self, oid):
+        (self.wt / ".git/objects" / oid[:2] / oid[2:]).unlink()
+
+    def test_merge_identity_needs_neither_the_first_parent_nor_its_tree(self):
+        tree = self.git("rev-parse", "HEAD^^{tree}")
+        parent_tree = self.git("rev-parse", "HEAD^{tree}")
+        side = self.git("commit-tree", tree, "-p", "HEAD^", "-m", "side")
+        merge = self.git("commit-tree", tree, "-p", "HEAD", "-p", side, "-m", "merge")
+        self.git("update-ref", "HEAD", merge)
+        for missing in (parent_tree, self.head):
+            with self.subTest(missing=missing):
+                self.remove_object(missing)
+                self.assertEqual(gitcall.commit_identity(self.wt), dict(head_sha=merge, tree_sha=tree))
+
+    def test_identity_cannot_read_the_commit_from_the_graph_alone(self):
+        self.git("commit-graph", "write", "--reachable")
+        self.remove_object(self.head)
+        with self.assertRaises(config.Error):
+            gitcall.commit_identity(self.wt)
+
+    def test_identity_opens_the_root_even_when_replaced(self):
+        bad = gitcall.git(self.wt, "hash-object", "-w", "-t", "tree", "--literally", "--stdin", data="bad")
+        self.git("replace", "HEAD^{tree}", bad)
+        with self.assertRaises(config.Error):
+            gitcall.commit_identity(self.wt)
+
     def test_new_file_never_reaches_next_round(self):
         self.assertEqual(self.review({"files": {"keep/reviewer.txt": "reviewer file\n"},
                                       "text": "VERDICT: FAIL\n## Findings\n"

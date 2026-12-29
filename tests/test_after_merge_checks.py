@@ -4,6 +4,7 @@ Offline: a temporary HOME, fake run records, a fake `gh` on PATH and fake seats.
 """
 
 from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -182,11 +183,16 @@ class AfterMerge(unittest.TestCase):
         calls, marks = [], []
 
         def flaky(session, text, log, cfg=None, typed=None, receipt=lambda mark: None):
+            # A rename takes the state lock before the seat lock this send will take.
+            with watch.state_lock_path().open("a") as lock:
+                self.assertRaises(BlockingIOError, fcntl.flock, lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             calls.append((session.get("name"), text, typed))
             if typed is None:
                 mark = {"line": text, "seat": session.get("created")}
                 marks.append(mark)
                 receipt(mark)
+                pending = watch.load_state()["after_merge"][watch.after_merge_repo(PR)[3]]["pending"]
+                self.assertEqual(pending["typed"], mark)  # before Enter
                 return False
             self.typed.append((session.get("name"), text))
             return True

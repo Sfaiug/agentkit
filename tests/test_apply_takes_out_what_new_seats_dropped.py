@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from test_key_apply_to_all_lists_its_sessions import Sessions
-from test_key_defaults_apply_to_all import MODELS, key_line
+from test_key_defaults_apply_to_all import MODELS, key_line, lines
 
 # as new seats started: Opus builds at two efforts, Fable and Astra too, and Opus reviews beside Astra
 OLD = {"workers": ["opus", "fable", "astra"], "reviewers": ["astra", "opus"],
@@ -32,6 +32,12 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
     def marks(self):
         return {name: (record["workers"], record["reviewers"], (record["role_choices"] or {}).get("executor"))
                 for name, record in self.records().items()}
+
+    def mark(self, model, mark, nth, ticked):
+        """Click the `nth` `mark` of `model`, until the page shows `ticked` on: a key typed while it still
+        saves is let go, however early the file has the change."""
+        self.click(model, mark, nth)
+        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith(model)] == [ticked])
 
     def apply(self):
         """`a` with builds and reviews ticked and Enter, until nothing is left to change; back on `c`."""
@@ -59,16 +65,15 @@ class ApplyTakesOutWhatNewSeatsDropped(Sessions):
         self.term.wait("c config")
         self.term.press("acme-web", "models")
         self.term.wait("esc back")
-        self.click("Fable 5.1", "□", 0)
-        self.term.wait(lambda s: self.marks()["acme-web"][0] == ["opus", "fable"])
+        self.mark("Fable 5.1", "□", 0, 1)
+        self.assertEqual(self.marks()["acme-web"][0], ["opus", "fable"])
         self.term.keys("Escape")
         self.term.wait("c config")
         self.term.keys("c")
         self.term.wait("a apply to current sessions")
 
-        for mark in "□■":
-            self.click("6 Astra", mark, 1 if mark == "□" else 0)    # Astra builds for new seats, then not
-            self.term.wait(lambda s: ("astra" in akconfig.read(self.home)["defaults"]["workers"]) == (mark == "□"))
+        for press in (("□", 1, 2), ("■", 0, 1)):        # Astra builds for new seats, then not
+            self.mark("6 Astra", *press)
             self.apply()
         self.assertEqual({name: marks[0] for name, marks in self.marks().items()},
                          {"acme-api": ["opus"], "acme-web": ["opus", "fable"]})

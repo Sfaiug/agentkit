@@ -194,6 +194,8 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
             with self.subTest(route=route.__name__):
                 self.assertEqual(go(route, 18.2, ["check"]), {slow: 18.2, big: 18.2})
                 self.assertEqual(go(route, 0.7, night), {slow: 18.2, big: 0.7})
+                with patch.object(worker, "names", side_effect=OSError):
+                    self.assertEqual(go(route, 0.2, night), {slow: 18.2, big: 0.7})
         self.assertEqual(gate.exported(["export AK_ONLY='open", "export AK_ONLY=", "check"]), set())
 
     def test_reported_times_need_no_landing_history(self):

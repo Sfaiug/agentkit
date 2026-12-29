@@ -97,6 +97,7 @@ class DoctorGatesLine(unittest.TestCase):
     def test_current_slot_waits_name_the_gate_holding_them(self):
         run = self.keeper()
         for kind, gate, behind in (("count", "admission", False), ("load", "admission", False),
+                                  ("disk", "admission", False),
                                   ("memory", "memory", False), ("unit memory", "memory", False),
                                   ("memory", "admission", True), ("unit memory", "admission", True)):
             with self.subTest(kind=kind, behind=behind):

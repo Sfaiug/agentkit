@@ -110,11 +110,12 @@ def drop_local_branch(repo, branch, log):
     from . import run
     if not isinstance(branch, str) or not branch.startswith("ak/"):
         return None
+    env = gitcall.project_env(repo)
     try:
         if not run.git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}",
-                       check=False):
+                       check=False, env=env):
             return None
-        code, out = run.git_out(repo, "branch", "-D", branch)
+        code, out = run.git_out(repo, "branch", "-D", branch, env=env)
     except run.Stopped as exc:
         log(f"WARN could not delete branch {branch}: {exc}")
         return False
@@ -388,8 +389,13 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
             fh.flush()
             try:
                 repo = (run_record.read_state(Path(run_dir)) or {}).get("repo")
-                env = {**os.environ, **(config.repo_env(repo) if repo else {}),
-                       worker.RUN_MARKER: mark}
+                env = os.environ.copy()
+                # Let each git find its checkout, including a git -C elsewhere.
+                for key in gitcall.project_env(wt):
+                    env.pop(key, None)
+                if repo:
+                    env.update(config.repo_env(repo))
+                env[worker.RUN_MARKER] = mark
                 proc = subprocess.run(["bash", "-c", cmd], cwd=str(wt), stdout=fh,
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                       timeout=CLEANUP_LIMIT, env=env)
@@ -540,9 +546,11 @@ def _save_work(state, wt, current, held):
     # A private split index could expire the shared file backing the worker's index.
     params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
               "'advice.sparseIndexExpanded=false'")
-    env = {**gitcall.project_env(wt), "GIT_CONFIG_PARAMETERS": params,
-           "GIT_WORK_TREE": str(wt.absolute())}
     repo_env = {**gitcall.project_env(repo), "GIT_CONFIG_PARAMETERS": params}
+    if inherited := os.environ.get("GIT_CONFIG_PARAMETERS"):
+        params = f"{inherited} {params}"
+    env = {**gitcall.base_env(wt), "GIT_CONFIG_PARAMETERS": params,
+           "GIT_WORK_TREE": str(wt.absolute())}
     common = gitcall.common_dir(wt, env)
 
     def checkout():
@@ -743,15 +751,16 @@ def _take_checkout(state, wt, log, keep_branch):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import run
     repo, branch = state.get("repo"), state.get("branch")
+    env = gitcall.project_env(repo)
     try:
-        code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt))
+        code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
     except run.Stopped as exc:
         log(f"WARN could not remove worktree {wt}: {exc}")
         return False
     if code != 0 and wt.parent == config.WT and retention.safe(wt):
         shutil.rmtree(wt, ignore_errors=True)
     try:
-        run.git(repo, "worktree", "prune", check=False)
+        run.git(repo, "worktree", "prune", check=False, env=env)
     except run.Stopped as exc:
         log(f"WARN could not prune worktrees in {repo}: {exc}")
     if code != 0 and retention.present(wt):

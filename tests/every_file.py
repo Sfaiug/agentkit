@@ -15,7 +15,8 @@ the record in the file AK_TIMES names (agentkit/suite_times.py), or one never me
 at the measured files' seconds per byte.
 A failing file, or one reporting no executed cases, is named as it ends and runs once more after
 the pool, alone, as does one stopped past STRETCH times the seconds the record gives it, at
-least LEAST, its own process alone (silence alone stops one the record gives none):
+least LEAST, its own process alone. A selected file at idle priority gets back its measured
+wait for CPU once, up to that limit. Silence alone stops one the record gives none:
 landing.py passes a descriptor that reads end-of-file once its other parts have ended, and
 the re-run waits for that too; failing again it fails the whole and is named with its last
 lines. Unittest's tally reports the count; other scripts print TESTS_RUN=<count> after their
@@ -190,10 +191,40 @@ def smoke_runs(smoke, offline):
     return names
 
 
+def _idle_wait(proc, began):
+    """Elapsed seconds at the sample and the main thread's wait for CPU, if known."""
+    try:
+        if not os.environ.get("AK_ONLY") or proc.returncode is not None:
+            return None
+        own = host._usable_cgroup(host.process_cgroup())
+        if not own:
+            return None
+        idle, _ = host._group_text(host.cgroup_path(own) / "cpu.idle", root=host.cgroup_path())
+        if idle not in ("1", "1\n"):
+            return None
+        # A descendant can hold stdout open after the child exits. Only an unreaped
+        # child still owns its pid, and only this worker can reap it after poll().
+        pid = proc.pid
+        if type(pid) is not int or pid <= 0 or proc.poll() is not None:
+            return None
+        stats, _ = host._group_text(host.PROC / str(pid) / "schedstat", root=host.PROC)
+        # A busy thread can account for every instant up to the read, past the poll.
+        elapsed = time.monotonic() - began
+        if not re.fullmatch(r"[0-9]+ [0-9]+ [0-9]+\n?", stats or ""):
+            return None
+        ran, waited, _ = map(int, stats.split())
+        if (ran + waited) / 1_000_000_000 <= elapsed:
+            return elapsed, waited / 1_000_000_000
+    except (AttributeError, OSError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def run_file(root, path, env, recorded):
-    """Run the file `path`.  A run lasting past STRETCH times the seconds the record gives it,
-    `recorded` (None: no limit), at least LEAST, is stopped, its code None."""
+    """Run the file `path`, returning code None if stopped. No record means no limit."""
     began, stopped = time.monotonic(), False
+    limit = max(LEAST, STRETCH * recorded) if recorded is not None else None
+    credit = 0
     # Files can run beside smoke.sh in the same checkout. Their HOME and temp files must
     # not reach another file's sandbox; their bytecode is the piece's own (`env`).
     # tmux canonicalizes TMUX_TMPDIR; a long worktree path cannot hold its socket.
@@ -212,8 +243,14 @@ def run_file(root, path, env, recorded):
                     # open; once that is closed, the next call returns it all.
                     if stopped and not proc.stdout.closed:
                         out = exc.output or b""
-                if (not stopped and recorded is not None
-                        and time.monotonic() - began > max(LEAST, STRETCH * recorded)):
+                if stopped or limit is None:
+                    continue
+                elapsed = time.monotonic() - began
+                if (out is None and not credit and elapsed > limit
+                        and (sample := _idle_wait(proc, began))):
+                    elapsed, waited = sample
+                    credit = min(limit, waited)
+                if elapsed > limit + credit:
                     stopped = True
                     proc.kill()     # what it left is its piece's to end, as when it ends itself
     code = None if stopped else proc.returncode
@@ -282,7 +319,9 @@ def costs(root, paths, times):
     return {name: times.get(name, size * rate) for name, size in sizes.items()}
 
 
-def main(root, others=None):
+def main(root, others=None, *, early=()):
+    """Run this piece's files. `early`, the same test IDs in every piece's process, have a whole
+    run's first pieces to themselves (`shares`) once the record holds any file's seconds."""
     try:
         number, total = shard()
     except ValueError as exc:
@@ -311,7 +350,8 @@ def main(root, others=None):
                               and (only is None or str(path.relative_to(root)) in only)), times)
     if only is None:
         # Exclude everything smoke runs before dividing the rest, regardless of its piece.
-        owners = shares(cost, total)
+        # With no file measured the costs are bytes, no work to divide pieces by.
+        owners = shares(cost, total, early=early if cost.keys() & times.keys() else ())
         cost = {test: seconds for test, seconds in cost.items() if owners[test] == number}
     todo = sorted(cost, key=lambda name: -cost[name])
     # One bytecode cache for the piece: each file compiling all of agentkit again cost

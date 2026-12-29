@@ -687,13 +687,17 @@ def _write_state(data):
 
 def save_state(data):
     with state_lock():
-        current = load_state()
-        sync_seen(data, current)
-        # A menu may have completed boot recovery while this watcher was checking GitHub.
-        for key in ("boot_id", "boot_resume"):
-            if key in current:
-                data[key] = current[key]
-        _write_state(data)
+        _save_state_locked(data)
+
+
+def _save_state_locked(data):
+    current = load_state()
+    sync_seen(data, current)
+    # A menu may have completed boot recovery while this watcher was checking GitHub.
+    for key in ("boot_id", "boot_resume"):
+        if key in current:
+            data[key] = current[key]
+    _write_state(data)
 
 
 def cut_off(cfg, name, moved=None):
@@ -5533,27 +5537,27 @@ def _send_enter(session, log):
 
 
 def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
-               receipt_fields=None):
+               receipt_fields=None, aside=None):
     """Type one literal line; the caller waits KEY_GAP before sending its Enter.
 
     `typed` is told the moment the text is in, before the Enter that can still fail.
     `source="owner"` marks an owner's reply relayed unchanged, including from Discord, "move" a
     line that moves the seat's model.
-    None means unread input, a cursor off the composer (`off_composer`) or, for ak's own line,
+    None means unread input, a cursor off the composer (`off_composer`), `aside` over it yet or, for ak's own line,
     the owner's pause deferred it before any receipt or key was written.
     `put`, where given, puts the text in in place of its keys, and says whether it did.
     `receipt_fields`, where given, adds caller metadata to the input receipt before typing, so
     it survives a failed `typed` callback.
     """
-    if pane_unread(session) or off_composer(session):
-        return None
     name = session["name"]
     record = config.session_records().get(name, {})
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
     # continue".  Every line ak typed into them began another turn; a move's begins none.
-    if source == "ak" and config.paused(name):
+    if pane_unread(session) or source == "ak" and config.paused(name):
         return None
     plugin = orch.seat_plugin(record)
+    if aside and not _put_away(session, plugin.name, aside) or off_composer(session):
+        return None
     sent = plugin.receipt(record, plugin.conversation(record, record.get("cwd")), text, source)
     if receipt_fields:
         sent = {**receipt_fields, **sent}
@@ -5584,6 +5588,23 @@ def kept_asked_first(session, harness=None, held=True):
             ask_kept_back(name, harness, live_state(session, harness), held=held)
     except (config.Error, OSError):
         pass
+
+
+def _beside(harness, pane):
+    """The manifest's `[aside]` where that pane shows its answer, in the composer's place."""
+    aside = config.manifest(harness).get("aside")
+    hints = " ".join(re.split(r"\n\s*\n", strip_sgr(pane).rstrip())[-1].split())
+    return aside if aside and re.match(aside["shown"], hints) else None
+
+
+def _put_away(seat, harness, aside):
+    """Whether the answer in that composer's place (`_beside`) is closed for a line now: only one
+    whose owner gave no key for as long as past text of theirs (`_past_text`)."""
+    with suppress(OSError):
+        if (where := seat_editor(seat)) and time.time() - os.stat(where["tty"]).st_atime >= DRAFT_STILL:
+            orch.tmux_out("send-keys", "-t", where["id"], aside["away"], socket=orch.seat_socket(seat))
+            return _wait_ready(lambda _: composer_draft(harness, pane_text(seat)) == "", None)
+    return False
 
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
@@ -5631,12 +5652,6 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             harness, _ = seat_model(config.load(), name)
         except (config.Error, OSError):
             harness = None
-    # New text goes only into a composer read empty: typed onto the owner's text, read whole or
-    # in part, its Enter sends both; under a dialog it answers it; where no composer shows it
-    # runs as a command.  A line left pending was read in its composer, whatever chrome is
-    # drawn around it.
-    if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
-        return None
 
     lines = None        # what the composer held at the check an Enter goes on
 
@@ -5651,9 +5666,18 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             kept_asked_first(seat, harness, held=held is not None)
             if veto(who):
                 return False
+            # New text goes only into a composer read empty under the guard, as the owner types
+            # while another sender holds it: typed onto the owner's text, read whole or in part,
+            # its Enter sends both; under a dialog it answers it; where no composer shows it
+            # runs as a command.  A line left pending was read in its composer, whatever chrome
+            # is drawn around it.
             if not pending:
+                pane = pane_text(seat)
+                if harness is None or composer_draft(harness, pane) != "" and (
+                        not _beside(harness, pane) or asking(who, harness, pane)):
+                    return None
                 sent = _send_line(seat, text, log, publish, source=source,
-                                  receipt_fields=receipt_fields)
+                                  receipt_fields=receipt_fields, aside=_beside(harness, pane))
                 if not sent:
                     return sent
         if not pending:
@@ -6074,7 +6098,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
             return composer_draft(plugin.name, pane) != re.sub(r"\s+", "", line)
         if state not in ("at_prompt", "working"):
             return True
-        return composer_draft(plugin.name, pane) != ""
+        return composer_draft(plugin.name, pane) != "" and not _beside(plugin.name, pane)
 
     def typed():
         nonlocal attempt
@@ -6179,7 +6203,8 @@ def quiet_prompt(session, held, cfg=None, *, switch=False):
     except (config.Error, OSError):
         return False
     return bool(harness and takes_line(session, cfg=cfg, pane=pane, switch=switch)
-                and not asking(held, harness, pane) and composer_draft(harness, pane) == "")
+                and not asking(held, harness, pane)
+                and (composer_draft(harness, pane) == "" or _beside(harness, pane)))
 
 
 DRAFT_STILL = 120       # a seat whose terminal took no keys this long is not one the owner types in:
@@ -11556,11 +11581,14 @@ def after_merge_deliver(run_dir, run_state, repo_key, line, log, cfg=None, typed
         seat = after_merge_seat(run_state, repo_key, typed)
         if seat is None or not type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=receipt):
             return None
-        if state and state.get("merged") and transitions.launched_session(state) == seat["name"]:
-            # Its NOT LIVE decision also settles the merge held for that decision.
-            handback.mark_delivery(run_dir, state, handed_back=time.time(), reported=True,
-                                  handback_pending=None, handback_typed=None, handback_note=None,
-                                  handback_wait_reason=None)
+        if state and state.get("merged"):
+            try:
+                handback.mark_delivery(run_dir, state, merge_seat=seat["name"], handed_back=time.time(),
+                                      reported=True, handback_pending=None, handback_typed=None,
+                                      handback_note=None, handback_wait_reason=None)
+            except FileNotFoundError:
+                if run_dir.exists():   # only an archived run can lose its mark
+                    raise
         return seat["name"]
 
 
@@ -11746,9 +11774,9 @@ def after_merge_checks(state, dry_run, log, now=None):
     if not dry_run:
         release_history.prune(state, now)   # saved by this tick's state save, if by nothing sooner
 
-    def _save():
+    def _save(write=save_state):
         try:
-            save_state(state)
+            write(state)
             return True
         except (config.Error, OSError, ValueError, AttributeError, KeyError,
                 TypeError) as exc:
@@ -11957,12 +11985,15 @@ def after_merge_checks(state, dry_run, log, now=None):
 
         def kept(mark, pending=pending):
             pending["typed"] = mark
-            _save()
+            _save(_save_state_locked)
 
         session = pending.get("session")
-        if after_merge_deliver(config.RUNS / run_name,
-                               {"launched_session": session} if session else {}, key, line,
-                               log, typed=pending.get("typed"), receipt=kept):
+        # The receipt runs under the seat lock. Take state_lock first, as orch.rename does.
+        with state_lock():
+            told = after_merge_deliver(config.RUNS / run_name,
+                                       {"launched_session": session} if session else {}, key, line,
+                                       log, typed=pending.get("typed"), receipt=kept)
+        if told:
             episodes[key] = {"notified": sha, "at": now, "run": run_name, "check": check,
                              "finished": finished}
             release_history.handed_back(state, pending, _at())

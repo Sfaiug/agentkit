@@ -1,6 +1,8 @@
 """Choose the declared suite's checks for its mode and divide them, and name those that failed,
 without changing a check or keeping shared timing state."""
 
+from fractions import Fraction
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -37,14 +39,33 @@ def name_failed(tests, file="AK_FAILED"):
             fh.writelines(f"{test}\n" for test in tests)
 
 
-def shares(costs, total):
-    """Longest first keeps an expensive check or file from lining up with the others."""
+def shares(costs, total, *, early=()):
+    """Longest first keeps an expensive check or file from lining up with the others.
+    The names in `early`, where they are some but not all of `costs`, have the first pieces to
+    themselves: as many as their part of the work, or more where the rest fit into fewer pieces
+    no longer than the longest otherwise. Costs that cannot say how many leave it unused."""
     loads, owners = [0] * min(total, len(costs)), {}
     for name in sorted(costs, key=lambda name: (-costs[name], name)):
         piece = min(range(len(loads)), key=lambda piece: (loads[piece], piece))
         owners[name] = piece + 1
         loads[piece] += costs[name]
-    return owners
+    pieces, ahead = len(loads), costs.keys() & set(early)
+    if pieces < 2 or not ahead or len(ahead) == len(costs) or min(costs.values()) < 0:
+        return owners
+    try:
+        # Exact decimals: a float sum's last digit, which its order changes, could add a piece.
+        exact = {name: Fraction(str(cost)) for name, cost in costs.items()}
+        loads = [0] * pieces
+        for name, piece in owners.items():
+            loads[piece - 1] += exact[name]
+        first = {name: exact.pop(name) for name in ahead}
+        work, rest = sum(first.values()), sum(exact.values())
+        count = max(ceil(pieces * work / (work + rest)), pieces - ceil(rest / max(loads)))
+    except (ValueError, ZeroDivisionError):
+        return owners
+    count = min(max(count, 1, pieces - len(exact)), len(first), pieces - 1)
+    later = shares(exact, pieces - count)
+    return shares(first, count) | {name: count + piece for name, piece in later.items()}
 
 
 SMOKE = "tests/smoke.sh"

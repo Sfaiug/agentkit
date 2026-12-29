@@ -330,7 +330,7 @@ def render(command):
     if os.environ.get(config.SESSION_ENV):
         try:
             seat = config.session_record(config.current_session()) or {}
-            numbers = config.policy(seat.get("repo", seat.get("cwd")))
+            numbers = config.seat_numbers(None, config.policy(seat.get("repo", seat.get("cwd"))), record=seat)
         except config.Error:
             pass        # help still prints when a seat or its settings cannot be read
     usage, description, example = (config.in_force(text, numbers) for text in COMMANDS[command])
