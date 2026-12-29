@@ -505,6 +505,7 @@ class CapacityCpuWake(Sandbox):
         # there is room and only spaces the next start from it.
         with patch.object(history, "recent_peak_rss_mb", return_value=None):
             self.assertEqual(self.memory_wait("unmeasured-short", {**UNIT, "free_mb": 1250}), ([30.0], [0.0, 30.0]))
+            self.memory.assert_not_called()
             self.assertEqual(self.memory_wait("unmeasured", ROOMY), ([], [0.0]))
             self.assertEqual(self.memory_wait("spaced", ROOMY), ([30.0], [0.0, 30.0]))
         for name, readings, ends, kw in (
@@ -523,7 +524,7 @@ class CapacityCpuWake(Sandbox):
             with self.subTest(case=name):
                 sleeps, polls = self.memory_wait(name, readings, ends, **kw)
                 self.assertEqual(polls, [0.0, 30.0])
-                if kw.get("validate") or "between" in kw:
+                if name in ("measured", "no-between", "validate"):
                     self.assertEqual(sleeps, [30.0])
                     self.memory.assert_not_called()
 

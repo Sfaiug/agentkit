@@ -1141,6 +1141,9 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 retry_deadline = waiter.sleep_poll(config.RUNS / ".slots.queue", run_dir.name,
                                                    SLOT_POLL, SLOT_POLL, ahead)
             else:
+                # Another launch may have moved ahead while we announced the wait.
+                if refusal == "memory" and callable(wake_bound) and behind_first(run_dir.name):
+                    wake_bound = None
                 retry_deadline = _sleep_poll(refusal, wake_bound)
             if wait_kind == "paused" and not behind:
                 counted = time.time(), time.monotonic()
