@@ -1391,6 +1391,14 @@ def _write_gc_stamp(stamp, data):
         return False
 
 
+def _free_space():
+    try:
+        disk = host.disk_use(config.HOME)
+        return "unknown" if disk is None else f"{int(disk[1] - disk[0])} MiB free"
+    except Exception:  # A failed measurement must never prevent collection.
+        return "unknown"
+
+
 def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
@@ -1425,6 +1433,7 @@ def gc(report, automatic=False):
                 stamped = _write_gc_stamp(stamp, stamp_data)
                 if stamped:
                     pack_due = due
+                before = _free_space()
                 forget_failed_units(report)
                 stop_test_units(report)
             jobs.forget_owner_words(report)
@@ -1631,8 +1640,11 @@ def gc(report, automatic=False):
                 except (config.Error, OSError, ValueError, TypeError, AttributeError, KeyError,
                         subprocess.SubprocessError) as exc:
                     report(f"gc: kept {path}: {exc}")
-            if automatic and not stamped and _write_gc_stamp(stamp, stamp_data):
-                pack_due = due
+            if automatic:
+                after = _free_space()
+                if not stamped and _write_gc_stamp(stamp, stamp_data):
+                    pack_due = due
+                report(f"gc: automatic sweep finished · {before} before, {after} after")
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
     if pack_due:
