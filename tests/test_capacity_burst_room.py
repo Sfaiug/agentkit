@@ -117,6 +117,8 @@ class CapacityBurstRoom(Sandbox):
                 dict(key, run_id="first", startup_mb=281.25),
                 dict(key, run_id="retry", growth_mb=140.234375),
                 None, None, None, None]}))
+        aliases = [(dict(holder), at, measured, live) for holder, at, measured, live in starters]
+        self.assertEqual(memory_forecast.project(prices, {"repo": a}, 500, starters + aliases), trial)
 
         # Only one start on b. A first worker on a can already be past its forecast.
         partial = dict(first, run_id="partial", repo=b)

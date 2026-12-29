@@ -51,6 +51,8 @@ def _launches(prices, starters):
 
 def project(prices, state, peak, starters):
     """Trial incoming peak and remaining reservations. None in the details marks a live price."""
+    # A run can appear again through runs/latest. Keep holders without a usable id separate.
+    starters = {record.text(item[0], "run_id") or i: item for i, item in enumerate(starters)}.values()
     incoming = history._checkout_path(state.get("repo"))
     launches = list(_launches(prices, starters))
     wanted = {repo for _, repo, *_ in launches}
