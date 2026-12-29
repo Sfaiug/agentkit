@@ -53,10 +53,22 @@ def distinct_starters(starters):
     return {record.text(item[0], "run_id") or i: item for i, item in enumerate(starters)}.values()
 
 
+TRIAL_REPO = "trial_repo"
+
+
+def _incoming_checkout(state):
+    """Exact checkout for an incoming run's trial price; a settled `repo` always wins."""
+    if (repo := state.get("repo")) is not None:
+        return history._checkout_path(repo)
+    if record.text(state, "review_pr"):
+        return history._checkout_path(state.get(TRIAL_REPO))
+    return None
+
+
 def project(prices, state, peak, starters):
     """Trial incoming peak and remaining reservations. None in the details marks a live price."""
     starters = distinct_starters(starters)
-    incoming = history._checkout_path(state.get("repo"))
+    incoming = _incoming_checkout(state)
     continuing = launch_memory.continuing(state)
     launches = list(_launches(prices, starters))
     wanted = {repo for _, repo, *_ in launches}

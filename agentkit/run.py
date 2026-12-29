@@ -26,8 +26,9 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (box, command_help, config, gate, gc, gitcall, history, host, job as jobs,
-               land as landing, orch, plan, record as run_record, status, stop, task as taskfile,
-               transitions, turns, usage, versions, waiter, watch, worker, worktrees)
+               land as landing, memory_forecast, orch, plan, record as run_record, status, stop,
+               task as taskfile, transitions, turns, usage, versions, waiter, watch, worker,
+               worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
     mark_merged, push_pr_branch, release_line, restore_weight)
@@ -1840,6 +1841,12 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
             "scratch" not in initial and "scratch" in saved
             and _capture_matches_plan(initial, opts, task_file))
         preflight(run_dir, opts, log, contract_checked=checked)
+        if pr and (hint := history._checkout_path(
+                os.fspath(checkout) if isinstance(checkout, os.PathLike) else checkout)):
+            with run_record.record(run_dir) as state:
+                if state.get("repo") is None:
+                    # Trial-only hint: keep `repo` absent so live admission and setup stay unchanged.
+                    state.setdefault(memory_forecast.TRIAL_REPO, hint)
     except run_record.StopRequested:
         if not fresh:
             raise
