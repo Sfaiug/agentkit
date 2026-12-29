@@ -21,6 +21,7 @@ import json
 import math
 import re
 import sqlite3
+from statistics import median
 import time
 from types import SimpleNamespace
 
@@ -234,37 +235,6 @@ def spend(db, line, repository, command, since, until):
     return _streak(rows, repository, suite)
 
 
-def closed_spend(db, line, repository, command, until, member):
-    """Only consecutive clean checks back from the newest decision on the line."""
-    try:
-        if not (suite := _suite(line, repository, command, 0, until)):
-            return {}
-        with closing(db.execute(
-                "SELECT decision, outcome='pass', CAST(members AS BLOB), "
-                f"CASE typeof(batch_size) WHEN 'integer' THEN batch_size END, {_EVIDENCE} "
-                "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-                f"WHERE line=? AND {REPLAY} ORDER BY rowid DESC LIMIT ?",
-                (line, batch_replay.LIMIT))) as rows:
-            return _streak(_closed(rows, until, member), repository, suite)
-    except (OverflowError, UnicodeEncodeError, sqlite3.Error):
-        return {}
-
-
-def _closed(rows, until, member):
-    boundary = until
-    for i, (decision, passed, members, size, started, finished, *evidence) in enumerate(rows):
-        if i and decision == "hold":
-            continue
-        if decision != "check" or not passed or not batch_replay._in_order(finished, boundary):
-            break
-        if not i:
-            batch = batch_replay._batch(_text(members, "utf-8"), size)
-            if finished == until or not batch or batch[-1] != member:
-                break
-        yield (started, finished, *evidence)
-        boundary = started
-
-
 def _streak(rows, repository, suite):
     found, counted, roles = {}, 0, {}
     for started, finished, rowid, probe, after, through, tree, head, raw in rows:
@@ -406,16 +376,34 @@ def _related(ranked, prices, budget):
     return chosen
 
 
-def _alert_files(prices, commands, stack):
-    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
-    from . import gate, verification_repair
+def _runs(commands, stack):
+    """The runs a stack's one split-capable command decides, or ()."""
+    from . import gate
     if not stack or len(commands) != 1 or not gate.names_shard(commands[0]):
         return ()
-    line, (members, size) = stack
-    runs = batch_replay._batch(json.dumps(members), size)
-    if not runs:
+    members, size = stack[1]
+    return batch_replay._batch(json.dumps(members), size) or ()
+
+
+def _additions(delta, prices, commands, stack):
+    """Every added file nobody has timed, or None unless they likely fit together. What a typical
+    file took only admits them: the panel gives no time, as none was measured."""
+    names = delta["unpriced"]
+    if (not 0 < len(names) <= verification_patterns.MAX_OUTPUT or not all(map(_label, names))
+            or not _runs(commands, stack)):
+        return None
+    typical = median(Fraction(str(cost)) for cost in prices.values())
+    if typical * len(names) > min(delivery_latency.TARGETS):
+        return None
+    return tuple(names), {"files": _digests(names), "scope": "additions"}
+
+
+def _alert_files(prices, commands, stack):
+    """Resolve the latest overlapping decision's nonflaky files together or ignore the alert."""
+    from . import verification_repair
+    if not (runs := _runs(commands, stack)):
         return ()
-    alerts = verification_repair.overlap(line, runs, commands[0], time.time(), files=True)
+    alerts = verification_repair.overlap(stack[0], runs, commands[0], time.time(), files=True)
     if not alerts:
         return ()
     known = {hashlib.sha256(name.encode()).hexdigest(): name for name in prices}
@@ -452,8 +440,9 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None, parti
             return None
         chosen = dict.fromkeys(_alert_files(prices, commands, stack))
         known = required_cost(chosen)
-        if known is None:
-            return None
+        if known is None or not chosen:
+            # The impact scan already proved every changed file's blob.
+            return _additions(delta, prices, commands, stack)
         scope = "repair"
     elif impact.get("limited"):
         scope = "direct"
@@ -511,7 +500,8 @@ def _split(scratch, base, commands):
 
 def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):
     """Price independent comparisons before any command can change the timing record.
-    With `stack`, the (line, batch) being checked, a repair can stand in for a sample too large."""
+    With `stack`, the (line, batch) being checked, a repair or all unpriced additions can
+    stand in when the direct sample is too large or a priced file was removed."""
     started = time.monotonic()
     none = (None, None) if with_names else None
     raw = suite_times.handed(scratch, limit=verification_delta.LIMIT)
@@ -528,11 +518,19 @@ def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None)
     if not delta or not all(map(suite_maintenance._file, delta["unpriced"])):
         return none
     if delta["removed"]:
-        # A stale inventory cannot predict coverage. Prove the whole alert before pricing a subset.
+        # Every alert file is priced, so a changed one absent from names was deleted.
         alerts = _alert_files(prices, commands, stack)
-        if not alerts or not verification_patterns._available(scratch, tree, alerts):
+        deleted = set(alerts).intersection(delta["paths"]).difference(delta["names"])
+        survivors = tuple(name for name in alerts if name not in deleted)
+        if survivors and not verification_patterns._available(scratch, tree, survivors):
             return none
-        sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        sample = None
+        if alerts and not deleted:
+            sample = _sample(delta, None, prices, _split(scratch, base, commands), partial=alerts)
+        if not sample:
+            sample = _additions(delta, prices, commands, stack)
+            if sample and not verification_patterns._available(scratch, tree, sample[0]):
+                return none
         data = {"v": 1, "limited": "removed"}
     else:
         impact = verification_patterns.impact(

@@ -8,23 +8,20 @@ Offline: temporary HOME, fake check lengths, admission and launches; short local
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import (care_release, config, gate, gc, handback, history, host, land, record, run,
+from agentkit import (config, gate, handback, history, host, land, record, run,
                       suite_times, task, watch)
 from fixtures.clock import Clock
 import test_lander_red_main as red_main
@@ -287,192 +284,9 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         self.assertNotEqual(proof().returncode, 0)
         self.assertEqual(len(list((self.repo / "proof").glob("tests-*"))), 3)
 
-    def stage(self, name):
-        """A maintenance launch's staging, as it is before the child's first record."""
-        directory = config.RUNS / name
-        (directory / "regression").mkdir(parents=True)
-        (directory / "log.txt").touch()
-        (directory / "task.md").write_text("restore the cart")
-        return directory
-
-    def read(self, key, child):
-        with closing(history._connect()) as db:
-            return care_release.classify(db, key, child, time.time())
-
-    def test_an_interrupted_maintenance_launch_is_unused_only_before_its_first_record(self):
-        key = "a" * 64
-        directory = self.stage(f"20261216-1054-maintain-{key}")
-        def launch():
-            run.launch_for_seat(directory, self.state, {"repo": str(self.repo)}, self.cfg)
-        def interrupted(*_args):     # the launch's own writer, stopped before its replace
-            started.set()
-            crash.wait(10)
-            raise OSError("fixture crash")
-        self.assertEqual(self.read(key, directory.name), "unused")
-        started, crash = threading.Event(), threading.Event()
-        with patch.object(Path, "replace", interrupted), ThreadPoolExecutor(1) as pool:
-            launching = pool.submit(launch)
-            self.assertTrue(started.wait(10))
-            self.assertTrue((directory / "run.tmp").is_file())
-            self.assertIsNone(self.read(key, directory.name))
-            crash.set()
-            self.assertRaises(OSError, launching.result)
-        self.assertEqual(self.read(key, directory.name), "unused")
-        launch()
-        self.assertEqual(record.read_state(directory)["state"], "queued")
-        self.assertIsNone(self.read(key, directory.name))
-        (directory / "run.json").unlink()
-        self.assertEqual(self.read(key, directory.name), "unused")
-        history.start_run(directory.name, repo=str(self.repo))
-        self.assertIsNone(self.read(key, directory.name))
-
-    def test_staging_partial_unreadable_old_linked_or_misnamed_holds_the_request(self):
-        self.read(None, "")     # opens the connection history keeps for the process's life
-        descriptors = os.listdir("/proc/self/fd")
-        for number, spoil in enumerate((
-                lambda d: (d / "task.md").write_text(""),
-                lambda d: (d / "task.md").unlink(),
-                lambda d: (d / "log.txt").write_text("started"),
-                lambda d: (d / "regression" / "regression.sh").touch(),
-                lambda d: (d / "regression").rmdir(),
-                lambda d: (d / "result.md").touch(),
-                lambda d: (d / "recovery.lock").touch(),
-                lambda d: os.mkfifo(d / "run.tmp"),
-                lambda d: (d / "run.tmp").symlink_to("task.md"),
-                lambda d: (d / "task.md").unlink() or (d / "task.md").symlink_to(
-                    "../fixture/run.json"),
-                lambda d: (d / "task.md").chmod(0),
-                lambda d: os.link(d / "task.md", d.with_suffix(".md")),
-                lambda d: os.link(d / "log.txt", d.with_suffix(".txt")),
-                lambda d: os.link(self.run_dir / "run.json", d / "run.tmp"),
-                lambda d: (d / "regression").chmod(0o300),
-                lambda d: (d / "run.tmp").touch(0),
-                lambda d: os.utime(d, (0, time.time() - gc.RUN_DIR_AGE - 1)),
-                lambda d: os.utime(d, (0, time.time() + 60)),
-                lambda d: shutil.rmtree(d) or d.symlink_to(self.stage("elsewhere"))), 1):
-            key = f"{number:064x}"
-            spoil(self.stage(f"20261216-1054-maintain-{key}"))
-            self.assertIsNone(self.read(key, f"20261216-1054-maintain-{key}"), number)
-        key = "c" * 64
-        good = self.stage(f"20261216-1054-maintain-{key}")
-        (good / "run.tmp").touch()
-        for name in ("task.md", "log.txt", "run.tmp"):
-            (good / name).chmod(0o400)        # read access is all a staged file needs
-        self.assertEqual(self.read(key, good.name), "unused")
-        config.RUNS.chmod(0o750)
-        self.assertIsNone(self.read(key, good.name))
-        config.RUNS.chmod(0o700)
-        (self.root / "linked").symlink_to(self.root)     # a link above the runs folder
-        with patch.object(config, "RUNS", self.root / "linked" / "runs"), \
-                patch.object(os, "open", side_effect=os.open) as entered:
-            self.assertIsNone(self.read(key, good.name))
-        entered.assert_not_called()
-        with closing(history._connect()) as db:
-            db.execute("BEGIN")     # a snapshot older than a history row written since
-            self.assertIsNone(care_release.classify(db, key, good.name, time.time()))
-        for wrong, child in ((key.upper(), f"20261216-1054-maintain-{key.upper()}"),
-                             (key[1:], f"20261216-1054-maintain-{key[1:]}"),
-                             (key, f"20261216-1054-maintain-{'d' * 64}"),
-                             (key, f"20261316-1054-maintain-{key}"),
-                             (key, f"\uff120261216-1054-maintain-{key}"),
-                             (key, f"20261216-1054-maintain-{key}\n"),
-                             (key, f"20261216-1054-review-{key}"),
-                             (key.encode(), good.name), (None, good.name)):
-            if not (config.RUNS / child).exists():
-                self.stage(child)
-            self.assertIsNone(self.read(wrong, child), repr(child))
-        self.assertEqual(self.read(key, good.name), "unused")
-        self.assertEqual(len(os.listdir("/proc/self/fd")), len(descriptors))
-
-    def test_a_maintenance_child_is_complete_once_record_and_history_agree_it_delivered(self):
-        key, now = "a" * 64, time.time()
-        directory = self.stage(f"20261216-1054-maintain-{key}")
-        path, moved = directory / "run.json", directory / "moved"
-        history.start_run(directory.name, repo=str(self.repo))
-        ending = {"run_id": directory.name, "started_at": now - 21, "finished_at": now - 2,
-                  "state": "not_needed", "followup": {"care": key}}
-        def classify(row={}, spoil=lambda: None, **saved):
-            config.RUNS.chmod(0o700)
-            path.unlink(missing_ok=True)
-            moved.unlink(missing_ok=True)
-            path.write_text(json.dumps(state := {**ending, **saved}))
-            spoil()
-            with closing(history._connect()) as db:
-                db.execute("UPDATE runs SET final_state=:final_state, started_at=:started_at, "
-                           "finished_at=:finished_at WHERE run_id=:run_id",
-                           {"final_state": state["state"], "started_at": now - 22,   # its queuing
-                            "finished_at": state["finished_at"], **row, "run_id": directory.name})
-                db.commit()
-                return care_release.classify(db, key, directory.name, now)
-        self.assertEqual(classify(state="pass", merged=True), "complete")
-        for row, saved in (
-                ({}, {"state": "pass"}), ({}, {"state": "pass", "merged": "yes"}),
-                ({"final_state": "running", "finished_at": None}, {}), ({}, {"run_id": "fixture"}),
-                ({"final_state": "pass"}, {"merged": True}), ({}, {"followup": {"care": "b" * 64}}),
-                ({"finished_at": now - 3}, {}), ({}, {"finished_at": now + 1}),
-                *(({"started_at": at}, {}) for at in (now - 20, 0)),
-                *(({}, {"started_at": at}) for at in (now - 1, None)),
-                *(({}, {"state": state}) for state in (
-                    "fail", "error", "blocked", "stopped", "interrupted", *record.GOING))):
-            self.assertIsNone(classify(row, **saved), (row, saved))
-        with patch.object(care_release, "_RECORD_BYTES", 10):
-            self.assertIsNone(classify())
-        for spoil in (lambda: path.replace(moved) or path.symlink_to("moved"),
-                      lambda: path.write_text('{"state": "running", ' + path.read_text()[1:]),
-                      lambda: path.write_text("[" * 100_000), lambda: path.write_text("[]"),
-                      lambda: path.unlink(), lambda: config.RUNS.chmod(0o750)):
-            self.assertIsNone(classify(spoil=spoil))
-        with patch.object(os, "read", side_effect=os.read) as read:
-            self.assertIsNone(classify(spoil=lambda: path.unlink() or os.mkfifo(path)))
-            self.assertIsNone(classify(spoil=lambda: os.link(path, moved)))
-        read.assert_not_called()
-        with record._write_lock(directory):
-            self.assertIsNone(classify())
-        for columns in "repo TEXT UNIQUE, run_id TEXT", "run_id TEXT COLLATE NOCASE PRIMARY KEY":
-            with closing(sqlite3.connect(":memory:")) as db:    # no exact key of run_id alone
-                db.execute(f"CREATE TABLE runs (final_state, started_at, finished_at, {columns})")
-                db.execute("INSERT INTO runs (run_id, final_state, started_at, finished_at) "
-                           "VALUES (?, 'not_needed', ?, ?)", (directory.name, now - 22, now - 2))
-                db.commit()
-                self.assertIsNone(care_release.classify(db, key, directory.name, now), columns)
-                self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (0,))
-        real = {call: getattr(os, call) for call in ("open", "read", "readlink")}
-        for meanwhile in (lambda: config.RUNS.chmod(0o750), lambda: os.link(path, moved),
-                          lambda: path.write_text(path.read_text().replace("not_", "un__")),
-                          lambda: (config.RUNS.rename(self.root / "old"), config.RUNS.mkdir(0o700),
-                                   (self.root / "old" / directory.name).rename(directory)),
-                          lambda: history.start_run(directory.name, repo=str(self.repo))):
-            with patch.object(os, "read", lambda *args: (real["read"](*args), meanwhile())[0]):
-                self.assertIsNone(classify())
-        with patch.object(os, "read", lambda fd, size: real["read"](fd, size - 2)), \
-                patch.object(os, "pread", return_value=json.dumps(ending).encode()):    # cut short
-            self.assertIsNone(classify(spoil=lambda: path.write_text(path.read_text() + "{}")))
-        # As a folder is entered, the record read or its place looked at last, it or a folder above
-        # moves, and a copy or a link back takes its name.
-        for call, target, link in (
-                ("open", config.RUNS, True), ("open", directory, True), ("read", path, False),
-                ("read", config.RUNS, False), ("readlink", directory, False),
-                ("readlink", directory, True)):
-            saved = target.with_name("saved")
-            def swap(what, *args, **kwargs):
-                if (call == "read" or call == "open" and what == target.name
-                        or call == "readlink" and real[call](what) == str(path)):
-                    target.rename(saved)
-                    copy = shutil.copytree if saved.is_dir() else shutil.copy2
-                    target.symlink_to(saved) if link else copy(saved, target)
-                    if call == "open":      # not even entered
-                        self.assertRaises(OSError, real[call], what, *args, **kwargs)
-                return real[call](what, *args, **kwargs)
-            with patch.object(os, call, swap):
-                answer = classify()
-            shutil.rmtree(target) if saved.is_dir() and not link else target.unlink()
-            saved.rename(target)
-            self.assertIsNone(answer, (call, target, link))
-        self.assertEqual(classify(), "complete")
-
 
 CART, TAX, LOGIN = "tests/test_cart.py", "tests/test_cart_tax.py", "tests/test_login.py"
-# Runs the files AK_ONLY lists, once both sides started, at the seconds each one's text gives.
+
 RUNNER = """import os, pathlib, signal, time
 started = pathlib.Path(os.environ["STARTED"])
 (started / str(os.getpid())).touch()
@@ -488,7 +302,8 @@ for name in pathlib.Path(os.environ["AK_ONLY"]).read_text().splitlines():
         continue
     if not unnamed:
         print(name, file=open(os.environ["AK_RAN"], "a"))
-    print(f"PASS  {name} ({float(seconds)}s)")
+    if pathlib.Path(os.environ.get("AK_TIMES", "")).is_file():     # only then ak keeps them
+        print(f"PASS  {name} ({float(seconds)}s)")
 raise SystemExit(code)
 """
 

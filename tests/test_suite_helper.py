@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.clock import Clock
 from fixtures.sandbox import account_home
-from agentkit import (config, delivery_latency, gate, gitcall, helper, machines, record,
+from agentkit import (config, delivery_latency, gate, gitcall, helper, land, machines, record,
                       verification_delta, verification_worker, worker)
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
@@ -179,6 +179,45 @@ class SuiteHelper(unittest.TestCase):
                                capture_output=True, text=True).stdout.split()
         self.assertEqual(heads[1::2], ["HEAD", "refs/remotes/origin/main"])
 
+    def test_a_plain_prefix_does_not_prepare_a_later_suite_early(self):
+        prefix, log = "echo prefix", self.root / "live.log"
+        calls, boxed, home = self.fake / "calls", worker.boxed, gate._acquire_gate_turn
+        state = {"repo": str(self.repo), "base": "main",
+                 "waiting_on": {"joined": 1, "line": ".merge-acme"}}
+        commands = [prefix, SUITE]
+        gate.write_suite_cost(gate.suite_cost(SUITE, self.repo, None)[0], {"cpus": 4})
+
+        def plain(*args, **kwargs):
+            result = boxed(*args, **kwargs)
+            self.assertEqual(calls.read_text(), "")
+            return (worker.TIMEOUT, "", True) if stopped else result
+
+        for landing, stopped in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(landing=landing, stopped=stopped), \
+                    patch.object(worker, "boxed", plain):
+                calls.write_text("")
+                self.turns.clear()
+                home.reset_mock()
+                if landing:
+                    ok, text, _ = land._check(self.root, state, self.repo, commands, log,
+                                              lambda _: None, suite=SUITE)
+                else:
+                    ok, text = gate.run_done_when(commands, self.repo, log, set(), limit=30,
+                                                  heavy=True)
+                self.assertEqual(ok, not stopped, text)
+                self.assertIn("\nprefix\n", text)
+                self.assertEqual([turn[3] for turn in self.turns], [prefix])
+                self.assertEqual([call.args[3] for call in home.call_args_list],
+                                 [prefix] if stopped else commands)
+                verbs = calls.read_text().split()
+                if stopped:
+                    self.assertEqual(verbs, [])
+                    continue
+                self.assertEqual([v for v in verbs if v in ("prepare", "run", "finish")],
+                                 ["prepare", "run", "run", "finish"])
+                for shard in ("1/2", "2/2"):
+                    self.assertIn(f"helper ran {shard}\npiece {shard}", text)
+
     def test_commands_sharing_a_tree_size_their_own_vms_and_split(self):
         sizes = self.fake / "sizes"
         commands = [f"{SUITE} # {i}" for i in range(4)]
@@ -240,6 +279,48 @@ class SuiteHelper(unittest.TestCase):
                          ["1640\n"])
         self.check({})
         self.assertIn("suite on acme-mac: 3 pieces, 2 CPUs and 1640 MiB each", self.logs)
+
+    def test_a_prepared_suite_uses_the_larger_floor_on_its_next_piece(self):
+        limited, sizes, images = worker.limited, self.fake / "sizes", self.fake / "images"
+        floor = config.STATE / f"helper-memory-{gitcall.repository_id(self.repo)}"
+
+        def run(*args, env, **kwargs):
+            result = limited(*args, env=env, **kwargs)
+            if env["AK_SHARD"] == "1/2":
+                helper.short(away)    # a sibling ran out after the first piece
+                if expired:
+                    os.utime(floor, (0, 0))
+            return result
+
+        for code, expired, second, least in (
+                (helper.SHORT, False, 1640, 3280), (helper.FULL, False, 1640, 1640),
+                (0, False, 1640, 1640), (0, True, 820, 0)):
+            with self.subTest(code=code, expired=expired):
+                floor.unlink(missing_ok=True)
+                sizes.write_text("")
+                images.write_text("")
+                gate.write_suite_cost(gate.suite_cost(SUITE, self.repo, None)[0], {"cpus": 6})
+                with patch.object(worker, "limited", run), \
+                        patch.object(helper, "finish", wraps=helper.finish) as finish, \
+                        gate.gate_turn(None, self.root / "live.log", None, SUITE, self.repo):
+                    away = gate._GATE_HELD.away
+                    text, warned = self.check({2: code} if code else {})
+                self.assertEqual(sizes.read_text().splitlines(), ["6 820 1/2", f"6 {second} 2/2"])
+                self.assertEqual(helper._least(away.repo), least)
+                self.assertEqual(images.read_text().splitlines(), [away.image])
+                limits = {"1/2": 820}
+                if code != helper.FULL:
+                    limits["2/2"] = second
+                finish.assert_called_once_with(away, limits=limits)
+                self.assertEqual(warned, [])
+                if code:
+                    self.assertEqual(len(self.turns), 1)
+                    self.assertIn("--- AK_SHARD=2/2 ---\n[exit 0]\npiece 2/2", text)
+                else:
+                    self.assertIn("helper ran 2/2", text)
+                if code == helper.SHORT:
+                    self.assertIn("the suite helper's VMs of 1640 MiB ran out of memory: "
+                                  "its next VMs get 3280 MiB", self.logs)
 
     def test_a_day_after_a_vm_ran_out_of_memory_the_next_vms_are_as_large_as_pieces_need(self):
         self.check({2: helper.SHORT})
@@ -575,6 +656,77 @@ class HelperMac(unittest.TestCase):
                 helper.finish(away)
                 self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "merged")
                 self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_a_list_prepares_again_only_once_a_broken_preparation_cooled_off(self):
+        self.startable(3)
+        self.now, book, sent, codes = 1000.0, {}, [], {}
+        clock, remote = Clock(time.sleep), helper._remote
+        clock.monotonic = lambda: self.now
+        self.enterContext(patch.object(helper, "time", clock))
+        takers = self.enterContext(patch.object(helper, "_takers", return_value=["acme-mac"]))
+
+        def answer(alias, verb, *args, **kwargs):
+            reply = remote(alias, verb, *args, **kwargs)
+            if verb in ("prepare", "finish"):
+                sent.append((alias, verb))
+            if verb == "prepare":
+                self.now += 40    # the wait starts as it broke, not as it began
+                reply.returncode = codes[alias].pop(0) if codes.get(alias) else 0
+            return reply
+        self.enterContext(patch.object(helper, "_remote", side_effect=answer))
+
+        def ask(*exits, prepared=book, **how):
+            """(who took it, why not, what was sent), `exits` those of acme-mac's preparations."""
+            sent.clear()
+            codes["acme-mac"] = list(exits)
+            away, why = helper.start(2, 512, self.repo, lambda _: None, "true",
+                                     prepared=prepared, **how)
+            asked = [verb for alias, verb in sent if alias == "acme-mac"]
+            if away:
+                helper.finish(away)
+            return away and away.alias, why, asked
+
+        broken = "helper acme-mac could not prepare or run the container"
+        refused, cooling = (None, broken, ["prepare", "finish"]), (None, broken, [])
+        took = ("acme-mac", "", ["prepare"])
+        # each in a row waits longer, and is tried again the moment its wait ends
+        for wait in (60, 300, 900):
+            self.assertEqual(ask(helper.BROKEN), refused)
+            self.now += wait - 1
+            self.assertEqual(ask(), cooling)
+            self.now += 1
+        # a machine lost or full is asked again at once, and ends no streak
+        for code in (helper.LOST, helper.FULL):
+            self.assertEqual(ask(code)[2], ["prepare", "finish"])
+        self.assertEqual(ask(helper.BROKEN), refused)
+        due = self.now + 1800
+        # what broke is this list's, this machine's and this recipe's, and no turn's or warm probe's
+        self.assertEqual(ask(prepared={}), took)
+        self.assertEqual(ask(prepared=None), took)
+        self.assertEqual(ask(turn=lambda tar: None), took)
+        head = self.git("-C", str(self.repo), "rev-parse", "HEAD")
+        self.assertEqual(ask(one=True, warm=True, commit=head)[2], ["prepare"])
+        self.now = due - 1
+        self.assertEqual(ask(), cooling)
+        takers.return_value = ["acme-mac", "acme-box"]
+        self.assertEqual(ask(), ("acme-box", "", []))
+        takers.return_value = ["acme-mac"]
+        self.now = due
+        self.assertEqual(ask(), took)
+        # a success forgot the streak; the whole history's own failure counts once
+        self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(ask(), took)
+        self.assertEqual(ask(helper.LACKS, helper.BROKEN),
+                         (None, broken, ["prepare", "prepare", "finish"]))
+        due = self.now + 60
+        (self.repo / helper.RECIPE).write_text("FROM acme/other\n")
+        self.git("-C", str(self.repo), "commit", "-qam", "another recipe")
+        self.assertEqual(ask(), took)
+        self.git("-C", str(self.repo), "reset", "-q", "--hard", "HEAD^")
+        self.now = due - 1
+        self.assertEqual(ask(), cooling)
+        self.now = due
+        self.assertEqual(ask(), took)
 
     def test_a_warm_suite_takes_only_the_image_and_commits_already_there(self):
         def commit():

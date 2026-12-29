@@ -567,20 +567,21 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_resize_putting_a_models_name_under_the_still_pointer_puts_its_light_out(self):
-        screen = Screen(self, rows=9, cols=20, metered=False)
-        lines = screen.frame()
-        self.assertTrue(lines[2].startswith("    o…"), lines)       # Fable's, the page's first
-        col = lines[2].index("○") + 1
-        # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
+        screen = Screen(self, rows=13, cols=20, metered=False)
+        screen.frame()
+        lines = screen.through(DOWN * 12)
+        self.assertTrue(lines[4].startswith("    b…"), lines)       # the last model's
+        col = lines[4].index("□") + 1
+        # Move off first so moving onto its `□` visibly lights it, proving the pointer landed
         # before SIGWINCH arrives.
         screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
-        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};3M".encode(),
+        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};5M".encode(),
                                           lambda lines: lines.lit is not None).lit)
         mark = len(screen.text())
-        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 20, 0, 0))
+        fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 20, 0, 0))
         screen.proc.send_signal(signal.SIGWINCH)
         # its name comes under the pointer, which is as on blank space: nothing lit, no `›`
-        screen.frame(lambda lines: lines[2] == "  Fable 5.1" and lines.lit is None
+        screen.frame(lambda lines: lines[4] == "  MiMo V2.6 Pro" and lines.lit is None
                      and not any(line.startswith("›") for line in lines), after=mark)
         screen.leave()
 
@@ -637,15 +638,75 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_a_short_screen_leads_its_page_with_the_meters(self):
-        # over the page, six meters on 40 by 12 would leave it fewer than LEAST rows
+        # over the page, six meters on 40 by 16 would leave it fewer lines than a model has
         for rows in (12, 16):
             screen = Screen(self, workers=["opus"], rows=rows, cols=40)
             lines = screen.frame()
             self.assertLessEqual(len(lines), rows, lines)
             self.assertTrue(highlighted(lines).startswith("› Fable"), lines)
+            self.assertIn("reviews", lines[row(lines, "fable")[0] + 2], lines)
             self.assertTrue(lines[-1].endswith("esc back"), lines)
             screen.leave()
         self.assertIn("Claude Code", lines)               # the harness over the highlight
+
+    def test_a_short_page_counts_what_it_hides_under_its_model_s_name(self):
+        # a worker token 8 days from its end, whose note stands under the page
+        noted = CHILD.replace("with closing(", """import time
+from agentkit import watch
+block = sorted(watch.token_files(shown=True).items())[0][1]
+path = config.SECRETS / block["file"]
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text("x")
+now = time.time()
+os.utime(path, (now, 2 * now - watch.token_ends(now) + 8.5 * 86400))
+with closing(""", 1)
+        for rows, cols, session, child, presses, lit in (
+                (14, 40, "fix-api", CHILD, 0, "› Fable"),       # its meters over the page
+                (16, 40, "fix-api", CHILD, 0, "› Fable"),
+                (12, 40, "fix-api", noted, 1, "› Opus"),
+                (15, 40, None, noted, 1, "› Opus"),
+                (12, 46, None, CHILD, 12, "› Limits"),          # a value taller than the page
+                (15, 44, None, CHILD, 12, "› Limits")):
+            with self.subTest(rows=rows, cols=cols, lit=lit):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols, session=session,
+                                child=child)
+                lines = screen.frame()
+                lines = screen.through(DOWN * presses) if presses else lines
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
+                self.assertTrue(highlighted(lines).startswith(lit), lines)
+                self.assertRegex("\n".join(lines), "↑ [0-9]+ more")
+                self.assertEqual("worker token expires" in "\n".join(lines), child is noted)
+                screen.leave()
+
+    def test_a_page_of_one_line_has_its_mark_and_the_rule_its_name_and_the_counts(self):
+        for rows, cols, said in ((8, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
+                                 (7, 40, "── Fable 5.1  ↑ 7 more  ↓ 8 more ─"),
+                                 (6, 80, "── ↑ 6 more  ↓ 7 more ─")):
+            with self.subTest(rows=rows, cols=cols):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols)
+                screen.frame()
+                lines = screen.through(RIGHT)
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
+                self.assertTrue(lines[1].startswith(said), lines)
+                screen.through(SPACE)
+                self.assertEqual(screen.record()["workers"], ["opus", "fable"])
+                screen.click(lines[2].index("□") + 1, 3, lambda lines: "■" not in lines[2])
+                screen.leave()
+                self.assertEqual(screen.record()["workers"], ["opus"])
+
+    def test_a_card_over_a_short_page_is_clicked_where_the_terminal_shows_it(self):
+        child = CHILD.replace("with closing(", """orch.switch_orchestrator = (
+    lambda cfg, name, model, asked=None, **_kw: print(f"<restart {asked(False)}>", flush=True) or "")
+with closing(""", 1)
+        for rows, cols in ((13, 80), (12, 80), (13, 40), (14, 40)):
+            with self.subTest(rows=rows, cols=cols):
+                screen = Screen(self, workers=["opus"], rows=rows, cols=cols, child=child)
+                screen.frame()
+                lines = screen.press(SPACE, lambda lines: any("Restart fix-api" in line for line in lines))
+                self.assertLess(len(lines), rows, lines)      # each ends in a newline
+                screen.click(5, next(n for n, line in enumerate(lines, 1) if line.strip() == "× Restart"))
+                screen.until(lambda text: "<restart True>" in text, "the restart clicked")
+                screen.leave()
 
     def test_a_short_screen_s_page_holds_the_meter_the_highlight_is_on(self):
         # folded into the page, a meter is one cell of several on its line (terminal.under)

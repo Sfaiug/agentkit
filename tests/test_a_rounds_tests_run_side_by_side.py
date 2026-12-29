@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from fixtures.hand_in import submitting
-from agentkit import config, gate, gitcall, helper, history, prompts, record, round_tests, roundloop, suite_times, worker
+from agentkit import config, gate, gitcall, helper, history, host, prompts, record, round_tests, roundloop, suite_times, worker
 
 SHA = "a" * 40
 WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done'
@@ -38,9 +38,9 @@ class Groups(Sandbox):
                                   done_when_limit=60, turn_limit=30, rnd=1, state=self.state,
                                   artifacts=set(), log=self.said.append)
 
-    def run_chosen(self, tests, *, places=4, fits=True, fake=None):
+    def run_chosen(self, tests, *, cpus=4, fits=True, fake=None):
         fit = patch.object(gate, "_piece_fits", **({"side_effect": fits} if callable(fits) else {"return_value": fits}))
-        with patch.object(gate, "places", return_value=places), fit, \
+        with patch.object(host, "cpu_count", return_value=cpus), fit, \
                 (patch.object(gate, "run_done_when", side_effect=fake) if fake else nullcontext()):
             return roundloop.chosen_tests(self.lp, ("bash suite.sh", tests), self.head)
 
@@ -71,11 +71,11 @@ class RoundsTestsSideBySide(Groups):
         self.assertIsNone(self.run_chosen(fill)[0])
         self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
         self.assertIs(self.run_chosen(scored)[0], False)
-        self.assertIs(self.run_chosen(scored, places=1)[0], False)
+        self.assertIs(self.run_chosen(scored, cpus=1)[0], False)
         for body in ('echo a >"$AK_RAN"', 'echo a >"$AK_FAILED"', 'exit 1',
                      'if [ ! -e tried ]; then touch tried; exit 1; fi'):
             suite.write_text(body + "\n")
-            self.assertIs(self.run_chosen(fill, places=1)[0], False, body)
+            self.assertIs(self.run_chosen(fill, cpus=1)[0], False, body)
         suite.write_text('cp "$AK_ONLY" "$AK_RAN"\n')
         self.assertTrue(self.run_chosen(fill)[0])
 
@@ -88,7 +88,7 @@ class RoundsTestsSideBySide(Groups):
             (["x", "y", "z"], {"x": 0.1, "y": 0.1, "z": 0.1}, 10, [["x"], ["y"], ["z"]]),
             (["a", "b"], {"a::1": 4.0, "a::2": 6.0, "b": 10.0}, 4, [["a"], ["b"]]),
         ):
-            self.assertEqual(roundloop._deal_chosen(tests, times, lambda r=room: r), want)
+            self.assertEqual(roundloop._deal_chosen(tests, times, room), want)
 
     def test_groups_run_side_by_side_and_piece_fits_paces_launches(self):
         self.seed_times({"a": 10.0, "b": 10.0})
@@ -168,7 +168,7 @@ class RoundsTestsSideBySide(Groups):
             if kwargs.get("only") == ["b"]:
                 (self.sync / "b_done").touch()
             return res
-        with patch.object(gate, "places", return_value=2), patch.object(gate, "_piece_fits", return_value=True), \
+        with patch.object(host, "cpu_count", return_value=2), patch.object(gate, "_piece_fits", return_value=True), \
                 patch.object(gate, "run_done_when", side_effect=watch):
             ok, text = roundloop.chosen_tests(lp, ("bash suite.sh", ["a", "b"]), head)
         self.assertTrue(ok, text)
@@ -204,7 +204,8 @@ class RoundsTestsSideBySide(Groups):
         lp.round_dir.mkdir(parents=True, exist_ok=True)
         with patch.object(roundloop.turns, "call_retrying", side_effect=submitting((0, "VERDICT: PASS", None, False))), \
                 patch.object(round_tests, "chosen", return_value=("bash suite.sh", ["fast", "slow"])), \
-                patch.object(gate, "places", return_value=2), patch.object(gate, "_piece_fits", return_value=True):
+                patch.object(host, "cpu_count", return_value=2), patch.object(gate, "places", return_value=2), \
+                patch.object(gate, "_piece_fits", return_value=True):
             verdict = roundloop.review(lp, "work", True, "$ true\n[exit 0]")
         self.assertEqual(verdict, "FAIL")
         # summary sections stay concise; the fixer prompt carries every red group's failure in dealt order
@@ -308,7 +309,7 @@ class ElsewhereToo(Groups):
                 meet.wait()
             return run(*args, **kw)
         (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\n')
-        self.assertTrue(self.run_chosen(["a", "b", "full"], places=1, fits=False, fake=here)[0])
+        self.assertTrue(self.run_chosen(["a", "b", "full"], cpus=3, fits=False, fake=here)[0])
         self.assertEqual(local, ["full", "b"])
         self.assertIn("chosen tests 1/3 on acme", self.said)
         self.assertIn("chosen tests 3/3 runs here: machine full", self.said)
@@ -343,10 +344,98 @@ class ElsewhereToo(Groups):
             with self.subTest(code=code, bad=bad), patch.object(helper, "failed", report), \
                     patch.object(worker, "limited", return_value=(code, "", False)), \
                     patch.object(gate, "run_done_when", return_value=(False, "local")) as here:
-                self.assertEqual(self.run_chosen(["a", "b"], places=0), (False, "local"))
+                self.assertEqual(self.run_chosen(["a", "b"], cpus=1), (False, "local"))
                 self.assertFalse(history.check_passed(self.run_id, "chosen", self.head))
                 here.assert_called_once()
                 self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
+
+    def test_a_group_refused_there_during_the_review_asks_at_each_look_until_it_has_run_there(self):
+        self.machine()
+        room = self.start.side_effect
+        for exits in ("true", "false"):
+            quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+            approve = lambda *_: quick.promoted.done() or quick.promoted.set_result(time.monotonic())    # noqa: E731
+            refusals = [(None, "machine full")] * 3
+            self.start.side_effect = lambda *args, **kw: refusals.pop() if refusals else room(*args, **kw)
+            self.start.reset_mock()
+            self.piece.side_effect, self.finish.side_effect = lambda *_: [exits], approve
+            unasked = threading.Timer(10, approve)
+            self.addCleanup(unasked.cancel)
+            unasked.start()
+            with self.subTest(exits=exits), patch.object(gate, "GATE_POLL", 0.01), \
+                    patch.object(gate, "run_done_when", return_value=(True, "here")) as here:
+                self.assertTrue(self.run_chosen(["a"], fits=False)[0])
+                self.assertEqual((self.start.call_count, here.call_count), (4, exits == "false"))
+
+    def waiting(self, tests, start, here, **how):
+        """Groups the review began without a place for, with a look every 0.05 s."""
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        approve = lambda *_: quick.promoted.done() or quick.promoted.set_result(time.monotonic())    # noqa: E731
+        unasked = threading.Timer(10, approve)
+        self.addCleanup(unasked.cancel)
+        unasked.start()
+        with patch.object(gate, "GATE_POLL", 0.05), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02), \
+                patch.object(helper, "start", side_effect=lambda *a, **kw: start(approve, *a, **kw)):
+            self.assertTrue(self.run_chosen(tests, fits=False, fake=here, **how)[0])
+
+    def test_an_approved_group_starts_here_while_it_asks_and_the_late_answer_is_dropped(self):
+        self.machine()
+        self.enterContext(patch.object(helper, "places", return_value=0))
+        ended, dropped, useful = threading.Event(), threading.Event(), []
+        self.finish.side_effect = lambda *_: dropped.set()
+        def start(approve, *_a, **kw):
+            useful.append(kw["useful"]("acme"))
+            approve()
+            ended.wait(15)    # a machine asleep: nothing here waits for it
+            useful.append(kw["useful"]("acme"))
+            return SimpleNamespace(alias="acme", tests=["true"]), ""
+        self.waiting(["a"], start, lambda *_a, **_kw: (True, "here"))
+        self.assertFalse(dropped.is_set())
+        ended.set()
+        self.assertTrue(dropped.wait(15))
+        self.assertEqual(useful, [True, False])
+        self.piece.assert_not_called()
+
+    def test_a_group_whose_room_there_went_as_it_started_asks_again(self):
+        self.machine()
+        exits = [helper.FULL, 0]
+        self.piece.side_effect = lambda *_: ["sh", "-c", f"exit {exits.pop(0)}"]
+        self.waiting(["a"], lambda _approve, *a, **kw: self.start(*a, **kw), self.fail)
+        self.assertEqual((exits, self.start.call_count), ([], 2))
+
+    def test_a_refused_ask_leaves_the_wait_here_on_the_limit(self):
+        self.machine()
+        self.enterContext(patch.object(helper, "places", return_value=0))
+        self.seed_times({"a": 10, "b": 10})
+        now, limits, asked, ended = [0.0], {}, threading.Semaphore(0), threading.Event()
+        def start(*_a, **_kw):
+            asked.release()
+            return None, "machine full"
+        def here(*args, only, **_kw):
+            limits[only[0]] = args[4]
+            if only == ["a"]:
+                now[0] = 50.0
+                for _ in range(3):    # the third is sent once the first two are read
+                    self.assertTrue(asked.acquire(timeout=15))
+                ended.set()
+            return True, "here"
+        self.enterContext(patch.object(helper, "start", side_effect=start))
+        with patch.object(roundloop, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time)), \
+                patch.object(gate, "GATE_POLL", 0), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02):
+            self.assertTrue(self.run_chosen(["a", "b"], fits=lambda *_a, **_kw: ended.is_set(), fake=here)[0])
+        self.assertEqual(limits, {"a": 60, "b": 10})
+
+    def test_each_ask_knows_what_broke_on_a_machine_before(self):
+        tried = []
+        def start(approve, *_a, prepared, **_kw):
+            tried.append(dict(prepared))
+            prepared["acme", "image"] = time.monotonic() + 60, 1
+            if len(tried) == 3:
+                approve()
+            return None, "machine broke"
+        self.machine()
+        self.waiting(["a"], start, lambda *_a, **_kw: (True, "here"))
+        self.assertEqual([len(broke) for broke in tried[:3]], [0, 1, 1])
 
     def test_stop_during_send_and_review_cancel_during_run(self):
         self.machine()

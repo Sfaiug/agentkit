@@ -137,6 +137,11 @@ class LanderFixture:
 
 
 class Lander(LanderFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # One whole check at a time, the deepest stack's first: two at once start in either order.
+        self.stack.enter_context(patch.object(gate, "whole_checks_that_fit", return_value=1))
+
     def test_a_recorded_tree_is_forgotten_after_a_day(self):
         now = 1_000_000
         with patch.object(land.time, "time", return_value=now):
@@ -160,11 +165,11 @@ class Lander(LanderFixture, unittest.TestCase):
         self.assert_cleaned()
 
     def test_a_tree_checked_in_the_same_pass_still_runs_another_tasks_checks(self):
-        self.assert_a_shared_tree_runs_each_tasks_own_checks()
+        with patch.object(gate, "whole_checks_that_fit", return_value=2):
+            self.assert_a_shared_tree_runs_each_tasks_own_checks()
 
     def test_a_tree_green_from_an_earlier_pass_still_runs_another_tasks_checks(self):
-        with patch.object(gate, "derived_heavy_limit", return_value=1):
-            self.assert_a_shared_tree_runs_each_tasks_own_checks()
+        self.assert_a_shared_tree_runs_each_tasks_own_checks()
 
     def test_join_order_one_check_and_only_the_parked_verdict_changes(self):
         later = self.member("a-later", 20)
@@ -306,6 +311,81 @@ class Lander(LanderFixture, unittest.TestCase):
         land.check_line(self.turn)
         self.assertIn("fix", self.wait(head))
         self.assertIn("unread-key", self.wait(tail)["fix"]["line"])
+
+    def isolate(self, number, during):
+        """A pass over a green head, a red member and a tail, `during` run once check `number` has:
+        the whole stack's, the head's, the red's.  The three, and which of them and of the
+        target's `fresh.txt` each check held."""
+        members = [self.member("head", **{"head.txt": "head\n"}),
+                   self.member("red", joined=2, **{"broken.txt": "broken\n"}),
+                   self.member("tail", joined=3, **{"tail.txt": "tail\n"})]
+        self.advance()
+        held = []
+
+        def check(cmds, cwd, *args, **kw):
+            held.append({name for name in ("head", "broken", "tail", "fresh")
+                         if (Path(cwd) / f"{name}.txt").exists()})
+            answer = self.check(cmds, cwd, *args, **kw)
+            if len(held) == number:
+                during(*members)
+            return answer
+
+        self.stack.enter_context(patch.object(gate, "run_done_when", side_effect=check))
+        self.fetch = self.stack.enter_context(patch.object(run, "fetch", side_effect=run.fetch))
+        return members, held
+
+    def test_an_isolated_reds_tail_waits_for_a_pass_on_the_target_that_moved(self):
+        (head, red, tail), held = self.isolate(
+            1, lambda *_: self.advance(**{"fresh.txt": "fresh\n"}))
+        land.check_line(self.turn)
+        self.assertEqual(held, [{"head", "broken", "tail"}, {"head"}, {"head", "broken"}])
+        self.assertEqual(self.wait(red)["after"], {head.name: self.wait(head)["land"]})
+        self.assertIn("fix", self.wait(red))
+        self.assertEqual(set(self.wait(tail)), {"line", "joined"})
+        # the head's own delivery finds the target moved and rejoins the line
+        with record.record(head) as current:
+            current["waiting_on"] = {"line": self.turn.name, "joined": 1}
+        land.check_line(self.turn)
+        self.assertEqual(held[3:], [{"head", "tail", "fresh"}])
+        for directory in (head, tail):
+            self.assertIn("land", self.wait(directory))
+        self.assertIn("fix", self.wait(red))
+        self.assert_cleaned()
+
+    def assert_the_pass_checks_the_tail(self, number=0, during=None):
+        (_, red, tail), held = self.isolate(number, during)
+        land.check_line(self.turn)
+        self.assertEqual(held[3:], [{"head", "tail"}])
+        self.assertIn("fix", self.wait(red))
+        self.assertIn("land", self.wait(tail))
+        self.assertEqual(self.fetch.call_count, 2)      # as the pass starts, and at the rebuild
+        self.assert_cleaned()
+
+    def test_an_isolated_reds_tail_is_checked_in_the_pass_on_an_unchanged_target(self):
+        self.assert_the_pass_checks_the_tail()
+
+    def test_an_isolated_reds_tail_is_checked_in_the_pass_once_the_head_under_it_merged(self):
+        def merge(head, *_):
+            self.advance(**{"work.txt": "work\n", "head.txt": "head\n"})
+            with record.record(head) as current:
+                current.update(state="pass", merged=True)
+                current["review"]["tree_sha"] = current["waiting_on"]["land"]
+
+        self.assert_the_pass_checks_the_tail(3, merge)
+
+    def test_a_failed_target_read_after_an_isolated_red_checks_nothing_more(self):
+        away = self.root / "away.git"
+        (_, red, tail), held = self.isolate(3, lambda *_: self.remote.rename(away))
+        with self.assertRaisesRegex(config.Error, "git fetch"):
+            land.check_line(self.turn)
+        self.assertEqual(len(held), 3)
+        self.assertIn("fix", self.wait(red))
+        self.assertEqual(set(self.wait(tail)), {"line", "joined"})
+        self.assert_cleaned()
+        away.rename(self.remote)
+        land.check_line(self.turn)
+        self.assertEqual(held[3:], [{"head", "tail"}])
+        self.assertIn("land", self.wait(tail))
 
     def test_conflict_wakes_a_fix_without_a_gate_or_a_fixer(self):
         directory = self.member(**{"base.txt": "branch\n"})
@@ -513,7 +593,7 @@ class Lander(LanderFixture, unittest.TestCase):
     def test_a_sharded_suite_holds_derived_turns_without_claiming_its_member(self):
         pieces = self.root / "pieces"
         suite = f'printf "%s\\n" "$AK_SHARD" >> "{pieces}" && {SUITE}'
-        directory = self.member()
+        directory = self.member(once=suite)     # leading its list, it takes its turns first
         original = record.read_state(directory)
         self.advance(**{"AGENTS.md": f"---\ntests: {suite}\n---\n"})
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 9\n")

@@ -85,18 +85,28 @@ class PauseSign(unittest.TestCase):
     @patch.object(terminal, "utf8", lambda: True)
     @patch.object(orch.time, "time", lambda: 1000)
     def test_it_takes_one_cell_like_every_sign_and_pausing_moves_no_word(self):
-        # alone, its own word sizes the state's column; beside a longer one that does
         for others in [], [{**ROW, "count": "out of usage"}]:
             for width, bar in itertools.product(range(40, 121), ((3, 8), (0, 0))):
                 paused = self.lines("paused", width, others, bar)
                 self.assertEqual(self.lines("working", width, others, bar), [
                     re.sub("║ paused ?", "● working", line).replace("▸ play ", "║ pause")
                     for line in paused], (width, bar))
-        # from 60 columns every state has one place on a row, so pausing from any moves its word
-        # nowhere either
-        for width in range(60, 121):
-            self.assertEqual(len({self.lines(word, width, [], (3, 8))[0].index(word)
-                                  for word in terminal.STATES}), 1, width)
+        # in its bar the name stands behind the state, in one place at each a press of `pause` turns
+        self.assertEqual(len({self.lines(word, 120, [], (3, 8))[1].index("acme-api")
+                              for word in ("working", "done", "idle", "paused")}), 1)
+        # every state has one place on a row, so pausing from any moves its word nowhere either
+        for width in range(40, 121):
+            self.assertEqual(len({next((at, line.index(word)) for at, line in enumerate(
+                self.lines(word, width, [], (3, 8))) if word in line) for word in terminal.STATES}), 1, width)
+
+    @patch.object(terminal, "utf8", lambda: True)
+    def test_one_that_needs_its_owner_says_so_and_that_it_is_paused_in_its_states_place(self):
+        for width in range(40, 121):
+            asks, held = ([terminal.plain(line, spaced=True) for line in menu.v5o_seat_blocks(
+                [{**ROW, "word": "needs you", "count": "needs you", "bar": (3, 8), "paused": paused}],
+                width)[0]] for paused in (False, True))
+            self.assertEqual(held, [line.replace("! needs you  ", "! needs you ║") for line in asks])
+            self.assertIn("! needs you ║  ", held[-1])
 
 
 if __name__ == "__main__":

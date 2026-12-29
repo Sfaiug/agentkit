@@ -27,8 +27,6 @@ line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.p
 
 ## Words
 
-Words are plain and explain themselves.
-
 - **Glyphs:** each is followed by its word (`● working`).
 - **Marks:** `●`/`○` pick one, `■`/`□` any, `−` some have it, `▒` continue with; on accent, off dim
   (`terminal.toggle`).
@@ -62,24 +60,24 @@ carries the colour (`terminal.state_text`, `terminal.state_colour`).
 
 ## Keys
 
-Screens read single keys, no Enter.
+Screens read single keys.
 
 - **Arrows, Space and Enter:** arrows move the highlight as they point (`terminal.moved`), on
   selection: a row whole, a cell, row bold; in a lit row, accent (`terminal.highlight`,
   `terminal.selected`). Space marks; Enter opens (`terminal.keys`), `c`'s pages from its rows;
   either presses main's options. A card asking has the highlight.
+- **Lists:** a press on what holds several choices drops their list open there, over the rows
+  below (`drop_list`).
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **Pointer:** clicks do what keys do, and press main's options on a seat's own bar. The
+- **Pointer:** clicks do what keys do, and press the buttons of a seat's own bar. The
   pointer lights what a click acts on, never a second highlight; a page whose body is the lit
   row's keeps one lit off its rows. A meter opens its subscription.
 
 An ignored key says nothing. Keys answer within 100 ms. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
-
-Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 ## Colour
 

@@ -4,7 +4,7 @@ Before Claude draws an AskUserQuestion card it runs its PreToolUse hooks.  Where
 is done, every line ticked, and the owner has written nothing in its conversation since the
 plan's last write, the question would hold only the owner: the hook prints Claude's deny, its
 reason telling the seat to say it in its last message instead.  A line still open, no plan, or a
-word from the owner since, and the hook prints nothing: the card goes up.
+word from the owner since, and the card goes up with the reminder about typed replies.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, writing
 and ticking the plan of a seat of tests/fixtures/akseat.py in a project of gitrig.py, whose hooks
 fire as their harness fires them (tests/fixtures/hookdrive.py).
@@ -62,10 +62,10 @@ class DoneSeatQuestionRefused(unittest.TestCase):
         """What the seat's PreToolUse hooks printed as its question card was about to go up."""
         fired = self.hooks.fire("PreToolUse", ASKED, seat=seat.name, pane=seat)
         self.assertEqual(fired.code, 0, fired.err)
-        return fired.out
+        return json.loads(fired.out)
 
     def test_a_done_plan_with_nothing_from_the_owner_since_refuses_the_card(self):
-        printed = json.loads(self.asked(self.seat("done")))
+        printed = self.asked(self.seat("done"))
         reason = printed["hookSpecificOutput"].pop("permissionDecisionReason")
         self.assertEqual(printed, {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                           "permissionDecision": "deny"}})
@@ -74,7 +74,7 @@ class DoneSeatQuestionRefused(unittest.TestCase):
     def test_an_open_line_or_no_plan_lets_the_card_go_up(self):
         for name, planned in (("open-line", ("parser.py", "lexer.py")), ("no-plan", ())):
             with self.subTest(name):
-                self.assertEqual(self.asked(self.seat(name, planned)), "")
+                self.assertEqual(self.asked(self.seat(name, planned)), hookdrive.ALLOWED)
 
     def test_the_owner_writing_since_the_plans_last_write_lets_the_card_go_up(self):
         seat = self.seat("owner-wrote")
@@ -83,7 +83,7 @@ class DoneSeatQuestionRefused(unittest.TestCase):
         ago = time.time() - 600
         os.utime(self.home.path / ".agentkit" / "state" / "plan-owner-wrote.md", (ago, ago))
         self.hooks.prompt("8080", seat)
-        self.assertEqual(self.asked(seat), "")
+        self.assertEqual(self.asked(seat), hookdrive.ALLOWED)
 
 
 if __name__ == "__main__":

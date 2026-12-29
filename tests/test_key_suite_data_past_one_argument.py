@@ -22,15 +22,18 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 PARTS = 2000
-# 2,000 entries of `"suite.sh::part-0001-xx…": 1.0, ` hold 162,000 bytes, past 131,072.
+# 2,000 entries of `"suite.sh::part-0001-xx…": 0.0, ` hold 162,000 bytes, past 131,072. At no
+# seconds apiece, the change's quick tests go as one selection, not one per processor.
 PART = "part-%04d-" + "x" * 52
-# Each piece of the landing's suite logs its share and the parts the record in the file AK_TIMES
-# names holds, in its clone's Git storage; then it, and the task's own check (`check`, which a
-# helper runs as a piece too), pass each part as suite_times.passed prints it.
-SUITE_SH = ('[ -n "$1" ] || echo "$AK_SHARD" "$(grep -o "suite\\.sh::" "$AK_TIMES" | wc -l)"'
+# Each piece of the suite logs its share, `only` where AK_ONLY lists the tests it is to run, and the
+# parts the record in the file AK_TIMES names holds, in its clone's Git storage; then it, and the
+# task's own check (`check`, which a helper runs as a piece too), pass each part as
+# suite_times.passed prints it.
+SUITE_SH = ('[ -n "$1" ] || echo "$AK_SHARD" ${AK_ONLY:+only}'
+            ' "$(grep -o "suite\\.sh::" "$AK_TIMES" | wc -l)"'
             ' >>"$(git rev-parse --git-common-dir)/suite.log"\n'
             f"awk 'BEGIN {{ for (i = 1; i <= {PARTS}; i++)"
-            f' printf "PASS  suite.sh::{PART} (1.0s)\\n", i }}\'\n')
+            f' printf "PASS  suite.sh::{PART} (0.0s)\\n", i }}\'\n')
 EDIT = {"write": {"retry.txt": "hello\n", "widget.txt": "v2\n"}, "commit": "edit",
         "final": "## Summary\nedited", "hand_in": [["done"]]}
 
@@ -38,7 +41,8 @@ EDIT = {"write": {"retry.txt": "hello\n", "widget.txt": "v2\n"}, "commit": "edit
 class SuiteDataPastOneArgument(unittest.TestCase):
     def run_task(self, helper=True):
         """Runs the task on a project whose suite is SUITE_SH, with `helper` acme-linux as its
-        suite helper: the landing's pieces' logged [share, parts], there or, with none, here."""
+        suite helper: the shares its landing ran whole, there or, with none, here. Every piece,
+        a selection too, read the whole record."""
         home = Home()
         self.addCleanup(home.close)
         rig = Rig(home, "widgets", files={
@@ -57,17 +61,16 @@ class SuiteDataPastOneArgument(unittest.TestCase):
         self.assertEqual((state["state"], state["merged"]), ("pass", True))
         logs = (machine.glob("docker/roots/*/home/ak/work/.git/suite.log") if helper else
                 [rig.path / ".git/suite.log"])
-        return [line.split() for log in logs if log.is_file()
-                for line in log.read_text().splitlines()]
+        logged = [line.split() for log in logs if log.is_file()
+                  for line in log.read_text().splitlines()]
+        self.assertEqual({parts for *_, parts in logged}, {str(PARTS)}, logged)
+        return sorted(share for share, *only, _ in logged if not only)
 
     def test_the_landing_s_pieces_read_the_whole_record_on_the_helper(self):
-        logged = self.run_task()
-        self.assertEqual(sorted(logged), [["1/2", str(PARTS)], ["2/2", str(PARTS)]], logged)
+        self.assertEqual(self.run_task(), ["1/2", "2/2"])
 
     def test_the_landing_s_suite_reads_the_whole_record_here(self):
-        logged = self.run_task(helper=False)
-        self.assertTrue(logged, logged)
-        self.assertEqual({line[1] for line in logged}, {str(PARTS)}, logged)
+        self.assertTrue(self.run_task(helper=False))
 
 
 if __name__ == "__main__":

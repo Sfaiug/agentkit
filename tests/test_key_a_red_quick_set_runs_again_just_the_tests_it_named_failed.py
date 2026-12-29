@@ -4,14 +4,13 @@ When a reviewer's PASS runs the chosen tests and the first go exits non-zero nam
 (`AK_FAILED`), its re-run is handed only those named tests rather than the whole chosen set.
 
 Black-box, on the fixtures of tests/test_key_every_change_lands_through_the_whole_suite.py: in a
-project whose time record times `t/flaky.sh` and `t/ok.sh`, a landing on record red on both, a
-change of prose alone is reviewed PASS on an idle host (AK_HOST_READINGS); its runner logs the
-tests each go is handed, fails its first chosen go naming `t/flaky.sh` in `AK_FAILED`, passes its
-second, and the change merges.
+project whose time record times `t/flaky.sh` and `t/ok.sh` at 0 s, which keeps them in one group
+on any processor count, and with a landing on record red on both, a change of prose alone is
+reviewed PASS; its runner logs the tests each go is handed, fails its first chosen go naming
+`t/flaky.sh` in `AK_FAILED`, passes its second, and the change merges.
 """
 
 import contextlib
-import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -35,8 +34,7 @@ class ARedQuickSetRunsAgainJustTheTestsItNamedFailed(unittest.TestCase):
 
     def test_a_red_chosen_go_hands_its_second_go_only_the_failed_test_and_merges(self):
         line = self.line(OK, **{"suite.sh": HANDED, FLAKY: FAIL_ONCE})
-        line.home.env["AK_HOST_READINGS"] = json.dumps(every.BUSY)
-        line.home.write(".agentkit/state/test-times-0123456789ab.json", {FLAKY: 1, OK: 1})
+        line.home.write(".agentkit/state/test-times-0123456789ab.json", {FLAKY: 0, OK: 0})
         with contextlib.closing(sqlite3.connect(line.home.path / ".agentkit/history.db")) as db, db:
             db.execute("INSERT INTO test_reds (run_id, kind, tree, test, flaky, at) "
                        "VALUES ('fix-0', 'landing', 'tree', ?, 0, ?)", (FLAKY, time.time()))

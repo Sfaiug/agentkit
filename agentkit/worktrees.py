@@ -188,10 +188,11 @@ def _drop_released(told, log, run_dir):
 
 def _same_ending(told, current):
     """Whether the record still is the ending `told` was: that attempt, its checkout, what is kept."""
-    return handback.same_attempt(told, current) and all(
-        told.get(key) == current.get(key)
-        for key in ("process_identity", "run_id", "started_at", "repo", "worktree", "branch",
-                    "checkout_kept", "stop_kept", "state", "merged"))
+    return (handback.same_attempt(told, current)
+            and run_record.same_timestamp(told.get("started_at"), current.get("started_at"))
+            and all(told.get(key) == current.get(key)
+                    for key in ("process_identity", "run_id", "repo", "worktree", "branch",
+                                "checkout_kept", "stop_kept", "state", "merged")))
 
 
 def _branch_stays(told, current, run_dir):

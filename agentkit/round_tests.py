@@ -33,10 +33,10 @@ import re
 import stat
 import tempfile
 import time
-from types import SimpleNamespace
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
-               record, suite_times, verification_delta, verification_patterns, verification_repair)
+               record, suite_times, verification_coedit, verification_delta, verification_patterns,
+               verification_repair)
 
 WINDOW = batch_replay.WINDOW
 # The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
@@ -45,7 +45,6 @@ WINDOW = batch_replay.WINDOW
 # that met a red in the 21 days before, 78% had within 5 recorded minutes, 91% within 10; what a
 # set leaves out, the whole suite runs.
 LONGEST = 300
-BEHIND_SHARE = 8    # first step of a suite behind merges fits an eighth of recorded time
 _HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _HINT_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD_RUN = re.compile(r"\w+")
@@ -224,8 +223,19 @@ def _path_matches(times, edited_paths, excluded):
     return picked
 
 
-def _publish(context, decided_at, repository_id, line, proposals, observed):
-    """Keep the first proposal unless a retry adds repair alerts missing from its receipt."""
+def _observed(read, *args):
+    """What an optional observation finds, None where it fails: only a stop reaches the selection."""
+    try:
+        return read(*args)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return None
+
+
+def _publish(context, decided_at, repository_id, line, proposals, observe):
+    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
+    `observe` reads the optional observations, only for a receipt about to be written."""
     round_dir, run_id, rnd, pending_rnd, head_sha = context
     at = _finite(decided_at)
     if (at is None
@@ -249,6 +259,7 @@ def _publish(context, decided_at, repository_id, line, proposals, observed):
             previous = json.loads(config.read_regular(dest, verification_patterns.MAX_BYTES))
             if all(item in previous["tests"] for item in alerts):
                 return
+        observed = observe()
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
@@ -305,23 +316,6 @@ def _ranked(times, likeness, files, reds, past):
     return sorted(scores, key=lambda n: (-scores[n] / (1 + times[n]), times[n], n))
 
 
-def _file_cost(times, key):
-    if key in times:
-        return Decimal(str(times[key])) if math.isfinite(times[key]) else Decimal("Infinity")
-    return sum((Decimal(str(s)) for k, s in times.items()
-                if k.startswith(f"{key}::") and math.isfinite(s)), Decimal(0))
-
-
-def behind(wt, base_sha, repo, upstream, tip):
-    """The likeliest tests for `base_sha...HEAD` in `wt`, as a round would choose (`chosen`),
-    fitting an eighth of the suite's recorded time; `[]` where none fit or `suite_times.unreported`."""
-    if not base_sha or suite_times.unreported(repo):
-        return []
-    lp = SimpleNamespace(wt=wt, base_sha=base_sha, upstream=upstream, scratch=False,
-                         state={"repo": str(repo), "target_sha": tip})
-    return (chosen(lp, share=BEHIND_SHARE) or (None, []))[1]
-
-
 class _Chosen(list):
     """Keep the names added just to fill spare time through the deal into parallel groups."""
 
@@ -330,7 +324,7 @@ class _Chosen(list):
         self.fill = fill
 
 
-def chosen(lp, *, share=None):
+def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
@@ -397,21 +391,8 @@ def chosen(lp, *, share=None):
     edited_in_place = {file for file in timed - held if os.path.normpath(file) in same}
     renamed_tests = {new for new, old in renamed.items() if old in timed}
     edited_renamed = {new for new in renamed_tests if renamed[new] not in held}
-    if share:
-        remaining = sum((Decimal(str(s)) for s in times.values() if math.isfinite(s)),
-                        Decimal(0)) / share
-        tests = []
-        # Behind merges, edited tests share the eighth budget so edits across merges never grow
-        # the first step toward the whole suite.
-        for name in sorted(edited_in_place | edited_renamed, key=lambda n: (
-                _file_cost(times, renamed[n] if n in edited_renamed else n), n)):
-            cost = _file_cost(times, renamed[name] if name in edited_renamed else name)
-            if cost <= remaining:
-                tests.append(name)
-                remaining -= cost
-    else:
-        remaining = Decimal(LONGEST)
-        tests = sorted(edited_in_place | edited_renamed)
+    remaining = Decimal(LONGEST)
+    tests = sorted(edited_in_place | edited_renamed)
     proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
                  for name in tests]
 
@@ -450,33 +431,22 @@ def chosen(lp, *, share=None):
             take(extra, "repair_batch_alert")
         # A whole file can replace a scored part. It still owes proof the part ran.
         required = taken.keys() | _files(taken)
-        if not share:
-            take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
+        take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
     for name, reason in taken.items():
         if "::" not in name or name.partition("::")[0] not in taken:
             tests.append(name)
             proposals.append((name, reason, times[name]))
-    if context is not None and not share:
-        try:
+    if context is not None:
+        def observe():
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))
-            matches = _path_matches(times, origins.keys(), excluded)
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            matches = ()
-        try:
-            head = context[4]
-            ready = (tree and isinstance(context[0], str) and context[0]
-                     and isinstance(head, str) and _HEX_SHA.fullmatch(head)
-                     and (extra or not os.path.lexists(Path(context[0]) / f"selection-{head}.json")))
-            found = (verification_patterns.matches(
-                lp.wt, tree, times, origins.keys(), held | moved) if ready else None) or {}
-        except (gitcall.Stopped, record.StopRequested):
-            raise
-        except Exception:
-            found = {}
-        _publish(context, decided_at, repository_id, line, proposals, {
-            "path_matches": matches, "pattern_matches": found.get("patterns"),
-            "reference_matches": found.get("references"), "basename_matches": found.get("basenames")})
+            found = _observed(verification_patterns.matches,
+                              lp.wt, tree, times, origins.keys(), held | moved) or {}
+            return {
+                "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
+                "pattern_matches": found.get("patterns"), "reference_matches": found.get("references"),
+                "basename_matches": found.get("basenames"),
+                "coedit_matches": _observed(verification_coedit.matches,
+                                            lp.wt, lp.base_sha, times, files, excluded)}
+        _publish(context, decided_at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, taken.keys() - required)) if tests else None

@@ -1,6 +1,7 @@
 """History, and the small integrations that consume it."""
 
 import io
+import itertools
 import json
 import os
 import sqlite3
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, run, status, transitions, turns, usage  # noqa: E402
+from agentkit import config, history, run, status, transitions, turns, usage, watch  # noqa: E402
 from agentkit import gitcall, record, roundloop, seat_tokens, staffing
 
 
@@ -386,6 +387,22 @@ class HistoryTests(unittest.TestCase):
             with patch.object(config, "HOME", alias):
                 self.assertTrue(history.check_passed("r1", "chosen", tree))
                 self.assertEqual(history.test_audit("acme")[0]["tests/test_acme.py"]["catches"], 1)
+
+    def test_a_live_probe_leaves_a_row_only_where_its_answer_changed(self):
+        history.start_run("r1", repo="acme", started_at=10)
+        for turn, said in enumerate((0, 0, 0, 3, 3, 0)):
+            if turn == 1:       # the first pass came before its run's end, so proves no merge live
+                history.update_run("r1", finished_at=time.time())
+            (self.home / "answer").write_text(str(said))
+            for kind in ("deployed", "health"):
+                self.assertEqual(watch.health_command(
+                    self.home, "a" * 40, 'exit "$(cat answer)"',
+                    checked=(self.home / "r1", None, kind, "a" * 40))[0], not said)
+        with closing(history._connect(readonly=True)) as db:
+            for kind in ("deployed", "health"):
+                self.assertEqual(db.execute(
+                    "SELECT exit, requested_at<=started_at AND started_at<=finished_at FROM checks "
+                    "WHERE kind=? ORDER BY rowid", (kind,)).fetchall(), [(0, 1), (0, 1), (3, 1), (0, 1)])
 
     def test_ended_runs_check_only_the_window_for_suite_runs(self):
         with closing(history._connect()) as db, db:
@@ -832,7 +849,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows, [("anvil", 0, 0), ("chisel", 13, 17)])
 
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
-        def turn(name, began, models):
+        def turn(name, began, own, models):
             out = self.home / "runs" / "fix-api" / "round-1" / name
             out.mkdir(parents=True)
             (out / "harness").write_text("claude")
@@ -840,17 +857,64 @@ class HistoryTests(unittest.TestCase):
             os.utime(out / "harness", (began, began))
             (out / "events.jsonl").write_text(json.dumps({
                 "type": "result", "subtype": "success", "session_id": "session-acme",
-                "usage": {"input_tokens": sum(models.values())},
+                "usage": {"input_tokens": own},
                 "modelUsage": {m: {"inputTokens": n} for m, n in models.items()}}))
             os.utime(out / "events.jsonl", (began + 10, began + 10))
             history.add_turn_tokens("fix-api", "executor", [out], harness="claude")
             return str(out.resolve())
 
         history.start_run("fix-api")
-        later = turn("executor-2", 200, {"anvil-1": 2_000_000, "easel-2": 3_000_000})
-        earlier = turn("executor-1", 100, {"anvil-1": 1_000_000})
+        later = turn("executor-2", 200, 4_000_000, {"anvil-1": 2_000_000, "easel-2": 3_000_000})
+        earlier = turn("executor-1", 100, 1_000_000, {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(earlier), {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(later), {"anvil-1": 1_000_000, "easel-2": 3_000_000})
+
+    def test_a_killed_turns_tokens_count_once_whether_or_not_its_sessions_total_holds_them(self):
+        def counts(turn):
+            return dict(zip(("input_tokens", "cache_creation_input_tokens",
+                             "cache_read_input_tokens", "output_tokens"), turn))
+        # a turn killed between two with results, and one more, whose helper its `usage` leaves out
+        spent = ((9, 900, 9000, 90), (28, 2000, 17000, 270), (14, 2300, 14000, 70), (5, 500, 5000, 50))
+        helper = (3, 30, 300, 3)
+        # with the killed turn's result or without; no total holds one killed after its result
+        for held, result in ((True, False), (False, False), (False, True)):
+            runs = self.home / "runs" / f"held-{held}-result-{result}"
+            total, turns = (0,) * 4, []
+            for n, own in enumerate(spent):
+                out = runs / f"round-{n}" / "reviewer"
+                out.mkdir(parents=True)
+                events = [{"type": "system", "subtype": "init", "cwd": "/acme", "session_id": "s1"}]
+                if n == 1:
+                    call = {"type": "assistant", "timestamp": 1050 + 100 * n,
+                            "message": {"id": "m1", "model": "anvil", "usage": counts(own)}}
+                    events.append(call)
+                    kept = self.home / ".claude/projects/-acme/s1.jsonl"
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    kept.write_text(json.dumps(call) + "\n")
+                before, total = total, tuple(map(sum, zip(total, own)))
+                if n != 1 or result:
+                    events.append({"type": "result", "session_id": "s1", "usage": counts(own), "modelUsage": {
+                        model: dict(zip(("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens",
+                                         "outputTokens"), used))
+                        for model, used in (("anvil", total), *([("chisel", helper)] if n == 3 else []))}})
+                if n == 1 and not held:
+                    total = before
+                (out / "harness").write_text("claude")
+                (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+                os.utime(out / "harness", (1000 + 100 * n,) * 2)
+                os.utime(out / "events.jsonl", (1090 + 100 * n,) * 2)
+                turns.append(out)
+            for order in itertools.permutations(range(4)):
+                with self.subTest(held=held, result=result, order=order), patch.dict(os.environ, HOME=str(self.home)):
+                    run_id = f"{held}-{result}-{order}"
+                    history.start_run(run_id)
+                    for n in order:
+                        history.add_turn_tokens(run_id, "reviewer", [turns[n]], harness="claude")
+                    with closing(sqlite3.connect(history.path())) as db:
+                        rows = db.execute("SELECT model, input, cache_write, cache_read, output FROM turn_usage "
+                                          "WHERE run_id=? ORDER BY began, model", (run_id,)).fetchall()
+                    self.assertEqual(rows, [*(("anvil", *own) for own in spent), ("chisel", *helper)])
+                    self.assertEqual(history.get(run_id)["reviewer_tokens"], sum(map(sum, (*spent, helper))))
 
     def test_new_findings_table_omits_dropped_observations(self):
         dropped = {"base_comparison", "citation_status",

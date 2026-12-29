@@ -74,7 +74,7 @@ class LiveAtWithoutGitHub(unittest.TestCase):
             self.tick()
         follow.assert_called_once()
         table = [what for what, _, _ in watch.local_passes({}, False, print)]
-        self.assertEqual(table[:2], [AFTER_MERGE, "boot resume"])
+        self.assertEqual(table[:3], [AFTER_MERGE, "warm looker", "boot resume"])
         self.assertEqual(table[-1], "harness upgrade")
         self.assertEqual(self.reached, [*table, "gh api user", "incoming", "outgoing"])
 

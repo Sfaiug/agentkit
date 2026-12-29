@@ -85,7 +85,7 @@ class InstallFindsBinary(unittest.TestCase):
         # no real harness binary on this box can leak into a "not on PATH" assertion.
         self.tools = self.root / "tools"
         self.tools.mkdir()
-        for tool in ("bash", "head", "grep", "cat", "dirname", "python3"):
+        for tool in ("bash", "chmod", "head", "grep", "cat", "dirname", "mv", "python3"):
             target = shutil.which(tool)
             self.assertIsNotNone(target, f"{tool} is required to drive the adapters")
             (self.tools / tool).symlink_to(target)
@@ -224,10 +224,12 @@ class InstallFindsBinary(unittest.TestCase):
         # Nothing planted anywhere: each install runs its own installer -- curl with its
         # URL, npm with the codex package -- and the opencode URL is the v2 channel.
         log = self.root / "installer.log"
+        (self.home / ".local/bin").mkdir(parents=True)
         (self.tools / "curl").write_text(
             "#!/usr/bin/env bash\n"
             f"printf 'curl %s\\n' \"$*\" >>'{log}'\n"
-            "echo :\n")
+            "[[ $* != *meta* ]] ||\n"
+            "  echo 'cd ~/.local/bin && : >.muse-version && : >muse && chmod 755 muse'\n")
         (self.tools / "curl").chmod(0o755)
         (self.tools / "npm").write_text(
             "#!/usr/bin/env bash\n"
@@ -237,6 +239,8 @@ class InstallFindsBinary(unittest.TestCase):
             with self.subTest(harness=name):
                 proc = self.adapter(script, "install")
                 self.assertEqual(proc.returncode, 0, proc.stderr)
+        # and no muse it installs is ever due an update of its own
+        self.assertEqual((self.home / ".local/bin/.muse-update-checked-at").read_text(), "9999999999\n")
         lines = log.read_text().splitlines()
         for name, _, _, _ in HARNESSES:
             with self.subTest(harness=name):

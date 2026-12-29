@@ -44,7 +44,7 @@ class LastEffort(Sessions):
     def test_a_builders_only_effort_takes_it_out_and_space_puts_it_back(self):
         self.start()
         self.term.keys("Down", "Right", "Enter")
-        self.term.wait(lambda s: "□ low" in s and "[■]high" in s and "␣ mark" in key_line(s))
+        self.term.wait(lambda s: "□ low" in s and "│[■]high" in s and "␣ on or off" in key_line(s))
         self.term.keys("Space")
         self.closed("□")
         self.assertEqual(self.builders(), [])
@@ -56,7 +56,7 @@ class LastEffort(Sessions):
         self.start('[defaults.continue_with]\nworkers = ["opus"]')
         models = akconfig.read(self.home)["models"]
         self.term.keys("Down", "Right", "Right", "Enter")
-        self.term.wait("[■]high")
+        self.term.wait("│[■]high")
         self.term.keys("Space")
         self.closed("▒")
         self.assertEqual(self.builders(), [])
@@ -68,7 +68,7 @@ class LastEffort(Sessions):
         self.start(size=(40, 50))
         self.click("Opus 5.5", "high")
         self.term.wait("□ medium")
-        self.click("□ xhigh", "■")
+        self.click("[■]high", "■")
         self.closed("□")
         self.assertEqual(self.builders(), [])
         self.click("Fable", "■")            # the last orchestrator's mark
@@ -77,13 +77,13 @@ class LastEffort(Sessions):
     def test_of_two_efforts_the_first_leaves_the_other_and_the_second_takes_it_out(self):
         self.start('[defaults.role_choices]\nexecutor = { opus = ["high", "xhigh"] }')
         self.term.keys("Down", "Right", "Enter")
-        self.term.wait("[■]high")
+        self.term.wait("│[■]high")
         self.term.keys("Space")
         self.term.wait("[□]high")
         kept = akconfig.read(self.home)["defaults"]
         self.assertEqual((kept["workers"], kept["role_choices"]["executor"]),
                          (["opus"], {"opus": ["xhigh"]}))
-        self.term.keys("Right", "Space")
+        self.term.keys("Down", "Space")
         self.closed("□")
         self.assertEqual(self.builders(), [])
 
@@ -93,7 +93,7 @@ class LastEffort(Sessions):
         self.term.keys("a")
         self.term.wait("Choose sessions")
         self.click("Opus 5.5", "high")
-        self.term.wait("[■]high")
+        self.term.wait("│[■]high")
         self.term.keys("Space")
         self.closed("□")
         self.term.wait("⏎ apply to 2")
@@ -108,7 +108,7 @@ class LastEffort(Sessions):
         self.term = models_page(self, self.home, "acme-api", env={"NO_COLOR": "1"})
         self.term.wait("acme-api · models")
         self.term.keys("Down", *["Right"] * 3, "Enter")
-        self.term.wait("[■]high")
+        self.term.wait("│[■]high")
         self.term.keys("Space")
         self.closed("□")
         self.assertEqual(self.crews(), {"acme-api": (["opus"], []), "acme-web": (["opus"], ["opus"])})

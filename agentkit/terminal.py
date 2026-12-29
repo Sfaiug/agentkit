@@ -496,9 +496,9 @@ def state_colour(word):
 
 
 def state_text(word, beside=False):
-    """`glyph word` for any state; `beside` another word `paused` has `working`'s cells, so pausing moves none."""
+    """`glyph word` for any state; `beside` another word no fewer cells than `working`'s, so pausing moves none."""
     if word in STATES:
-        return f"{state_glyph(word)} {word}" + " " * (beside and word == "paused")
+        return f"{state_glyph(word)} {word}" + " " * (beside and len("working") - len(word))
     return state_label(word)
 
 
@@ -547,7 +547,7 @@ def content_width(term_width=None):
 
 
 def header_line(screen, clock, term_width=None):
-    """`agentkit` at the left, the screen name after it, the clock at the right, both muted.
+    """`agentkit` at the left, bold, the screen name after it, the clock at the right, both muted.
 
     The title gives way, never the clock: a name too wide has its first parts cut, or shed where
     under 8 cells would be left, then what is left is cut, to leave the clock and one space whole.
@@ -567,17 +567,22 @@ def header_line(screen, clock, term_width=None):
         parts[1:2] = [cut(parts[1], left)] if left >= 8 else []
     title = cut(sep.join(parts), room - cells(clock) - 1)
     at = len(parts[0])
-    return (title[:at] + styled(title[at:], "muted") + " " * (room - cells(title) - cells(clock))
-            + styled(clock, "muted"))
+    return (styled(title[:at], "bold") + styled(title[at:], "muted")
+            + " " * (room - cells(title) - cells(clock)) + styled(clock, "muted"))
 
 
-def rule_line(term_width=None, filled=0):
+def rule_line(term_width=None, filled=0, said=""):
     """One rule in the border's colour the width of the layout, the `filled` part of it (0 to 1) from the left in
     the accent: how far `ak`'s own update has got.  That part is drawn heavy (`━`, or `=` without
-    UTF-8), so it reads where there is no colour to fill it with."""
+    UTF-8), so it reads where there is no colour to fill it with.  `said` stands on it, dim, where
+    a page has no line for what it hides (menu.page_rule)."""
     room = layout_width(term_width)
     done = round(room * max(0, min(1, filled)))
     full, empty = "━─" if utf8() else "=-"
+    if said:
+        said = cut(said, room - 4, spaced=True)
+        return (styled(empty * 2, "border") + styled(f" {said} ", "dim")
+                + styled(empty * (room - 4 - cells(said)), "border"))
     return styled(full * done, "accent") + styled(empty * (room - done), "border")
 
 
@@ -718,7 +723,7 @@ def is_sequence(answer):
     return isinstance(answer, str) and answer.startswith(ESC) and answer != ESC
 
 
-def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None):
+def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said=""):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
     then the caller's prompt.
 
@@ -727,7 +732,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     at 120) and its keys read exactly like the menu's, with `esc back` last. The
     body sits between the rule and the blank line; the caller reads the prompt,
     so every screen ends the same way.  Over a screen read with the keys it is written over
-    in place, the way the menu is (`show`).  `filled` is the rule's (rule_line).  `places`
+    in place, the way the menu is (`show`).  `filled` and `said` are the rule's (rule_line).  `places`
     are what is where on the body, {its line, from 0: (what, [(first, last, cell)])}: the
     screen's spots (`under`), the key line's items among them, are what it returns.  `drawn` is
     a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
@@ -735,7 +740,7 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     global _NAME
     keys = key_line(keyline, first=first)
     _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
-    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled), *body, "", *keys]
+    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body, "", *keys]
     spots = {3 + line: place for line, place in (places or {}).items()}
     spots.update(key_spots(keys, 4 + len(body)))
     if taken():

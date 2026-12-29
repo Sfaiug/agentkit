@@ -5,7 +5,7 @@ dozen runs are paged by the terminal's height with the row numbers kept, and a s
 bar says the row's own words with the one key beside them.  Fake adapters stand in for every
 harness, the seats
 live on the agentkit-test socket in a private socket directory, and the phone is a second
-tmux server beside it whose pane runs the real `ak attach --client` at 40x24 and 100x30.  No
+tmux server beside it whose pane runs the real `ak attach --client` at 40x24 and 120x30.  No
 model is called and nothing of the owner's is read or written.
 
 Set PHONE_MENU_CAPTURES=<dir> to keep every screen the walk reads, named by terminal size and
@@ -314,7 +314,7 @@ class Pages(Sandbox):
                 patch.object(menu, "open_session",
                              side_effect=lambda cfg, s, dry, **_kw: opened.append(s["name"])), \
                 patch.object(terminal, "width", return_value=40), \
-                patch.object(terminal, "height", return_value=12), \
+                patch.object(terminal, "height", return_value=17), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(menu.loop(self.cfg), 0)
         marks = re.findall(r"(?m)^  (\d+) / 3\b", out.getvalue())
@@ -371,7 +371,7 @@ class Bar(Sandbox):
                              (" #[bold]herdr#[nobold]", "", key, "herdr"))
 
 
-# --- the phone: real tmux at 40x24 and 100x30 -------------------------------
+# --- the phone: real tmux at 40x24 and 120x30 -------------------------------
 
 
 def run_tmux(env, *args):
@@ -679,10 +679,10 @@ class Phone(Sandbox):
         phone.until("tab models", prompt="esc back")
         phone.keys("Enter")
         # the unnamed seat opens in this terminal by a character's name, and its bar keeps the key
-        screen = phone.until(STAND_IN, "Ctrl-b m  menu")
+        screen = phone.until(STAND_IN, "↓  menu")
         self.fits(screen, width, height)
         bar = screen[-1]
-        self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
+        self.assertTrue(bar.endswith("↓  menu"), bar)
         first, = (name for name in orch.CHARACTERS if self.has_seat(name))
         # renamed the way an owner does, outside the menu; then back to the menu, on its row's
         # options: `models` opens its models and Esc comes back; n starts a second seat and opens
@@ -701,7 +701,7 @@ class Phone(Sandbox):
         phone.press("n")
         phone.until("tab models", prompt="esc back")
         phone.keys("acme", "Enter")          # the row's crew, as the last creation's: astra
-        phone.until("acme", "Ctrl-b m  menu", absent=["esc leave"])
+        phone.until("acme", "↓  menu", absent=["esc leave"])
         self.assertTrue(self.has_seat("acme"))
         phone.menu("1   phone-au", "2   acme")     # in the order they were made
         phone.press("1")
@@ -773,10 +773,10 @@ class Phone(Sandbox):
         # two keeps the one key whole
         phone.press("12")
         if narrow:
-            screen = phone.until(STAND_IN, "Ctrl-b m  menu",
+            screen = phone.until(STAND_IN, "↓  menu",
                                  f"! needs you    {LONG_NAME[:7]}… ! 11 need you")
         else:
-            screen = phone.until(STAND_IN, "Ctrl-b m  menu", f"! needs you    {LONG_NAME}")
+            screen = phone.until(STAND_IN, "↓  menu", f"! needs you    {LONG_NAME}")
         top, bar = screen[-2:]
         self.fits(screen, width, height)
         if narrow:
@@ -784,7 +784,7 @@ class Phone(Sandbox):
         else:
             # the word the row shows opens the bar, then the name
             self.assertIn(f"! needs you    {LONG_NAME}", top)
-        self.assertTrue(bar.endswith("Ctrl-b m  menu"), bar)
+        self.assertTrue(bar.endswith("↓  menu"), bar)
         phone.keys("C-b", "d")
         screen = phone.until("esc leave", prompt="esc leave")
 
@@ -837,7 +837,7 @@ class Phone(Sandbox):
         self.assertEqual(self.marked(screen), 12)
         phone.press("12")
         phone.until(STAND_IN, absent=["esc leave"])
-        phone.menu("› 12")     # it says that it needs you where its options would stand over that
+        phone.menu("stop")
         phone.keys(*["Right"] * 4, "Enter")
         screen = "\n".join(phone.until("everything it runs?", "Keep", prompt="esc back"))
         if narrow:   # the name is wider than the question's room, so it breaks where it must
@@ -867,8 +867,8 @@ class Phone(Sandbox):
     def test_forty_columns_by_twenty_four_rows(self):
         self.walk(40, 24)
 
-    def test_a_hundred_columns_by_thirty_rows(self):
-        self.walk(100, 30)
+    def test_a_hundred_and_twenty_columns_by_thirty_rows(self):
+        self.walk(120, 30)
 
 
 if __name__ == "__main__":

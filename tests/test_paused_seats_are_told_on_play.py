@@ -1,4 +1,4 @@
-"""ak types no line of its own into a paused seat, and defers it (`watch._send_line`)."""
+"""ak types no line of its own but a move's into a paused seat, and defers it (`watch._send_line`)."""
 
 import unittest
 from unittest.mock import patch

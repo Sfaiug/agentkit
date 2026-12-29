@@ -213,27 +213,35 @@ class BarredReviewerOnC(Sandbox):
 
     def test_manifest_update_mid_frame_never_leaves_keyboard_on_unavailable_dash(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
-        self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {}}
-        seen, hold = [], menu.held_over
+        beta, seen, hold = ("model", "beta"), [], menu.held_over
         def flip_mid_frame(*args):
             if len(seen) == 1:
                 self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {"workspace": "AGENTS.md"}}
             return hold(*args)
         def fake_key(_title, lines, places, _rows, here, top, *_a, keyed, **_kw):
-            beta = ("model", "beta")
-            line, cells = next((n, c) for n, (row, c) in places.items() if row == beta)
-            seen.append((terminal.plain(lines[line], True).split()[-2:], keyed,
-                         [c[2] for c in cells]))
+            seen.append((keyed, [(" ".join(terminal.plain(lines[line], True).split()),
+                                  [cell[2] for cell in cells])
+                                 for line, (row, cells) in places.items() if row == beta]))
             return (None, beta, 2, top) if len(seen) == 1 else (None, here, None, top) if len(seen) == 2 else ("back", here, None, top)
-        with patch.object(terminal, "layout_width", return_value=80), \
-                patch.object(terminal, "utf8", return_value=True), \
-                patch.object(terminal, "colour_depth", return_value=0), \
-                patch.object(menu, "held_over", flip_mid_frame), \
-                patch.object(menu, "matrix_key", fake_key):
-            self._screen(copy.deepcopy(selected), born=True)()
-        # Frame 2 keeps the same snapshot as its keyboard columns; frame 3 switches both to `—` + builds.
-        self.assertEqual(seen[1], (["□", "[□]"], 3, [0, 1, 2]))
-        self.assertEqual(seen[2], (["[□]", "—"], 2, [0, 1]))
+        # Each frame: which of Beta's lines the page keeps shown, then those lines and the cells on
+        # each. The first keeps its snapshot through the change; the next has `—` and is on builds.
+        for width, frames in (
+                (80, [(0, [("› Beta Two ○ □ [□]", [0, 1, 2])]),
+                      (0, [("› Beta Two ○ [□] —", [0, 1])])]),
+                (40, [(3, [("› Beta Two", []), ("orchestrates ○", [0]),
+                           ("builds □", [1]), ("reviews [□]", [2])]),
+                      (2, [("› Beta Two", []), ("orchestrates ○", [0]),
+                           ("builds [□]", [1]), ("reviews —", [])])])):
+            seen.clear()
+            self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {}}
+            with self.subTest(width=width), \
+                    patch.object(terminal, "layout_width", return_value=width), \
+                    patch.object(terminal, "utf8", return_value=True), \
+                    patch.object(terminal, "colour_depth", return_value=0), \
+                    patch.object(menu, "held_over", flip_mid_frame), \
+                    patch.object(menu, "matrix_key", fake_key):
+                self._screen(copy.deepcopy(selected), born=True)()
+                self.assertEqual(seen[1:], frames)
 
 
 if __name__ == "__main__":

@@ -708,6 +708,15 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       fi
     fi
   fi
+  # Git leaves a new branch and its commits to the kernel to write out.  This server froze on
+  # 28 Dec 2026 as a run made its branch: the file came back empty, and every fetch in that
+  # repository failed until someone removed it.  With this git writes both out before a branch
+  # names them, and the filesystem's journal keeps that order.  By sync_file_range, not fsync,
+  # which a turn's box answers without a disk (agentkit/syncs.py).
+  if have git && ! git config --global --get-regexp '^core.fsync' >/dev/null 2>&1; then
+    { git config --global core.fsync committed &&
+      git config --global core.fsyncMethod writeout-only; } || true
+  fi
 fi
 if [ "$SANDBOX" = 0 ]; then
   if have tailscale && ! tailscale status >/dev/null 2>&1; then
@@ -724,13 +733,16 @@ python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from agentkit import gu
 # --- (3b) the shared browser: the stack and MCP servers on the server only ----
 # Two halves with two homes.  The stack is the machine's -- apt packages, systemd units, a
 # Chromium holding real logins -- so it is stood up on the server only, never under a sandbox
-# HOME. The bootstrap checks ownership before touching the machine's shared stack.
+# HOME, and stopped on a Linux client: a machine that takes over starts it again. The bootstrap
+# checks ownership before touching the machine's shared stack.
 # Registration writes this HOME's harness configs, sandbox HOME included on a server.
 # The shared browser MCP server is the machine's too: one pinned install and one unit for
 # every seat, set up here once rather than fetched per session.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   bash "$REPO/browser/install.sh" || note "browser step did not finish; continuing install; \`ak browser status\` says what is missing"
   ak browser install || note "ak browser install did not finish; the browser tool has no shared server"
+elif [ "$SANDBOX" = 0 ] && [ "$OS" = Linux ]; then
+  bash "$REPO/browser/install.sh" --client || note "the shared browser still runs here, on a client of ak's home"
 fi
 if [ "$ROLE" = server ] && { have claude || have codex || have agy; }; then
   ak browser mcp-register || note "ak browser mcp-register did not finish; a harness it names has no browser tool"
@@ -932,7 +944,7 @@ fi
 [ "$ROLE" != server ] || echo "yolo: muse has no config-level yolo (muse 1.0.2); the adapter's --yolo covers it"
 # Muse's launcher checks its channel hourly and replaces the binary in the background unless
 # MUSE_NO_AUTO_UPDATE=1 is in the environment. ak sets it for all it starts (`config.PINS`).
-# The shell export below also covers manual commands.
+# The shell export below also covers manual commands, and the adapter's `hooks` any other.
 
 # (d) Shell aliases, in one block this script owns
 case "$(uname -s)" in
@@ -956,6 +968,7 @@ awk '
 cat >>"$tmp" <<'ALIASES'
 # agentkit aliases
 export MUSE_NO_AUTO_UPDATE=1   # muse updates itself hourly otherwise; `ak update` owns that
+export AGY_CLI_DISABLE_AUTO_UPDATE=true   # and agy whenever it starts
 alias orch='ak orch'
 ALIASES
 if [ "$OS" = Darwin ]; then

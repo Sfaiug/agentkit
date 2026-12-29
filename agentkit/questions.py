@@ -16,8 +16,8 @@ def pending(name, typed=0, dialogs=None):
     notice = notify.last(name)
     standing = notify.questions(notice) if watch.owner_question(notice) else []
     kept = unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
-    for at, reply in dialogs(name) if dialogs and (standing or kept) else ():
-        took, settled = notify.dialog_takes(kept, notice if standing else {}, reply, at)
+    for dialog in dialogs(name) if dialogs and (standing or kept) else ():
+        took, settled = notify.dialog_takes(kept, notice if standing else {}, *dialog)
         kept = [q for q in kept if q not in took]
         standing = [q for q in standing if q not in settled]
     return list(dict.fromkeys([*(q for q in standing if notify.said(notice, q) >= typed),

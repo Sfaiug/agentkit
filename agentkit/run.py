@@ -30,7 +30,7 @@ from . import (box, command_help, config, gate, gc, gitcall, history, host, job 
                transitions, turns, usage, versions, waiter, watch, worker, worktrees)
 from .deliver import (GITHUB_RETRIES, MERGE_METHODS, do_merge, end_on_dependency,
     finish_blocked, join_line, land, merge, merge_own_pr, observe_delivery, own_pr_heads, pr_head,
-    mark_merged, push_pr_branch, release_line)
+    mark_merged, push_pr_branch, release_line, restore_weight)
 from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
     push, require_review_pass, rights, wait_checks)
 from .roundloop import execute, final_check, integrate, review, rounds
@@ -1005,13 +1005,14 @@ def run_slot(run_dir, prior=None, validate=None, ending=None):
                 validate(current)
         raise
     if lone_run() and sys.orig_argv[-len(sys.argv):] == sys.argv:
-        # The receipt's lock is held from this read through the checkout and its entry, taken before
-        # the versions lock as every version's pin takes it: the slot read here is the one pinned,
-        # and a checkout that fails fails for it.
+        # Take the receipt lock before the versions lock. On failure drive keeps it through
+        # reporting and cleanup, so neither can land on a successor.
         with ExitStack() as held:
             try:
+                if ending is not None:
+                    ending.enter_context(run_record.recovery_lock(run_dir))
                 current = held.enter_context(run_record.record(run_dir))
-            except run_record.Unreadable:
+            except (FileNotFoundError, run_record.Unreadable):
                 current = {}
             if not _granted(run_dir, state, current):
                 raise run_record.StopRequested(f"{run_dir.name}: another process owns this launch")
@@ -1166,8 +1167,9 @@ def yield_cpu(unit, log):
 
 
 def weighs_first(state):
-    """Whether a run has a line check's weight: a green delivery, or one of a seat marked first."""
-    return landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state)
+    """A seat marked first, an approved change in this process, or a green delivery."""
+    return (state.get("priority_pid") == (state.get("pid") or 0)
+            or landing.green_delivery(state.get("waiting_on") or {}) or transitions.launched_first(state))
 
 
 def weigh(unit, state, log):
@@ -2963,6 +2965,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
                 raise
             os.environ[_CHECKOUT_CHECKED_ENV] = str(run_dir)
         with run_slot(run_dir, prior, validate, held):
+            held.close()  # never hold the receipt lock across worker calls
             os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
             state = job() if job else loop(cfg, run_dir, run_dir / "task.md", opts, log, prior)
     except run_record.StopRequested:
@@ -3015,46 +3018,49 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None, *, validate=None):
         announce(state, run_dir, log, cfg)
         stop_after_finally = True
         return 1
-    except config.Error as exc:
-        # why it stopped -- a killed git or gh call says what to do about it -- belongs in
-        # result.md too, not only in the log and the exception the caller prints
-        state = mark_state(run_dir, "error", str(exc), log)
-        record_result(run_dir, state, log, cfg)
-        announce(state, run_dir, log, cfg)
-        stop_after_finally = True
-        raise
     except Exception as exc:  # noqa: BLE001 - a crashed run must still leave its state on disk
         if starved(exc):
             end_starved(exc, log, run_dir)
-        log(f"error: {exc!r}")
-        state = mark_state(run_dir, "error", repr(exc), log)
+        # Marking an error opens the run to resume. Keep the receipt until even the
+        # last memory sample and scope cleanup are through with this attempt.
+        held.enter_context(run_record.recovery_lock(run_dir))
+        if isinstance(exc, config.Error):
+            reason = str(exc)
+        else:
+            reason = repr(exc)
+            log(f"error: {reason}")
+        state = mark_state(run_dir, "error", reason, log)
         record_result(run_dir, state, log, cfg)   # the hand-back names it; it has to exist
         announce(state, run_dir, log, cfg)
         stop_after_finally = True
+        if isinstance(exc, config.Error):
+            raise
         return 2
     finally:
-        os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
-        sampler.stop()
-        sampler.join(timeout=2)
-        # the loop's work ends here however it ended, parked or killed with no receipt of it
-        history.close_step(run_dir.name, log=log)
-        if state is not None and (latest := history.sample_rss(run_dir.name, log=log)) is not None:
-            state = run_record.read_state(run_dir) or state
-            state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
-            run_record.save_state(run_dir, state)
-        # Endings that raise never reach finish(); the checkout and the tabs still go.
-        if state is not None:
-            worktrees.settle_run(run_record.read_state(run_dir) or state, run_dir, log)
-        if state is None or state.get("state") != "exhausted":
-            # A drop this ending asked for runs here (`worktrees._drop_told`), before the scope
-            # it runs in is stopped. An exhausted run keeps its tree, and its lock to the last.
-            held.close()
-        if stop_after_finally:
-            with run_record.recovery_lock(run_dir) if run_dir.is_dir() else nullcontext():
-                current = run_record.read_state(run_dir) or state
-                if same_attempt(state, current):   # never one resumed during that drop
-                    stop_run_tree(current, log)
-        held.close()
+        with held:
+            os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
+            sampler.stop()
+            sampler.join(timeout=2)
+            # the loop's work ends here however it ended, parked or killed with no receipt of it
+            history.close_step(run_dir.name, log=log)
+            try:
+                if state is not None and (latest := history.sample_rss(run_dir.name, log=log)) is not None:
+                    state = run_record.read_state(run_dir) or state
+                    state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
+                    run_record.save_state(run_dir, state)
+            finally:
+                # Endings that raise never reach finish(); the checkout and the tabs still go.
+                if state is not None:
+                    worktrees.settle_run(run_record.read_state(run_dir) or state, run_dir, log)
+                if stop_after_finally:
+                    # Run a deferred drop before stopping its scope. An exhausted run
+                    # keeps its tree, and its lock to the last.
+                    if state.get("state") != "exhausted":
+                        held.close()
+                    with run_record.recovery_lock(run_dir) if run_dir.is_dir() else nullcontext():
+                        current = run_record.read_state(run_dir) or state
+                        if same_attempt(state, current):   # never one resumed during that drop
+                            stop_run_tree(current, log)
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         release_line(run_dir, log)
         return 0
@@ -3801,6 +3807,8 @@ def settle_pr_round(lp, url, info):
         restore_review_checkout(lp, "reviewer")
     off = run_record.review_off(state)
     posted = off or state.get("review_posted") or post_review(lp, url, verdict)
+    if not posted:
+        restore_weight(lp)
     if not posted and not (is_own and state.get("review_stale")):
         # the job was a review on GitHub; a verdict nobody can read there is not one, so the
         # run is an error -- no merge offer -- and `ak watch` launches it again next tick

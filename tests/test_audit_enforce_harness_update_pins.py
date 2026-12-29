@@ -17,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, statusbar, update
-from fixtures import akconfig, fakeadapter, taskfile
+from fixtures import akconfig, fakeadapter, installer, taskfile
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
@@ -43,6 +43,7 @@ class PinnedHome(unittest.TestCase):
             name: root / ".agentkit" / name.lower()
             for name in ("TMP", "STATE", "RUNS", "WT", "SECRETS", "ENV", "WORK")
         }))
+        self.enterContext(patch.object(tempfile, "tempdir", None))     # a Home goes in this TMPDIR
         config.ensure_dirs()
         launcher = binaries / "muse"
         launcher.write_text('''#!/usr/bin/env python3
@@ -172,6 +173,104 @@ class HarnessUpdatePins(PinnedHome):
             assert not (root / "launches.updated").exists()
         finally:
             subprocess.run(tmux_argv("agentkit-test", "kill-server"), capture_output=True)
+
+    def test_what_a_seat_starts_in_tmux_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            launcher = home.write("opt/muse/muse", """#!/usr/bin/env bash
+# the rule of Meta's launcher: unless told not to, it updates an hour after its last check, whose
+# date is beside the file any link to it leads to
+date=$(dirname "$(readlink -f "$0")")/.muse-update-checked-at
+[ "$MUSE_NO_AUTO_UPDATE" = 1 ] || (($(date +%s) - $(<"$date") < 3600)) ||
+  echo "$1" >>"$HOME/updated"
+echo "$1" >>"$HOME/ran"
+""")
+            launcher.chmod(0o755)
+            (home.path / ".local/bin").mkdir(parents=True)
+            (home.path / ".local/bin/muse").symlink_to(launcher)
+            home.write("opt/muse/.muse-version", "1.1.1-R2514.1\n")
+            home.write("opt/muse/.muse-update-checked-at", "1798346895\n")
+            def tmux(*words):       # a server from a shell in which Muse updates itself
+                done = home.run("tmux", "-L", "acme", *words, env={"MUSE_NO_AUTO_UPDATE": "0"})
+                self.assertEqual(done.code, 0, done.err)
+            tmux("new-session", "-d", "-s", "work", "sleep 60")
+            done = installer.run(home, "--server")
+            self.assertEqual(done.code, 0, done.out + done.err)
+            starts = ("new-window -d", "run-shell -b", "pipe-pane")
+            for start in starts:
+                tmux(*start.split(), "-t", "work:", f"~/.local/bin/muse '{start}'")
+            ran, deadline = home.path / "ran", time.monotonic() + 30
+            while not ran.exists() or not {*starts} <= {*ran.read_text().splitlines()}:
+                self.assertLess(time.monotonic(), deadline, "not every muse ran")
+                time.sleep(.02)
+            self.assertFalse((home.path / "updated").exists())
+
+    def test_a_grok_started_by_hand_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            home.write(".local/bin/grok", f"""#!{sys.executable}
+# the rule of its guide: it updates on launch unless its environment or its settings say not to
+import os, pathlib, tomllib
+os.chdir(pathlib.Path.home())
+cli = tomllib.loads(pathlib.Path(".grok/config.toml").read_text()).get("cli", {{}})
+told = os.environ.get("GROK_DISABLE_AUTOUPDATER") == "1" or cli.get("auto_update") is False
+pathlib.Path("ran").write_text("as it was" if told else "updated")
+""").chmod(0o755)
+            mine = ('# mine\n[ui]\nb = 1\na = 2\n\n[cli]  # its installer\'s\ninstaller = "internal"\n'
+                    'auto_update = true  # on launch\n\n[acme]\nauto_update = true\n')
+            kept, link = home.write("dotfiles/grok.toml", mine), home.path / ".grok/config.toml"
+            link.parent.mkdir()
+            link.symlink_to(kept)
+            def tmux(*words):
+                done = home.run("tmux", "-L", "acme", *words)
+                self.assertEqual(done.code, 0, done.err)
+            tmux("new-session", "-d", "-s", "work", "sleep 60")     # older than the switches
+            for _ in range(2):
+                done = installer.run(home, "--server")
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(kept.read_text(), mine.replace("true", "false", 1))
+                self.assertTrue(link.is_symlink())
+            tmux("new-window", "-d", "-t", "work:", "~/.local/bin/grok; tmux -L acme wait-for -S ran")
+            tmux("wait-for", "ran")
+            self.assertEqual((home.path / "ran").read_text(), "as it was")
+            off = "[cli]\nauto_update = false\n"
+            for before, after in (("", off), ("a = 1", "a = 1\n" + off), ("[cli]\n[b]\n", off + "[b]\n"),
+                                  ("not toml\n", None), ('cli.installer = "internal"\n', None),
+                                  ("cli = { auto_update = true }\n", None)):
+                with self.subTest(before):
+                    kept.write_text(before)
+                    done = home.run("bash", str(REPO / "adapters/grokbuild.sh"), "hooks")
+                    self.assertEqual((done.code, kept.read_text()), (0, after or before), done.err)
+                    self.assertEqual([str(link) in line for line in done.err.splitlines()],
+                                     [] if after else [True])
+
+    def test_an_antigravity_in_a_terminal_opened_by_hand_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            home.fake("agy", '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || echo updated\n')
+            shell, rc = ("zsh", ".zshrc") if sys.platform == "darwin" else ("bash", ".bashrc")
+            wrote = []
+            for _ in range(2):
+                done = installer.run(home, "--server")
+                self.assertEqual(done.code, 0, done.out + done.err)
+                wrote.append((home.path / rc).read_text())
+            self.assertEqual(*wrote)
+            done = home.run(shell, "-ic", "agy")
+            self.assertEqual((done.code, done.out), (0, ""), done.err)
+
+    def test_a_muse_outside_home_is_changed_from_the_accounts_own_home_alone(self):
+        with Home() as home:
+            home.fake("muse", "#!/bin/sh\nexit 1\n")        # on PATH, beside this HOME
+            (home.bin / ".muse-version").write_text("1.1.1-R2514.1\n")
+            date = home.bin / ".muse-update-checked-at"
+            date.write_text("1798346895\n")
+            def hooks():
+                done = home.run("bash", str(REPO / "adapters/muse.sh"), "hooks")
+                self.assertEqual((done.code, done.err), (0, ""))
+                return date.read_text()
+            self.assertEqual(hooks(), "1798346895\n")
+            installer.own_home(home)
+            self.assertEqual(hooks(), "9999999999\n")
 
     def test_installer_keeps_claude_and_codex_guards(self):
         # Run only the existing configuration/alias sections, in the fake HOME. Installing

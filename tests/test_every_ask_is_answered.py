@@ -116,7 +116,7 @@ class EveryAskIsAnswered(unittest.TestCase):
                 {HAND_IN} finding asks.md:2 'no email' 'asked for'
                 {HAND_IN} finding asks.md:2 'no sender' 'asked for'
                 {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
-                {HAND_IN} done""", weighs=True)
+                {HAND_IN} done""", weighs=True, events=USED)
             self.assertEqual((done.code, [line[2:] for line in done.out.splitlines() if line[:2] == "- "]),
                              (1, gaps), done.out + done.err)
             self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
@@ -127,7 +127,10 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertIn(f"\n{json.dumps(gap)}\n", shown)
         self.assertEqual((self.dir / "code").read_text(), "as merged\n")       # not as the look left it
         kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
-        self.assertEqual([*kept["held"].values()], ["no gap: they chose a link\nNo gap: never named"])
+        self.assertEqual([*kept["held"].values()], ["no gap: they chose a link\nNo gap: never named\n"
+                                                    f"Seen in {rig.path.name} {rig.head()[:12]}"])
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
+            self.assertEqual(db.execute("SELECT sum(event LIKE '%-second:%') FROM seat_usage").fetchone(), (2,))
 
     def test_another_lab_weighs_first_and_the_model_that_found_a_gap_last(self):
         opus, self.fake = self.fake, fakeadapter.install(self.home, codex="pass")["codex"]
@@ -182,10 +185,11 @@ class EveryAskIsAnswered(unittest.TestCase):
         kept = json.loads((self.home.path / ".agentkit/state/answers-acme.json").read_text())
         self.assertEqual([[*kept["held"].values()], kept["gaps"]],
                          [["pressed it", "sent it", "printed it", "no gap: it fills on load"], {}])
-        # with nothing left everything is looked at anew
-        answer = 'for n in 1 2 3 4; do echo "$n | ran it" >> "$holds"; done'
-        self.assertIn("line by line, 1 to 4,", self.again(answer)[1])
-        self.again(f"{answer}; {HAND_IN} finding asks.md:1 'no button' 'asked for'")
+        # what held stays so, but for what a change since undid
+        done, told = self.again("true")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertRegex(told, "(?s)line by line, none open,.*Held in that check: 1 to 4[.]")
+        self.again(f"{HAND_IN} finding asks.md:1 'no button' 'asked for'")
         # what the owner asks for since is looked at beside the gap, or alone once that is closed
         asks.append(("In blue.", "blue"))
         for more, listed, lines in ((" In blue.", asks, "1, 4"),
@@ -222,6 +226,24 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertIn(f"{app.path} at {first[:12]}", told)
         self.assertIn(f"{mail.path} at {second[:12]}", told)
         self.assertIn("line by line, 2,", told)
+
+    def test_a_project_no_check_had_code_of_is_named_until_one_did(self):
+        app, mail = Rig(self.home), Rig(self.home, "mail")
+        for rig in (app, mail):
+            self.home.write(f".agentkit/runs/{rig.name}/run.json", {
+                "run_id": rig.name, "launched_session": "acme", "merged": True,
+                "merge_sha": rig.head(), "project": str(rig.path)})
+        app.git("remote", "set-url", "origin", str(app.bare) + "-away")
+        done = self.check("Retry.", [("Retry.", "a button")],
+                          f"""echo '1 | read it' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        app.git("remote", "set-url", "origin", str(app.bare))
+        unseen = f"{app.path}: no check had its code yet"
+        for sh, code, named in (("exit", 2, True), ("true", 0, True), ("true", 0, False)):
+            done, told = self.again(sh)
+            self.assertEqual(done.code, code, done.out + done.err)
+            self.assertIn("line by line, none open,", told)
+            self.assertEqual(unseen in told, named, told)
 
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
@@ -319,24 +341,25 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertEqual([turn["hand_ins"][0]["code"] for turn in self.fake.runs()], [0, 0, 0])
         self.assertEqual(self.tokens(), [(0, 90, 120)])
 
-        # A full look again: the first turn fails, the second finds a gap on a later commit.
+        # With each line open again the first turn fails, the second finds a gap on a later commit.
         later = rig.commit({"app.txt": "changed\n"})
+        kept = self.home.path / ".agentkit/state/answers-acme.json"
+        kept.write_text(json.dumps({**json.loads(kept.read_text()), "held": {}}))
         done, _ = self.again(f"""
             [ "$2" = 1 ] && exit
             for n in $(seq "$2" 40); do echo "$n | changed" >> "$holds"; done
             {HAND_IN} finding asks.md:41 'no thing 41' 'asked for'""")
         self.assertEqual(done.code, 1, done.out + done.err)
         rig.commit({"app.txt": "fixed\n"})
-        done, told = self.again('echo "41 | ran it" > "$holds"')
+        done, told = self.again('for n in $(seq 20) 41; do echo "$n | ran it" >> "$holds"; done')
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertIn("line by line, 41,", told)
+        self.assertIn("line by line, 1 to 20, 41,", told)
         self.assertIn(f"{rig.path} at {sha[:12]}", told)
         self.assertIn(f"{rig.path} at {later[:12]}", told)
-        self.assertIn("Held in that check: 1 to 40. One of these", told)
-        # all held, each is looked at anew: no clean check while nobody came to an answer on some
-        done, _ = self.again("""[ "$2" = 1 ] && exit
-            for n in $(seq "$2" 41); do echo "$n | ran it" >> "$holds"; done""")
-        self.assertEqual(done.code, 2, done.out + done.err)
+        self.assertIn("Held in that check: 21 to 40. One of these", told)
+        self.assertIn(rf'"changed\nSeen in {rig.path.name} {later[:12]}"', kept.read_text())
+        # all held, yet no clean check where no turn came to anything
+        self.assertEqual(self.again("exit")[0].code, 2)
 
     def test_a_turn_without_its_done_leaves_the_others_gap(self):
         # the first turn ends with neither a done nor a count of its tokens

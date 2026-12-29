@@ -1,4 +1,4 @@
-"""Interrupting a check must leave neither Bash nor its background job behind."""
+"""Interrupting a check, or killing its ak, must leave neither Bash nor its background job behind."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -39,6 +39,24 @@ def children():
 
 
 class PlanCheckSpawn(unittest.TestCase):
+    def test_a_check_ends_with_an_ak_killed_outright(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.mkfifo(said := Path(home) / "pid")
+            heard = os.open(said, os.O_RDWR)    # so that neither end waits for the other
+            self.addCleanup(os.close, heard)
+            ak = subprocess.Popen([sys.executable, __file__, "--held"],
+                                  env={"HOME": home, "PATH": os.defpath})
+            self.addCleanup(ak.wait)
+            self.addCleanup(ak.kill)
+            self.assertTrue(select.select([heard], [], [], 30)[0], "the check did not start")
+            check = os.pidfd_open(int(os.read(heard, 20)))
+            self.addCleanup(os.close, check)
+            ak.kill()
+            ended = select.select([check], [], [], 5)[0]
+            if not ended:
+                signal.pidfd_send_signal(check, signal.SIGKILL)
+            self.assertTrue(ended, "the check outlived the ak that ran it")
+
     def test_check_needs_child_status(self):
         with tempfile.TemporaryDirectory() as home:
             subprocess.run([sys.executable, __file__, "--child-status"],
@@ -218,6 +236,8 @@ class PlanCheckSpawn(unittest.TestCase):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child-status"]:
         PlanCheckSpawn().child_status()
+    elif sys.argv[1:2] == ["--held"]:
+        plan.fails(Path.home(), "echo $$ > pid; exec sleep 60", {})
     elif sys.argv[1:2] == ["--probe"]:
         PlanCheckSpawn().probe(signal.Signals[sys.argv[2]], sys.argv[3])
     else:

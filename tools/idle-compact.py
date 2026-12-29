@@ -16,7 +16,6 @@ import fcntl
 import os
 import signal
 import struct
-import subprocess
 import sys
 import termios
 import threading
@@ -92,15 +91,7 @@ class Looks:
 
     def read(self, timeout=5):
         """What the seat's own pane shows, as `watch.pane_text` captures it."""
-        try:
-            proc = subprocess.run(
-                orch.tmux_argv("", "-S", self.socket, "capture-pane", "-p", "-e", "-J",
-                               "-t", self.pane),
-                capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
-                env=orch.tmux_env())
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return proc.stdout if proc.returncode == 0 else None
+        return watch.screen_of(self.pane, "-S", self.socket, socket="", timeout=timeout)
 
     def follow(self):
         while True:

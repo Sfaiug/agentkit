@@ -6,14 +6,15 @@ from contextlib import closing
 import hashlib
 import itertools
 import json
+import os
 import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import (batch_replay, gate, history, landing_history, suite_care, verification_patterns,
-                      verification_result)
+from agentkit import (batch_replay, config, gate, history, landing_history, verification_patterns,
+                      verification_result, verification_selection)
 
 SUITE = "python3 tests/landing.py"
 PIECE = "repository_id, split_id, command, exit, rerun, narrow, requested_at, started_at, finished_at"
@@ -148,9 +149,9 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
         self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
 
-    def record_pieces(self, shares, requested=10000):
+    def record_pieces(self, shares, requested=10000, kind="landing"):
         for share in shares:
-            with history.check(("land", None, "landing", "c" * 40), f"AK_SHARD={share} {SUITE}",
+            with history.check(("land", None, kind, "c" * 40), f"AK_SHARD={share} {SUITE}",
                                requested) as ended:
                 ended.update(exit=0, repository_id="a" * 12, split_id="b" * 24)
 
@@ -175,6 +176,203 @@ class DeliveryReceipts(Sandbox):
             self.record_pieces(("2/2", "1/2"))
             result.outcome, result.evidence = outcome, evidence
             result.marks = [codes[-1] for codes in evidence[2]] if evidence else [0, 0]
+
+    def sealed_tip(self, *, evidence=([], [], [[0], [0]]), outcome="pass"):
+        self.pieces("1/3")
+        tree = "b" * 40
+        with landing_history.check(self.root / "land", {"waiting_on": {"line": "main"}},
+                                   {"tree_sha": tree, "head_sha": "c" * 40}, "behind",
+                                   (["older", "land"], 2), shadow=(tree, tree, (SUITE,))) as result:
+            self.record_pieces(("2/2", "1/2"), kind="tip")
+            result.outcome, result.evidence = outcome, evidence
+            result.marks = [codes[-1] for codes in evidence[2]]
+
+    def test_a_tip_and_a_landing_check_are_each_read_only_from_their_own_rows(self):
+        self.sealed_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            seal, began, ended = db.execute("SELECT verification_shadow, started_at, finished_at "
+                                            "FROM landing_decisions").fetchone()
+            expected = dict(seal=seal, head_sha="c" * 40, outcome="pass", labels=[], flaky=[], files={},
+                            attempts=[1, 1], line="main", started_at=began, finished_at=ended,
+                            members=("older", "land"), clean=True)
+            self.assertEqual(verification_result.tip_reference(1), expected)
+            self.attach_trial(["a" * 64])
+            for read in (verification_result.clean_split, verification_result.reference,
+                         verification_result.split_cost, verification_result.comparison):
+                self.assertIsNone(read(1))
+            for change in ("kind='landing'", "rerun=1", "narrow=1", "exit=1", "run_id='older'",
+                           "tree='" + "d" * 40 + "'", "split_id='" + "d" * 24 + "'",
+                           "command=replace(command, 'landing', 'other')", "requested_at=1"):
+                with self.subTest(change):
+                    db.execute(f"UPDATE checks SET {change} WHERE rowid=3")
+                    db.commit()
+                    self.assertEqual(verification_result.tip_reference(1), dict(expected, clean=False))
+                    db.execute("DELETE FROM checks WHERE rowid=3")
+                    db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=2")
+                    db.execute("UPDATE checks SET command=replace(command, '2/2', '1/2') WHERE rowid=3")
+                    db.commit()
+                    self.assertEqual(verification_result.tip_reference(1), expected)
+            with db:
+                db.execute("UPDATE landing_decisions SET decision='check'")
+            self.assertIsNone(verification_result.tip_reference(1))
+            self.assertIs(verification_result.reference(1)["clean"], False)
+            with db:
+                db.execute("UPDATE checks SET kind='landing'")
+            self.assertIs(verification_result.reference(1)["clean"], True)
+
+    def test_a_red_or_flaky_tip_keeps_its_alert_and_is_never_clean(self):
+        case, file, flaky = "tests/test_api.py::test_get", "tests/test_api.py", "tests/test_ui.py"
+        self.sealed_tip(evidence=([{"tests": [case]}], [flaky], [[0], [1, 1]]), outcome="fail")
+        key, target, other = (hashlib.sha256(name.encode()).hexdigest() for name in (case, file, flaky))
+        with closing(sqlite3.connect(history.path())) as db:
+            with db:
+                db.execute("DELETE FROM checks")
+            got = verification_result.tip_reference(1)
+            self.assertEqual((got["outcome"], got["labels"], got["files"], got["flaky"], got["attempts"],
+                              got["clean"]), ("fail", [key], {key: target}, [other], [1, 2], False))
+        self.assertIsNone(verification_result.reference(1))
+
+    def test_a_recovered_tip_is_not_clean_even_with_its_whole_split(self):
+        self.sealed_tip(evidence=([], ["tests/test_ui.py"], [[0], [1, 0]]))
+        self.assertIs(verification_result.tip_reference(1)["clean"], False)
+
+    def test_a_tip_needs_its_exact_members_its_own_base_and_a_closed_decision(self):
+        self.sealed_tip()
+        with closing(sqlite3.connect(history.path())) as db:
+            seal, = db.execute("SELECT verification_shadow FROM landing_decisions").fetchone()
+            for field, value in (
+                    ("members", None), ("members", "{"), ("members", '{"older": 1, "land": 2}'),
+                    ("members", '["land", "land"]'), ("members", '["older", "other"]'),
+                    ("members", '["first", "older", "land"]'), ("members", '["land"]'),
+                    ("members", '[1, "land"]'), ("members", '["", "land"]'),
+                    ("batch_size", 1), ("batch_size", 3), ("batch_size", None), ("run_id", "other"),
+                    ("verification_shadow", seal.replace("b" * 40, "a" * 40, 1)),
+                    ("verification_shadow", None), ("verification_alert", None), ("line", "other\0"),
+                    ("outcome", None), ("finished_at", None), ("through_check", None), ("decision", "check")):
+                with self.subTest(field, value=value):
+                    with db:
+                        other = db.execute("INSERT INTO landing_decisions SELECT * FROM landing_decisions "
+                                           "WHERE rowid=1").lastrowid
+                        db.execute(f"UPDATE landing_decisions SET {field}=? WHERE rowid=?", (value, other))
+                    self.assertIsNone(verification_result.tip_reference(other))
+        for bad in (None, 0, True, "1"):
+            self.assertIsNone(verification_result.tip_reference(bad))
+
+    def propose(self, names, run="land", number=1, head="d" * 40, written=20, **fields):
+        """The receipt a round keeps of its chosen tests, decided at 20 unless `fields` say otherwise."""
+        path = config.RUNS / run / f"round-{number}" / f"selection-{head}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "run_id": run, "round": number, "head_sha": head, "decided_at": 20, "repository_id": "a" * 12,
+            "command_fingerprint": hashlib.sha256(SUITE.encode()).hexdigest(), "budget_seconds": 300,
+            "tests": [{"name": name, "reason": "edited", "estimated_seconds": 3} for name in names], **fields}))
+        os.utime(path, (written, written))
+
+    def approve(self, run="land", number=1, head="d" * 40, at=21, verdict="PASS"):
+        """A review approved at `at` whose chosen tests ran from 22 to 25, of a change merged at 26."""
+        history.start_run(run, repo="acme", started_at=2)
+        history.record_review(run, f"review-{number}-{at}", harness="acme", model="model", blocking=0, followup=0,
+                              note=0, round=number, verdict=verdict, approved_at=at, reviewed_head_sha=head)
+        with history.check((run, number, "chosen", head), SUITE, 20) as ended:
+            ended["exit"] = 0
+        history.observed_merge(run, 26)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET started_at=22, finished_at=25 WHERE kind='chosen'")
+
+    def failed_tip(self):
+        self.sealed_tip(evidence=([{"tests": ["fee.t::null", "fee.t::zero", "worker.t", "bad.t", "volatile.t"]}],
+                                  ["volatile.t"], [[1, 1], [0]]), outcome="fail")
+
+    def test_named_files_are_compared_with_a_tips_alert_by_exact_file(self):
+        self.failed_tip()
+        self.approve()
+        self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
+                     path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
+        extra = dict.fromkeys(verification_selection.PANELS, 0) | {"coedit_matches": 1, "path_matches": 1}
+        expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
+                        choices=2, distinct=2)
+        self.assertEqual(verification_selection.compare(1), expected)
+        with history.check(("land", 1, "chosen", "d" * 40), SUITE, 20):
+            pass    # a retry is no second choice
+        self.approve("older")
+        self.propose(["fee.t", "./bad.t"], "older")
+        self.assertEqual(verification_selection.compare(1), dict(expected, observed=2, choices=4, distinct=3))
+        with patch.object(verification_selection, "MEMBERS", 1):
+            self.assertEqual(verification_selection.compare(1),
+                             dict(expected, extra=dict.fromkeys(extra, 0)))
+
+    def test_a_receipt_or_check_that_does_not_match_leaves_its_run_unknown(self):
+        self.failed_tip()
+        self.approve()
+        other = "python3 tests/other.py"
+        fingerprint = hashlib.sha256(other.encode()).hexdigest()
+        observed = lambda: verification_selection.compare(1)["observed"]
+        for fields in ({"run_id": "older"}, {"round": 2}, {"round": True}, {"head_sha": "e" * 40},
+                       {"decided_at": 22}, {"decided_at": None}, {"decided_at": 10**400}, {"written": 22},
+                       {"command_fingerprint": fingerprint}, {"tests": None}, {"tests": ["fee.t"]},
+                       {"tests": [{"name": "::null"}]}, {"coedit_matches": [1]}, {"coedit_matches": "fee.t"}):
+            with self.subTest(str(fields)[:60]):
+                self.propose(["fee.t"], **fields)
+                self.assertEqual(observed(), 0)
+        self.propose(["fee.t"])
+        with patch.object(verification_selection, "RECEIPT", 100):
+            self.assertEqual(observed(), 0)
+        with closing(sqlite3.connect(history.path())) as db:
+            def set_to(table, column, value):
+                where = "run_id='land'" + " AND kind LIKE 'chosen%'" * (table == "checks")
+                kept, = db.execute(f"SELECT {column} FROM {table} WHERE {where}").fetchone()
+                with db:
+                    db.execute(f"UPDATE {table} SET {column}=? WHERE {where}", (value,))
+                return kept
+
+            for table, column, value in (
+                    ("checks", "tree", "e" * 40), ("checks", "round", 2), ("checks", "kind", "chosen-rest"),
+                    ("checks", "command", other), ("checks", "started_at", 19), ("checks", "finished_at", 27),
+                    ("checks", "finished_at", 21), ("checks", "finished_at", None), ("runs", "merge_observed_at", None),
+                    ("runs", "merge_observed_at", 10001), ("runs", "merge_observed_at", 24),
+                    ("reviews", "verdict", "FAIL"), ("reviews", "approved_at", None), ("reviews", "round", 2)):
+                with self.subTest(table, column=column, value=value):
+                    kept = set_to(table, column, value)
+                    self.assertEqual(observed(), 0)
+                    set_to(table, column, kept)
+                    self.assertEqual(observed(), 1)
+            # The change's own evidence agrees, on another command than the tip ran.
+            set_to("checks", "command", other)
+            self.propose(["fee.t"], command_fingerprint=fingerprint)
+            self.assertEqual(observed(), 0)
+            # So does all of it on a head that is no commit.
+            set_to("checks", "command", SUITE)
+            for table, column in (("checks", "tree"), ("reviews", "reviewed_head_sha")):
+                set_to(table, column, "d" * 39)
+            self.propose(["fee.t"], head="d" * 39)
+            self.assertEqual(observed(), 0)
+
+    def test_only_the_last_approval_before_the_merge_names_its_files(self):
+        self.failed_tip()
+        self.approve()
+        self.propose(["fee.t"])
+        self.approve(number=2, head="e" * 40, at=22)
+        self.assertEqual(verification_selection.compare(1)["observed"], 0)
+        self.propose(["worker.t", "bad.t"], number=2, head="e" * 40)
+        self.approve(number=3, head="f" * 40, at=23, verdict="FAIL")
+        self.approve(number=4, head="f" * 40, at=27)
+        found = verification_selection.compare(1)
+        self.assertEqual((found["observed"], found["selected"], found["choices"]), (1, 2, 2))
+        for at in (22, None):   # as late as the last, or perhaps later
+            with self.subTest(at=at):
+                self.approve(number=5, head="f" * 40, at=at)
+                self.assertEqual(verification_selection.compare(1)["observed"], 0)
+                with closing(sqlite3.connect(history.path())) as db, db:
+                    db.execute("DELETE FROM reviews WHERE round=5")
+
+    def test_a_failure_that_names_no_test_is_told_from_a_clean_result(self):
+        self.sealed_tip()
+        self.sealed_tip(evidence=([], [], [[1, 1], [0]]), outcome="fail")
+        for decision, outcome, clean in ((1, "pass", True), (2, "fail", False)):
+            found = verification_selection.compare(decision)
+            self.assertEqual((found["outcome"], found["clean"], found["alerts"], found["observed"]),
+                             (outcome, clean, 0, 0))
+        self.assertIsNone(verification_selection.compare(3))
 
     def measure_pieces(self, db):
         with db:
@@ -766,121 +964,6 @@ class SelectedChecks(unittest.TestCase):
                                                           ran[255:256], 1, False))
         self.assertIsNone(verification_result.selected(only, ran, ran[:254], ran[254:255],
                                                        ran[255:257], 1, False))
-
-
-class MaintenanceSource(unittest.TestCase):
-    READ, DELIVERED, TREE, MERGE, OTHER = (digit * 40 for digit in "abcde")
-
-    def setUp(self):
-        self.task = {
-            "state": "pass", "verdict": "PASS", "merged": True, "repo": "/work/acme", "scratch": False,
-            "no_merge": False, "merge_failed": False, "on_target": False, "review_pr": None,
-            "policy": {"review_rounds": 3}, "reviewers": ["bee"], "executor": "ant", "reviewer": "bee",
-            "reviewed_sha": self.READ, "delivery_sha": self.DELIVERED, "merge_sha": self.MERGE,
-            "review": {"verdict": "PASS", "returncode": 0, "done_when": True,
-                       "executor": "ant", "executor_provider": "other",
-                       "reviewer": "bee", "reviewer_provider": "lab", "passed_head_sha": self.READ,
-                       "head_sha": self.DELIVERED, "tree_sha": self.TREE},
-            "final_check": {"outcome": "passed", "where": "landing", "suite": "verify",
-                            "sha": self.DELIVERED, "tree_sha": self.TREE, "tested": self.TREE}}
-        # written by the seat's orchestrator, with no check of its own before the suite at landing
-        self.seat = self.having(self.task, {
-            "review_pr": "https://github.com/acme/acme/pull/1", "own_pr": True, "own_orchestrator": "cat",
-            "launched_session": "fix-api", "executor": None, "review.executor": None,
-            "review.executor_provider": None, "review.done_when": None})
-
-    def having(self, state, fields):
-        """`state` with each of `fields` set, `review.x` naming the review's own `x`."""
-        state = {key: dict(value) if isinstance(value, dict) else value for key, value in state.items()}
-        for path, value in fields.items():
-            *inside, key = path.split(".")
-            (state[inside[0]] if inside else state)[key] = value
-        return state
-
-    def seeds(self, state, fields={}):
-        return suite_care.reviewed(self.having(state, fields), {"models": {"unused": {}}})
-
-    def refuses(self, state, *changes):
-        self.assertIs(self.seeds(state), True)
-        for fields in changes:
-            with self.subTest(fields):
-                self.assertIs(self.seeds(state, fields), False)
-
-    def test_a_merge_reviewed_before_its_rebase_or_on_its_final_commit(self):
-        unmoved = {"reviewed_sha": self.DELIVERED, "review.passed_head_sha": self.DELIVERED}
-        fixed = {"executor": "ant", "review.executor": "ant", "review.executor_provider": "other"}
-        wide = {path: digit * 64 for path, digit in (
-            ("reviewed_sha", "a"), ("review.passed_head_sha", "a"), ("delivery_sha", "b"),
-            ("review.head_sha", "b"), ("final_check.sha", "b"), ("review.tree_sha", "c"),
-            ("final_check.tree_sha", "c"), ("final_check.tested", "c"), ("merge_sha", "d"))}
-        older = {**self.seat, "session": self.seat["launched_session"]}
-        del older["launched_session"]
-        for state, fields in ((self.task, {}), (self.task, unmoved), (self.task, wide),
-                              (older, {}), (self.seat, {"pr": "https://github.com/Acme/acme/pull/1/"}),
-                              # why an earlier try at landing waited outlives the merge
-                              (self.seat, {"merge_note": "origin/main moved"}),
-                              (self.task, {"live_at": None, "followups": ["api.py:4 unrelated"]}),
-                              (self.task, {"delta_from": self.READ, "review.rebased_from": self.OTHER}),
-                              (self.task, {"merge_sha": None, "merge_commit": self.MERGE}),
-                              (self.task, {"executor": "bee", "review.executor": "bee",
-                                           "review.executor_provider": "lab"}),
-                              (self.seat, {}), (self.seat, unmoved), (self.seat, fixed),
-                              (self.seat, {"review.done_when": True})):
-            with self.subTest(fields, pr=state["review_pr"]):
-                self.assertIs(self.seeds(state, fields), True)
-
-    def test_each_id_must_be_the_one_its_evidence_shares(self):
-        pins = ("delivery_sha", "review.head_sha", "final_check.sha", "review.tree_sha",
-                "final_check.tree_sha", "final_check.tested", "reviewed_sha", "review.passed_head_sha")
-        self.refuses(self.task, *({pin: value} for pin in pins for value in (self.OTHER, None)))
-        self.refuses(self.task, {"delta_from": self.OTHER}, {"merge_commit": self.OTHER},
-                     {"review.rebased_from": "e" * 12}, {"review.rebased_from": "e" * 64})
-        # alike everywhere, yet no full id of this repository's width
-        for shared in (pins[:3], pins[3:6], pins[6:], ("merge_sha",)):
-            self.refuses(self.task, *(dict.fromkeys(shared, bad) for bad in (
-                None, 7, [self.OTHER], "", "e" * 12, "0" * 40, "E" * 40, "e" * 64, self.OTHER + "\n")))
-
-    def test_no_other_road_to_a_merge(self):
-        for state in (self.task, self.seat):
-            self.refuses(state, *(
-                {"state": "fail"}, {"verdict": "FAIL"}, {"merged": False}, {"repair": {"command": "verify"}},
-                {"split_suite": "verify"}, {"followup": {"run": "done"}}, {"night": "2026-12-16"},
-                {"scratch": True}, {"no_merge": True}, {"merge_failed": True}, {"on_target": True},
-                {"delivery_conflict": True}, {"review_stale": True}, {"notify_sink": "/tmp/sink"},
-                {"review_pending": {"passed_head_sha": self.OTHER}},
-                {"repo": "/home/acme/.agentkit/tmp/smoke-1/acme"}, {"repo": None},
-                {"checks_only": True}, {"policy": {"review_rounds": 0}}, {"reviewers": []},
-                {"review.no_review": True}, {"review.overridden": "verify"}, {"review.verdict": "FAIL"},
-                {"review": None}, {"final_check": None}, {"final_check.outcome": "failed"},
-                {"final_check.where": "round"}, {"final_check.suite": " "},
-                {"final_check.over": ["test_api"]}, {"final_check.looks": True},
-                {"final_check.line": "verify exited 1"}, {"final_check.log": "/tmp/verify.log"}))
-        # bound to no reviewer, a run records a pass that is whole without one
-        self.refuses(self.task, {
-            "reviewers": [], "reviewer": None, "review.reviewer": None, "review.no_review": True})
-
-    def test_a_task_and_a_seats_pr_each_prove_their_own_writer_and_checks(self):
-        self.refuses(self.task, {"review.done_when": None}, {"own_pr": True}, {"review_pr": ""},
-                     {"executor": None, "review.executor": None, "review.executor_provider": None})
-        self.refuses(self.seat, {"review.done_when": False}, {"own_pr": False}, {"own_pr": None},
-                     {"own_orchestrator": None}, {"launched_session": None, "session": "fix-api"},
-                     {"review_pr": None}, {"pr": "https://github.com/acme/acme/pull/2"},
-                     {"executor": "ant"}, {"review.executor_provider": "other"})
-
-    def test_a_value_that_only_resembles_the_evidence(self):
-        self.refuses(self.task, *(
-            {"merged": 1}, {"scratch": 0}, {"delivery_conflict": "no"}, {"checks_only": 1},
-            {"review.returncode": False}, {"review.returncode": 0.0}, {"review.done_when": 1},
-            {"policy": []}, {"policy": {"review_rounds": False}}, {"reviewers": "bee"},
-            {"reviewers": ["cat"]}, {"reviewer": ["bee"], "review.reviewer": ["bee"]},
-            {"executor": " ", "review.executor": " "}, {"review.reviewer": "cat"},
-            {"review.reviewer_provider": True}, {"review.executor_provider": ["other"]},
-            {"reviewers": ["bee", True]}, {"reviewers": ["bee", " "]},
-            {"executor": "bee", "review.executor": "bee"},      # one model, of two providers
-            {"repair": {}}, {"split_suite": []}, {"followup": {}}, {"night": ""}))
-        self.refuses(self.seat, {"own_pr": 1}, {"own_orchestrator": ["cat"]}, {"review_pr": True},
-                     {"review_pr": [self.seat["review_pr"]]}, {"review_pr": " "})
-        self.assertIs(suite_care.reviewed(None, {"models": {}}), False)
 
 
 if __name__ == "__main__":

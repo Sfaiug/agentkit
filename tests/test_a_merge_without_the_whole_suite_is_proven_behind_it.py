@@ -18,7 +18,7 @@ import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
 from agentkit import (behind, deliver, gate, gitcall, handback, history, land, landing_history, orch,
-                      record, round_tests, run, status, suite_times, turns, verification_result, watch)
+                      record, run, status, suite_times, turns, verification_result, watch)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -34,12 +34,16 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         directory = self.member(name, **{f"{name}.txt": f"{name}\n", **files})
         with record.record(directory) as state:
             state["waiting_on"].update(land="0" * 40, behind=True)
+        return self.land(directory, upstreamed)
+
+    def land(self, directory, upstreamed=False):
         lp = self.delivering(directory, [])
 
         def merge():
             head = lp.state["delivery_sha"] = run.git(self.repo, "rev-parse", "HEAD")
             tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
-            self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
+            if lp.state["waiting_on"].get("behind"):
+                self.assertEqual(deliver.merge_body(lp, head), ["--body", f"Suite-Follows-Tree: {tree}"])
             run.git(self.repo, "push", "origin", "HEAD:main")
             return deliver.merged(lp, "https://github.com/acme/widget/pull/7", "squash", "origin/main")
         if upstreamed:      # its merge went through and its record did not
@@ -112,14 +116,64 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((self.owed(), self.starts()), ([], (False, False)))
         self.assert_cleaned()
 
+    def unproven(self):
+        owed = behind.owed(self.turn)
+        return [merge["run"] for merge in land._unproven(self.turn, owed, self.repo, self.base, print)]
+
+    def test_a_passed_stack_proves_the_merges_before_it_once_its_last_member_has_landed(self):
+        self.merge("fix-a")
+        stack = [self.member(f"member-{n}", joined=n, **{f"{n}.txt": "x\n"}) for n in (2, 3)]
+        with patch.object(gate, "whole_checks_that_fit", return_value=1):   # one check covers both
+            land.check_line(self.turn)
+        self.land(stack[0])
+        self.assertEqual(self.unproven(), ["fix-a"])    # its tree was only covered
+        self.land(stack[1])
+        self.late()
+        self.merge("fix-b")
+        self.member("later", joined=4, **{"later.txt": "x\n"})
+        self.assertEqual(self.led(), "later")
+        with patch.object(land, "_code", return_value="d" * 40):    # ak updates: no evidence answers
+            self.assertEqual(self.unproven(), ["fix-b"])
+
+    def test_the_oldest_merges_own_commit_that_passed_proves_it(self):
+        self.merge("fix-a")
+        land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
+        self.late()
+        self.merge("fix-b")
+        self.member("later", joined=2, **{"later.txt": "x\n"})
+        self.assertEqual((self.led(), self.unproven()), ("later", ["fix-b"]))
+
+    def test_a_proven_merges_run_still_carries_the_check_and_the_repair_of_a_later_one(self):
+        self.merge("fix-a", **{"test_tax.sh": "true\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[NAMING])
+        shutil.rmtree(self.merge("fix-b", **{"test_tax.sh": "exit 1\n"}))
+        with (patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip")):
+            for _ in range(2):
+                land.check_line(self.turn)
+        self.assertEqual(self.checks[0][2]["checked"][0].name, "fix-a")
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
+
+    def test_one_merge_whose_tip_passed_already_settles_unrun_whether_its_commit_was_read_or_not(self):
+        owe = behind.owe
+        for name, unread in (("fix-a", False), ("fix-b", True)):
+            with self.subTest(name), patch.object(land, "_check", side_effect=AssertionError("checked again")):
+                with patch.object(behind, "owe", side_effect=lambda turn, tip, name: owe(
+                        turn, None if unread else tip, name)):
+                    self.merge(name)
+                self.assertEqual(behind.owed(self.turn)[0]["commit"], None if unread else self.base)
+                land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
+                land.check_line(self.turn)
+                self.assertEqual(self.owed(), [])
+
     def test_a_merge_cut_off_unrecorded_is_owed_and_only_a_tip_its_suite_passed_settles_unrun(self):
         self.assertTrue(record.read_state(self.merge("fix-a", upstreamed=True))["on_target"])
+        self.merge("fix-b")
         tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
         land.note(self.turn, [tree], "earlier", checks=["true"])
         with patch.object(land, "_check", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 land.check_line(self.turn)
-            self.assertEqual(self.owed(), ["fix-a"])    # killed, it loses nothing
+            self.assertEqual(self.owed(), ["fix-a", "fix-b"])    # killed, it loses nothing
             land.note(self.turn, [tree], "earlier", checks=["true", SUITE])
             land.check_line(self.turn)
         self.assertEqual(self.owed(), [])
@@ -179,7 +233,7 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                              [("behind", "fail", "fix-b")])
         self.assertEqual(self.observed(), ("fail", True, {
             "v": 1, "labels": landing_history._digests(["test_tax.sh"]), "flaky": [],
-            "attempts": [1, 2]}))
+            "attempts": [1, 3]}))
         self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
 
     def test_a_tips_whole_check_keeps_only_what_its_own_run_showed(self):
@@ -212,7 +266,6 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 ("pass", check, ("pass", True, {**alert, "attempts": [1, 1]}))):
             with (self.subTest(name), patch.object(self, "gate_run", ran),
                   patch.object(gate, "derived_heavy_limit", return_value=2),
-                  patch.object(round_tests, "behind", return_value=()),
                   patch.object(land, "_answering", return_value={}),
                   patch.object(land, "_red", return_value=(None, None)),
                   patch.object(land, "_red_tip"), patch.object(land, "_flaked"),
@@ -236,6 +289,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
 
     def overdue(self, **files):
         self.merge("fix-a", **files)
+        self.late()
+
+    def late(self):
         late = behind.owed(self.turn)[0]["at"] + land.BATCH
         self.stack.enter_context(patch.object(land.time, "time", side_effect=lambda: late))
 

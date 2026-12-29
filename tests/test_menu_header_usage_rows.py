@@ -71,6 +71,9 @@ class UsageRow(Sandbox):
             self.providers["openai"]["resets"] = resets
             self.cache()
             self.assertEqual(said(self.cfg)["ChatGPT"], "empty until Mon 00:00")
+            with patch.object(terminal, "colour_depth", return_value=24):
+                self.assertIn(terminal.styled("empty until Mon 00:00", "out of usage"),
+                              "\n".join(menu.usage_lines(self.cfg, 120)))
             detail = menu.usage_detail(self.cfg, number(self.cfg, "ChatGPT"))
             self.assertEqual(terminal.plain(detail),
                              "ChatGPT resets Mon 00:00" + (" · 2 resets in hand" if resets else ""))

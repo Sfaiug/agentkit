@@ -79,7 +79,8 @@ class GrokHooks(unittest.TestCase):
         self.hooks()
         self.assertEqual(self.read(".grok"), self.wanted)
         self.assertEqual(set(files(self.home)) - set(before),
-                         {".grok", ".grok/hooks", ".grok/" + FILE})
+                         {".grok", ".grok/hooks", ".grok/" + FILE,
+                          ".grok/config.toml"})     # no hook: grok's switch against updating itself
 
     def test_hooks_already_there_are_left_as_they_are(self):
         self.hooks()

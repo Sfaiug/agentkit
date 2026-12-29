@@ -19,7 +19,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, SOCKET, boxable
+from fixtures.akbin import _BOX, REAL_TMUX, SOCKET, boxable
 from fixtures.akseat import Seat
 import test_key_standby_becomes_home as becoming
 from test_key_standby_watches_its_homes_lease import now
@@ -74,8 +74,12 @@ class ATakeoverReopensItsSeats(unittest.TestCase):
         self.becomes_home(24, before)
         self.assertEqual(self.sessions(), [])
         # 4. first firing of its tick as home reopens the seat from the copied records
-        self.standby.env["AK_NOW"] = now(27)
-        home_tick = self.standby.tick(raw=True)
+        # The installed home starts a long-lived looker. End the box when watch exits,
+        # since the reopened seat is already on the tmux server outside it.
+        standby = self.standby
+        box = standby.box((*_BOX, "--die-with-parent"))
+        home_tick = standby.run(*box, standby.program, "watch", env={"AK_NOW": now(27)},
+                                timeout=300, raw=True)
         self.assertEqual(home_tick.code, 0, home_tick.err)
         self.assertEqual(self.sessions(), [SEAT])
 

@@ -54,7 +54,7 @@ class SeatFollowsTitle(Sandbox):
         if args[0] == "rename-session":
             self.seat = dict(self.seat, name=args[-1])
         elif args[0] == "capture-pane":
-            self.assertEqual(args[-1], f"={self.seat['name']}:")
+            self.assertEqual(args[args.index("-t") + 1], f"={self.seat['name']}:")
             return 0, self.pane
         elif args[0] == "send-keys":
             self.assertEqual(args[2], f"={self.seat['name']}:")
@@ -113,7 +113,7 @@ class SeatFollowsTitle(Sandbox):
 
         def tmux(*args, **kwargs):
             if args[0] == "capture-pane":
-                self.assertIn(args[-1], ("=lagoon:", "=quay:"))
+                self.assertIn(args[args.index("-t") + 1], ("=lagoon:", "=quay:"))
                 return 0, self.pane
             return self.tmux(*args, **kwargs)
 

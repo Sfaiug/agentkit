@@ -1,14 +1,21 @@
 """A review meets its chosen groups on the verified commit, in a checkout of their own."""
 
+import json
+import os
 import subprocess
 import threading
+import time
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from test_delivery_approval import FAIL, PASS, Approving
 from fixtures.hand_in import submitting
 from fixtures.sandbox import account_home
-from agentkit import box, config, gate, gitcall, history, host, orch, prompts, round_tests, roundloop, suite_times, worker
+from agentkit import (box, config, deliver, gate, gitcall, helper, history, host, orch, prompts,
+                      record, round_tests, roundloop, run, suite_times, worker)
+
+PIECE_FITS = gate._piece_fits
 
 
 class QuickTests(Approving):
@@ -17,6 +24,7 @@ class QuickTests(Approving):
         self.root = self.lp.run_dir.parent
         self.enterContext(account_home(self.root))
         self.lp.turn_limit = 30
+        self.enterContext(patch.object(host, "cpu_count", return_value=2))
         self.enterContext(patch.object(suite_times, "handed", return_value='{"slow":10,"red":10}'))
         self.enterContext(patch.object(gate, "places", return_value=2))
         self.enterContext(patch.object(gate, "_piece_fits", return_value=True))
@@ -33,19 +41,55 @@ class QuickTests(Approving):
             quick.yield_cpu()
         return quick, home
 
-    def test_idle_beside_the_runs_slice_then_back_in_the_run(self):
+    def test_idle_beside_the_runs_slice_then_ahead_of_it_until_they_end(self):
+        stopped, held = self.root / "chosen-0-stopped", self.root / f"chosen-{os.getpid()}-held"
+        stopped.mkdir(), held.mkdir()
         quick, home = self.idle()
+        self.assertEqual((stopped.exists(), held.exists()), (False, True))
         self.assertEqual(quick.group.parent, self.root)
         self.assertEqual((quick.group / "cpu.idle").read_text(), "1")
         self.assertEqual((quick.group / "memory.max").read_text(), "1000")
         self.assertEqual((quick.group / "memory.swap.max").read_text(), "max")
         subprocess.run(quick.launch(["true"]), check=True)
         self.assertEqual((quick.group / "cgroup.procs").read_text().strip(), "0")
+        quick.promote()
+        self.assertEqual((quick.group / "cpu.idle").read_text(), "0")
+        self.assertEqual((quick.group / "cpu.weight").read_text(), "1000")
+        self.assertIn(str(quick.group), quick.launch(["true"]))
         (quick.group / "cgroup.procs").write_text("123")
         with patch.object(type(home), "rmdir"):
-            quick.promote()
+            quick.close()
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
+
+    def test_approved_groups_wait_for_room_under_the_cap_of_the_group_they_run_in(self):
+        quick, _home = self.idle(("suite", ["slow", "red"]))
+        # Full throughout: rewriting these beside the check would let it read an empty file.
+        for name in ("memory.max", "memory.current"):
+            (quick.group / name).write_text(str(1000 << 20))
+        (quick.group / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
+        quick.promote()
+        decided, seen = threading.Event(), []
+        def fits(*args, **kw):
+            fit = PIECE_FITS(*args, **kw)
+            if not fit:
+                decided.set()
+            return fit
+        def group(*_args, **_kw):
+            seen.append("start")
+            if len(seen) > 1:
+                decided.set()
+            self.assertTrue(decided.wait(15))
+            seen.append("end")
+            return True, ""
+        with patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
+                patch.object(gate, "_reserve", return_value=0), \
+                patch.object(helper, "places", return_value=0), \
+                patch.object(gate, "_piece_fits", side_effect=fits), \
+                patch.object(gate, "run_done_when", side_effect=group):
+            ok, text = quick.run()
+        self.assertTrue(ok, text)
+        self.assertEqual(seen, ["start", "end"] * 2)
 
     def test_idle_kill_survives_promotion_and_retry_has_the_full_budget(self):
         log, limits = [], []
@@ -113,6 +157,213 @@ class QuickTests(Approving):
         self.assertIn("FAIL  red broke", prompts.overridden_section(lp.state, with_log=True))
         self.assertFalse(history.check_passed(lp.run_dir.name, "chosen", lp.validation["head_sha"]))
         self.assertEqual(worker.run_pids(worker.run_marker(lp.run_dir.name)), [])
+
+
+class OnceApproved(Approving):
+    def setUp(self):
+        super().setUp()
+        self.lp.state.update(repo=str(self.lp.wt), scope="acme", **record.process_owner())
+        self.lp.write = lambda: record.save_state(self.lp.run_dir, self.lp.state)
+        self.enterContext(patch.object(deliver.landing, "start_line"))
+        self.lp.write()
+        self.weights = ["idle"]
+        def weigh(unit, name, value, log):
+            self.assertEqual((unit, name), ("acme.scope", "CPUWeight"))
+            self.weights.append(value)
+            return True
+        self.enterContext(patch.object(run, "set_property", weigh))
+        self.enterContext(patch.object(host, "process_cgroup", return_value="/acme.scope"))
+        self.enterContext(patch.object(host, "cpu_count", return_value=3))
+        self.enterContext(patch.object(host, "cpu_room", return_value=1))
+        self.enterContext(patch.object(gate, "_reserve", return_value=0))
+        self.memory = self.enterContext(patch.object(host, "host_readings", return_value={"free_mb": 8192}))
+        self.away = self.enterContext(patch.object(helper, "places", return_value=0))
+        self.path = gate.suite_cost("suite", self.lp.wt, self.lp.run_dir)[0]
+        gate.write_suite_cost(self.path, {"mem_mb": 501, "quiet": [7]})
+
+    def check(self, times, group, reviewer, places):
+        with patch.object(suite_times, "handed", return_value=json.dumps(times)), \
+                patch.object(gate, "places", side_effect=places), \
+                patch.object(gate, "run_done_when", side_effect=group), \
+                patch.object(round_tests, "chosen", return_value=("suite", list(times))), \
+                patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)):
+            return roundloop.review(self.lp, "work", True, "")
+
+    def test_full_host_starts_all_groups_on_approval_and_a_new_commit_needs_fresh_approval(self):
+        full, meet, starts = threading.Event(), threading.Barrier(3, timeout=15), []
+        def group(*args, only, **_kw):
+            starts.append((only, self.weights[-1]))
+            self.assertTrue(run.weighs_first(record.read_state(self.lp.run_dir)))
+            meet.wait()
+            return True, ""
+        def reviewer(*args, **_kw):
+            self.assertTrue(full.wait(15))
+            self.assertEqual(self.weights[-1], "idle")
+            self.assertFalse(run.weighs_first(record.read_state(self.lp.run_dir)))
+            return PASS
+        self.assertEqual(self.check(dict.fromkeys("abcd", 10), group, reviewer,
+                                    lambda *_: full.set() or 0), "PASS")
+        top = host.CPU_WEIGHT_MAX
+        self.assertCountEqual(starts, [(["a", "d"], top), (["b"], top), (["c"], top)])
+        self.assertEqual(self.weights, ["idle", top])
+        lp = self.lp
+        lp.rounds = 3
+        lp.state.update(branch="main", base_sha=lp.base_sha, delivery_origin_digest="saved")
+        gitcall.git(lp.wt, "checkout", "-b", "target", lp.base_sha)
+        gitcall.git(lp.wt, "commit", "--allow-empty", "-m", "advance target")
+        tip = gitcall.git(lp.wt, "rev-parse", "HEAD")
+        gitcall.git(lp.wt, "update-ref", "refs/remotes/origin/main", tip)
+        gitcall.git(lp.wt, "checkout", "main")
+        def verify(loop):
+            self.assertEqual(self.weights[-1], top)
+            self.assertEqual(gitcall.git(loop.wt, "rev-parse", "HEAD^"), tip)
+            gitcall.git(loop.wt, "commit", "--allow-empty", "-m", "regenerated")
+            loop.validation = gitcall.commit_identity(loop.wt)
+            return True, ""
+        with patch.object(deliver, "_origin_ready", return_value=True), \
+                patch.object(gitcall, "fetch", return_value=(0, "")), \
+                patch.object(roundloop, "verify_work", side_effect=verify), \
+                patch.object(round_tests, "chosen", return_value=None), \
+                patch.object(roundloop.turns, "call_retrying", side_effect=submitting(reviewer)), \
+                patch.object(deliver, "_merges_ahead", return_value=(False, "")):
+            self.assertFalse(deliver.join_line(lp, lp.upstream, self.fail))
+        self.assertEqual(lp.state["state"], "waiting")
+        self.assertEqual(self.weights, ["idle", top, "idle", top, "idle"])
+        self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
+
+    def advance_target(self):
+        git = lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw)    # noqa: E731
+        moved = git("mktree", data=f"100644 blob {git('rev-parse', 'HEAD:api.py')}\tmoved\n")
+        tip = git("commit-tree", moved, "-p", self.lp.base_sha, "-m", "advance target")
+        git("update-ref", "refs/remotes/origin/main", tip)
+
+    def test_own_checks_run_on_the_newest_target_beside_the_chosen_tests_and_count_for_that_tree(self):
+        lp, git, ran = self.lp, lambda *args, **kw: gitcall.git(self.lp.wt, *args, **kw), []
+        lp.every, lp.step, meet = ["own"], lambda _: None, [threading.Barrier(2, timeout=15).wait] * 2
+        def group(cmds, cwd, *_args, **_kw):
+            if meet:
+                meet.pop()()
+            ran.extend([(cwd / "moved").exists()] * (cmds == ["own"]))
+            return True, ""
+        self.advance_target()
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "PASS")
+        for change, runs in (("rebase", "origin/main"), 1), (("revert", "--no-edit", "HEAD"), 2):
+            git(*change)
+            with patch.object(gate, "run_done_when", side_effect=group):
+                self.assertTrue(roundloop.verify_work(lp)[0])
+            self.assertEqual(ran, [True] * runs)
+
+    def test_chosen_tests_that_fail_start_no_further_own_check(self):
+        lp, real = self.lp, gate.run_done_when
+        lp.every, lp.step, lp.turn_limit = ["sleep 60", "sleep 61"], lambda _: None, 30
+        self.advance_target()
+        def begun():
+            with closing(history._connect(readonly=True)) as db:
+                return [cmd for cmd, in db.execute("select command from checks where kind='done-when'")]
+        def group(cmds, *args, **kw):
+            if cmds == lp.every:
+                return real(cmds, *args, **kw)
+            until = time.monotonic() + 15
+            while not begun() and time.monotonic() < until:
+                time.sleep(.05)
+            return False, "FAIL  red"
+        with patch.object(gitcall, "fetch", return_value=(0, "")):
+            self.assertEqual(self.check({"a": 10}, group, lambda *_args, **_kw: PASS, lambda *_: 1), "FAIL")
+        self.assertEqual(set(begun()), {"sleep 60"})
+
+    def test_a_pass_after_rebase_does_not_promote_the_line_fixer(self):
+        lp = self.lp
+        lp.context = "context"
+        deliver.prioritize(lp)
+        def fix(*args, **_kw):
+            self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
+            self.assertFalse(run.weighs_first(record.read_state(lp.run_dir)))
+            raise record.StopRequested("cut off")
+        with patch.object(roundloop, "execute", fix), self.assertRaises(record.StopRequested):
+            roundloop.fix_final_check(lp, lp.upstream, "FAIL t/api.py")
+
+    def test_one_idle_group_then_only_memory_holds_back_a_sibling_and_red_yields(self):
+        gate.write_suite_cost(self.path, {"chosen_mb": [81, 60]})
+        self.memory.return_value = {"free_mb": 162}
+        first, second, third, finished = (threading.Event() for _ in range(4))
+        def group(*args, only, **_kw):
+            if only == ["a"]:
+                self.assertEqual(self.weights[-1], "idle")
+                first.set()
+                self.assertTrue(second.wait(15))
+                finished.set()
+            elif only == ["b"]:
+                self.assertEqual(self.weights[-1], host.CPU_WEIGHT_MAX)
+                second.set()
+                self.assertTrue(third.wait(15))
+            else:
+                self.assertTrue(finished.is_set())
+                third.set()
+            return only != ["b"], "failed"
+        def reviewer(*args, **_kw):
+            self.assertTrue(first.wait(15))
+            self.assertFalse(second.is_set())
+            host.cpu_room.return_value = 0
+            return PASS
+        self.assertEqual(self.check(dict.fromkeys("abc", 10), group, reviewer, lambda *_: 1), "FAIL")
+        self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
+
+    def test_a_peak_above_the_cap_still_allows_one_approved_group_at_a_time(self):
+        gate.write_suite_cost(self.path, {"chosen_mb": [990]})
+        self.memory.return_value = {"free_mb": 900}
+        self.clock.monotonic = lambda: self.clock.now
+        self.clock.sleep = lambda seconds: setattr(self.clock, "now", self.clock.now + seconds)
+        starts = []
+        def group(cmds, cwd, log, artifacts, limit, *args, only, **_kw):
+            starts.append((only, self.weights[-1]))
+            return limit > 0, ""
+        self.assertEqual(self.check({"a": 10, "b": 10}, group, PASS, lambda *_: 0), "PASS")
+        self.assertEqual(starts, [(["a"], host.CPU_WEIGHT_MAX), (["b"], host.CPU_WEIGHT_MAX)])
+
+    def test_interrupted_approval_keeps_the_dispute_for_the_pending_review(self):
+        from test_blocking_gate import BlockingGate
+        case = BlockingGate()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.disputed()
+        case.lp.state.update(scope="acme")
+        case.lp.save()
+        with patch.object(round_tests, "chosen", return_value=("suite", ["a"])), \
+                patch.object(roundloop, "chosen_tests", side_effect=record.StopRequested("cut off")), \
+                self.assertRaises(record.StopRequested):
+            case.review(["concede", "api.py:2", "The flag is correct."])
+        self.assertEqual(self.weights, ["idle", host.CPU_WEIGHT_MAX, "idle"])
+        case.lp.state = record.read_state(case.directory)
+        self.assertEqual(case.lp.state["review_pending"]["round"], 2)
+        self.assertEqual([row["what"] for row in prompts.dispute_rows(case.lp)], ["flag is wrong"])
+        self.assertNotIn("disputes", case.lp.state)
+
+    def test_local_group_peaks_price_both_hosts_and_age_out(self):
+        def boxed(*args, used, only, ran, **_kw):
+            ran.extend(only)
+            used["peak_mb"] = int(only[0])
+            return 0, "", False
+        def groups(tests):
+            quick = roundloop._QuickTests(self.lp, ("suite", tests), self.head)
+            quick.promote()
+            with patch.object(worker, "boxed", side_effect=boxed), \
+                    patch.object(suite_times, "handed", return_value=json.dumps(dict.fromkeys(tests, 10))):
+                ok, text = quick.run()
+                self.assertTrue(ok, text)
+            return self.away.call_args.args[1]
+        self.assertEqual(groups(["305"]), 501)
+        self.assertEqual(groups(["81", "90"]), 305)
+        cost = gate.read_suite_cost(self.path)
+        self.assertCountEqual(cost["chosen_mb"], [305, 81, 90])
+        gate.write_suite_cost(self.path, {"chosen_mb": cost["chosen_mb"] + [80] * 17})
+        self.assertEqual(groups(["85"]), 305)
+        self.away.return_value = 1
+        with patch.object(helper, "start", return_value=(None, "full")) as start:
+            self.assertEqual(groups(["75"]), 90)
+        self.assertEqual(start.call_args.args[1], 90)
+        cost = gate.read_suite_cost(self.path)
+        self.assertEqual((len(cost["chosen_mb"]), cost["quiet"], cost["mem_mb"]), (20, [7], 501))
 
 
 if __name__ == "__main__":

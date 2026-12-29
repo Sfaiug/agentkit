@@ -62,7 +62,8 @@ class InstallGithubLogin(unittest.TestCase):
             [shutil.which("bash"), "-c", script], stdin=subprocess.DEVNULL,
             capture_output=True, text=True, cwd=str(self.root),
             env={**os.environ, "HOME": str(self.home), "PATH": str(self.bindir),
-                 "FAKE_GH_LOG": str(self.log)})
+                 "FAKE_GH_LOG": str(self.log),
+                 "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig")})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc
 
@@ -83,6 +84,18 @@ class InstallGithubLogin(unittest.TestCase):
         self.assertIn(f"run `{COMMAND}` so runs can push", proc.stderr)
         proc = self.run_slice("# --- (i) what this run could not do", None, 0)
         self.assertIn(f"  gh login -- `{COMMAND}`, so runs can push", proc.stdout)
+
+    def test_a_server_s_git_has_a_commit_on_the_disk_before_a_branch_names_it(self):
+        git = self.bindir / "git"   # a seat's own is a shim that needs its PATH
+        git.write_text(f'#!/bin/sh\nPATH={shlex.quote(os.environ["PATH"])} exec git "$@"\n')
+        git.chmod(0o755)
+        settings = self.home / ".gitconfig"
+        self.harnesses(tty=0)
+        self.assertEqual(settings.read_text(), "[core]\n\tfsync = committed\n\tfsyncMethod = writeout-only\n")
+        for own in ("fsync = none", "fsyncMethod = fsync"):
+            settings.write_text(f"[core]\n\t{own}\n")
+            self.harnesses(tty=0)
+            self.assertEqual(settings.read_text(), f"[core]\n\t{own}\n")
 
 
 if __name__ == "__main__":

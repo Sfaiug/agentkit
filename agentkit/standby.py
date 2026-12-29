@@ -4,12 +4,13 @@ and the folders its conversations start from, the rest of that harness's folders
 own; then ~/code, as rsync copies any folder: every file, a `.git` folder's too, a link as the
 link it is; then ak's folder, but each `.git` folder in it, a clone's own git data, each box's
 scratch, wherever it lies, a run's other scratch, and each name in the runs' folder that is no
-run on either machine, such as each machine's own locks and queues.  Nor does what the home's
-account cannot read under ~/code and ak's checkouts, `wt` and `work`, cross: each folder it
-cannot list or enter, with all in it, and each regular file it cannot read, such as a test
-stopped before it cleaned up leaves, which would fail every pass.  Elsewhere one fails the pass,
-as any error of rsync's does, in a `.git` folder under ~/code too, which the walk enters none of;
-and so do more of them than one command may be given, each an argument of rsync's.
+run on either machine, such as each machine's own locks and queues, though what a landing line
+there knows crosses (`KNOWN`).  Nor does what the home's account cannot read under ~/code and
+ak's checkouts, `wt` and `work`, cross: each folder it cannot list or enter, with all in it, and
+each regular file it cannot read, such as a test stopped before it cleaned up leaves, which would
+fail every pass.  Elsewhere one fails the pass, as any error of rsync's does, in a `.git` folder
+under ~/code too, which the walk enters none of; and so do more of them than one command may be
+given, each an argument of rsync's.
 A pass judges nothing in ~/code: what a path there names outside it, a link's target, a git
 directory kept elsewhere, objects a repository borrows, is neither followed nor looked at, and
 what this machine keeps in its own ~/code goes with what the home lacks there; it refuses an ak
@@ -47,7 +48,7 @@ of a move of ak here, as the tick's line runs it (`back`), then sends again, as 
 page of this machine's own the webhook did not take (`notify.retry_pending`), whether the home
 answers or not.
 A pass that ends well stamps when it began, and from which home, then why ak here stayed where it
-was, if it did, and at its end does with the last move here what the end of a tick does on a home
+was or its branches did not cross.  It ends as a tick does on a home
 (`versions.final`): a pass of the version that move put live makes it final.
 One that fails, however it fails, stamps nothing and makes nothing final, for it cannot tell a
 silent home from code that is broken, and `ak standby`, which reads the copy's age from the stamp,
@@ -183,6 +184,10 @@ except Exception:
     pass
 sys.exit(subprocess.call(["rsync", *sys.argv[2:]]))
 """
+# What a landing line keeps beside the runs that a home carrying on needs, by the end of its name:
+# the merges no whole suite has passed yet, which none would without it until the next one, the
+# trees that passed or wait for a repair, and the tests that fail now and then.
+KNOWN = ("behind", "green", "flakes")
 # Seconds of silence from the home, or of a transfer whose `host.work_ticks` reading stays the
 # same, that fail a pass: fewer where a key sets AK_STANDBY_TIMEOUT to 1 to 99, so one can wait
 # out a machine or transfer that stalls.  Any other value leaves 300, as only shortening is of
@@ -200,6 +205,7 @@ SILENT = 20 * 60
 # lets go of when the pass ends, however it ends.  Names, not paths: each follows HOME, as config's
 # places do.  install.sh keeps the runs, checkouts and work of a client with this folder, a standby.
 FOLDER, COPIED, FAILING, LOCK = "standby", "copied", "failing", "lock"
+BRANCHES = "refs/standby"     # only the copy's refs can be forced or pruned
 # A home's own, in ak's tmp folder, which no pass copies, beside FOLDER and never in it, as FOLDER
 # there is what makes a client a standby: a record of each machine that says it copied this one,
 # named by its host name.
@@ -300,7 +306,7 @@ def _keep_job(alias):
 
 
 def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
-    """Run rsync as `cmd`, with `given` on its input from a file where given, in this pass's own
+    """Run `cmd`, rsync or git, with `given` on its input from a file, in this pass's own
     process group and on its terminal where it has one.  Read `host.work_ticks` of it once a
     second: a transfer whose reading stays the same for `TIMEOUT` seconds is sent SIGTERM, then
     SIGKILL where it has not exited `worker.KILL_GRACE` seconds later, and fails the pass.  Why
@@ -321,7 +327,7 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
         # still there crossed, and what this machine held of the file goes with the next pass.
         # A home at work deletes in its checkouts all the time: on 17 Nov a second and a third
         # go each met more, and the passes failed for it.
-        return None if code in ok else f"rsync exited {code}"
+        return None if code in ok else f"{cmd[0]} exited {code}"
 
     last, idle = None, 0
     while True:
@@ -345,7 +351,7 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
                 proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=worker.KILL_GRACE)
-            return f"rsync did nothing for {TIMEOUT} seconds"
+            return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
 def _copy(alias, home, copied):
@@ -409,6 +415,7 @@ def _copy(alias, home, copied):
                           *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"],
                          _left_out(unread, config.CODE, home)),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
+                          *(f"--filter=+ /{at}/.merge-*.{name}" for name in KNOWN),
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
@@ -437,6 +444,72 @@ def _copy(alias, home, copied):
                        f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
+
+
+def _branches(alias):
+    """Keep records outside git until their commits cross.  No index crosses: staged objects
+    may be on no branch.  Let fetch pack here as only a home runs `gc.pack_repositories`."""
+    own = versions.repository()
+    records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", "--include=/worktrees/",
+               f"--exclude=/worktrees/{'[0-9a-f]' * 12}.*/",
+               "--include=/worktrees/*/",
+               *(f"--include=/worktrees/*/{name}" for name in ("HEAD", "gitdir", "commondir")),
+               "--exclude=*", f"{alias}:{own}/", f"{config.TMP / FOLDER}/"]
+    fetch = ["git", "-C", str(own), "-c", "gc.auto=6700", "-c", "maintenance.auto=true",
+             "-c", "gc.autoDetach=false", "fetch", "--quiet", "--prune", "--no-tags",
+             "--no-write-fetch-head", f"{alias}:{own}", f"+refs/heads/*:{BRANCHES}/*"]
+    try:
+        if why := _rsync(records, None):
+            return why
+        if not own.is_dir():
+            with versions.holding():
+                if why := versions.adopt(update.agentkit_dir()):
+                    return why
+        return _rsync(fetch, None, ok=(0,))
+    except OSError as error:
+        return error.strerror
+
+
+def _checkouts():
+    """Restore the home's branches first, except those in use outside the copy."""
+    roots = tuple(map(os.path.realpath, (config.WT, config.WORK, config.CODE)))
+
+    def copied(path):
+        checkout = Path(os.path.realpath(path))
+        return any(checkout.is_relative_to(root) for root in roots)
+
+    own = versions.repository()
+    trees_error, trees = versions.git(own, "worktree", "list", "--porcelain", "-z")
+    refs_error, listed = versions.git(own, "for-each-ref", "--format=%(refname) %(objectname)",
+                                      "refs/heads", BRANCHES)
+    if trees_error or refs_error:
+        return
+    kept = {os.path.realpath(Path(path, ".git")): state for path, state in re.findall(
+        r"worktree ([^\0]+)\0HEAD [^\0]+\0([^\0]+)\0(?!prunable)", trees) if not copied(path)}
+    protected = set(kept.values())
+    refs = dict(re.findall(r"^(refs/[^ \n]+) ([0-9a-f]+)$", listed, re.M))
+    restored = set()
+    for ref, tip in refs.items():
+        if not ref.startswith(f"{BRANCHES}/"):
+            continue
+        branch = ref.replace(BRANCHES, "refs/heads", 1)
+        if f"branch {branch}" in protected:
+            continue
+        old = refs.get(branch, "")
+        if old != tip:
+            if old and versions.git(own, "merge-base", "--is-ancestor", old, tip)[0]:
+                if not versions.preserve(old):
+                    continue
+            if versions.git(own, "update-ref", "--no-deref", branch, tip, old)[0]:
+                continue
+        restored.add(branch)
+
+    for saved in (config.TMP / FOLDER / "worktrees").glob("*"):
+        with contextlib.suppress(OSError, ValueError):
+            local = own / "worktrees" / saved.name / "gitdir"
+            if copied((saved / "gitdir").read_text().strip()) and (
+                    not local.exists() or os.path.realpath(local.read_text().strip()) not in kept):
+                versions.restore_checkout(saved, restored)
 
 
 def _wal(db):
@@ -763,8 +836,8 @@ def _stamp(path, *lines):
 
 
 def _last():
-    """The stamp of the last pass that ended well, the home it copied, and why ak here stayed
-    where it was, if it did; no stamp nor home for none yet, one cut short or one whose first
+    """The last good stamp, its home and any failures to follow it or fetch its branches.
+    No stamp nor home for none yet, one cut short or one whose first
     line is no stamp, and no home for a name no pass takes, which ssh would read as an option.
     Of one longer than MOST, only the whole lines in its first MOST bytes are read: what follows
     them may be anything, but those still say which home it copied."""
@@ -780,8 +853,7 @@ def _last():
 
 
 def _copied(alias):
-    """The stamp of the last pass from `alias` that ended well, and why ak here stayed where it
-    was, if it did; no stamp for none yet, one cut short or one of another home."""
+    """The stamp and reasons from `_last`, with no stamp for a copy of another home."""
     stamp, of, stayed = _last()
     return stamp if of == alias else None, stayed
 
@@ -849,8 +921,10 @@ def _shown():
         print(f"this machine copies {who}: no pass from it has ended well yet")
         return 1
     print(f"this machine copies {who}: the copy is {_age(stamp)}")
-    for why in stayed:
-        print(f"ak here does not follow {who} yet: {why}")
+    for what, why in zip((f"ak here does not follow {who} yet",
+                          f"{who}'s branches of ak itself did not cross"), stayed):
+        if why:
+            print(f"{what}: {why}")
     return 0
 
 
@@ -949,6 +1023,7 @@ def main(argv):
         _close()
         if taken := lease.ours():
             old = machines.label(alias)   # resolved while state/server still names the old home
+            _checkouts()
             checkout = update.agentkit_dir()
             code, said = versions.run([str(checkout / "install.sh"), "--server"], checkout,
                                       **update.PINS)
@@ -971,8 +1046,9 @@ def main(argv):
             _page(alias, why)
             return 1
         _stamp(own / COPIED, began.line(), alias)
-        if why := update.follow(alias)[1]:
-            _stamp(own / COPIED, began.line(), alias, why)
+        stayed = update.follow(alias)[1], _branches(alias) or ""
+        if any(stayed):
+            _stamp(own / COPIED, began.line(), alias, *stayed)
         versions.final(time.time())
         if held:
             with contextlib.suppress(OSError, subprocess.SubprocessError):

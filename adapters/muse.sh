@@ -21,7 +21,8 @@
 #                     auth [seat]  -> 0 when a turn can authenticate, 1 and one line why;
 #                                  `seat` is the same login here, and is accepted and ignored
 #                     hooks        -> the events a seat's launch hooks (`interactive`) merged into
-#                                  Muse's settings file, for the sessions `/new` opens
+#                                  Muse's settings file, for the sessions `/new` opens; and
+#                                  its launcher's next look for a release put off for good
 #                     hook         -> one hook event of a seat's muse, on stdin: its SessionStart
 #                                  written into that launch's receipt, any other handed on to
 #                                  hooks/seat-state.sh, a Stop with the background work its
@@ -43,6 +44,24 @@ program muse || PATH="$HOME/.local/bin${PATH:+:$PATH}"   # its installer puts it
 # Shell rc files need not run in a worker or a detached seat. Also neutralize an inherited
 # installer request: the launcher handles it before it checks MUSE_NO_AUTO_UPDATE.
 export MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
+# A muse no adapter starts lacks both where its tmux server or session is older than ak's switches.
+# Its launcher looks for a release an hour after the date it keeps of its last look, beside its
+# build and past any link to it, so that date goes where no hour has passed since.  The install
+# `ak update` asks it for reads no date.  Under a HOME that is not the account's own, as install.sh
+# tells one, a muse outside it is left as it is.
+never_due() {
+  local dir date
+  program muse || return 0
+  dir=$(python3 -I -c 'import os, sys
+muse, home, own = (os.path.realpath(os.path.expanduser(path)) for path in sys.argv[1:])
+if home in (own, os.path.commonpath((home, muse))): print(os.path.dirname(muse))' \
+    "$(type -P muse)" "$HOME" "~$(id -un 2>/dev/null)")
+  [ -n "$dir" ] || return 0
+  date=$dir/.muse-update-checked-at
+  grep -qsx 9999999999 "$date" ||
+    { [ -e "$dir/.muse-version" ] && echo 9999999999 >"$date.ak-tmp" && mv -f -- "$date.ak-tmp" "$date"; } ||
+    echo "muse: $date was not written; a muse without ak's switches may update itself" >&2
+}
 # A seat's rulebook is named in this variable (see `interactive`), and every process that seat
 # starts inherits it.  `[launch] seat_env` in adapters/muse.toml is what keeps it out of the
 # environments agentkit builds for a run -- its workers, its done-when commands, whatever
@@ -405,7 +424,7 @@ install)
   if program muse; then echo "muse: already installed ($(muse --version 2>/dev/null))"; exit 0; fi
   command -v curl >/dev/null || { echo "muse.sh install: curl is required" >&2; exit 2; }
   # bash, not sh: the installer uses [[ ]] throughout and dies under dash
-  curl -fsSL https://dev.meta.ai/install.sh | bash ;;
+  curl -fsSL https://dev.meta.ai/install.sh | bash && never_due ;;
 login)
   program muse || { echo "muse.sh login: muse is not installed" >&2; exit 2; }
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
@@ -464,6 +483,7 @@ auth)
     echo "muse: no $AUTH; run \`$LOGIN\`" >&2; exit 1; }
   echo "muse: the login in $AUTH is saved" ;;
 hooks)
+  never_due
   # A launch's own session runs its line's hooks; the file serves the sessions `/new` opens
   # (`wire`), and each seat launch makes sure of it again.
   events=$(events) || {

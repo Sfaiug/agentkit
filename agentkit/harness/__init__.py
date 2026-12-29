@@ -1152,17 +1152,18 @@ class Harness:
         reported = self._hook("reported")
         return reported(launch) if reported else self.conversation(launch)
 
-    def answers(self, record, cwd, conversation):
+    def answers(self, record, cwd, conversation, left=False):
         """Each question the owner answered on its own question card, oldest first, as {at,
         question, choices: [{label, description}], answer}: the answer in the owner's words as
         the harness recorded it, the question and choices in the seat's.  Unless its module
-        reads them, none; nor one with no answer, or with any part of it not text."""
+        reads them, none; nor one with any part of it not text, nor, but with `left`, one its
+        module tells they left without an answer, that one blank."""
         hook = self._hook("answers")
         return [answer for answer in hook(record, cwd, conversation) if all(
             isinstance(text, str) for text in (answer["question"], answer["answer"], *(
                 text for choice in answer["choices"]
                 for text in (choice["label"], choice["description"]))))
-            and answer["answer"].strip()] if hook else []
+            and (left or answer["answer"].strip())] if hook else []
 
     def error(self, record, cwd, conversation):
         """The error the harness recorded as that conversation's last event: the text it showed,
@@ -1288,7 +1289,7 @@ class Harness:
         return hook(record, cwd, conversation) if hook else None
 
     def main_activity(self, name, expected, deadline=None):
-        """'idle' or 'active' for the seat's expected main conversation, None if unknown."""
+        """'idle', 'active', or 'asking' its owner, for the seat's expected main conversation, None if unknown."""
         hook = self._hook("read_thread_status")
         return hook(name, expected, deadline=deadline) if hook else None
 
@@ -1305,12 +1306,13 @@ class Harness:
         the seat's session lock."""
         return self._to_main("queue_submission", name, expected, line, message_id, allow, deadline)
 
-    def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False):
+    def continue_main(self, name, expected, line, message_id, allow, deadline=None, *, refused=False, beside=False):
         """Start the idle main conversation again, as `queue_result` offers a result and with its
         answers: its unfinished goal, else `line`. A goal its owner stopped stays: 'unsent', or
-        `line` beside one they paused before the message whose turn was `refused`."""
+        `line` beside one they paused before the message whose turn was `refused`. With `beside`, only
+        that goal, in a running turn too: for one refused before that turn (`goal_refused`)."""
         return self._to_main("continue_submission", name, expected, line, message_id, allow, deadline,
-                             refused=refused)
+                             refused=refused, beside=beside)
 
     def _to_main(self, hook, name, expected, line, message_id, allow, deadline, **how):
         def receipt():
@@ -1333,6 +1335,11 @@ class Harness:
         """The type of each piece of background work that seat's harness says it runs now, in
         `held_work`'s terms, or None where it cannot be asked: its last Stop's list stands."""
         hook = self._hook("holds")
+        return hook(record) if hook else None
+
+    def side_chat_open(self, record):
+        """Whether a side chat is open in that seat, shown or not; None where its harness cannot say."""
+        hook = self._hook("side_chat_open")
         return hook(record) if hook else None
 
     def goal(self, record):
@@ -1380,6 +1387,12 @@ class Harness:
         `version(harness)` how `ak update` reads the installed identity.
         """
         return self._hook("snapshot")(harness, identity, version)
+
+    def signed_in(self, state_dir, account):
+        """A sign-in to `account` ended: drop what this harness kept of the login before it."""
+        hook = self._hook("signed_in")
+        if hook:
+            hook(state_dir, account)
 
     def usage_extra(self, out, data, state_dir):
         """After a usage probe: whatever else this harness knows about what it just said."""
@@ -1477,10 +1490,11 @@ class Harness:
         return history.event_tokens(Path(out) / "events.jsonl")
 
     def turn_usage(self, out):
-        """(the session holding the turn's usage, None where none does; whether its counts
-        total that session rather than count this turn alone; {model: (input, cache write, cache
-        read, output)}) the turn written to `out` reported, the model None where it named none;
-        None where it reported none, as by default.
+        """(the session holding the turn's usage, None where none does; False where its counts
+        are this turn's alone, else, as they total that session, what it said the turn used
+        itself, zeros where it did not; {model: (input, cache write, cache read, output)}) the
+        turn written to `out` reported, the model None where it named none; None where it
+        reported none, as by default.
         """
         hook = self._hook("turn_usage")
         return hook(Path(out)) if hook else None

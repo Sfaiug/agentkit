@@ -177,6 +177,35 @@ class HomeRejoins(unittest.TestCase):
                     self.assertEqual((self.split(), self.here()), (2 * VMS, []))
                     dealt.assert_called_with(range(2 * VMS), defer=True)
 
+    @patch.object(gate, "GATE_POLL", 60)
+    def test_a_later_command_uses_the_home_if_it_fits_now(self):
+        def placement(command=SUITE):
+            return self.split(command), [place for place, _, _ in self.ran]
+
+        with self.subTest("room freed"), self.host({"cpus": 1, **ROOMY}, rival=1) as rival:
+            with self.turn():
+                self.assertEqual(placement(), (6, ["there"] * 6))
+                rival.release()
+                later = placement()
+            with self.turn():
+                alone = placement()
+            self.assertEqual(alone, (2, ["here"] * 2))
+            self.assertEqual(later, alone)
+
+        with self.subTest("room taken"), self.host({"cpus": 2, **ROOMY}), ExitStack() as cleanup:
+            self.cost(RIVAL, 1)
+            self.cost(NEXT, 2)
+            with self.turn():
+                self.assertEqual(placement(), (4, ["here"] * 4))
+                rival = ACQUIRE(None, None, None, RIVAL, self.repo,
+                                context={"repo": str(self.repo)}, wait=False)
+                cleanup.callback(rival.release)
+                later = placement(NEXT)
+            with self.turn(NEXT):
+                alone = placement(NEXT)
+            self.assertEqual(alone, (6, ["there"] * 6))
+            self.assertEqual(later, alone)
+
     def test_each_command_counts_at_its_own_cost_and_only_in_the_turn_that_looked(self):
         with self.host({"cpus": 7, **ROOMY}, rival=1):
             self.cost(NEXT, 2)
@@ -184,11 +213,10 @@ class HomeRejoins(unittest.TestCase):
                     patch.object(gate, "_run_readings", wraps=gate._run_readings) as readings, \
                     patch.object(config, "min_free_mb", wraps=config.min_free_mb) as reserve, \
                     self.turn():
-                self.assertEqual((self.split(), self.split(NEXT), self.split()),
-                                 (2 * (7 + VMS), 2 * (3 + VMS), 2 * (7 + VMS)))
-                self.assertEqual(self.room.call_count, 3)
-                # The first look alone read this host, and once, as no poll came.
-                self.assertEqual((readings.call_count, reserve.call_count), (1, 1))
+                for n, (command, places) in enumerate(((SUITE, 7), (NEXT, 3), (SUITE, 7)), 1):
+                    self.assertEqual(self.split(command), 2 * (places + VMS))
+                    self.assertEqual((readings.call_count, reserve.call_count,
+                                      self.room.call_count), (n, n, n))
             self.assertIsNone(gate._GATE_HELD.seen)
             with self.assertRaises(KeyError), self.turn():
                 self.assertEqual(self.split(), 2 * (7 + VMS))

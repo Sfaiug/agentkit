@@ -15,7 +15,7 @@ from unittest.mock import patch
 from fixtures.left import pipe
 from fixtures.sandbox import REPO, Sandbox
 from test_answer_closes_question import PYTHON   # records how the hook's look ended, unbounded
-from agentkit import config, notify, watch
+from agentkit import config, notify, questions, turn_end, watch
 
 SEAT = "acme"
 QUESTION = "Which schema should acme use?"
@@ -28,6 +28,11 @@ ASKED = {"tool_name": "AskUserQuestion", "tool_input": {
 CODEX = {"tool_name": "request_user_input", "tool_use_id": "call_1",
          "tool_input": {"questions": [{"id": "schema", "question": QUESTION}]},
          "tool_response": {"answers": {"schema": {"answers": ["Red"]}}}}
+# ... and what Grok Build 1.0.116 hands it: how each question on the card was answered, if it was.
+GROK = lambda *answers, asked=(QUESTION,): {"tool_name": "ask_user_question", "tool_input": {"questions": [
+    {"question": title, "options": [{"label": "Red"}, {"label": "Blue"}]} for title in asked]},
+    "tool_response": {"type": "AskUserQuestion", "UserAnswered": {"answers": [
+        {"question": title, "options": ["Red", "Blue"], **given} for title, given in answers]}}}
 PLAN = {"tool_name": "ExitPlanMode", "tool_input": {"plan": "# Plan: write hello.txt\n"}}
 
 # No command falls through to the host's tmux.
@@ -83,7 +88,7 @@ class QuestionToolAnswers(Sandbox):
         self.assertEqual(self.finished.read_text().strip(), "0")
 
     def test_the_question_tools_answer_answers_the_standing_question(self):
-        for payload in (ASKED, CODEX):
+        for payload in (ASKED, CODEX, GROK((QUESTION, {"picked": ["Red"]}))):
             with self.subTest(payload["tool_name"]):
                 notify.record(SEAT, "needs", QUESTION)
                 self.hook(**payload)
@@ -93,6 +98,32 @@ class QuestionToolAnswers(Sandbox):
         notify.record(SEAT, "needs", QUESTION)
         self.hook(**PLAN)
         self.assertEqual(notify.last(SEAT)["text"], QUESTION)
+
+    def test_a_card_answered_in_grok_build_is_asked_no_more(self):
+        """Its gate keeps each question for the end of the turn, which would ask it once more.  One left
+        unanswered stays, kept or standing already, however like an answered one it reads."""
+        red, typed = {"picked": ["Red"]}, {"picked": [], "typed": "Green"}
+        for asked, answers, left in (
+                ([QUESTION], [(QUESTION, red)], []), ([QUESTION], [(QUESTION, typed)], []),
+                ([QUESTION], [(QUESTION, {"picked": [], "typed": " "})], [QUESTION]),
+                (["Drop `cache`?", "Drop `*cache*`?"], [("Drop `cache`?", red)], ["Drop `*cache*`?"]),
+                (["Use README?", "Use readme?"], [("Use readme?", red)], ["Use README?"]),
+                (["Drop cache?", "Drop cache?*"], [("Drop cache?*", red)], ["Drop cache?"]),
+                ([QUESTION, QUESTION], [(QUESTION, red)], [QUESTION]), ([QUESTION, QUESTION], [(QUESTION, red)] * 2, [])):
+            call = GROK(*answers, asked=asked)
+            gate = json.dumps({**call, "hook_event_name": "PreToolUse", "tool_response": None})
+            stands = lambda rows: notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
+            keeps = lambda rows: [notify.keep_back(SEAT, row) for row in rows]
+            for asks, choices in ((lambda rows: turn_end.judge(SEAT, gate), ""), (stands, ""),
+                                  *((asks, listed) for asks in (stands, keeps) for listed in (
+                                      " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue"))):
+                with self.subTest(asked=asked, answers=answers, choices=choices):
+                    notify.clear(SEAT)
+                    rows = [title + choices for title in dict.fromkeys(asked)]
+                    asks(rows)
+                    self.assertEqual(questions.pending(SEAT), rows)
+                    self.hook(**call)
+                    self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)

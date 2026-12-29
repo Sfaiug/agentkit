@@ -339,8 +339,10 @@ with tempfile.TemporaryDirectory(prefix=".ak-test-usage-fresh-", dir=config.REPO
         return subprocess.CompletedProcess(argv, 0, json.dumps(data))
 
     stack.enter_context(patch.object(config, "run_adapter", side_effect=adapter))
-    # This is the real Muse probe cache, with only the paid request replaced. Reading the
-    # adapter every tick must not change its timestamp or issue another model request.
+    # This is the real Muse probe cache, with only the login and the paid request replaced. Reading
+    # the adapter every tick must not change its timestamp or issue another model request.
+    (root / "auth.json").write_text("{}")
+    stack.enter_context(patch.object(muse_usage, "AUTH", root / "auth.json"))
     def muse_adapter(argv):
         assert Path(argv[-2]).stem == "muse" and argv[-1] == "usage", argv
         return subprocess.CompletedProcess(argv, 0, json.dumps(muse_usage.cached()))

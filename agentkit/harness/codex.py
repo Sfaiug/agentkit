@@ -609,7 +609,7 @@ def _read(paths, conversation, strict=False):
                     raise ValueError(f"{path}:{number}: invalid user message timestamp")
                 exchange.append(one)
             for card in card_answers(entry, calls, kept, replies):
-                if card["at"] is None:
+                if card["at"] is None and card["answer"].strip():
                     raise ValueError(f"{path}:{number}: invalid card answer timestamp")
                 answered.append(card)
             if summary := _summary(entry):
@@ -662,8 +662,8 @@ def picked(entry, calls):
     except (KeyError, TypeError, ValueError):
         return
     for question in asked:
-        try:    # a question with no answer under its id, or of any other shape, answers nothing
-            words = given[question["id"]]["answers"]
+        try:    # one with no answer under its id has a blank one; of any other shape, none
+            words = given[question["id"]]["answers"] if question["id"] in given else []
             if isinstance(words, list):
                 choices = [{"label": option["label"], "description": option.get("description", "")}
                            for option in question.get("options") or ()]
@@ -672,9 +672,8 @@ def picked(entry, calls):
                 labels = {choice["label"] for choice in choices}
                 answer = "\n".join(text if n == 0 and text in labels else text.removeprefix(NOTE)
                                    for n, text in enumerate(words))
-                if answer.strip():
-                    yield {"at": at, "question": question["question"], "answer": answer,
-                           "choices": choices}
+                yield {"at": at, "question": question["question"], "answer": answer,
+                       "choices": choices}
         except (AttributeError, KeyError, TypeError):
             continue
 
@@ -849,6 +848,8 @@ def error_at(record, cwd, conversation, field="message", ended=None):
     from . import SAFETY_REFUSAL, load, moment
     # Newest first.  Measured 25 Dec 2026 on Codex 0.179.0: a goal's `updatedAt` came up to 7 ms
     # before the refused turn's stamp, across a second's edge too, and a line's turn ended 0.3 s on.
+    # A turn refused in there is the one that stopped the goal: of 218 real refusals in Dec 2026 the
+    # fastest came 3.05 s into its turn.
     errors = []
 
     def turn(entry):
@@ -1598,7 +1599,7 @@ class Client:
                     return None
                 _remaining(self.deadline)
                 # `systemError` stands from a failed turn's end until the next one starts
-                return "idle" if kind == "systemError" else kind
+                return "idle" if kind == "systemError" else "asking" if "waitingOn" in str(status.get("activeFlags")) else kind
         except (OSError, ValueError, RuntimeError, struct.error, config.Error):
             return None
 
@@ -1815,7 +1816,7 @@ def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopene
                 if on_idle and status == "idle":
                     return on_idle(client, target)
                 if on_known:
-                    if status not in ("active", "idle") or observe() != target:
+                    if not status or observe() != target:
                         return None
                     result = on_known(client, target)
                 else:
@@ -1867,9 +1868,10 @@ def _result_content(line):
     return [item], [item | {"text_elements": []}]
 
 
-def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None):
+def queue_submission(name, expected, line, message_id, allow, receipt, deadline=None, goal=None, beside=False):
     """Queue `line` on the idle main thread, or write what `goal`, asked first and again before
-    `allow`, gives instead (method and params, False for nothing, or None for `line`)."""
+    `allow`, gives instead (method and params, False for nothing, or None for `line`).  With `beside`,
+    only that, and in a running turn too."""
     outcome = "unsent"
     accepted = _result_content(line)
     params = {"threadId": expected, "clientUserMessageId": message_id, "input": accepted[0]}
@@ -1877,7 +1879,7 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     def offer(client, target):
         nonlocal outcome
         instead = goal(client, target) if goal else None
-        if instead is False:
+        if instead is False or beside and not instead:
             return
         # A dead server can leave its socket pathname behind.
         peer = select.poll()
@@ -1932,7 +1934,9 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
             _remaining(deadline)
             outcome = "accepted"
 
-    _with_main(name, expected, deadline, offer)
+    # Codex 0.180.0, 28 Dec 2026: a goal set `active` in another line's turn starts none beside it and
+    # goes on as that ends; left `blocked`, its screen says "Goal stalled" for as long as that runs.
+    _with_main(name, expected, deadline, offer, offer if beside else None)
     return outcome
 
 
@@ -2097,12 +2101,12 @@ def read_result_seen(name, expected, line, message_id, deadline=None, offered_at
     return _with_main(name, expected, deadline, on_known=read, reopened=True)
 
 
-def _asked(record, read):
+def _asked(record, read, own=True):
     """What `read(client, thread)` gives of that seat's thread, asked of its own app server through
     the connection its launch writes in the seat's home (tools/codex-seat.py `connected`), or
-    None where that server cannot be asked."""
-    thread = conversation(record)
-    sock = thread and connection_socket(record, allow_untagged=True)
+    None where that server cannot be asked.  `own` False asks past that thread, whether proven or not."""
+    thread = conversation(record) if own else ""
+    sock = thread is not None and connection_socket(record, allow_untagged=True)
     if not sock:
         return None
     try:
@@ -2116,6 +2120,15 @@ def holds(record):
     """The type of each piece of background work that seat's thread runs now (`in_flight`), as its
     server says (`_asked`): no work's end starts a turn whose Stop would list it afresh."""
     return _asked(record, lambda client, thread: [task["type"] for task in in_flight(client, thread)])
+
+
+def side_chat_open(record):
+    """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
+    def source(client, thread):
+        with contextlib.suppress(config.Error):     # unloaded since it was listed, or not said: no side chat
+            return client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
+    return _asked(record, lambda client, _: "tui_side_chat" in (
+        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False)
 
 
 def goal(record):
@@ -2200,7 +2213,7 @@ def ask(event):
                 "reason": f"ak did not ask the owner this: {str(exc).rstrip('.')}. Ask again"}
     if failed:
         return {"decision": "block", "reason": "ak could not record this question. Ask again"}
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notify.AGAIN}}
+    return notify.QUESTION_CONTEXT
 
 
 def answered(event):

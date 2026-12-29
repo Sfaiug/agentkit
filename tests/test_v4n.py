@@ -212,12 +212,13 @@ class Rendering(Sandbox):
                     self.assertIn(phrase, rendered)
                 # Each row carries one of the four words and nothing else; these three
                 # seats are all live, so none of them says its session is closed.
-                seats = rendered.split("\nRuns:")[0]
+                seats = rendered.split("\nRuns:")[0].splitlines()
                 for name in ("customer-portal-app", "parser", "archive"):
                     shown = terminal.cut(name, 11 if width == 40 else 19)
-                    line = next(line for line in seats.splitlines() if f"  {shown}  " in line)
+                    at = next(at for at, line in enumerate(seats) if f"  {shown}  " in line)
+                    line = seats[at + (width < 100)]        # of a row's two, the second has it
                     self.assertTrue(any(word in line for word in terminal.STATES), line)
-                self.assertNotIn("session closed", seats)
+                self.assertNotIn("session closed", "\n".join(seats))
                 (config.RUNS / "receipt/run.json").unlink()
                 (config.RUNS / "receipt").rmdir()
 

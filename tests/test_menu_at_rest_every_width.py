@@ -448,10 +448,10 @@ class V5oMenu(Sandbox):
         for line in screen.splitlines():
             self.assertLessEqual(terminal.cells(line), 40, line)
             self.assertNotRegex(line, r"^\s*\d+[smhd]\s*$")
-        # A seat row is two lines on a phone: head plus its last column indented.
+        # A seat row is two lines on a phone: its head, then its state and what follows, without
+        # the tasks, which have no room there.
         idx = next(i for i, line in enumerate(screen.splitlines()) if "atoll-job" in line)
-        self.assertTrue(screen.splitlines()[idx + 1].startswith("    "))
-        self.assertRegex(screen.splitlines()[idx + 1], r"^    3 of 7 +2 tasks +[━╸]+─+$")
+        self.assertRegex(screen.splitlines()[idx + 1], r"^  ● working +3 of 7 +[━╸]+─+$")
 
     def test_v5o_n_no_age_in_seconds(self):
         for width in (40, 100, 170):
@@ -588,12 +588,14 @@ class V5oMenu(Sandbox):
             count_at = widths["states"]
             screen, _ = self.draw(width, 40)       # every row on one page
             by_number = {}
-            for line in screen.splitlines():
+            lines = screen.splitlines()
+            for at, line in enumerate(lines):
                 # a head row, never a continuation: those are indented four columns
                 m = re.match(r"^ {2,3}(\d+) +\S", line)
                 if m:
-                    # First match wins: a head row precedes its continuation.
-                    by_number.setdefault(m.group(1), line)
+                    # First match wins: a head row precedes its continuation, on a phone the
+                    # one with its state.
+                    by_number.setdefault(m.group(1), lines[at + widths["under"]])
             rows = 0
             for project in ordered:
                 for seat in project["seats"]:

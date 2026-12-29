@@ -356,7 +356,7 @@ class HeavySuiteTurns(unittest.TestCase):
         self.assertTrue(finishing.closed)
         self.assertEqual(len(gate._heavy_held()), 2)
 
-    def test_red_pieces_going_again_whole_hold_a_turn_each_then_one(self):
+    def test_red_pieces_going_again_whole_hold_a_turn_each_then_none(self):
         # three fit, so six pieces; two fail their first go, naming no test, and go again whole
         directory = self.record("reds", ACME)
         command = ': "$AK_SHARD"'
@@ -377,7 +377,7 @@ class HeavySuiteTurns(unittest.TestCase):
                 gate.gate_turn(directory, directory / "gate.log", None, command, self.root):
             code = gate.run_suite(command, 30, cwd=self.root, activity=directory / "live.log",
                                   output=BytesIO(), run_dir=directory)[0]
-            self.assertEqual((code, held, len(gate._heavy_held())), (0, [2, 2], 1))
+            self.assertEqual((code, held, len(gate._heavy_held())), (0, [2, 2], 0))
 
     def test_a_second_go_that_raises_ends_the_suite_at_once(self):
         # as above, but 2/6's second go raises, as starting a process can with none left, once

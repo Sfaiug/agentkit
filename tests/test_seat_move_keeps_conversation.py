@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import REPO, Sandbox
-from agentkit import (config, done_check, hand_in, menu, notify, orch, questions,
+from agentkit import (config, done_check, hand_in, harness, menu, notify, orch, questions,
                       turn_end, watch, worker)
 from agentkit.harness import claude
 
@@ -386,7 +386,7 @@ class SeatMove(Sandbox):
             self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.respawned, [["acme-tui", "fable", OWN]])
         self.assertEqual(watch.seat_read(SEAT)["midturn"],
-                         {"boot": watch.boot_id(), "at": NOW, "back": NOW, "name": SEAT,
+                         {"boot": watch.boot_id(), "at": NOW, "back": NOW,
                           "line": watch.MIDTURN_LINE, "launched": True})
 
     def test_a_seat_its_usage_cut_off_mid_turn_is_told_to_go_on(self):
@@ -434,6 +434,13 @@ class SeatMove(Sandbox):
         self.pane = capture("claude-question-pane.txt")
         self.assertEqual(self.move("astra"), f"{SEAT} stays on opus: answer its question first")
         self.assertEqual(self.respawned, [])
+
+    def test_a_side_chat_open_in_it_keeps_a_seat_s_program_running(self):
+        before = self.record()
+        with patch.object(harness.Harness, "side_chat_open", return_value=True):
+            self.assertEqual(self.move("astra"), f"{SEAT} stays on opus: close its side chat first, then wait a minute")
+        self.assertEqual((self.respawned, self.record()), ([], before))
+        self.assertEqual(self.move("astra"), "")
 
     def test_a_launch_that_fails_leaves_the_record_as_it_was(self):
         self.refused = "tmux refused; the old pane is still running"

@@ -158,7 +158,7 @@ class UnsentDraft(Sandbox):
         for look in (True, False):
             with self.subTest(look=look):
                 head, under = self.row(170, look=look)
-                self.assertRegex(head, "  ¶ unsent  ─+$")
+                self.assertRegex(head, "  ¶  2 tasks  ─+$")
                 self.assertEqual(under.strip(), f"¶ {TEXT}")
         # ... and so does its own bar, which reads the same last column
         self.assertIn("¶ unsent", self.bar())
