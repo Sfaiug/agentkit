@@ -39,15 +39,16 @@ linux() {
   # more than twice the cores the last minute left idle, as a turn is given no CPUs and what it runs
   # may take most of the machine (one took 47 of 72 cores beside 45 pieces, 31 Oct 2026); less
   # those each `reserved` says it holds, of what was admitted in the last two minutes and has not
-  # started, which neither counts yet.
+  # started, which neither counts yet. Read claims before `given` so a handoff between readings
+  # cannot hide both the claim and the container; a counted test piece replaces its suite's claim.
   spare() (
-    given NanoCpus && idle=$(uptime | awk -v cores="$(nproc)" '{
-      print 2 * (cores - $(NF - 2)) }') && [ -n "$idle" ] || return
     set -o pipefail
-    reservations |
-      awk -v cpus="$(cpus)" -v given="$given" -v idle="$idle" '{held += $1} END {
-        spare = cpus - given / 1e9; if (idle < spare) spare = idle
-        spare -= held; print (spare > 0 ? spare : 0) }'
+    claims=$(reservations) && given NanoCpus &&
+      idle=$(uptime | awk -v cores="$(nproc)" '{print 2 * (cores - $(NF - 2))}') &&
+      [ -n "$idle" ] && held=$(unstarted 1 "$names" "$claims") || return
+    awk -v cpus="$(cpus)" -v given="$given" -v idle="$idle" -v held="$held" 'BEGIN {
+      spare = cpus - given / 1e9; if (idle < spare) spare = idle
+      spare -= held; print (spare > 0 ? spare : 0) }'
   )
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
