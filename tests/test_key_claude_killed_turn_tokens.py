@@ -6,10 +6,10 @@ each message once however many lines repeat it.  Where no transcript came home, 
 killed on another machine, each message counts as its stream reported it, and the run's
 executor tokens count each message once too.  Those of a turn killed before its stream showed
 a message count what its rows count.  A turn with its `result` keeps what the result gives.  A
-later turn resuming the session keeps what its result's total exceeds the rows kept for the
-session's turns: those of a killed turn whose transcript came home, and none of one whose
-transcript did not, which the session never held.  Black-box: AK_BIN runs tasks through
-tests/fixtures/akbin.py on a fake Claude harness.
+later turn resuming the session keeps what its result's total exceeds the session's turns
+before it: a killed one that total holds, and none it does not, as one whose transcript never
+came home.  Black-box: AK_BIN runs tasks through tests/fixtures/akbin.py on a fake Claude
+harness.
 While the executor's turn waits, the test does what Claude Code would: it writes the turn's
 events, naming the session and the turn's working directory, and that session's transcripts in
 the Home's Claude projects folder.  history.db is read with sqlite3.

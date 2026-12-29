@@ -1,6 +1,7 @@
 """History, and the small integrations that consume it."""
 
 import io
+import itertools
 import json
 import os
 import sqlite3
@@ -867,6 +868,51 @@ class HistoryTests(unittest.TestCase):
         earlier = turn("executor-1", 100, {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(earlier), {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(later), {"anvil-1": 1_000_000, "easel-2": 3_000_000})
+
+    def test_a_killed_turns_tokens_count_once_whether_or_not_its_sessions_total_holds_them(self):
+        def counts(turn):
+            return dict(zip(("input_tokens", "cache_creation_input_tokens",
+                             "cache_read_input_tokens", "output_tokens"), turn))
+        # a turn killed between two with results, and one more, whose helper its `usage` leaves out
+        spent = ((9, 900, 9000, 90), (28, 2000, 17000, 270), (14, 2300, 14000, 70), (5, 500, 5000, 50))
+        helper = (3, 30, 300, 3)
+        for held in (True, False):
+            runs = self.home / "runs" / f"held-{held}"
+            total, turns = (0,) * 4, []
+            for n, own in enumerate(spent):
+                out = runs / f"round-{n}" / "reviewer"
+                out.mkdir(parents=True)
+                events = [{"type": "system", "subtype": "init", "cwd": "/acme", "session_id": "s1"}]
+                if n == 1:
+                    call = {"type": "assistant", "timestamp": 1050 + 100 * n,
+                            "message": {"id": "m1", "model": "anvil", "usage": counts(own)}}
+                    events.append(call)
+                    kept = self.home / ".claude/projects/-acme/s1.jsonl"
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    kept.write_text(json.dumps(call) + "\n")
+                if n != 1 or held:
+                    total = tuple(map(sum, zip(total, own)))
+                if n != 1:
+                    events.append({"type": "result", "session_id": "s1", "usage": counts(own), "modelUsage": {
+                        model: dict(zip(("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens",
+                                         "outputTokens"), used))
+                        for model, used in (("anvil", total), *([("chisel", helper)] if n == 3 else []))}})
+                (out / "harness").write_text("claude")
+                (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+                os.utime(out / "harness", (1000 + 100 * n,) * 2)
+                os.utime(out / "events.jsonl", (1090 + 100 * n,) * 2)
+                turns.append(out)
+            for order in itertools.permutations(range(4)):
+                with self.subTest(held=held, order=order), patch.dict(os.environ, HOME=str(self.home)):
+                    run_id = f"{held}-{order}"
+                    history.start_run(run_id)
+                    for n in order:
+                        history.add_turn_tokens(run_id, "reviewer", [turns[n]], harness="claude")
+                    with closing(sqlite3.connect(history.path())) as db:
+                        rows = db.execute("SELECT model, input, cache_write, cache_read, output FROM turn_usage "
+                                          "WHERE run_id=? ORDER BY began, model", (run_id,)).fetchall()
+                    self.assertEqual(rows, [*(("anvil", *own) for own in spent), ("chisel", *helper)])
+                    self.assertEqual(history.get(run_id)["reviewer_tokens"], sum(map(sum, (*spent, helper))))
 
     def test_new_findings_table_omits_dropped_observations(self):
         dropped = {"base_comparison", "citation_status",
