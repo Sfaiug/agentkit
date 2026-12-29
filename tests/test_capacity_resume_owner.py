@@ -17,8 +17,8 @@ GOOD_ROUND = {"round": 1, "verdict": "PASS", "done_when": True, "summary": "Adde
 
 
 class ResumeSandbox(Sandbox):
-    def setUp(self):
-        super().setUp()
+    def setUp(self, **kwargs):
+        super().setUp(**kwargs)
         self.addCleanup(lambda: [waiter._KEPT.popitem()[1].close() for _ in range(len(waiter._KEPT))])
         self.enterContext(patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0", AK_RUN_DEPTH="0", AGENTKIT_RUN_DIR=""))
         self.stops, self.own, self.other_pid = [], record.process_owner(), os.getpid() + 100000

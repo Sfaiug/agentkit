@@ -10,6 +10,7 @@ from fixtures import sandbox
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
+from fixtures.sandbox import SHM
 from agentkit import box, config, gate, gitcall, handback, history, host, job as jobs, orch, record, run, versions, waiter, watch, worker
 
 BOX_REFUSED = config.Error("worker box cannot start: no room")
@@ -20,7 +21,7 @@ PR = {"title": "Acme", "author": "bravo", "baseRefName": "main", "headRefOid": "
 
 class WorkingResume(ResumeSandbox):
     def setUp(self):
-        super().setUp()
+        super().setUp(directory=SHM)
         self.enterContext(patch.dict(os.environ, AGENTKIT_RUN="", AK_PARENT_RUN="", AK_RUN_LOG=""))
         self.enterContext(patch.object(host, "alive", side_effect=lambda pid: pid in (os.getpid(), self.other_pid)))
         for obj, attr, value in ((host, "process_cgroup", None), (run.jobs, "forget_owner_words", None), (run, "collect_usage", {}),
