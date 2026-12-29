@@ -45,6 +45,40 @@ class HistoryTests(unittest.TestCase):
         row = self.row()
         self.assertEqual(row[1:7], ("project", "opus", "astra", 2, "pass", "PASS"))
 
+    def test_only_a_successful_start_fills_a_missing_suite_key(self):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('old', 'acme')")
+        repo = str(self.home / "acme")
+        history.start_run("r1", repo=repo, executor="opus")    # missing checkout
+        history.update_run("r1", suite_repository_id="a" * 12)
+        with patch.object(gitcall, "repository_ids", side_effect=OSError("cannot fork")):
+            transitions.history_start({"run_id": "r1", "repo": repo, "reviewer": "astra"})
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = "SELECT repo, executor, reviewer, suite_repository_id FROM runs ORDER BY run_id"
+            self.assertEqual(db.execute(rows).fetchall(),
+                             [("acme", None, None, None), ("acme", "opus", "astra", None)])
+            with patch.object(gitcall, "repository_ids", return_value=("a" * 12, "b" * 12)) as read:
+                history.start_run("r1", repo=repo)
+                read.assert_called_once_with(repo, strict=True)
+            self.assertEqual(db.execute(rows).fetchall(),
+                             [("acme", None, None, None), ("acme", "opus", "astra", "b" * 12)])
+
+    def test_checkout_stops_propagate(self):
+        for stop in (gitcall.Stopped, record.StopRequested, KeyboardInterrupt):
+            with patch.object(gitcall, "repository_ids", side_effect=stop), self.assertRaises(stop):
+                history.start_run("r1", repo=self.home / "acme")
+
+    def test_no_git_for_display_names_and_invalid_paths(self):
+        repos = (None, "acme", "other/acme", ".", "/", "/tmp/..", "/a\0b", "/\ud800", ["acme"])
+        with patch.object(gitcall, "repository_ids") as read:
+            for n, repo in enumerate(repos):
+                transitions.history_start({"run_id": f"r{n}", "repo": repo, "executor": "opus"})
+            read.assert_not_called()
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT executor, suite_repository_id FROM runs").fetchall(),
+                             [("opus", None)] * len(repos))
+
     def test_the_plan_line_stays_as_it_was_when_the_row_started(self):
         line = "acme api · written 2026-11-03 09:00"
         state = {"run_id": "r1", "plan_line": line}
@@ -442,10 +476,12 @@ class HistoryTests(unittest.TestCase):
     def test_suite_runs_are_never_recorded_and_old_ones_never_counted(self):
         # a suite's clone, a repository under some HOME's .agentkit/tmp -- named once the
         # launch's row exists -- and a run launched under the suites' notify sink: no row
-        history.start_run("smoke", repo="/x/agentkit-smoke", started_at=1)
-        history.start_run("tmp", started_at=1)
-        history.start_run("tmp", repo="/home/u/.agentkit/tmp/smoke-1/repo-retry", started_at=1)
-        run.history_start({"run_id": "sink", "repo": "/tmp/project", "notify_sink": "dry-run"})
+        with patch.object(gitcall, "repository_ids") as read:
+            history.start_run("smoke", repo="/x/agentkit-smoke", started_at=1)
+            history.start_run("tmp", started_at=1)
+            history.start_run("tmp", repo="/home/u/.agentkit/tmp/smoke-1/repo-retry", started_at=1)
+            run.history_start({"run_id": "sink", "repo": "/tmp/project", "notify_sink": "dry-run"})
+            read.assert_not_called()
         for run_id in ("smoke", "tmp", "sink"):
             self.assertIsNone(history.get(run_id))
         # the smoke rows written before this rule are read past by every statistic
@@ -725,7 +761,9 @@ class HistoryTests(unittest.TestCase):
             history.finish_run("r1", repo="project", started_at=1, finished_at=2,
                                final_state="pass", verdict="PASS")
             self.assertEqual(status.cmd_status(["--json"]), 0)
-        self.assertEqual(json.loads(out.getvalue())[0]["final_state"], "pass")
+        shown, = json.loads(out.getvalue())
+        self.assertEqual(shown["final_state"], "pass")
+        self.assertNotIn("suite_repository_id", shown)
 
     def test_event_tokens_prefers_final_usage_and_ignores_content_numbers(self):
         events = self.home / "events.jsonl"

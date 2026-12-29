@@ -948,7 +948,8 @@ def _checkout_env(repo):
     if not (own.is_dir() or own.is_file()):
         raise config.Error(f"no Git checkout at {repo}")
     # A failed --local-env-vars probe must never leave another repository in charge.
-    env = dict.fromkeys(name for name in tool_env() if name.startswith("GIT_"))
+    env = dict.fromkeys(name for name in tool_env()
+                        if name.startswith("GIT_") and name != "GIT_TERMINAL_PROMPT")
     env.update(GIT_DIR=str(own), GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
                GIT_NO_REPLACE_OBJECTS="1")
     named = git_bytes(repo, "rev-parse", "--show-toplevel", "--verify", "HEAD", env=env)

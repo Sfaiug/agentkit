@@ -98,13 +98,14 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"),
               ("merge_observed_at", "REAL"), ("executor_start_mb", "REAL"),
               ("reviewer_start_mb", "REAL"), ("start_boot", "TEXT"),
-              ("rolled_back_at", "REAL"), ("restored_sha", "TEXT"))
+              ("rolled_back_at", "REAL"), ("restored_sha", "TEXT"),
+              ("suite_repository_id", "TEXT"))
 # Columns of runs kept only to measure, left out of a run's status: its delivery, the most
 # its unit held while each kind of worker was starting (`_start_reading`) on boot `start_boot`,
-# and its merge's first automatic rollback (`rolled_back`).
+# its merge's first automatic rollback (`rolled_back`) and its suite timing key.
 MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at",
             "executor_start_mb", "reviewer_start_mb", "start_boot",
-            "rolled_back_at", "restored_sha")
+            "rolled_back_at", "restored_sha", "suite_repository_id")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -634,6 +635,19 @@ def _repo_name(repo):
         return None
 
 
+def _suite_repository(repo):
+    """The suite_times key of the recorded checkout, unknown until a strict read succeeds."""
+    checkout = _checkout_path(os.fspath(repo) if isinstance(repo, os.PathLike) else repo)
+    if checkout is None:
+        return None
+    try:
+        return gitcall.repository_ids(checkout, strict=True)[1]
+    except gitcall.Stopped:
+        raise
+    except (config.Error, OSError, ValueError):
+        return None
+
+
 def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
               started_at=None, session=None, task_words=None, task_points=None,
               task_checks=None, task_files=None, orchestrator=None, orchestrator_effort=None,
@@ -659,16 +673,15 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
         _write(forget, log)
         return
     started_at = time.time() if started_at is None else started_at
-    # A repository is known by its folder name, the same on every machine that keeps this history, so two
-    # different repositories of one name share their rows: a hook-up asked for early, a quick set's extra test.
-    # Owner, 10 Dec 2026, asked whether ak should refuse the second one: "Leave it", as none of theirs share one.
+    suite = _suite_repository(repo)    # Git may wait, so read before taking the history lock
+    # Ordinary reports and learning still group repositories by folder name.
     repo = _repo_name(repo) if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
               task_words, task_points, task_checks, task_files, orchestrator, 0.0, 0.0, 0.0, 0.0,
               change, 0, "", kind, 0, plan_line, no_review, orchestrator_effort,
               orchestrator_harness, orchestrator_model,
-              None if policy is None else json.dumps(policy, sort_keys=True))
+              None if policy is None else json.dumps(policy, sort_keys=True), suite)
 
     def insert(connection):
         connection.execute(
@@ -678,9 +691,10 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
             "task_words, task_points, task_checks, task_files, orchestrator, "
             "slot_wait_seconds, suite_wait_seconds, merge_wait_seconds, lander_wait_seconds, change, "
             "landing_breaks, broke_after_merge, kind, landing_flakes, plan_line, no_review, "
-            "orchestrator_effort, orchestrator_harness, orchestrator_model, policy) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "orchestrator_effort, orchestrator_harness, orchestrator_model, policy, suite_repository_id) "
+            f"VALUES ({','.join('?' * len(values))}) "
             "ON CONFLICT(run_id) DO UPDATE SET repo=COALESCE(excluded.repo,runs.repo), "
+            "suite_repository_id=COALESCE(runs.suite_repository_id,excluded.suite_repository_id), "
             "executor=COALESCE(excluded.executor,runs.executor), reviewer=COALESCE(excluded.reviewer,runs.reviewer), "
             "rounds_used=excluded.rounds_used, final_state='running', verdict=NULL, "
             "finished_at=NULL, total_seconds=NULL, "
