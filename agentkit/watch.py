@@ -2939,6 +2939,9 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
     own chat, tall enough for the queue, draws its composer and no queue."""
+    limit = screen(harness)["queue_rows"]
+    if limit is None:       # moved off the harness whose queue it was
+        return None
     cards = previous.get("queue_cards") or {}
     if drawn:
         gone = [qid for qid in pending if cards.get(qid) is False]
@@ -2948,7 +2951,7 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     cards = dict.fromkeys(hidden, True) | cards
     waits = {qid for qid, waiting in cards.items() if waiting}
     if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
-            and (launch := frame()) and launch[0] >= screen(harness)["queue_rows"]
+            and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
             and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
         cards = dict.fromkeys(cards, False)

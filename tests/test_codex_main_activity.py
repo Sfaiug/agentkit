@@ -305,6 +305,11 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 self.assertEqual(decision["word"], "needs you" if reason else "working", (steps, at))
                 if shown == side and reason:
                     self.assertEqual(decision["reason"], reason, (steps, at))
+        # moved to a harness without a queue, the turn's question and its card still on record
+        watch.seat_write("acme", queue_cards={"q1": True})
+        with patch.object(watch, "_pane_frame", return_value=(40, works)):
+            watch.live_state(SEAT, "claude", pane=works, cfg=self.cfg, now=10000.0)
+        self.assertIsNone(watch.seat_read("acme").get("queue_cards"))
 
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")
