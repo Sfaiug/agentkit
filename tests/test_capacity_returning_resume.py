@@ -561,7 +561,7 @@ class ReturningResume(WorkingResume):
         # 1. Detached pinned resume behind another launch transfers to the lightweight waiter with empty version.
         with patch.dict(os.environ, {config.RUN_DIR_ENV: str(pinned), waiter.SLOT_WAIT_ENV: ""}), \
                 patch.object(config, "REPO", pin), patch.object(sys, "argv", pin_argv), \
-                patch.object(gate, "time", make_clock(lambda d: now.__setitem__(0, now[0] + d))), \
+                patch.object(gate, "time", make_clock(lambda _: self.fail("pinned controller should have handed off to the lightweight waiter before sleeping"))), \
                 patch.object(run.os, "execv", side_effect=cap(captured)), patch.object(run, "_PICKUP_START", "rev1"), \
                 patch.object(run, "installed_head", side_effect=AssertionError("pinned polled git")), self.assertRaises(Replaced):
             run.cmd_resume([pinned.name])
