@@ -16,8 +16,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, hand_in, history, ledger, prompts, run, stop, transitions, turns, worker
-from fixtures.hand_in import stateful
-from fixtures.rounds import fixture_workers
+from fixtures.hand_in import scripted, stateful
 
 FINDING = ["finding", "api.py:1", "feature disabled", "task requires the feature",
            "--run", "grep -qx 'enabled = False' api.py"]
@@ -34,7 +33,6 @@ class DisputeHandIn(unittest.TestCase):
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        fixture_workers(self.stack)
         self.stack.enter_context(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": "",
@@ -44,7 +42,7 @@ class DisputeHandIn(unittest.TestCase):
         for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
         for module, name, value in (
-                (worker, "marked_pids", []),
+                (worker, "auth_ok", (True, "fixture")), (worker, "marked_pids", []),
                 (worker, "kill_marked", True), (stop, "marker_pids", []),
                 (run.orch, "stop_scope", None), (turns, "note_turn_meters", None),
                 (transitions, "history_role_tokens", None), (turns, "memory_cap_note", None),
@@ -67,7 +65,7 @@ class DisputeHandIn(unittest.TestCase):
         self.plan = self.root / "plan.json"
         self.calls = self.root / "calls.jsonl"
         adapter = self.root / "adapter"
-        body = f'''import contextlib, io, json, os, pathlib, runpy, sys
+        body = f'''import json, os, pathlib, subprocess, sys
 plan = pathlib.Path({str(self.plan)!r})
 rows = json.loads(plan.read_text())
 row = rows.pop(0)
@@ -75,23 +73,20 @@ plan.write_text(json.dumps(rows))
 workspace = pathlib.Path(sys.argv[4])
 for name, content in row.get("edits", {{}}).items():
     (workspace / name).write_text(content)
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-os.environ["PROOF_ORIGIN"] = "fixer"
-main = runpy.run_path({str(REPO / "bin/ak")!r})["main"]
 results = []
 for args, expected in row.get("commands", []) + [(["done"], 0)]:
-    sys.argv = ["ak", "hand-in", *args]
-    with contextlib.redirect_stderr(io.StringIO()) as err:
-        code = main()
-    results.append({{"args": args, "code": code, "error": err.getvalue()}})
+    result = subprocess.run([sys.executable, {str(REPO / "bin/ak")!r}, "hand-in", *args],
+                            env={{**os.environ, "PROOF_ORIGIN": "fixer"}},
+                            capture_output=True, text=True)
+    results.append({{"args": args, "code": result.returncode, "error": result.stderr}})
+out = pathlib.Path(sys.argv[6])
 with pathlib.Path({str(self.calls)!r}).open("a") as fh:
-    fh.write(json.dumps({{"prompt": prompt, "results": results,
+    fh.write(json.dumps({{"prompt": pathlib.Path(sys.argv[5]).read_text(), "results": results,
                          "file": os.environ["AK_HAND_IN"]}}) + "\\n")
 (out / "final.md").write_text("## Summary\\nHanded in; the summary carries no dispute evidence.")
 (out / "session_id").write_text("fixture-session")
 '''
-        adapter.write_text(f"#!{sys.executable}\n{body}")
+        adapter.write_text(f"#!{sys.executable}\n{scripted(body)}")
         adapter.chmod(0o755)
         stateful(adapter, self.root, {m["harness"] for m in self.cfg["models"].values()})
         self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(self.root)}))

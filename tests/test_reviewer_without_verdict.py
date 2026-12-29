@@ -13,8 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.rounds import ScriptedRuns
 from fixtures.landing import landing
-from agentkit import (config, gitcall, land, notify, orch, roundloop, run, transitions,
-                      usage)
+from agentkit import config, gitcall, land, notify, orch, roundloop, run, transitions, usage
 from agentkit import record
 
 NO_VERDICT_PROMPT = ("Your previous turn ended without ak hand-in done. Review the diff now, "

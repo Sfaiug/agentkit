@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.clock import Clock
 from fixtures.rounds import fixture_workers
 from fixtures.sandbox import account_home
@@ -111,7 +112,7 @@ class Limits(unittest.TestCase):
     """One git repository, fake adapters, a fake gh, and no network anywhere."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5f-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5f-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -1338,4 +1339,5 @@ class Limits(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

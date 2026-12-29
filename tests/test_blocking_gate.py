@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from agentkit import config, gitcall, hand_in, machine_turn, prompts, run, stop, transitions, turns, worker
 from fixtures.rounds import fixture_workers
@@ -42,7 +43,7 @@ def probe(expression):
 
 class BlockingGate(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -574,4 +575,5 @@ class BlockingGate(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

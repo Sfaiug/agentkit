@@ -45,12 +45,11 @@ class BudgetRuns(ScriptedRuns):
         self.stack.enter_context(redirect_stdout(io.StringIO()))
         # Every scratch finding has the same constant proof, even the 42-site reviews.
         actual, evidence = prompts.proof_on, None
-        command = proof()["run"]
 
         def replay(lp, cmd, *args, **kwargs):
             nonlocal evidence
             self.assertTrue(lp.scratch)
-            self.assertEqual(cmd, command)
+            self.assertEqual(cmd, proof()["run"])
             if evidence is None:
                 evidence = actual(lp, cmd, *args, **kwargs)
             return evidence.copy()

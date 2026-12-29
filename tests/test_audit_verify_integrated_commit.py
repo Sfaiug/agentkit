@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.hand_in import scripted, stateful
 from fixtures.rounds import fixture_workers
 from fixtures.clock import Clock
@@ -86,7 +87,7 @@ sys.exit(code)
 
 class IntegratedCommit(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-verify-integration-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-verify-integration-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -548,4 +549,5 @@ sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)
