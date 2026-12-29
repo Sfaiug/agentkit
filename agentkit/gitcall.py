@@ -657,6 +657,16 @@ def ref_tip(repo, ref, *, check=True, env=None):
 def base_tip(repo, spelling, *, local_fallback=False, check=True, env=None):
     """Resolve literal branch names exactly, leaving revision expressions to Git."""
     ref = f"refs/remotes/{spelling}" if spelling.startswith("origin/") else spelling
+    if local_fallback and not ref.startswith("refs/"):
+        local = f"refs/heads/{spelling}"
+        tip = ref_tip(repo, local, check=False, env=env)
+        if tip and not (len(spelling) == len(tip) and re.fullmatch("[0-9a-fA-F]+", spelling)):
+            # With ambiguity warnings on, Git prints no symbolic name for a tag and branch
+            # pair. Let Git distinguish that pair from a qualified revision like tags/v1.
+            chosen = git(repo, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify",
+                         "--symbolic-full-name", "--end-of-options", spelling, check=False, env=env)
+            if chosen in (local, f"refs/tags/{spelling}"):
+                return tip
     if (not ref.startswith(("refs/remotes/origin/", "refs/heads/"))
             or git_out(repo, "check-ref-format", ref, env=env)[0]):
         return git(repo, "rev-parse", "--verify", f"{spelling}^{{commit}}", check=check, env=env)

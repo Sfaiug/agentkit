@@ -145,6 +145,16 @@ class RunBaseIsFetched(unittest.TestCase):
         state = self.start("origin/main")
         self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.seed)
 
+    def test_a_short_local_branch_and_the_default_both_win_over_a_tag(self):
+        self.git(self.repo, "remote", "remove", "origin")
+        self.git(self.repo, "switch", "-qc", "team/dev")
+        self.git(self.repo, "tag", "team/dev", self.seed)
+        for base in (None, "refs/heads/team/dev", "team/dev"):
+            with self.subTest(base=base):
+                state = self.start(base)
+                self.assertEqual(state["base_sha"], self.stale)
+                self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.stale)
+
     def test_git_resolves_revision_expressions_after_the_fetch(self):
         self.git(self.repo, "remote", "set-head", "origin", "main")
         for ref in ("refs/tags/v1", "refs/remotes/upstream/main"):
@@ -153,6 +163,7 @@ class RunBaseIsFetched(unittest.TestCase):
                      "remotes/upstream/main", self.seed)
         for ref in revisions:
             self.git(self.repo, "branch", ref, self.stale)
+            self.git(self.repo, "tag", ref, self.stale)
         for rev in ("origin/HEAD@{0}", "origin/main~1", "refs/remotes/origin/main^", *revisions):
             with self.subTest(rev):
                 state = self.start(rev, "main")
@@ -194,6 +205,7 @@ class RunBaseIsFetched(unittest.TestCase):
 
     def test_a_base_origin_does_not_have_is_the_local_branch_and_says_so(self):
         self.git(self.repo, "branch", "wip", self.stale)
+        self.git(self.repo, "tag", "wip", self.seed)
         self.assertEqual(self.cut("wip"), self.stale)
         self.assertEqual([line for line in self.logs if line.startswith("WARN")],
                          ["WARN could not fetch wip from origin; basing this run on the local wip: "
