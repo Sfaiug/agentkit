@@ -138,15 +138,17 @@ def read(text):
 
 
 def _lines(log, offset=0):
-    """Yield each raw line, or None for a line too long to read whole."""
+    """Yield each raw line. One too long to read whole is None where it can hide a report, as it
+    begins like one or never ends, and b"" where it is only noise."""
     with open(log, "rb") as lines:
         lines.seek(offset)
-        start = True
         while part := lines.readline(LINE):
-            whole = part.endswith(b"\n") or len(part) < LINE
-            if start:
-                yield part if whole else None
-            start = whole
+            if not part.endswith(b"\n") and len(part) == LINE:
+                noise = not part.startswith(b"PASS  ")
+                while part and not part.endswith(b"\n"):
+                    part = lines.readline(LINE)
+                part = b"" if part and noise else None
+            yield part
 
 
 def measured(log, offset=0):
@@ -161,11 +163,12 @@ def measured(log, offset=0):
     return found
 
 
-def _reports(path):
-    """One time per label in a complete log. A piece may report nothing."""
+def _reports(path, offset=0, noise=False):
+    """One time per label in a complete log. A piece may report nothing. With `noise`, a long
+    line that is no report is passed over."""
     times = {}
-    for raw in _lines(path):
-        if raw is None:
+    for raw in _lines(path, offset):
+        if not raw and (raw is None or not noise):
             raise ValueError
         line = raw.decode()
         if not TIMED.match(line):
@@ -189,10 +192,11 @@ def _positive_total(seconds):
     return total
 
 
-def selected(path, names):
-    """Seconds from one raw command log, or None unless requests and reports match one to one."""
+def selected(path, names, offset=0):
+    """Seconds from one raw command log, read from byte `offset`, or None unless requests and
+    reports match one to one."""
     try:
-        times = _reports(path)
+        times = _reports(path, offset, noise=True)
         requested = list(names)
         if len(requested) != len(times) or set(requested) != times.keys():
             return None

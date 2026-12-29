@@ -3603,7 +3603,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
-              **kwargs):
+              clean_start=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3674,6 +3674,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `helper_free` is called at most once, as a helper's place that passed its pieces ends with
     none waiting, another piece still out and none known red: optional work may use the room.
     Only a stop it raises counts.
+    `clean_start`, a list, gets with `shard` and `only` the byte of `activity` this go's own output
+    starts at, where it exited 0 naming as run just those tests and none as failed, flaky or not
+    there.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3749,6 +3752,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             named.extend(failed)
         if ran is not None:
             code = unnamed(code, only, ran, output)
+            if (clean_start is not None and code == 0 and not killed and set(ran) == set(only)
+                    and not (failed or gone or flaky)):
+                clean_start.append(start)
         if pieces is not None:
             pieces[shard] = None if killed else code
         return code, text, killed
@@ -4951,6 +4957,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     list only slow.  Each go is held to what it reported by `run_suite`'s `replayed`, none
     before it.  One exiting 0 that leaves a test unnamed as run, or names a failure or a test it
     ran as not there, is red with no re-run, as its runner would report the same again.
+    A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
+    `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -5053,6 +5061,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     sample_clean = (clean if clean is not None and first_attempt
                                     and counts[cmd] == 1 and split(cmd)
                                     and reds is not None and flakes is not None else None)
+                    clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
+                                   and len(cmds) == 1 and checked is not None
+                                   and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
                     code, piece_text, killed = run_suite(
@@ -5070,10 +5081,16 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
-                        helper_free=helper_free)
+                        helper_free=helper_free, clean_start=clean_start)
                     helper_free = None
                     ended["exit"] = None if killed else code
                     end = progress.tell()
+                    if clean_start:
+                        began = clock()     # the go's own seconds leave this read out
+                        costs = suite_times.selected(log_path, only, clean_start[0])
+                        if costs is not None:
+                            ended["selected"] = costs
+                        waited(clock() - began)
                 go = left - (deadline - clock())
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
