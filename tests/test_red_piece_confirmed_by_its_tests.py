@@ -251,7 +251,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 if spared:
                     self.assertEqual((asked, confirmed), ([[tax]], {"2/2": [tax]}))
                     self.assertEqual(raw, {"1/2": [1, 0], "2/2": [1, 1, 1]})
-                    self.assertTrue(text.index("AK_SHARD=2/2") < text.index("AK_SHARD=1/2 ---"))
+                    self.assertLess(text.index("AK_SHARD=1/2 ---"), text.index("AK_SHARD=2/2 ---"))
 
     def test_a_limit_or_stop_met_while_the_records_are_read_omits_nothing(self):
         def piece(shard, only, failed):

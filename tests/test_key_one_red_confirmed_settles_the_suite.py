@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
@@ -93,11 +94,33 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
         text = Path(red['log']).read_text()
         self.assertIn('--- AK_SHARD=1/4 ---\n[exit 1]\nits failed tests passed run alone; its whole '
                       'replay was omitted: AK_SHARD=2/4 already fails the check, b.sh having failed '
-                      'again alone\nHELPER RED 1/4', text)
-        self.assertIn('(AK_SHARD=1/4) failed on the suite helper', text)
+                      'again alone\nwhat it printed: the failed output its flaky record below names\n',
+                      text)
+        record = text.partition('(AK_SHARD=1/4) failed on the suite helper')[2]
+        self.assertIn('\nHELPER RED 1/4', record)
+        kept = record.partition('failed output: ')[2].splitlines()[0]
+        self.assertEqual(Path(kept).read_text(), 'HELPER RED 1/4\n')
         rows = read(line.home, "SELECT exit, narrow FROM checks WHERE kind='landing' "
                                "AND command LIKE 'AK_SHARD=1/4 %' ORDER BY rowid")
         self.assertEqual([(row['exit'], row['narrow']) for row in rows], [(1, 0), (0, 1)])
+
+    def test_the_verdict_quotes_the_confirmed_piece_where_no_line_starts_with_fail(self):
+        with patch.dict(globals(), RUNNER=RUNNER.replace('FAIL $t', 'test $t ... broken'),
+                        SSH=SSH.replace("    sys.exit(1)\n",
+                                        "    sys.exit(words[verb + 7] in ('1/4', '2/4'))\n")):
+            line, _ = self.land(NAMES[1:2], whole_red=True)
+        self.assertEqual(self.pieces(line), [])
+        self.assertTrue(line.verdict(1)['fix']['line'].endswith('test b.sh ... broken'))
+
+    def test_a_test_a_runner_saw_fail_then_pass_keeps_the_whole_go(self):
+        for name in ('a.sh', 'b.sh'):
+            with self.subTest(name):
+                line, _ = self.land(NAMES[1:], whole_red=True, alone=f'echo {name} >>"$AK_FLAKY"\n')
+                self.assertEqual(self.pieces(line), ['1/4'])
+        flaked = SSH + "elif words[verb] == 'failed' and words[-1] == 'flaky':\n    print('b.sh')\n"
+        with self.subTest('on the helper'), patch.dict(globals(), SSH=flaked):
+            line, _ = self.land(NAMES[1:], whole_red=True)
+            self.assertEqual(self.pieces(line), ['1/4'])
 
     def test_a_red_dearer_than_the_check_so_far_keeps_the_whole_go(self):
         line, _ = self.land(NAMES[1:], whole_red=True, price=99999)

@@ -3875,7 +3875,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             early = None
             failed_alone, passed_alone = Counter(), []
             starts, helper_starts, first_shards = 0, 0, set()
-            doubtful = False    # a go ended no plain way, or a whole piece went again
+            doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
 
             def over():
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
@@ -3967,7 +3967,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
-                reported = [] if speculative and flaky is not None else flaky
+                reported = None if flaky is None else []
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
                 if own.get(worker.RUN_MARKER):
                     # A stop ends this piece's own processes, never a sibling's that runs on.
@@ -3994,6 +3994,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not speculative:
                                 raise
                         finally:
+                            if reported and not speculative:
+                                flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
                             if there and (killed or code != helper.FULL):
                                 with writing:
@@ -4019,6 +4021,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
+                    # A test its own runner saw fail, then pass, may be any piece's: no plain end.
+                    if reported:
+                        doubtful = True
                     unclear = (killed or not ran_to_end(code) or bool(code) != bool(tests)
                                or only and (not set(tests) <= set(ran) <= set(only)
                                             or not code and set(ran) != set(only)))
@@ -4157,7 +4162,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     """A VM there takes piece after piece, to the one it gives back.  Here one place
                     at a time waits for a piece and its turn, and once it has them the next waits:
                     a thread for each waiting piece grew with the cut, not with the turns."""
-                    nonlocal early, helper_free
+                    nonlocal early, helper_free, doubtful
                     stays, alias, result = True, there and there.alias, None
                     while stays and (taken := pieces_left.next(over, alias)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
@@ -4185,7 +4190,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
                                     retired.append(trees.pop(there.alias))
                         if there and not back and flaky is not None:
-                            flaky.extend(helper.failed(there, shard, "flaky") or [])
+                            reported = helper.failed(there, shard, "flaky")
+                            if reported != []:    # unread, it may have named some
+                                doubtful = True
+                            flaky.extend(reported or [])
                         if there and code and log is not None:
                             home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
                         if back == helper.SHORT and (least := helper.short(request)) and log:
@@ -4419,7 +4427,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
             repeated = {}    # by index, the last red of a piece that already went whole again
-            omitted = set()    # the shares whose whole go a confirmed red left out (`settled_by`)
+            omitted = {}    # by share, why a confirmed red left out its whole go (`settled_by`)
             paused = {}    # confirmed pieces, until another piece passes their tests alone
             stopped_by = set().union(*confirmed.values())    # never reopen a check with unrun pieces
 
@@ -4612,11 +4620,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         for index in going:
                             shard = f"{index + 1}/{count}"
                             results[index] = named.get(index, results[index])
-                            omitted.add(shard)
-                            alones[shard] = (
+                            omitted[shard] = (
                                 "its failed tests passed run alone; its whole replay was omitted: "
                                 f"AK_SHARD={next(iter(confirmed))} already fails the check, "
-                                f"{' '.join(tests)} having failed again alone")
+                                f"{' '.join(tests)} having failed again alone\n"
+                                "what it printed: the failed output its flaky record below names")
                         break
                     if hold is None and not over():
                         turn_here(False)
@@ -4649,14 +4657,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             reds = sum(1 for code, *_ in started.values() if code)
             red_share, share = shares(reds, len(started) - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
-            # An omitted piece comes last: the first failure a person reads is the one confirmed.
+            # Diagnostics read the first failure line, or the last line, outside flaky records: an
+            # omitted piece's output stays in its record, and its note comes before any red.
             for shard, (code, piece, killed, _, _) in sorted(
-                    started.items(), key=lambda item: item[0] in omitted):
+                    started.items(), key=lambda item: item[0] not in omitted):
                 with piece.open("rb") as whole:
                     text = turns.cut_file(whole, 0, run_dir or activity.parent,
                                           f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
                                           red_share if code else share)
-                if code and not killed and alones[shard]:
+                if shard in omitted:
+                    text = omitted[shard]
+                elif code and not killed and alones[shard]:
                     text = f"{alones[shard]}\n{text}"
                 ended = ("killed at the limit" if killed else OUT_OF_MEMORY
                          if shard in starved else f"exit {code}")
