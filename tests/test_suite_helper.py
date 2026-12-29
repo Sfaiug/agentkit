@@ -726,6 +726,73 @@ class HelperMac(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
+    def test_the_helper_gets_the_requested_checkout_even_inside_another(self):
+        other = self.fake / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        self.git("-C", str(other), "checkout", "-qb", "other")
+        self.git("-C", str(other), "commit", "-q", "--allow-empty", "-m", "other")
+        wrong = self.git("-C", str(other), "rev-parse", "HEAD")
+        self.git("-C", str(other), "update-ref", "refs/remotes/origin/main", wrong)
+        self.git("-C", str(other), "remote", "set-head", "origin", "-d")
+        store = other / ".git"
+        inherited = {"GIT_DIR": str(store), "GIT_COMMON_DIR": str(store),
+                     "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": str(store / "index"),
+                     "GIT_OBJECT_DIRECTORY": str(store / "objects")}
+
+        self.startable(1)
+        repo = ("-C", str(self.repo))
+        key = gitcall.repository_id(self.repo)
+        base = self.git(*repo, "rev-parse", "HEAD")
+        self.git(*repo, "update-ref", "refs/remotes/origin/main", base)
+        (self.repo / "AGENTS.md").write_text("---\nsuite_image: Containerfile\n---\n")
+        recipe = b"FROM acme/base\nCOPY data /tmp/\n"
+        (self.repo / "Containerfile").write_bytes(recipe)
+        data = b"\xff\0\r\n"
+        (self.repo / "data").write_bytes(data)
+        self.git(*repo, "add", ".")
+        self.git(*repo, "commit", "-qm", "image")
+        chosen = self.git(*repo, "rev-parse", "HEAD")
+        self.git(*repo, "rm", "-q", "AGENTS.md", "Containerfile")
+        (self.repo / helper.RECIPE).write_bytes(recipe)
+        (self.repo / "data").write_bytes(b"next")
+        self.git(*repo, "commit", "-qam", "next")
+        head = self.git(*repo, "rev-parse", "HEAD")
+
+        for commit, known in ((None, []), (chosen, [base, wrong])):
+            parcel = io.BytesIO()
+            with patch.dict(os.environ, inherited):
+                helper._parcel(self.repo, "main", known, {}, parcel, commit=commit)
+                self.assertEqual({k: os.environ[k] for k in inherited}, inherited)
+            parcel.seek(0)
+            with tarfile.open(fileobj=parcel) as tar:
+                self.assertEqual(tar.extractfile("heads").read().decode().split(), [commit or head, base])
+                bundle = self.fake / "repo.bundle"
+                bundle.write_bytes(tar.extractfile("repo.bundle").read())
+            tips = self.git(*repo, "bundle", "list-heads", str(bundle)).split()
+            self.assertEqual(tips, [chosen, "HEAD"] if known else
+                             [head, "HEAD", base, "refs/remotes/origin/main"])
+            self.git(*repo, "bundle", "verify", str(bundle))
+
+        def send(commit, warm=False):
+            return helper.start(1, 512, self.repo, lambda _: None, "true", one=True,
+                                commit=commit, warm=warm)
+
+        with patch.dict(os.environ, inherited):
+            self.assertEqual(helper.places(1, 512, self.repo), 1)
+            self.assertEqual(send(wrong), (None, f"cannot read commit {wrong}"))
+            for commit, warm in ((None, False), (chosen, False), (chosen, True)):
+                away, why = send(commit, warm)
+                self.assertIsNotNone(away, why)
+                self.assertEqual((away.repo, away.branch, away.default),
+                                 (key, "" if commit else "main", "main"))
+                tree = self.root / away.key
+                self.assertEqual((tree / "heads").read_text(), f"{commit or head} {base}\n")
+                self.assertEqual((tree / "image/Containerfile").read_bytes(), recipe)
+                self.assertEqual((tree / "context/data").read_bytes(), data if commit else b"next")
+                helper.finish(away)
+        self.assertEqual(self.git("-C", str(other), "rev-parse", "origin/main"), wrong)
+        self.assertEqual(self.git(*repo, "rev-parse", "HEAD"), head)
+
     def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
         self.startable(1)
         known, logs = helper._known, []
