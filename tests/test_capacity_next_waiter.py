@@ -134,6 +134,25 @@ class NextLightweightWaiter(unittest.TestCase):
         for took in ([], [1, 30], [-1], [True], ["1"], "1", [float("nan")]):
             ordinary(last_in=start, took=took)
 
+    def test_moving_line_checks_before_a_shortened_poll(self):
+        # 72 waiting gives 12 steps. They fit the remaining time down to half a poll.
+        for place, left, promote, sleeps in ((6, 18, True, [9]), (3, 4, True, [3.75]),
+                                             (3, 4, False, [3.75, .25]), (3, 1, False, [1])):
+            with self.subTest(place=place, left=left, promote=promote):
+                line = [f"20990101-{i:04d}-acme-{left}-{promote}" for i in range(72)]
+                run_id, start = line[place], BASE + 30 * place / len(line) + 30 - left
+                history.start_run(run_id, repo="acme", started_at=start)
+                self.write_queue(start, line, last_in=start, took=[.7])
+                heads = []
+                clock = FakeClock(start, lambda c, s: (
+                    c.advance(s), self.write_queue(c.wall, line[place:] if promote else line)))
+                calls = self.run_waiter(run_id, 30, clock, began=start, since=start, version="old",
+                                        head_fn=lambda _: heads.append(clock.mono) or "new")
+                self.assertEqual(clock.sleeps, sleeps)
+                self.assertEqual(heads, [] if promote else [start + left])
+                self.assertEqual(history.get(run_id)["slot_wait_seconds"], sum(sleeps))
+                self.assertEqual(calls, [(LAUNCH[0], list(LAUNCH), f"{start} {start + sum(sleeps)}")])
+
     def test_several_promotions_in_one_poll(self):
         line = [f"20990101-000{n}-acme-fast" for n in range(6)]
         run_id, offset = line[2], 30.0 * 2 / len(line)  # third in line: 2 runs ahead
