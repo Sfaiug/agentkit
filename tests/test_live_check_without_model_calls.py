@@ -74,6 +74,8 @@ class LiveCheckWithoutModelCalls(unittest.TestCase):
         # the real entry and setup with the real accounting, a passing fixture per real check that
         # says it ran, and the real verdict
         stub = SMOKE[:SMOKE.index('export PATH="$REPO/bin:$PATH"')]
+        # A seat's tmux server can inherit the environment before 6h opens a seat.
+        stub += 'test -z "${NO_COLOR+x}" || exit 1\n'
         stub += 'WORK="$HOME/work"; mkdir -p "$WORK"; . "$REPO/tests/acceptance.sh"\n'
         stub += "".join(f"# --- {name}: fixture\necho 'ran {name}'; ok '{name} fixture'\n"
                         for name in sorted(NAMED))
@@ -84,7 +86,8 @@ class LiveCheckWithoutModelCalls(unittest.TestCase):
         for fake in ("docker", "timeout"):
             (root / fake).write_text("#!/bin/sh\n")
             (root / fake).chmod(0o755)
-        env.update(HOME=str(root), PATH=f"{root}:{env['PATH']}", AGENTKIT_ACCEPTANCE_REQUIRED="1")
+        env.update(HOME=str(root), PATH=f"{root}:{env['PATH']}", AGENTKIT_ACCEPTANCE_REQUIRED="1",
+                   NO_COLOR="1")
         ran = {}
         for asked in ({"AK_LIVE_NO_MODEL_CALLS": "1"}, {}):
             proc = subprocess.run(["bash", "tests/live.sh"], cwd=root, env={**env, **asked},

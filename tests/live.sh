@@ -19,4 +19,6 @@ if [ -n "${AK_LIVE_FAILED:-}" ]; then
   : >"$AK_LIVE_FAILED.skipped"
 fi
 unset AK_SHARD AK_ONLY   # host certification always exercises the whole live suite
+# The seat probe needs agy's grey to tell a hint from a draft. Clear this before tmux starts.
+unset NO_COLOR
 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/smoke.sh"
