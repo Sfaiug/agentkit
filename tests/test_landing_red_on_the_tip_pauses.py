@@ -799,6 +799,19 @@ class RedOnTheTip(unittest.TestCase):
                 self.assert_cleaned()
         with gate.checkout_artifacts(self.repo, set()):
             pass
+        run.git(self.repo, "config", "core.ignoreStat", "false")
+        (self.repo / "docs").mkdir()
+        self.advance(**{"docs/guide.txt": "Guide\n", "test_tax.sh": "exit 1\n"})
+        sparse_old = run.git(self.repo, "rev-parse", "HEAD")
+        sparse_tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.advance(**{"test_tax.sh": "test -f base.txt\n"})
+        sparse_new = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "sparse-checkout", "set", "--cone", "src")
+        with patch.dict(os.environ, **inherited):
+            self.assertEqual(land._passed_on_newer_target(
+                first, state, sparse_old, "origin/main", sparse_tree, NAMING, ["test_tax.sh"],
+                lambda _: None), sparse_new)
+        self.assert_cleaned()
 
 
 if __name__ == "__main__":

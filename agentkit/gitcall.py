@@ -1410,7 +1410,7 @@ def _diff_paths(wt, *args, env=None, check=False, ignore_submodules="none"):
     return [p for p in out.split("\0") if p]
 
 
-def hidden_edits(wt, env, wanted):
+def hidden_edits(wt, env, wanted, *, skip_absent_sparse=False):
     """The tracked paths `wanted` picks that differ from the index where an index flag
     (assume-unchanged, skip-worktree) keeps them out of Git's own listings."""
     entries = _listing(wt, "-c", "advice.sparseIndexExpanded=false",
@@ -1419,7 +1419,8 @@ def hidden_edits(wt, env, wanted):
     for entry in filter(None, entries.split("\0")):
         tag, staged = entry.split(" ", 1)
         path = staged.partition("\t")[2]
-        if (tag.islower() or tag == "S") and wanted(path):
+        if (tag.islower() or tag == "S" and (not skip_absent_sparse
+                                             or os.path.lexists(Path(wt, path)))) and wanted(path):
             flagged.add(path)
         elif path.rpartition("/")[2] != ".gitattributes":
             continue
