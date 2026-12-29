@@ -154,12 +154,14 @@ class GcSweep(Sandbox):
         for path in watched:
             self.assertEqual(path.lstat().st_atime_ns, 1000 * 10**9)
 
-    def test_zero_estimate_excludes_shared_files_and_non_file_actions(self):
+    def test_zero_estimate_excludes_outside_links_and_non_file_actions(self):
         one, two = self.root / "one", self.root / "two"
         one.write_bytes(b"x" * 8192)
         os.link(one, two)
+        size = one.stat().st_blocks * 512
+        self.assertIn(f"estimate of {size} bytes of file data", self.estimate(one, two))
         path = str(self.repo / "tracked")
-        line = self.estimate(one, two, extra=[
+        line = self.estimate(one, one, extra=[
             dict(kind="merged-log", action="compress", path=path),
             dict(kind="gone-job", action="stop", path=path),
             dict(kind="conversation", action="remove", path=path, id=path),
@@ -167,6 +169,75 @@ class GcSweep(Sandbox):
         self.assertIn("incomplete estimate of 0 bytes of file data", line)
         self.assertIn("disk may gain less", line)
         self.assertIn("compressions excluded", line.lower())
+
+    def test_automatic_estimate_counts_all_names_across_overlapping_removals_once(self):
+        a, b = self.root / "a", self.root / "b"
+        a.mkdir()
+        b.mkdir()
+        data = a / "data"
+        data.write_bytes(b"x" * 16384)
+        os.link(data, b / "data")
+        for path in (a, b, data):
+            os.utime(path, (1000, 1000))
+        size = data.stat().st_blocks * 512
+        self.assertGreater(size, 0)
+        self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(a, data, a))
+        with patch.object(os, "scandir", wraps=os.scandir) as scan:
+            line = self.estimate(a, b, a, data)
+        self.assertEqual(scan.call_count, 2)
+        self.assertIn(f"estimate of {size} bytes of file data", line)
+        self.assertNotIn("incomplete", line)
+        for path in (a, b, data):
+            self.assertEqual(path.stat().st_atime_ns, 1000 * 10**9)
+        os.link(data, self.root / "outside")
+        self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(a, b, a, data))
+
+    def test_a_moving_link_cannot_stand_in_for_an_outside_name(self):
+        a, b = self.root / "a", self.root / "b"
+        a.mkdir()
+        b.mkdir()
+        kept, good = self.root / "outside", self.root / "good"
+        kept.write_bytes(b"k" * 16384)
+        os.link(kept, a / "data")
+        good.write_bytes(b"g" * 8192)
+        size = good.stat().st_blocks * 512
+        scan = os.scandir
+
+        def moving(fd):
+            for dest, src in ((b, a), (a, b)):
+                if os.path.samestat(os.fstat(fd), dest.stat()) and (src / "data").exists():
+                    (src / "data").rename(dest / "data")
+            return scan(fd)
+
+        with patch.object(os, "scandir", moving):
+            line = self.estimate(a, b, good)
+        self.assertIn(f"incomplete estimate of {size} bytes of file data", line)
+        self.assertEqual(kept.stat().st_nlink, 2)
+
+    def test_moving_a_verified_parent_only_loses_its_shared_file(self):
+        a, b = self.root / "a", self.root / "b"
+        a.mkdir()
+        b.mkdir()
+        (a / "first").write_bytes(b"x" * 16384)
+        os.link(a / "first", b / "second")
+        good = b / "good"
+        good.write_bytes(b"g" * 8192)
+        os.link(good, b / "other")
+        size = good.stat().st_blocks * 512
+        opening = os.open
+        seen = False
+
+        def move(name, flags, **kwargs):
+            nonlocal seen
+            if name == "second":
+                if seen:
+                    a.rename(self.root / "kept")
+                seen = True
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", move):
+            line = self.estimate(a, b)
+        self.assertIn(f"incomplete estimate of {size} bytes of file data", line)
 
     def test_automatic_estimate_keeps_verified_data_on_read_and_mount_failures(self):
         tree = self.root / "tree"
