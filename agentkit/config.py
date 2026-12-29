@@ -2540,7 +2540,7 @@ def replace_config(path, text, mode=0o600):
     """Replace `path` atomically, keeping an existing file's mode or giving a new one `mode`."""
     path = Path(path)
     try:
-        mode = path.stat().st_mode & 0o777
+        mode = stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
         pass
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
@@ -2552,7 +2552,8 @@ def replace_config(path, text, mode=0o600):
             raise
         with handle:
             handle.write(text)
-            # fchmod bypasses umask so a new file stays readable/writable and an old one keeps its mode.
+            handle.flush()
+            # fchmod after flushing bypasses umask and keeps special mode bits write() would clear.
             os.fchmod(handle.fileno(), mode)
         os.replace(name, path)
     except BaseException:

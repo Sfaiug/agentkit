@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, retention
-from agentkit.harness import claude, codex
+from agentkit.harness import antigravity, claude, codex
 from test_capacity_reserve_before_slots import nfs_flock
 
 
@@ -280,10 +281,12 @@ class SeatTrustsItsFolder(unittest.TestCase):
         codex_dir = self.root / ".codex"
         codex_dir.mkdir()
         codex_dir.chmod(0o755)
-        stale = f"{self.root / '.agentkit' / 'wt' / 'gone'}"
+        agy = antigravity.config_entries()["file"]
+        agy.parent.mkdir(parents=True)
+        stale = str(self.root / ".agentkit" / "wt" / "gone")
         cases = (
             (self.root / ".claude.json", json.dumps({"projects": {stale: {}}}), 0o600),
-            (codex_dir / "config.toml", f'[projects."{stale}"]\ntrust_level = "trusted"\n', 0o640),
+            (codex_dir / "config.toml", f'[projects."{stale}"]\ntrust_level = "trusted"\n', 0o2640),
         )
         with patch.object(config, "HOME", self.root / ".agentkit"):
             for path, text, mode in cases:
@@ -295,16 +298,36 @@ class SeatTrustsItsFolder(unittest.TestCase):
                         self.assertTrue(retention.prune_harness(path))
                     finally:
                         os.umask(previous)
-                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+            agy.write_text("{}")
+            agy.chmod(0o2640)
+            (self.root / ".claude.json").chmod(0o2640)
             previous = os.umask(0o400)
             try:
                 claude.account_config()
                 codex.install_defaults()
+                antigravity.register_mcp({"acme": {"url": "http://localhost:8931/mcp"}})
             finally:
                 os.umask(previous)
-        self.assertEqual((self.root / ".claude.json").stat().st_mode & 0o777, 0o600)
-        self.assertEqual((codex_dir / "config.toml").stat().st_mode & 0o777, 0o640)
-        self.assertEqual(codex_dir.stat().st_mode & 0o777, 0o755)
+        for path in (self.root / ".claude.json", codex_dir / "config.toml", agy):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o2640)
+        self.assertEqual(stat.S_IMODE(codex_dir.stat().st_mode), 0o755)
+
+    def test_codex_trusts_through_symlink_to_missing_target(self):
+        cfg = self.root / ".codex" / "config.toml"
+        cfg.parent.mkdir()
+        shared = self.root / "dotfiles" / "codex.toml"
+        shared.parent.mkdir()
+        cfg.symlink_to(shared)
+        previous = os.umask(0o200)
+        try:
+            self.codex_launch()
+        finally:
+            os.umask(previous)
+        self.assertTrue(cfg.is_symlink())
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o600)
+        self.assertEqual(tomllib.loads(shared.read_text())["projects"][self.here],
+                         {"trust_level": "trusted"})
 
 
 if __name__ == "__main__":

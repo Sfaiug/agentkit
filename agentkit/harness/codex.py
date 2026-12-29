@@ -2567,6 +2567,23 @@ def _outside(data, names):
     return {**rest, "mcp_servers": kept} if kept else rest
 
 
+def _open_append(path):
+    """Open `path` for read/append, returning `(fd, created)` without altering existing modes."""
+    try:
+        return os.open(path, os.O_RDWR | os.O_APPEND), False
+    except FileNotFoundError:
+        pass
+    try:
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600), True
+    except FileExistsError:
+        pass
+    try:
+        return os.open(path, os.O_RDWR | os.O_APPEND), False
+    except FileNotFoundError:
+        # Symlink to a missing target: O_CREAT|O_EXCL sees the link itself as existing.
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), True
+
+
 def trust_here():
     """Mark the launch's cwd trusted in ~/.codex/config.toml, which every account's home links
     to, so the seat opens on its prompt rather than on "do you trust this folder?".
@@ -2582,15 +2599,7 @@ def trust_here():
     entry = f"\n[projects.{json.dumps(here, ensure_ascii=False)}]\ntrust_level = \"trusted\"\n"
     try:
         with _config_lock(path):
-            created = False
-            try:
-                fd = os.open(path, os.O_RDWR | os.O_APPEND)
-            except FileNotFoundError:
-                try:
-                    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
-                    created = True
-                except FileExistsError:
-                    fd = os.open(path, os.O_RDWR | os.O_APPEND)
+            fd, created = _open_append(path)
             try:
                 fh = os.fdopen(fd, "a+", encoding="utf-8")
             except BaseException:
