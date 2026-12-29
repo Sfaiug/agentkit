@@ -826,7 +826,7 @@ def job_block_line(job):
     return f"job {job['job_id']}: {', '.join(parts) if parts else 'no tasks'}"
 
 
-def job_now(job, alive, cfg=None, index=None):
+def job_now(job, alive, cfg=None, index=None, *, reap=None):
     """The job as its runs stand now, for `ak run status`.
 
     A job writes a task's word and line when the task settles and never again, so a run
@@ -838,11 +838,12 @@ def job_now(job, alive, cfg=None, index=None):
     to its seat, or once the task's run is `settled`.  The job's record is never written; its
     runs are reaped as the listing reaps every run, so a dead loop reads as one.
     """
+    reap = reap or handback.reap
     handed = ((job.get("card_sent") or {}).get("kind") == "handback"
               or bool(job.get("handback_pending")))
     tasks = []
     for task in job["tasks"]:
-        run_state = handback.reap(config.RUNS / task["run_id"], {}) if task.get("run_id") else {}
+        run_state = reap(config.RUNS / task["run_id"], {}) if task.get("run_id") else {}
         if run_state.get("state") and (not alive or task.get("state") in JOB_TERMINAL):
             ended = run_state["state"] in record.ENDED
             # a merge is merged whatever today's config makes of its review's providers
