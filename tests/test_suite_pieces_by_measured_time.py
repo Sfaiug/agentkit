@@ -306,14 +306,12 @@ class SilentLandings(LiveRuns):
         suite_times.keep(self.repo, self.log)
         self.assertEqual(self.silent(), (False, True, False))
         self.declare("new check")
-        spawn, asked = subprocess.Popen, []
+        spawn, prompts, shown = subprocess.Popen, set(), []
 
         def observe(cmd, *args, **kw):
-            asked.append([kw["env"].get(name) for name in (
-                "GIT_TERMINAL_PROMPT", "GH_PROMPT_DISABLED")])
+            prompts.add((kw["env"].get("GIT_TERMINAL_PROMPT"), kw["env"].get("GH_PROMPT_DISABLED")))
             if "show" in cmd:     # may fetch in a partial clone: with the caller's credentials
-                self.assertEqual(kw["env"].get("GIT_ASKPASS"), "/acme/askpass")
-                self.assertEqual(kw["env"].get("GIT_CONFIG_COUNT"), "0")
+                shown.append((kw["env"].get("GIT_ASKPASS"), kw["env"].get("GIT_CONFIG_COUNT")))
             return spawn(cmd, *args, **kw)
 
         store = str(self.repo / ".git")
@@ -322,7 +320,8 @@ class SilentLandings(LiveRuns):
                         GIT_CONFIG_COUNT="0", GIT_TERMINAL_PROMPT="1"), \
                 patch.object(subprocess, "Popen", observe):
             self.assertEqual(self.silent(), (False, True, False))
-        self.assertEqual({tuple(each) for each in asked}, {("0", "1")})
+        self.assertEqual(prompts, {("0", "1")})
+        self.assertEqual(shown, [("/acme/askpass", "0")])
 
     def test_a_run_keeping_no_key_counts_until_another_checkout_of_the_name_is_known(self):
         self.landed("old", self.repo)
