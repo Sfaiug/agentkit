@@ -1312,6 +1312,26 @@ def _building(runs, observed=None):
     return [scope for scope, weight in weights.items() if weight < CPU_WEIGHT_MAX]
 
 
+def building_cpu(runs, *, during):
+    """(used, waited) in cores for lower-weight builders (`_building`) across `during()`, or
+    (None, None) where readings are injected, no builders are found, or any counter is missing,
+    ambiguous, reset, or moved.  `during()` runs once even when nothing is sampled."""
+    if _injected() is not None:
+        during()
+        return None, None
+    runs = runs() if callable(runs) else runs
+    scopes = _building(runs) if runs is not None else None
+    if not scopes:
+        during()
+        return None, None
+    stalls = [scope / "cpu.pressure" for scope in scopes]
+    targets = [*scopes, *stalls]
+    rates, _ = _sample_cpu(targets, identities={}, during=during)
+    if not rates.steady.issuperset(targets):
+        return None, None
+    return _combine_rates(rates, scopes), _combine_rates(rates, stalls)
+
+
 def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, own=None):
     """Map yielding siblings to their paths from `within`, or None for a host-wide count.
     Return None where this process takes no CPU from its siblings.

@@ -39,6 +39,7 @@ class FakeClock:
         return now
 
     time, monotonic = (lambda self: self._read(self.wall)), (lambda self: self._read(self.mono))
+    monotonic_ns = lambda self: round(self._read(self.mono) * 10**9)
     reading = lambda self: host.IdleReading(self.boot_ns, self.idle_ticks, self.clk_tck)
 
     def sleep(self, seconds):
@@ -59,6 +60,7 @@ class CapacityCpuWake(Sandbox):
         self.enterContext(patch.object(gate, "SLOT_POLL", 30.0))
         self.enterContext(patch.object(gate, "STARTING", 180.0))
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=200.0))
+        self.enterContext(patch.object(gate.orch, "run_slice_cgroup", lambda: self.root / "no-runs"))
 
     def queued(self, name, clock, **extra):
         directory = config.RUNS / name
@@ -84,6 +86,7 @@ class CapacityCpuWake(Sandbox):
         self.looks = []     # when the cheap load was read; it reads calm unless a test says otherwise
         cb = (lambda b: pickups.append((clock.mono - START, b))) if between is ... else between
         with patch.object(gate, "time", clock), patch.object(history, "time", clock), \
+                patch.object(host, "time", clock), \
                 patch.object(host, "host_readings", side_effect=lambda *_, **__: (
                     polls.append(clock.mono - START), readings(clock) if callable(readings) else readings)[1]), \
                 patch.object(os, "getloadavg", side_effect=lambda: (
@@ -490,6 +493,104 @@ class CapacityCpuWake(Sandbox):
                     self.memory_wait(name, SHORT, on_sleep=taken, done=False)
                 self.assertEqual(history.get(name)["slot_wait_seconds"], 14.0)
                 self.assertLessEqual(change.items(), record.read_state(config.RUNS / name).items())
+
+    def test_worker_relief_rechecks_when_host_stays_busy(self):
+        def write_scope(scope, weight, used_us, wait_us):
+            scope.mkdir(parents=True, exist_ok=True)
+            if weight is not None:
+                (scope / "cpu.weight").write_text(f"{weight}\n")
+            if used_us is not None:
+                (scope / "cpu.stat").write_text(f"usage_usec {used_us}\n")
+            if wait_us is not None:
+                (scope / "cpu.pressure").write_text(
+                    f"some avg10=0.00 avg60=0.00 avg300=0.00 total={wait_us}\n"
+                    f"full avg10=0.00 avg60=0.00 avg300=0.00 total={wait_us}\n")
+
+        def run_case(name, steps, readings, *, weight=1, idle=None, setup=None, mutate=None, injected=False):
+            runs = self.root / f"runs-{name}"
+            scope = runs / "builder.scope"
+            totals = [100_000, 100_000]
+            write_scope(scope, weight, *totals)
+            setup and setup(runs, scope)
+
+            def on_sleep(clock, seconds):
+                clock.advance(seconds, idle_ticks=0)
+                use_rate, wait_rate = steps[min(len(clock.sleeps) - 1, len(steps) - 1)]
+                totals[0] += round(use_rate * seconds * 1e6)
+                totals[1] += round(wait_rate * seconds * 1e6)
+                if (scope / "cpu.stat").exists():
+                    (scope / "cpu.stat").write_text(f"usage_usec {totals[0]}\n")
+                if (scope / "cpu.pressure").exists():
+                    (scope / "cpu.pressure").write_text(
+                        f"some avg10=0.00 avg60=0.00 avg300=0.00 total={totals[1]}\n"
+                        f"full avg10=0.00 avg60=0.00 avg300=0.00 total={totals[1]}\n")
+                mutate and mutate(runs, scope, len(clock.sleeps), seconds)
+
+            clock = FakeClock(on_sleep)
+            env = {"AK_HOST_READINGS": json.dumps(STARVED)} if injected else {}
+            locator = (lambda: self.fail("live cgroup read")) if injected else (lambda: runs)
+            with patch.dict(os.environ, env), patch.object(gate.orch, "run_slice_cgroup", locator):
+                state, polls, pickups, idles = self.run_wait(self.queued(name, clock), clock, readings, idle=idle)
+            return state, clock, polls, pickups, idles
+
+        # Lower-weight builder gaining 0.6 cores vs 0.2 stall (or exact equality) rechecks at 6 s with zero host idle.
+        for tag, rates in (("relief", (0.6, 0.2)), ("equal", (0.4, 0.4))):
+            with self.subTest(case=tag):
+                state, clock, polls, pickups, idles = run_case(
+                    f"b-{tag}", [rates], lambda c: STARVED if c.mono == START else HOST)
+                self.assertEqual((state["state"], clock.sleeps, polls, pickups, idles,
+                                  history.get(f"b-{tag}")["slot_wait_seconds"], self.wait_kinds(f"b-{tag}")),
+                                 ("running", [6.0], [0.0, 6.0], [(6.0, None)], [0.0, 6.0], 6.0, [(START, START + 6.0, "cpu")]))
+
+        # Pressure through the first step delays the early recheck until step 2 (12 s).
+        _, clock, polls, pickups, idles = run_case(
+            "b-step2", [(0.2, 0.6), (0.6, 0.2)], lambda c: STARVED if c.mono < START + 12.0 else HOST)
+        self.assertEqual((clock.sleeps, polls, pickups, idles, history.get("b-step2")["slot_wait_seconds"],
+                          self.wait_kinds("b-step2")),
+                         ([6.0, 6.0], [0.0, 12.0], [(12.0, None)], [0.0, 6.0, 12.0], 12.0, [(START, START + 12.0, "cpu")]))
+
+        # If memory falls (or CPU stays starved) on that first recheck, keep the original 30 s deadline and actual wait.
+        for tag, after_6, kinds in (
+                ("mem-fall", {**HOST, "free_mb": 256.0}, [(START, START + 6.0, "cpu"), (START + 6.0, START + 30.0, "memory")]),
+                ("false-pos", STARVED, [(START, START + 30.0, "cpu")])):
+            with self.subTest(case=tag):
+                _, clock, polls, _, idles = run_case(
+                    f"b-{tag}", [(0.6, 0.2)],
+                    lambda c, a=after_6: STARVED if c.mono == START else (a if c.mono < START + 30.0 else HOST))
+                self.assertEqual((clock.sleeps, polls, idles, history.get(f"b-{tag}")["slot_wait_seconds"],
+                                  self.wait_kinds(f"b-{tag}")),
+                                 ([6.0, 24.0], [0.0, 6.0, 30.0], [0.0, 6.0], 30.0, kinds))
+
+        # Continued pressure, zero use, top-weight-only, stalled peer, missing/reset counters, damaged idle, and injected readings give no hint.
+        lander_us, peer_us = [100_000], [100_000]
+        for tag, steps, kw, sleeps in (
+                ("continued", [(0.2, 0.6)], {}, [6.0] * 5),
+                ("zero-use", [(0.0, 0.0)], {}, [6.0] * 5),
+                ("top-weight", [(0.6, 0.2)], {"weight": host.CPU_WEIGHT_MAX}, [6.0] * 5),
+                ("lander-busy", [(0.2, 0.6)], {
+                    "setup": lambda r, _s: write_scope(r / "lander.scope", host.CPU_WEIGHT_MAX, lander_us[0], 0),
+                    "mutate": lambda r, _s, _n, sec: (
+                        lander_us.__setitem__(0, lander_us[0] + round(2.0 * sec * 1e6)),
+                        write_scope(r / "lander.scope", host.CPU_WEIGHT_MAX, lander_us[0], 0))}, [6.0] * 5),
+                ("stalled-peer", [(0.6, 0.2)], {
+                    "setup": lambda r, _s: write_scope(r / "peer.scope", 1, 100_000, peer_us[0]),
+                    "mutate": lambda r, _s, _n, sec: (
+                        peer_us.__setitem__(0, peer_us[0] + round(0.5 * sec * 1e6)),
+                        write_scope(r / "peer.scope", 1, 100_000, peer_us[0]))}, [6.0] * 5),
+                ("no-stat", [(0.6, 0.2)], {"setup": lambda _r, s: (s / "cpu.stat").unlink()}, [6.0] * 5),
+                ("no-pressure", [(0.6, 0.2)], {"setup": lambda _r, s: (s / "cpu.pressure").unlink()}, [6.0] * 5),
+                ("no-weight", [(0.6, 0.2)], {"setup": lambda _r, s: (s / "cpu.weight").unlink()}, [6.0] * 5),
+                ("lost-mid-step", [(0.6, 0.2)], {"mutate": lambda _r, s, n, _sec: n == 1 and (s / "cpu.pressure").unlink()}, [6.0] * 5),
+                ("reset-stall", [(0.6, 0.2)], {
+                    "setup": lambda _r, s: write_scope(s, 1, 100_000, 10_000_000),
+                    "mutate": lambda _r, s, n, _sec: write_scope(s, None, None, 10_000_000 - n * 1_000_000)}, [6.0] * 5),
+                ("bad-idle", [(0.6, 0.2)], {"idle": lambda c, n: c.reading() if n == 1 else None}, [6.0, 24.0]),
+                ("injected", [(0.6, 0.2)], {"injected": True}, [6.0] * 5)):
+            with self.subTest(case=tag):
+                _, clock, polls, _, _ = run_case(
+                    f"b-{tag}", steps, lambda c: STARVED if c.mono < START + 30.0 else HOST, **kw)
+                self.assertEqual((clock.sleeps, polls, history.get(f"b-{tag}")["slot_wait_seconds"]),
+                                 (sleeps, [0.0, 30.0], 30.0))
 
 
 if __name__ == "__main__":
