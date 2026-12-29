@@ -501,6 +501,32 @@ class ReturningResume(WorkingResume):
             self.assertEqual(run.cmd_resume(self.argv), 1)
         self.untouched(snap[0], expected_log)
 
+    def test_admitted_resume_leaves_the_queue_reason_behind(self):
+        queued = record.read_state(self.target)
+        self.assertEqual((queued["state"], queued["slot_waiting"], queued["slot_wait_reason"], queued["slot_wait_kind"]),
+                         ("queued", True, gate.slot_line(1), "count"))
+        began, since = map(float, self.counted.split())
+        clock = Clock(lambda _: self.fail("an extra poll"))
+        clock.time = clock.monotonic = lambda: since + 3
+        argv = [str(REPO / "bin" / "ak"), "run", "resume", *self.argv]
+        running = []
+
+        def work(*args, **kw):
+            running.append(record.read_state(self.target))
+            return self.work(*args, **kw)
+
+        with patch.object(sys, "argv", argv), patch.object(sys, "orig_argv", [sys.executable, *argv]), \
+                patch.object(gate, "time", clock), patch.object(worker, "call", side_effect=submitting(work)):
+            self.assertEqual(run.cmd_resume(self.argv), 0, self.log_path.read_text())
+        self.passed()
+        self.assertEqual(history.get(self.target.name)["slot_wait_seconds"], clock.time() - began)
+        self.assertEqual([s["state"] for s in running], ["running", "running"])
+        for state in [*running, record.read_state(self.target)]:
+            self.assertEqual((state["slot_waiting"], state["slot_waited"], state["queued_at"]), (False, True, queued["queued_at"]))
+            self.assertEqual((state["started_at"], state["slot_started_at"], state["ak_checkout"]), (queued["started_at"], clock.time(), str(REPO)))
+            self.assertNotIn("slot_wait_reason", state)
+            self.assertNotIn("slot_wait_kind", state)
+
     def test_its_own_return_is_admitted_with_its_counted_wait_and_fingerprint(self):
         began, since = map(float, self.counted.split())
         self.assertEqual(history.get(self.target.name)["slot_wait_seconds"], since - began)
