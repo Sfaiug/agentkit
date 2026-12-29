@@ -6,20 +6,13 @@ walk ends so a rename between trees cannot earn the same blocks twice, even with
 one filesystem timestamp tick.
 """
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 import ctypes
 import os
 from pathlib import Path
 import stat
-import struct
-from typing import NamedTuple
 
 from . import retention
-
-
-class Estimate(NamedTuple):
-    bytes: int
-    incomplete: bool
 
 
 def _mount(fd):
@@ -52,25 +45,9 @@ def _opened(parent, name, flags):
         os.close(fd)
 
 
-def _changes(queue):
-    changed = set()
-    header = struct.Struct("iIII")  # inotify_event, followed by its padded name
-    while True:
-        try:
-            events = os.read(queue, 65536)
-        except BlockingIOError:
-            return changed
-        offset = 0
-        while offset < len(events):
-            watch, _, _, length = header.unpack_from(events, offset)
-            if watch < 0:
-                raise OSError("lost directory changes")
-            changed.add(watch)
-            offset += header.size + length
-
-
 def estimate(plan):
-    roots = set()
+    """Return allocated file bytes and whether any planned data was unverifiable."""
+    roots = {}
     incomplete = False
     for item in plan:
         if item["action"] != "remove" or "id" in item or item.get("kind") in ("branch", "remote-branch"):
@@ -79,82 +56,104 @@ def estimate(plan):
         if path.is_absolute():
             if ".." in path.parts or not path.name:
                 incomplete = True
-            else:
-                roots.add(Path("/", *path.parts[1:]))
+                continue
+            node = roots
+            for part in path.parts[1:]:
+                node = node.setdefault(part, {})
+            node["."] = True  # Remove this entry as well as any named descendants.
     if not roots:
-        return Estimate(0, incomplete)
+        return 0, incomplete
 
     libc = ctypes.CDLL(None)
     if not hasattr(libc, "inotify_init1") or not hasattr(os, "O_PATH"):
-        return Estimate(0, True)
+        return 0, True
     queue = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
     if queue < 0:
-        return Estimate(0, True)
+        return 0, True
     watched, file_parents = set(), {}
 
-    def visit(parent, name, mount, tree, root=False):
+    def scan(fd, info, planned, children, mount):
         nonlocal incomplete
+        size = 0
+        try:
+            with _opened(fd, ".", retention.read_flags(directory=True)) as (read, opened):
+                _verify(info, opened)
+                if _mount(read) != mount:
+                    raise OSError("directory mount changed")
+                with os.scandir(read) as entries:
+                    for entry in entries:
+                        branch = planned.pop(entry.name, {})
+                        branch["."] = True
+                        size += visit(read, entry.name, branch, children, mount, parent_watched=True)
+        except OSError:
+            incomplete = True
+        return size
+
+    def visit(parent, name, planned, tree, mount=None, parent_watched=False):
+        nonlocal incomplete
+        take = planned.pop(".", False)
+        children = {}
+        watch = None
         try:
             before = os.lstat(name, dir_fd=parent)
             directory = stat.S_ISDIR(before.st_mode)
-            if not directory and not stat.S_ISREG(before.st_mode):
-                return 0
-            flags = retention.read_flags(directory=True) if directory else os.O_PATH
-            with _opened(parent, name, flags) as (fd, info):
+            if not directory:
+                if planned:
+                    incomplete = True
+                if not take or not stat.S_ISREG(before.st_mode):
+                    return 0
+            with _opened(parent, name, os.O_PATH) as (fd, info):
                 _verify(info, before)
-                if mount is None or _mount(fd) != mount:
-                    raise OSError("unknown or nested mount")
+                if take and mount is None:
+                    mount = _mount(parent)
+                    if mount is None:
+                        raise OSError("unknown mount")
+                if mount is not None and _mount(fd) != mount:
+                    raise OSError("nested mount")
                 size = 0 if directory else info.st_blocks * 512
-                if not directory and not root:
+                if not directory and parent_watched:
                     return size
-                # IN_ATTRIB, IN_MOVE, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MOVE_SELF.
-                watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0xfc4)
-                key = info.st_dev, info.st_ino
-                if watch < 0 or key in watched:
-                    raise OSError("cannot verify a distinct entry")
-                watched.add(key)
-                children = {}
-                if directory:
-                    try:
-                        with os.scandir(fd) as entries:
-                            for entry in entries:
-                                size += visit(fd, entry.name, mount, children)
-                    except OSError:
+                if take:
+                    key = info.st_dev, info.st_ino
+                    if key in watched:
+                        raise OSError("duplicate entry")
+                    # IN_ONESHOT removes the watch on attribute, name or directory changes.
+                    watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000fc4)
+                    if watch < 0:
                         incomplete = True
-                else:
-                    # A bind alias can name a file directly under a directory we also list.
-                    folder = os.fstat(parent)
-                    file_parents[watch] = folder.st_dev, folder.st_ino
-            tree[watch] = size, children
+                        watch = None
+                    else:
+                        watched.add(key)
+                        if directory:
+                            size = scan(fd, info, planned, children, mount)
+                        else:
+                            # A bind alias can name a file under a directory we also list.
+                            folder = os.fstat(parent)
+                            file_parents[watch] = folder.st_dev, folder.st_ino
+                # A failed listing can still allow lookup of explicitly planned names.
+                for child, branch in planned.items():
+                    size += visit(fd, child, branch, children, mount, parent_watched=watch is not None)
+            if watch is None:
+                tree.update(children)
+            else:
+                tree[watch] = size, children
         except (OSError, ValueError, RecursionError):
             incomplete = True
         return 0
 
     try:
-        pending = []
-        for path in sorted(roots):
-            if any(parent in roots for parent in path.parents):
-                continue
-            tree = {}
-            try:
-                with ExitStack() as stack:
-                    parent = None
-                    for part in path.parts[:-1]:
-                        parent, _ = stack.enter_context(_opened(parent, part, os.O_PATH | os.O_DIRECTORY))
-                    visit(parent, path.name, _mount(parent), tree, root=True)
-                pending.append(tree)
-            except (OSError, ValueError):
-                incomplete = True
-        changed = _changes(queue)
-    except OSError:
-        return Estimate(0, True)
+        tree = {}
+        visit(None, "/", roots, tree)
+        total = 0
+        pending = [tree]
+        while pending:
+            for watch, (size, children) in pending.pop().items():
+                # Test the watch itself so a full event queue cannot lose unrelated totals.
+                if libc.inotify_rm_watch(queue, watch):
+                    incomplete = True
+                elif file_parents.get(watch) not in watched:
+                    total += size
+                    pending.append(children)
+        return total, incomplete
     finally:
         os.close(queue)
-
-    total = 0
-    while pending:
-        for watch, (size, children) in pending.pop().items():
-            if watch not in changed and file_parents.get(watch) not in watched:
-                total += size
-                pending.append(children)
-    return Estimate(total, incomplete or bool(changed))

@@ -173,8 +173,7 @@ class GcSweep(Sandbox):
         bad.mkdir(parents=True)
         good = tree / "good"
         good.write_bytes(b"g" * 16384)
-        (bad / "other").write_bytes(b"x" * 8192)
-        unsafe = self.root / "unsafe"
+        unsafe = tree / "unsafe"
         unsafe.symlink_to(tree)
         os.utime(unsafe, (1000, 1000), follow_symlinks=False)
         size = good.stat().st_blocks * 512
@@ -182,7 +181,10 @@ class GcSweep(Sandbox):
         expected = f"incomplete estimate of {size} bytes of file data"
         for lost in (self.root / "missing", unsafe / "good"):
             self.assertIn(expected, self.estimate(good, lost))
+        for lost in (tree / "missing", unsafe / "good"):
+            self.assertIn(expected, self.estimate(tree, lost))
         self.assertEqual(unsafe.lstat().st_atime, 1000)
+        (bad / "other").write_bytes(b"x" * 8192)
         scan, mount = os.scandir, file_blocks._mount
 
         def denied(fd):
@@ -192,6 +194,9 @@ class GcSweep(Sandbox):
 
         with patch.object(os, "scandir", denied):
             self.assertIn(expected, self.estimate(tree))
+            size = (bad / "other").stat().st_blocks * 512
+            self.assertIn(f"incomplete estimate of {size} bytes of file data",
+                          self.estimate(bad, bad / "other"))
 
         def bound(fd):
             return -1 if os.path.samestat(os.fstat(fd), entry.stat()) else mount(fd)
