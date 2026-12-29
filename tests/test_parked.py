@@ -471,7 +471,7 @@ class Parked(unittest.TestCase):
     def test_parked_upstream_sha_accepts_only_a_full_sha(self):
         sha = "ab" * 20
         url = b"https://example.invalid/repo.git\n"
-        configured = b"command line:\0shortcut:repo.git\0"
+        configured = b"command line:\0remote.origin.url\nshortcut:repo.git\0"
 
         def origin_url(wt, command, *args, **_kw):
             return configured if command == "config" else url
@@ -509,8 +509,7 @@ class Parked(unittest.TestCase):
                     self.assertTrue(callable(read.call_args.kwargs["before_retry"]))
                     self.assertEqual(origin.call_args_list, [
                         call("/nowhere", "remote", "get-url", "origin", env=env, decode=bytes),
-                        call("/nowhere", "config", "--null", "--show-origin", "--get-all",
-                             "remote.origin.url", env=env, decode=bytes),
+                        call("/nowhere", "config", "--null", "--show-origin", "--list", env=env, decode=bytes),
                     ] * 2)
                 with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
                     # a sha256 repository's 64-char oids count as an answer too

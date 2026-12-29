@@ -1563,14 +1563,16 @@ def _origin_settings(wt, env, stack):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-    configured = gitcall.git(wt, "config", "--null", "--show-origin", "--get-all", "remote.origin.url",
-                             env=env, decode=bytes).split(b"\0")[:-1]
+    entries = gitcall.git(wt, "config", "--null", "--show-origin", "--list",
+                          env=env, decode=bytes).split(b"\0")[:-1]
+    configured = [entry.partition(b"\n")[2] for entry in entries[1::2]
+                  if entry.startswith(b"remote.origin.url\n")]
     if not configured or not configured[-1].strip() or not url.strip():
         raise config.Error(f"origin URL is empty in {wt}")
-    # Git replaces the config file on each write. Hold the originals open so
-    # even an unset/add of the same URL between checks cannot reuse the inode.
+    # Git replaces files on write. Hold the originals open to prevent inode
+    # reuse across unset/add, including files that only include the URL's file.
     files = {}
-    for source in set(configured[::2]):
+    for source in set(entries[::2]):
         if source.startswith(b"file:"):
             path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)

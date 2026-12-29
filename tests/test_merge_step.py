@@ -966,28 +966,33 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.dict(os.environ, GIT_DIR=str(owner / ".git")):
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
-        # Both URL checks see the project even if the whole advertisement
-        # falls between a script's unset-all and add of the same URL.
-        run.git(narrow, "remote", "add", "origin", str(origin))
         # A slashless URL (including an empty one) would turn on this mirror.
         rules = self.root / "mirror.config"
         run.git(narrow, "config", "--file", str(rules), f"url.{nested}.insteadOf", str(origin))
         run.git(narrow, "config", "includeIf.hasconfig:remote.*.url:*.path", str(rules))
-        self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
         real_run = gitcall.run_capped
 
+        # Both URL checks see the project even if the whole advertisement
+        # falls between a script's unset-all and add of the URL or its include.
         def between_writes(cmd, *args, **kwargs):
             if "ls-remote" not in cmd:
                 return real_run(cmd, *args, **kwargs)
-            run.git(narrow, "config", "--unset-all", "remote.origin.url")
+            run.git(narrow, "config", "--unset-all", key)
             try:
                 return real_run(cmd, *args, **kwargs)
             finally:
-                run.git(narrow, "config", "--add", "remote.origin.url", str(origin))
+                run.git(narrow, "config", "--add", key, value)
 
-        with patch.object(gitcall, "run_capped", side_effect=between_writes):
-            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
-        self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+        urls = str(self.root / "remotes.config")
+        run.git(narrow, "config", "--file", urls, "remote.origin.url", str(origin))
+        run.git(narrow, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        for key, value in (("remote.origin.url", str(origin)), ("include.path", urls)):
+            run.git(narrow, "config", "--add", key, value)
+            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+            with patch.object(gitcall, "run_capped", side_effect=between_writes):
+                self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"), key)
+            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+            run.git(narrow, "config", "--unset-all", key)
 
         run.git(narrow, "remote", "set-url", "origin", "origin")
         fetch = run.git(narrow, "config", "--get", "remote.origin.fetch")
