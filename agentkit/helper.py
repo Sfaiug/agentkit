@@ -196,8 +196,6 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
     heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
                            text=True, check=True, env=child).stdout.split()
-    have = [sha for sha in known
-            if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}", env=env)[0]]
     with tarfile.open(fileobj=parcel, mode="w") as tar, tempfile.TemporaryFile() as bundle:
         tar.add(TOOLS / "piece.sh", "piece.sh")
         for name, (mode, data) in [*files.items(),
@@ -209,12 +207,16 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             turn(tar)
         if warm:
             return
-        # Fetch missing objects in the checkout, walking the original history the bundle packs.
+        have = [sha for sha in known
+                if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}", env=env)[0]]
+        # pack-objects batches missing blobs. Keep the fetch in the checkout for conditional
+        # config and relative remotes. Skip delta search and compression on this throwaway pack.
         partial = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
         if not gitcall.git_out(cwd, "config", "--get-regexp", partial, env=env)[0]:
-            subprocess.run(["git", "-C", str(cwd), "--no-replace-objects", "rev-list",
-                            "--objects", "--quiet", *heads, "--not", *have, "--"],
-                           check=True, env=child)
+            subprocess.run(["git", "-C", str(cwd), "--no-replace-objects", "pack-objects",
+                            "--revs", "--stdout", "--window=0", "--compression=0", "-q"],
+                           input="\n".join([*heads, "--not", *have, ""]).encode(),
+                           stdout=subprocess.DEVNULL, check=True, env=child)
         # Git bundles named refs. Give the recorded commits their own names while ours can move.
         with tempfile.TemporaryDirectory() as source:
             fmt, _, objects = subprocess.run(
@@ -228,9 +230,10 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             git = ["git", f"--git-dir={source}"]
             for ref, sha in zip(revs, heads):
                 subprocess.run([*git, "update-ref", "--no-deref", ref, sha], check=True, env=clean)
-            # Git refuses an empty bundle when the helper already has every commit.
+            # Git refuses an empty bundle. Without prerequisites a bundle is mandatory.
             if not subprocess.run([*git, "bundle", "create", "-", *revs, "--not", *have],
-                                  stdout=bundle, stderr=subprocess.DEVNULL, env=clean).returncode:
+                                  stdout=bundle, stderr=subprocess.DEVNULL, env=clean,
+                                  check=not have).returncode:
                 bundle.seek(0)
                 tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
 
