@@ -325,7 +325,7 @@ def release_session(name):
             continue
         ids.append(run_dir.name)
         if state.get("state") in run_record.ENDED:
-            if not worktrees.drop_checkout(state, lambda _message: None, keep_branch=False):
+            if not worktrees.drop_checkout(state, keep_branch=False, run_dir=run_dir):
                 continue
             # the branch went with the checkout: the status row reads this mark,
             # since only a stop without `--keep` says so on its own -- and there the mark

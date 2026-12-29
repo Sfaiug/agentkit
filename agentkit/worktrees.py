@@ -708,6 +708,8 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
         if keep_branch:
             current = _preserving(held, state, wt, run_dir)
             run_dir = current.run_dir if current is not None else None
+        elif run_dir is not None or (not state.get("run_id") and state.get("checkout_kept")):
+            run_dir = _owner(state, wt, run_dir)
         else:
             run_id = state.get("run_id")
             run_dir = config.RUNS / run_id if isinstance(run_id, str) and run_id else None
@@ -736,41 +738,52 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
             if keep_branch is None:
                 return _refuse(state, wt, log, "its run was kept or moved on during cleanup")
             if not keep_branch:
-                removed = _take_checkout(current, wt, log, keep_branch=False)
-                if "branch_removed" in current:
-                    state["branch_removed"] = current["branch_removed"]
+                removed = _take_checkout(state, wt, log, keep_branch=False, current=current)
+                if "branch_removed" in state:
+                    current["branch_removed"] = state["branch_removed"]
                 return removed
         if keep_branch:
             _check_preservation(state, current, wt)
             if cleaned and wt.exists() and not preserve_checkout(state, wt, log, current=current):
                 return False
-        removed = _take_checkout(state, wt, log, keep_branch)
-        if state.get("checkout_kept") is False:     # kept once, and gone now
-            current["checkout_kept"] = False
-        return removed
+        return _take_checkout(state, wt, log, keep_branch, current)
 
 
-def _take_checkout(state, wt, log, keep_branch):
+def _checkout_gone(wt):
+    try:
+        wt.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _take_checkout(state, wt, log, keep_branch, current=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import run
     repo, branch = state.get("repo"), state.get("branch")
     env = gitcall.project_env(repo)
     try:
         code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
+        if code != 0 and wt.parent == config.WT and retention.safe(wt):
+            shutil.rmtree(wt, ignore_errors=True)
     except run.Stopped as exc:
         log(f"WARN could not remove worktree {wt}: {exc}")
         return False
-    if code != 0 and wt.parent == config.WT and retention.safe(wt):
-        shutil.rmtree(wt, ignore_errors=True)
+    finally:
+        # Git can time out after deleting the tree. Prune and branch deletion can still fail.
+        gone = _checkout_gone(wt)
+        if gone and state.get("checkout_kept"):
+            state["checkout_kept"] = False
+            if current is not None:
+                current["checkout_kept"] = False
+                current.flush()
     try:
         run.git(repo, "worktree", "prune", check=False, env=env)
     except run.Stopped as exc:
         log(f"WARN could not prune worktrees in {repo}: {exc}")
-    if code != 0 and retention.present(wt):
+    if not gone:
         log(f"WARN could not remove worktree {wt}: {out}")
         return False
-    if state.get("checkout_kept"):
-        state["checkout_kept"] = False
     if keep_branch:
         return True
     dropped = drop_local_branch(repo, branch, log)

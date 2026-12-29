@@ -4,6 +4,7 @@ Real Git repositories, with one inventory read failing as a broken Git would: ex
 no output, a diagnostic.  The checkout stays under its hold until a later attempt reads it.
 """
 
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_checkout_removal_keeps_work as removal
-from agentkit import gitcall, record, worktrees
+from agentkit import gc, gitcall, record, stop, worktrees
 
 DIAGNOSTIC = "fatal: index file corrupt"
 STAGES = {"tracked": lambda cmd: "diff" in cmd and "--ignore-submodules=dirty" in cmd,
@@ -77,6 +78,59 @@ class InventoryFailure(unittest.TestCase):
                 self.assertTrue(worktrees.stop_checkout(state, self.fail, keep_branch=branch_stays))
                 self.assertEqual((state["checkout_kept"], record.read_state(directory)["checkout_kept"]),
                                  (False, False))
+
+    def test_an_inaccessible_checkout_stays_held_at_session_release(self):
+        directory, wt, state = self.checkout(launched_session="acme", checkout_kept=True)
+        self.edit(wt)
+        self.git(self.repo, "worktree", "lock", str(wt))
+        mode = wt.parent.stat().st_mode
+        wt.parent.chmod(0)
+        try:
+            stop.release_session("acme")
+        finally:
+            wt.parent.chmod(mode)
+        saved = record.read_state(directory)
+        self.assertTrue(saved["checkout_kept"])
+        worktrees.settle_run(saved, directory, self.fail)
+        self.assertEqual((wt / "tracked.txt").read_text(), "fixed\n")
+        self.assertEqual(self.git(self.repo, "show", f"{state['branch']}:tracked.txt"), "base")
+
+    def test_session_release_clears_the_hold_even_without_a_run_id(self):
+        directory, wt, state = self.checkout(launched_session="acme", checkout_kept=True)
+        directory = directory.rename(directory.with_name("restored"))
+        del state["run_id"]
+        record.save_state(directory, state)
+        stop.release_session("acme")
+        self.assertFalse(wt.exists())
+        saved = record.read_state(directory)
+        self.assertTrue(saved["branch_removed"])
+        self.assertFalse(saved["checkout_kept"])
+
+    def test_git_errors_after_removal_do_not_leave_a_hold(self):
+        call = gitcall.run_capped
+        for case, op in enumerate((["worktree", "remove"], ["worktree", "prune"], ["branch", "-D"])):
+            with self.subTest(op=op):
+                directory, wt, state = self.checkout(f"fix-api-{case}", checkout_kept=True)
+                self.edit(wt)
+                keep = op[0] != "branch"
+                if not keep:
+                    self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+
+                def fail(cmd, **kw):
+                    if cmd[3:5] != op:
+                        return call(cmd, **kw)
+                    if op[1] == "remove":
+                        self.assertEqual(call(cmd, **kw).returncode, 0)
+                        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                    raise BlockingIOError("cannot start git")
+
+                warnings = []
+                with patch.object(gitcall, "run_capped", fail):
+                    gc.drop_tree(state, wt, warnings.append, keep_branch=keep)
+                self.assertTrue(warnings)
+                self.assert_saved(wt, state)
+                self.assertFalse(state["checkout_kept"])
+                self.assertFalse(record.read_state(directory)["checkout_kept"])
 
     def test_a_failed_index_comparison_keeps_stopped_and_merged_checkouts(self):
         for stage in ("staged diff", "index diff"):
