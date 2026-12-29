@@ -1840,13 +1840,8 @@ def prepare(run_dir, opts, log, cfg=None, job_id=None, task_file=None, receipt=N
         checked = contract_checked or (
             "scratch" not in initial and "scratch" in saved
             and _capture_matches_plan(initial, opts, task_file))
-        preflight(run_dir, opts, log, contract_checked=checked)
-        if pr and (hint := history._checkout_path(
-                os.fspath(checkout) if isinstance(checkout, os.PathLike) else checkout)):
-            with run_record.record(run_dir) as state:
-                if state.get("repo") is None:
-                    # Trial-only hint: keep `repo` absent so live admission and setup stay unchanged.
-                    state.setdefault(memory_forecast.TRIAL_REPO, hint)
+        preflight(run_dir, opts, log, contract_checked=checked,
+                  trial_checkout=checkout if pr else None)
     except run_record.StopRequested:
         if not fresh:
             raise
@@ -1897,7 +1892,8 @@ def judge_queued(run_dir, opts, log, cfg, validate=None):
     return 0
 
 
-def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, validate=None):
+def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, validate=None,
+              trial_checkout=None):
     """A compact launch receipt, also printed by the foreground parent of a background run.
     What it settles is saved only on a receipt `validate`, where given, accepts (`_own_receipt`)."""
     # the agentkit whose refusals these are, read before they are: a version installed while
@@ -2038,6 +2034,12 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
         done["judged_on"] = version
         if url and is_own:
             done.setdefault("repo", str(checkout))
+        elif url and done.get("repo") is None and (
+                hint := history._checkout_path(
+                    os.fspath(trial_checkout) if isinstance(trial_checkout, os.PathLike)
+                    else trial_checkout)):
+            # Trial-only hint: ride preflight's final save while keeping `repo` absent.
+            done.setdefault(memory_forecast.TRIAL_REPO, hint)
         if not url and checked:
             done["contract"] = "checked"
         run_record.save_state(run_dir, done)
