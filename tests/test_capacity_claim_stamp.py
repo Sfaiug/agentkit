@@ -208,6 +208,7 @@ class ClaimStamp(unittest.TestCase):
             self.sample(total=20000, free=1050 + 500 * kept)
             with self.subTest(kept=kept, grown=grown), self.request() as hold:
                 active = [hold.take(lambda: False) for _ in range(kept)]
+                self.stamp(active)    # their memory shows, so none is waited for
                 self.sample(total=20000, free=1050 + 500 * grown)
                 opened = fds()
                 # one piece ends while the next grows the hold, then takes the turn it gave back
