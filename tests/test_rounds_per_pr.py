@@ -98,18 +98,26 @@ class RoundsPerPr(Sandbox):
         self.assertIsNone(run.change_on("ak/fix-parser", other))
 
     def test_a_first_review_hears_what_others_of_its_change_or_pull_request_left_broken(self):
-        def found(what, line, proof="false"):
+        def found(what, line, proof="check", code=1):
             return {"kind": "finding", "path": "a.py", "line": line, "what": what,
-                    "evidence": {"run": proof, "commit": "abc"}}
-        self.earlier("20260101-0100-a", 1, review_records=[found("missing", 1), found("mended", 2, "true"), {"kind": "done"}])
-        self.earlier("20260101-0200-b", 1, change="20260101-0100-a", review_records=[found("missing still", 3)])
+                    "evidence": {"run": proof, "commit": "abc", "returncode": code}}
+        first = "20260101-0100-a"
+        self.earlier(first, 1, review_records=[
+            found("mode", 1), found("flag", 2), found("mended", 3, "true"), {"kind": "done"}])
+        self.earlier("20260101-0200-b", 1, change=first, review_records=[
+            found("different failure", 1, code=2), found("missing", 3, "false")])
         self.earlier("20260101-0300-c", 1, review_pr=URL, review_pending={"earlier": [found("of its last", 4)]})
-        self.enterContext(patch.object(prompts, "replay_findings", lambda _lp, rows, _head: [
-            (row, {}, row["evidence"]["run"] == "false") for row in rows]))
-        for state, said in (({"change": "20260101-0100-a"}, "missing still (stood at a.py:3 on abc)"),
-                            ({"review_pr": URL}, "of its last (stood at a.py:4 on abc)"), ({}, None)):
-            text = prompts.left_broken(SimpleNamespace(state=state, run_dir=config.RUNS / "new"), "head")
-            self.assertEqual([line[2:] for line in text.splitlines() if line[:2] == "- "], [said] if said else [])
+        self.enterContext(patch.object(prompts, "proof_on", lambda _lp, command, *_: {
+            "returncode": 0 if command == "true" else 1}))
+        for state, said in (({"change": first}, [("mode", 1), ("flag", 2), ("missing", 3)]),
+                            ({"run_id": first}, [("missing", 3)]),
+                            ({"review_pr": URL}, [("of its last", 4)]), ({}, [])):
+            with self.subTest(state=state):
+                lp = SimpleNamespace(state=state, round_dir=self.root,
+                                     run_dir=config.RUNS / state.get("run_id", "new"))
+                text = prompts.left_broken(lp, "head")
+                self.assertEqual([line for line in text.splitlines() if line.startswith("- ")],
+                                 [f"- {what} (stood at a.py:{line} on abc)" for what, line in said])
 
     def test_a_run_in_the_repository_itself_is_its_own_change(self):
         repo = self.root / "acme"

@@ -653,12 +653,12 @@ def left_broken(lp, head):
     """What a run's first review hears of the others on its change or pull request: each finding their
     last reviews blocked on whose proof fails on `head` as it did.  Of 31 that relaunched tasks inherited
     9 still failed in what merged (Dec 2026).  None blocks by itself: a task may drop one on purpose."""
-    rows = {(row["path"], row["evidence"]["run"]): row for state in transitions.runs_on(
-        pr=lp.state.get("review_pr"), change=lp.state.get("change"), exclude=lp.run_dir)
-        for row in earlier_findings(state) if "run" in (row.get("evidence") or {})}
+    runs = transitions.runs_on(pr=lp.state.get("review_pr"), change=transitions.change_of(lp.state),
+                               exclude=lp.run_dir)
+    rows = [row for state in runs for row in earlier_findings(state) if "run" in (row.get("evidence") or {})]
     left = [f"- {row['what']} (stood at {row['path']}:{row['line']} on {row['evidence'].get('commit')})\n"
             f"  proof: {row['evidence']['run']}"
-            for row, _, failing in replay_findings(lp, list(rows.values()), head) if failing]
+            for row, _, failing in replay_findings(lp, rows, head) if failing]
     return ("\n\n## Found by an earlier review of this change, each proof still failing here\n" + "\n".join(left)
             + "\nHand each in again, with its proof and where it stands now, unless the task leaves it out or "
               "asks otherwise, or its proof fails for another reason by now." if left else "")
