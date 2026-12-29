@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures.tick import only_passes
 import test_no_background_git as nbg
-from agentkit import config, gc, orch, record, watch
+from agentkit import config, gc, gitcall, orch, record, watch
 
 DAY = 86400
 
@@ -117,27 +117,54 @@ class GitStoresPackedEveryDay(nbg.NoBackgroundGit):
         unrelated = self.repository(self.root / "unrelated")
         (config.RUNS / "r1").mkdir()
         record.save_state(config.RUNS / "r1", {"repo": str(from_run), "state": "pass"})
-        seen_cmds, real_run = [], subprocess.run
+        seen_cmds, real_popen = [], subprocess.Popen
 
         def spy(argv, **kw):
             if argv[:3] == ["nice", "-n", "19"]:
                 seen_cmds.append(argv)
+                self.assertEqual(kw["stdin"], subprocess.DEVNULL)
                 with gc.retention.reading(config.STATE, directory=True) as fd:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return real_run(argv, **kw)
+            return real_popen(argv, **kw)
 
         with patch.dict(os.environ, {"GIT_DIR": str(unrelated / ".git"),
                                      "GIT_WORK_TREE": str(unrelated)}), \
                 patch.object(orch, "sessions",
                              return_value=[{"name": "s1", "path": str(from_seat)}]), \
-                patch.object(gc.subprocess, "run", side_effect=spy):
+                patch.object(subprocess, "Popen", side_effect=spy):
             self.collect(2 * DAY)
         for repo in (self.repo, own, from_run, from_seat):
             prefix = ["nice", "-n", "19", "git", "-C", str(repo),
                       "-c", "pack.threads=1", "-c", "pack.windowMemory=256m"]
-            for args in gc.PACK_COMMANDS:
-                self.assertIn([*prefix, *args], seen_cmds)
+            self.assertEqual([cmd for cmd in seen_cmds if str(repo) in cmd],
+                             [[*prefix, *args] for args in gc.PACK_COMMANDS])
         self.assertFalse((unrelated / ".git/objects/info/commit-graph").exists())
+
+    def test_graph_timeout_warns_and_writes_the_next_graph(self):
+        other = self.repository(config.CODE / "widgets")
+        stores = [(repo, repo / ".git") for repo in (self.repo, other)]
+        writers, real = [], gitcall.run_capped
+
+        def capped(argv, timeout, **kw):
+            if argv[0] == "nice":
+                self.assertEqual(argv[-4:],
+                                 ["commit-graph", "write", "--reachable", "--changed-paths"])
+                self.assertEqual(timeout, 37)
+                writers.append(argv[argv.index("-C") + 1])
+                if len(writers) == 1:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+            return real(argv, timeout, **kw)
+
+        logs = []
+        with patch.object(gc, "known_repos", return_value=stores), \
+                patch.object(gitcall, "local_cap", return_value=37), \
+                patch.object(gitcall, "run_capped", side_effect=capped):
+            gc.pack_repositories(logs.append)
+        self.assertEqual(writers, [str(self.repo), str(other)])
+        self.assertTrue(any("WARN" in line and str(self.repo) in line for line in logs), logs)
+        self.assertIn(f"gc: packed {other}", logs)
+        self.assertTrue((other / ".git/objects/info/commit-graph").is_file())
+        self.git(other, "commit-graph", "verify")
 
     def test_failed_repo_loses_nothing_warns_and_packs_the_next(self):
         other = self.repository(config.CODE / "widgets")

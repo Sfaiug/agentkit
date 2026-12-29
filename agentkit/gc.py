@@ -1159,11 +1159,14 @@ def pack_repositories(report):
             _clear_pack_leftovers(common)
             env = {**clean,
                    "GIT_CEILING_DIRECTORIES": os.fsdecode(os.path.dirname(os.path.abspath(repo)))}
+            options = {"stdin": subprocess.DEVNULL, "env": env}
             for args in PACK_COMMANDS:
-                result = subprocess.run(
-                    ["nice", "-n", "19", "git", "-C", str(repo),
-                     "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args],
-                    stdin=subprocess.DEVNULL, capture_output=True, env=env)
+                cmd = ["nice", "-n", "19", "git", "-C", str(repo),
+                       "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args]
+                if args[0] == "commit-graph":
+                    result = gitcall.run_capped(cmd, gitcall.local_cap(), **options)
+                else:
+                    result = subprocess.run(cmd, capture_output=True, **options)
                 if result.returncode != 0:
                     report(f"WARN git {args[0]} failed in {repo} (exit {result.returncode})")
                     break
