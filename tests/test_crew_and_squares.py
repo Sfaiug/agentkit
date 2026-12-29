@@ -690,6 +690,16 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as name:
         with patch.object(host, "frozen_cgroup", side_effect=record.StopRequested):
             with self.assertRaises(record.StopRequested):
                 menu.run_state_word(run("live-worker", state="running", **owner)[1], NOW)
+        for i in range(3):
+            self.ended(f"past-{i}", merged=True, finished_at=NOW - 40 * 86400,
+                       live_at=NOW - 40 * 86400 + 60, repo=str(self.root),
+                       health={"command": "true"})
+        with patch("time.time", return_value=NOW):
+            for args in (["--history", "--plain"], ["--history"], ["--history", "--why"]):
+                with patch.object(watch, "awaiting_live", wraps=watch.awaiting_live) as live, \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(status.cmd_status(args), 0)
+                self.assertEqual(live.call_count, 0, args)
 
 
 if __name__ == "__main__":
