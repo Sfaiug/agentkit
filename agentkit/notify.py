@@ -1922,7 +1922,7 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
         with session_lock(session) as name:
             at = time.time() if now is None else now
             card = _card_read(name)
-            records = menu.run_records()
+            records = menu.run_records(seat=None if seat is None else name)
             declared = last(name, include_seen=True)
             previous = watch.seat_read(name)
             # A screen may have observed an intervening episode since our last tick.
