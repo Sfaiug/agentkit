@@ -4,6 +4,7 @@ or fails runs again here, and decides. Offline: a fake `ssh` plays the helper, f
 
 from contextlib import ExitStack
 import io
+import json
 import os
 import shutil
 from pathlib import Path
@@ -707,20 +708,53 @@ class HelperMac(unittest.TestCase):
     def test_a_blobless_clone_bundles_missing_history(self):
         repo = ("-C", str(self.repo))
         self.git(*repo, "config", "uploadpack.allowFilter", "true")
+        (self.repo / ".gitattributes").write_text("file -delta\n")
+        (self.repo / "file").write_text("base")
+        self.git(*repo, "add", ".gitattributes", "file")
+        self.git(*repo, "commit", "-qm", "base")
         base = self.git(*repo, "rev-parse", "HEAD")
-        for text in ("old", "new"):
+        self.git(*repo, "rm", "-q", ".gitattributes")
+        for text in ("first", "second", "new"):
             (self.repo / "file").write_text(text)
             self.git(*repo, "add", "file")
             self.git(*repo, "commit", "-qm", text)
         head = self.git(*repo, "rev-parse", "HEAD")
-        for known in ([], [base]):
-            clone = self.fake / ("incremental" if known else "cold")
-            self.git("clone", "-q", "--filter=blob:none", self.repo.as_uri(), str(clone))
+        stale = "1" * len(head)
+        for name, known, fetches in (("cold", [], 1), ("incremental", [base], 1), ("inherited", [base], 1),
+                                     ("known", [head], 0), ("warm", [stale], 0), ("full", [], 0)):
+            clone, trace = self.fake / name, self.fake / f"{name}.json"
+            options = [] if name == "full" else ["--filter=blob:none"]
+            self.git("clone", "-q", *options, self.repo.as_uri(), str(clone))
+            self.git("-C", str(clone), "config", "attr.tree", base)
             self.git("-C", str(clone), "replace", "--graft", head)   # locally hides the old file
             parcel = io.BytesIO()
-            helper._parcel(clone, "main", known, {}, parcel)
+            env = {"GIT_TRACE2_EVENT": str(trace)}
+            if name == "inherited":
+                env["GIT_CONFIG_PARAMETERS"] = ("'remote.origin.promisor=true' "
+                                                f"'remote.origin.url={self.repo.as_uri()}'")
+            with patch.dict(os.environ, env):
+                helper._parcel(clone, "main", known, {}, parcel, warm=name == "warm")
+            events = map(json.loads, trace.read_text().splitlines())
+            self.assertEqual(sum(e["event"] == "child_start" and "fetch" in e["argv"]
+                                 for e in events), fetches, name)
             self.assertEqual(self.parcel_tips(parcel, [head, head]),
+                             None if name in ("known", "warm") else
                              [head, "HEAD", head, "refs/remotes/origin/main"])
+            if name == "cold":
+                mirror = self.fake / "mirror"
+                self.git("init", "--bare", "-q", str(mirror))
+                self.git("-C", str(mirror), "bundle", "unbundle", str(self.fake / "repo.bundle"))
+                self.assertEqual(self.git("-C", str(mirror), "show", f"{head}~2:file"), "first")
+
+    def test_a_cold_parcel_fails_if_git_cannot_pack_its_history(self):
+        repo = ("-C", str(self.repo))
+        (self.repo / "file").write_text("missing")
+        self.git(*repo, "add", "file")
+        self.git(*repo, "commit", "-qm", "file")
+        blob = self.git(*repo, "rev-parse", "HEAD:file")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            helper._parcel(self.repo, "main", [], {}, io.BytesIO())
 
     def test_a_suite_sends_only_the_history_the_mac_lacks(self):
         (self.fake / f"has-{NEW}").touch()
