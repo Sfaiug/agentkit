@@ -60,7 +60,8 @@ TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of 
 _TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
 _MENU, *_LONGER = map(str, seat_options.runs())
 # An older tmux would cut the key from the left, making `Ctrl-b m` read as just `m`.
-_KEY_FITS = "#{e|<=:#{w:" + KEY + "},#{client_width}}"
+_KEY_CELLS = terminal.cells(HINT) + 1     # the blank at the edge
+_KEY_FITS = "#{e|<=:" + str(_KEY_CELLS) + ",#{client_width}}"
 AT = "#{e|-:#{client_width},#{mouse_x}}"    # where the pointer is, in cells from the right edge
 CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + HIT + "}",
          # a target is not a format, and the command run-shell -C runs is
@@ -74,14 +75,15 @@ TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left pa
 WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
 
 
-def _cut(option, room):
-    """`option` cut to `room` cells and the `…` tmux adds past them, the cell every caller's room
-    leaves it; nothing where not one cell is left, since tmux reads a limit of 0 as none and a
-    negative one as the line's tail, and one forced would push into what is beside it.  Only a
+def _cut(option, room, prefix="0", otherwise=""):
+    """`option` cut to `room` cells plus the `…` tmux adds past them, or `otherwise` if no cell
+    fits beyond the first `prefix` cells.  tmux reads a limit of 0 as no limit and a negative one
+    as the line's tail, and one forced would push into what is beside it.  Only a
     text that does not fit goes through it: tmux marks one that fills its room to the cell cut
     too, as it drops the styles after its last cell -- the chip's end among them, so the cut
     ends them itself, or the chip's colour would stand under what follows it."""
-    return "#{?#{e|>:" + room + ",0},#{=/" + room + "/…:" + option + "}#[default],}"
+    return ("#{?#{e|>:" + room + "," + prefix + "},#{=/" + room + "/…:" + option
+            + "}#[default]," + otherwise + "}")
 
 
 def _end(option):
@@ -125,15 +127,18 @@ def _left():
     client, a phone's included: the most squares that fit, then the reason -- whole where it fits,
     else cut where the three cells after the squares and one of its own fit, so its `…` never
     reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
-    key = "#{?" + _KEY_FITS + ",#{e|+:#{w:" + KEY + "},1}," + _MENU + "}"
+    key = "#{?" + _KEY_FITS + "," + str(_KEY_CELLS + 1) + "," + _MENU + "}"
     end = "#{?" + _TELLS + "," + _MENU + "," + key + "}"
     room = "#{e|-:#{client_width}," + end + "}"
     short = "#{e|-:" + room + ",1}"     # a cut's, its `…` after it
+
+    def whole(option, otherwise):
+        return "#{?#{e|<=:#{w:" + option + "}," + room + "},#{" + option + "}," + otherwise + "}"
+
     found = _cut(WHYS[-1], short)
     for reasoned, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
-        found = ("#{?#{e|<=:#{w:" + reasoned + "}," + room + "},#{" + reasoned + "},"
-                 "#{?#{e|<:#{e|+:#{w:" + alone + "},3}," + short + "}," + _cut(reasoned, short)
-                 + ",#{?#{e|<=:#{w:" + alone + "}," + room + "},#{" + alone + "}," + found + "}}}")
+        prefix = "#{e|+:#{w:" + alone + "},3}"
+        found = whole(reasoned, _cut(reasoned, short, prefix, whole(alone, found)))
     return found
 
 

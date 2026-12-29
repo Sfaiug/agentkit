@@ -145,7 +145,8 @@ class ASessionsBarPressesItsOptions(unittest.TestCase):
         self.attach("acme", 30)     # a phone's: the buttons that fit, whole
         _, keys = self.bar("acme")
         self.assertEqual(keys.strip(), "□ first  stop   ↑  ↓  menu")
-        for arrow, name in (("↓", "docs"), ("↓", "late"), ("↑", "docs"), ("↑", "acme"),
+        # The leading blank belongs to the arrow, even next to an unconfirmed close.
+        for arrow, name in (("↓", "docs"), (" ↓", "late"), ("↑", "docs"), (" ↑", "acme"),
                             ("↑", "late"), ("↓", "acme")):
             self.click(arrow)
             self.bar(name)

@@ -92,8 +92,9 @@ def on_bar(row):
     for option, cells in rooms(WORDS, BAR).items():
         said, face = _face(option, row, WORDS, lambda part, kind: (
             f"#[fg=#{terminal.colour(kind, tmux=True)}]{part}"))
+        # tmux includes the cell after norange. Give it this button's last blank.
         text += (f"#[range=user|{_word(option, said)}]"
-                 f" {face}{' ' * (cells - 1 - terminal.cells(said))}#[norange]")
+                 f" {face}{' ' * (cells - 2 - terminal.cells(said))}#[norange] ")
     return text + "#[default]"
 
 
