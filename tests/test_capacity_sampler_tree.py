@@ -295,6 +295,25 @@ class SamplerDiskWrites(unittest.TestCase):
             self._finish("acme", pid=12345, log=messages.append)
         self.assertEqual(messages, [])
 
+        # Named pipe at log.txt (reader gone, or stdout is that full FIFO) never blocks stopping.
+        from contextlib import nullcontext, redirect_stdout
+        from agentkit import gitcall
+        fifo = root / "log.txt"
+        os.mkfifo(fifo)
+        log = gitcall.logger(root)
+        for same in (False, True):
+            reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with (fifo.open("a") if same else nullcontext()) as out, \
+                        (redirect_stdout(out) if same else nullcontext()):
+                    if not same:
+                        os.close(reader)
+                        reader = -1
+                    self._finish("acme", pid=12345, log=log)
+            finally:
+                if reader >= 0:
+                    os.close(reader)
+
     def test_full_detached_stdout_log_keeps_clean_process_exit(self):
         if not os.path.exists("/dev/full"):
             self.skipTest("/dev/full unavailable")
