@@ -9,16 +9,20 @@ whatever their size.  A new launch takes its seat's turn, as a task's does.
 Offline, on the `fixtures.own_pr` stage.
 """
 
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.own_pr import OwnPr, URL
-from agentkit import config, gate, record, run
+from fixtures.own_pr import OwnPr, URL, end_runs_going
+from agentkit import (config, gate, history, host, launch_memory, machine_setup, memory_forecast,
+                      orch, record, run)
 
 
 class OwnPrSizeBeforeSlot(OwnPr):
@@ -106,6 +110,184 @@ class OwnPrSizeBeforeSlot(OwnPr):
             why, spawned, state = self.launch()
         self.assertEqual((why, spawned), (None, 1))
         self.assertNotIn("repo", state)
+
+    def test_trial_prices_another_authors_review_at_its_checkout(self):
+        now = 20 * 86400
+        birth = {"boot": "acme", "ticks": 1}
+        os.environ.pop("AK_MAX_RUNS")
+        os.environ["AK_HOST_READINGS"] = "{}"
+        for name in (".slots.lock", ".slots.queue"):
+            (config.RUNS / name).touch()
+        for ctx in (patch.object(history.time, "time", return_value=now),
+                    patch.object(gate.time, "time", return_value=now),
+                    patch.object(record, "process_owner", return_value={"pid": 10, "process_identity": birth}),
+                    patch.object(host, "alive", return_value=True),
+                    patch.object(host, "process_identity", return_value=birth),
+                    patch.object(gate, "SLOT_POLL", 30)):
+            self.enterContext(ctx)
+        with closing(history._connect()) as db, db:
+            db.execute(launch_memory.SCHEMA)
+
+        def make_checkout(folder, slug, *, rounds=None):
+            config.CODE.mkdir(parents=True, exist_ok=True)
+            path = config.CODE / folder
+            subprocess.run(["git", "clone", "-q", str(self.repo), str(path)], check=True)
+            subprocess.run(["git", "-C", str(path), "checkout", "-q", "main"], check=True)
+            subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin",
+                            f"https://github.com/{slug}.git"], check=True)
+            if rounds is not None:
+                subprocess.run(["git", "-C", str(path), "config", "user.name", "Fixture"], check=True)
+                subprocess.run(["git", "-C", str(path), "config", "user.email", "fixture@localhost"], check=True)
+                (path / "AGENTS.md").write_text(
+                    f"---\nusers: real\ntests: test -f fence.txt\nhealth: none\nreview_rounds: {rounds}\n---\n")
+                subprocess.run(["git", "-C", str(path), "commit", "-qam", "Policy"], check=True)
+                tip = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True,
+                                     capture_output=True, text=True).stdout.strip()
+                subprocess.run(["git", "-C", str(path), "update-ref", "refs/remotes/origin/main", tip], check=True)
+            subprocess.run(["git", "-C", str(path), "symbolic-ref", config.RULES_REF,
+                            "refs/remotes/origin/main"], check=True)
+            return path
+
+        seq = [0]
+
+        def seed(checkout, lifetime, startup):
+            with closing(sqlite3.connect(history.path())) as db, db:
+                for i in range(4):
+                    seq[0] += 1
+                    run_id = f"hist-{seq[0]:02d}"
+                    db.execute("INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
+                               "VALUES (?, ?, 'pass', ?, ?)", (run_id, checkout.name, now - 60, lifetime))
+                    db.execute("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, 0, 'reviewer', 1, 100, ?)",
+                               (run_id, now - 300, (now - 200 + i) * 10**9, startup))
+                    run_dir = config.RUNS / run_id
+                    run_dir.mkdir(exist_ok=True)
+                    record.save_state(run_dir, {"run_id": run_id, "repo": str(checkout), "state": "pass"})
+
+        def poll(candidate, room):
+            readings = {"cpus": 8, "mem_total_mb": 65536, "free_mb": 32768,
+                        "slice_memory_pressure": 0, "slice_memory_used_mb": 16384 - room,
+                        "slice_memory_high_mb": 16384}
+            copy = candidate.copy()
+            with patch.object(run, "local_checkout", side_effect=AssertionError("discovered on poll")), \
+                    patch.object(run, "checkout_for", side_effect=AssertionError("cloned on poll")), \
+                    patch.object(run, "pr_view", side_effect=AssertionError("github on poll")), \
+                    patch.object(run, "gh_json", side_effect=AssertionError("github on poll")), \
+                    patch.object(orch, "checkouts", side_effect=AssertionError("scanned on poll")), \
+                    patch.object(record, "save_state", side_effect=AssertionError("wrote on poll")), \
+                    patch.object(machine_setup, "pending", return_value=False) as setup:
+                with gate.admission():
+                    admitted = gate.claim_slot(copy, readings)
+            with closing(sqlite3.connect(history.path())) as db:
+                db.row_factory = sqlite3.Row
+                row = dict(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid DESC LIMIT 1").fetchone())
+            return admitted, copy, row, [call.args for call in setup.call_args_list]
+
+        def launch_external(*, session=None, seat=False):
+            env = {} if session is None else {"AGENTKIT_SESSION": session}
+            with patch.dict(os.environ, env), \
+                    patch.object(run, "checkout_for", side_effect=AssertionError("external checkout")):
+                if not seat:
+                    why, spawned, state = self.launch()
+                    self.assertEqual((why, spawned, state["state"]), (None, 1, "queued"))
+                    return state
+                end_runs_going()
+                directory = config.RUNS / f"seat-ext-{seq[0]}-{len(list(config.RUNS.iterdir()))}"
+                directory.mkdir()
+                (directory / "log.txt").touch()
+                with patch.object(run, "spawn_bg", return_value=0) as spawned:
+                    run.launch_for_seat(directory, {"launched_session": "fix-api"},
+                                        {"followup": {"run": "own-pr-rounds", "text": "Review PR",
+                                                      "place": "fence.txt:1"}},
+                                        self.cfg, {"--review-pr": URL})
+                self.assertEqual(spawned.call_count, 1)
+                return record.read_state(directory)
+
+        self.pr.update(author="stranger")
+        # Same-named checkout for another owner, plus launch cwd inside it: never borrowed.
+        impostor = make_checkout("widget", "other/widget")
+        seed(impostor, 2048.0, 1800.0)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(impostor)
+        unknown = launch_external(session="")
+        unknown_seat = launch_external(seat=True)
+        for state in (unknown, unknown_seat):
+            self.assertNotIn("repo", state)
+            self.assertNotIn(memory_forecast.TRIAL_REPO, state)
+        ok, _, row, setup_calls = poll(unknown, 1900)
+        self.assertFalse(ok)
+        self.assertEqual(setup_calls, [(None,)])
+        self.assertEqual((row["admitted"], row["trial_admitted"], row["peak_mb"],
+                          row["trial_peak_mb"], row["startup_mb"]), (0, 0, 2048.0, 2048.0, None))
+
+        # Exact local checkout for acme/widget (different folder name, custom policy).
+        matched = make_checkout("acme-widget", "acme/widget", rounds=2)
+        seed(matched, 512.0, 256.0)
+        cli = launch_external(session="")
+        seat_cli = launch_external(session="fix-api")
+        seat_tick = launch_external(seat=True)
+        for state, expected_session in ((cli, None), (seat_cli, "fix-api"), (seat_tick, "fix-api")):
+            self.assertNotIn("repo", state)
+            self.assertEqual(state["launched_session"], expected_session)
+            self.assertFalse(state["own_pr"])
+            self.assertEqual(state[memory_forecast.TRIAL_REPO], str(matched))
+            self.assertEqual(state["policy"]["review_rounds"], 2)
+            ok, polled, row, setup_calls = poll(state, 600)
+            self.assertFalse(ok)
+            self.assertEqual(polled["slot_wait_kind"], "unit memory")
+            self.assertEqual(setup_calls, [(None,)])
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["peak_mb"],
+                              row["trial_peak_mb"], row["startup_mb"]), (0, 1, 1280.0, 337.0, 337.0))
+
+        # Live admission keeps the global default boundary (1280), unaffected by 512 or 337.
+        self.assertFalse(poll(cli, 1279)[0])
+        ok, _, grant, _ = poll(cli, 1280)
+        self.assertTrue(ok)
+        self.assertEqual((grant["admitted"], grant["trial_admitted"], grant["peak_mb"],
+                          grant["trial_peak_mb"], grant["startup_mb"]), (1, 1, 1280.0, 337.0, 337.0))
+        # Queue order stays a fresh launch (no own-PR priority boost).
+        self.assertGreater(gate.slot_order(seat_cli), gate.slot_order({"run_id": "task", "queued_at": 1}))
+        # Resume receipt validation and queued re-preflight preserve the hint and keep repo absent.
+        self.assertTrue(run._valid_resume_receipt(seat_tick))
+        seat_dir = config.RUNS / seat_tick["run_id"]
+        with patch.object(run, "checkout_for", side_effect=AssertionError("external checkout")):
+            run.preflight(seat_dir, {"--review-pr": URL}, lambda _: None, inherit_cwd=False,
+                          validate=self.assertIsNotNone)
+        rejudged = record.read_state(seat_dir)
+        self.assertNotIn("repo", rejudged)
+        self.assertEqual(rejudged[memory_forecast.TRIAL_REPO], str(matched))
+
+        # CLI outside a seat treats even the viewer's PR as non-own (hint only); a seat publishes repo.
+        self.pr.update(author="owner")
+        cli_owner = launch_external(session="")
+        self.assertNotIn("repo", cli_owner)
+        self.assertEqual(cli_owner[memory_forecast.TRIAL_REPO], str(matched))
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": "fix-api"}):
+            _, _, own_state = self.launch()
+        self.assertEqual(own_state["repo"], str(self.repo))
+        self.assertNotIn(memory_forecast.TRIAL_REPO, own_state)
+
+        # Settled repo always wins over the trial hint.
+        ok, _, settled, setup_calls = poll({**cli, "repo": str(impostor)}, 1900)
+        self.assertFalse(ok)
+        self.assertEqual(setup_calls, [(str(impostor),)])
+        self.assertEqual((settled["admitted"], settled["trial_admitted"], settled["peak_mb"],
+                          settled["trial_peak_mb"], settled["startup_mb"]),
+                         (0, 1, 2048.0, 1878.46875, 1878.46875))
+
+        # Unknown, invalid, non-exact, non-PR or invalid settled repo stay on the normal fallback.
+        for variant in (
+                {**cli, memory_forecast.TRIAL_REPO: str(self.root / "unknown")},
+                {**cli, memory_forecast.TRIAL_REPO: str(matched) + "/"},
+                {**cli, memory_forecast.TRIAL_REPO: "acme-widget"},
+                {**cli, memory_forecast.TRIAL_REPO: [str(matched)]},
+                {**cli, "review_pr": None},
+                {**cli, "repo": "relative"}):
+            ok, _, fallback, _ = poll(variant, 600)
+            self.assertFalse(ok)
+            self.assertEqual((fallback["admitted"], fallback["trial_admitted"], fallback["peak_mb"],
+                              fallback["trial_peak_mb"], fallback["startup_mb"]),
+                             (0, 0, 1280.0, 1280.0, None))
 
 
 if __name__ == "__main__":
