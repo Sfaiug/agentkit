@@ -49,7 +49,8 @@ class DeliveryDoneCoverage(unittest.TestCase):
             self.assertEqual(codes, [0] * (len(kept) + 1) + [2, 2, 2, 0])
             words = f'  the owner: "{ask}"\n'      # of both messages, so said once
             self.assertEqual(done.out, f"{seat.name}: 5 things its owner asked not in its work\n- No receipt\n"
-                             f'{words}  the owner: "a receipt"\n- No archive copy\n{words}- No email\n{words}'
+                             f'{words}    owner/1.md\n    owner/2.md\n  the owner: "a receipt"\n'
+                             f'- No archive copy\n{words}- No email\n{words}'
                              .replace("é", r"\xe9"))
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
                 self.assertEqual(db.execute("SELECT gaps FROM done_checks").fetchall(), [(5,)])

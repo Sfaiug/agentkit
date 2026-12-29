@@ -86,6 +86,13 @@ def quote(line, said):
     return None
 
 
+def apart(line, words):
+    """What tells asks with the same gap and the same words apart."""
+    if MENDED in line:      # its description is the gap itself
+        return line.partition(" | ")[0]
+    return line.replace(f" | {words} | ", " | ", 1)
+
+
 def _problems(lines, said):
     problems, seen = [], set()
     for n, line in enumerate(lines, 1):
@@ -170,13 +177,19 @@ def unanswered(asked, records):
             f'`ak hand-in finding {FILE}:N "what is missing" "why it matters"`.') if left else None
 
 
+def _read(name, kind):
+    # A rename publishes the new name before moving the list and its answers.
+    with config.locked_session_name(name) as current:
+        return config.seat_file(kind, current).read_text(encoding="utf-8")
+
+
 def since(name, owner, pictures, sent):
     """`(lines, messages, files)` of `name`'s kept list where the messages it was made from still open
     `owner`: its lines, and by name each message and each file that came after it.  `sent` is the
     copies ak has of the owner's files (`done_check.owner_files`)."""
     said = {f"{hand_in.OWNER_DIR}/{n}.md": words for n, (_, words, *_) in enumerate(owner, 1)}
     with suppress(OSError, UnicodeDecodeError, config.Error):
-        raw = config.seat_file("asks", config.resolve_session(name)).read_text(encoding="utf-8").splitlines()
+        raw = _read(name, "asks").splitlines()
         if (raw and (m := FOOTER.fullmatch(raw[-1])) and 1 <= (n := int(m[1])) <= len(owner)
                 and _digest(owner[:n]) == m[3] and not _problems(raw[:-1], dict(list(said.items())[:n]))):
             files = [picture_path(at, picture) for at, picture in enumerate(pictures, 1) if at > int(m[2] or 0)]
@@ -232,10 +245,10 @@ def answered(lines, replies, found, owner, before, commits, fetched=()):
     `found` gets the lines it leaves open, `on`: {line: (their words, whether it had a gap before)}."""
     lines, on, was = [*lines], {}, before or {"held": {}, "gaps": {}}
     for row in found:
-        n, cited, row["on"] = row["line"], row["evidence"]["quote"].strip(), {}
+        n, cited, row["on"] = row["line"], row["evidence"]["quote"], {}
         if row["path"] != FILE:
             path = next(p for p in (row["path"], *owner) if cited in owner.get(p, ""))
-            words = max(map(str.strip, cited.splitlines()), key=len)
+            words = max(cited.splitlines(), key=lambda s: len(s.strip()))
             line = f"{path} | {words}{MENDED}{' '.join(row['what'].split())}"
             if words != cited:     # two quotes can share even their longest line
                 line += f" ({json.dumps(cited)})"
@@ -271,7 +284,7 @@ def again(name, lines, owner):
     those made for its gaps on none, and the numbers of those it did not leave held (None: no check yet)."""
     before, made = None, ()
     with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
-        kept = json.loads(config.seat_file("answers", config.resolve_session(name)).read_text(encoding="utf-8"))
+        kept = json.loads(_read(name, "answers"))
         code = _commits(kept["code"])
 
         def gap(what, why, at):

@@ -869,22 +869,30 @@ def check(name, launch):
         return FAILED, str(exc)
     except (OSError, ValueError) as exc:    # a record ak cannot read leaves the seat unchecked
         return FAILED, f"could not check {name}: {exc}"
-    asked, missing = {}, {}     # each ask counts once, however many gaps leave it open
+    asked = {}     # each ask counts once, however many gaps leave it open
     for row in found:
-        asked |= row["on"]
-        said = missing.setdefault(row["what"].strip(), {})      # equal words once, open before if one was
-        for quote, again in row["on"].values():
-            said[quote] = said.get(quote) or again
+        for line, (quote, again) in row["on"].items():
+            _, _, reasons = asked.setdefault(line, (quote, again, {}))
+            reasons[row["what"].strip()] = None
     history.done_check(name, time.time(), len(asked), checker=identity,
                        seconds=time.monotonic() - started, fingerprint=digest,
-                       seat=history.seat_key(launch), repeated=sum(again for _, again in asked.values()))
+                       seat=history.seat_key(launch), repeated=sum(again for _, again, _ in asked.values()))
     if not found:
         return 0, f"{name}: its work holds everything its owner asked"
     lines = [f"{name}: {len(asked)} thing{'s' if len(asked) > 1 else ''} its owner asked "
              "not in its work"]
-    for what, on in missing.items():
-        lines += [f"- {what}", *(f'  the owner: "{quote}"'.replace("\n", "\n  ")
-                                 + ", open since an earlier check" * again for quote, again in on.items())]
+    missing = {}
+    for line, (quote, again, reasons) in asked.items():
+        missing.setdefault(tuple(reasons), {}).setdefault(quote, {})[line] = again
+    for reasons, quotes in missing.items():
+        lines.append("- " + "\n  ".join(reasons))
+        for quote, on in quotes.items():
+            lines.append(f'  the owner: "{quote}"'.replace("\n", "\n  "))
+            for line, again in on.items():
+                if len(on) > 1:
+                    lines.append("    " + asks.apart(line, quote))
+                if again:
+                    lines[-1] += ", open since an earlier check"
     return GAPS, "\n".join(lines)
 
 

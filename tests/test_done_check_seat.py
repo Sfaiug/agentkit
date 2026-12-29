@@ -13,7 +13,6 @@ from unittest.mock import patch
 from fixtures.seats import SEAT, Seats
 from agentkit import (config, done_check, hand_in, look, macbridge, notify, orch, plan, stop, turn_end,
                       usage, worker)
-from agentkit.asks import again
 
 ASK = "Email a receipt."
 RENAMED = "acme-site"
@@ -147,8 +146,6 @@ class DoneCheckSeat(Seats):
     def test_last_check_to_finish_wins_across_a_rename(self):
         gap, success = self.start(gap=True), self.start()
         config.rename_session(SEAT, RENAMED)
-        config.seat_file("answers", RENAMED).write_text('{"code": {}, "held": {"a": "ran it"}, "gaps": {}}')
-        self.assertEqual(again(SEAT, ["a", "b"], {})[2], [2])       # what the last one left moved too
         moved = config.seat_file("checked", RENAMED)
         success()
         self.assertTrue(moved.exists())
@@ -204,6 +201,20 @@ class ManualSeat(Seats):
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
         config.session_path("acme").write_text("null")
         self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+
+    def test_answers_are_read_under_the_lock_that_moves_them(self):
+        config.seat_file("answers", SEAT).write_text('{"code": {}, "held": {"a": "ran it"}, "gaps": {}}')
+        config.rename_session(SEAT, RENAMED)
+        moved, read = config.seat_file("answers", RENAMED), Path.read_text
+
+        def reading(path, **kw):
+            if path == moved:
+                with self.assertRaises(config.RecordBusy), config.locked_session_name(RENAMED, wait=False):
+                    pass
+            return read(path, **kw)
+
+        with patch.object(Path, "read_text", reading):
+            self.assertEqual(done_check.asks.again(SEAT, ["a", "b"], {})[2], [2])
 
     def test_unreadable_answers_leave_no_lines_to_skip(self):
         path = config.seat_file("answers", SEAT)

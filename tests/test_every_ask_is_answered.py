@@ -69,8 +69,7 @@ class EveryAskIsAnswered(unittest.TestCase):
             {HAND_IN} done; echo $? >> {self.dir}/codes""")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
-                         + "".join(f'- {gap}\n  the owner: "{receipt}"\n  the owner: "{linked}"\n'
-                                   for gap in ("no email", "no total")))
+                         f'- no email\n  no total\n  the owner: "{receipt}"\n  the owner: "{linked}"\n')
         refused = (self.dir / "refused").read_text()
         self.assertIn("asks.md:1", refused)
         self.assertIn("asks.md:3", refused)
@@ -117,7 +116,8 @@ class EveryAskIsAnswered(unittest.TestCase):
                 {HAND_IN} finding asks.md:2 'no sender' 'asked for'
                 {HAND_IN} finding owner/1.md:1 'the page | is slow' 'I timed it' --quote 'Add a retry'
                 {HAND_IN} done""", weighs=True, events=USED)
-            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines() if line[:2] == "- "]),
+            self.assertEqual((done.code, [line[2:] for line in done.out.splitlines()[1:]
+                                          if not line.startswith("  the owner:")]),
                              (1, gaps), done.out + done.err)
             self.assertEqual("could not check acme" in done.err, weigh == "exit", done.err)
         self.assertRegex((self.dir / "refused").read_text(), r"no answer for 3, 4, 5\nAdd a line for each to \S+, ")
@@ -198,6 +198,20 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.check(said + more, listed, f"cp $1 {self.dir}/told", hand_in=[["done"]])
             self.assertIn(f"line by line, {lines},", (self.dir / "told").read_text())
 
+    def test_unlisted_examples_keep_their_indentation(self):
+        done = self.check("Add search. Show both examples:\nsend()\n    send()", [("Add search.", "search")], f"""
+            echo '1 | searched' > "$holds"
+            {HAND_IN} finding owner/1.md:2 'Missing line' 'Top level' --quote 'send()'
+            {HAND_IN} finding owner/1.md:3 'Missing line' 'Nested' --quote '    send()'
+            {HAND_IN} done""")
+        self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
+                         '- Missing line\n  the owner: "send()"\n  the owner: "    send()"\n', done.err)
+        done, told = self.again(f"""echo '2 | top level' > "$holds"
+            {HAND_IN} finding asks.md:3 'Missing line' 'Nested'""")
+        self.assertIn("line by line, 2 to 3,", told)
+        self.assertEqual(done.out, "acme: 1 thing its owner asked not in its work\n"
+                         '- Missing line\n  the owner: "    send()", open since an earlier check\n', done.err)
+
     def test_a_failed_fetch_keeps_that_projects_last_commit(self):
         app, mail = Rig(self.home), Rig(self.home, "mail")
         for rig in (app, mail):
@@ -263,7 +277,6 @@ class EveryAskIsAnswered(unittest.TestCase):
                           [("Add a retry button.", "a button"), ("Email me a receipt.", "an email")],
                           f"""mkdir {self.dir}/refused && exit
                           {HAND_IN} finding asks.md:2 'no email' 'asked for'
-                          {HAND_IN} finding asks.md:1 'no button' 'asked for'
                           echo '1 | saw it' > "$holds"; {HAND_IN} done""")
         self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
                          '- no button\n  the owner: "Add a retry button."\n'
@@ -289,6 +302,32 @@ class EveryAskIsAnswered(unittest.TestCase):
         with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
             self.assertEqual(db.execute("SELECT gaps, repeated, checker FROM done_checks").fetchall(), [
                 (2, 0, "astra, opus, sol"), (1, 1, "astra, opus, sol"), (0, 0, "astra, opus"), (0, 0, "opus")])
+
+    def test_two_labs_can_share_a_gap_and_two_asks_can_share_a_quote(self):
+        akconfig.write(self.home, {"opus": "claude", "astra": "codex"}, orchestrator="opus", workers=["opus"])
+        self.seat = Seat(self.home, "acme", alive=False, record={"reviewers": ["opus", "astra"]})
+        opus, self.fake = self.fake, fakeadapter.install(self.home, codex="pass")["codex"]
+        words = "Show Retry on both pages."
+        upload = f"{HAND_IN} finding asks.md:1 'No Retry button' 'Missing on uploads'"
+        opus.behave({"sh": f"""{TOLD}{upload}
+            {HAND_IN} finding asks.md:1 'Retry is missing' 'No way to retry uploads'
+            echo '2 | saw it' > "$holds"; {HAND_IN} done"""}, "pass")
+        first = self.check(words, [(words, "Retry on uploads"), (words, "Retry on downloads")],
+                           f"""{upload}; echo '2 | saw it' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(first.out, "acme: 1 thing its owner asked not in its work\n"
+                         f'- No Retry button\n  Retry is missing\n  the owner: "{words}"\n', first.err)
+        both = upload + f"; {HAND_IN} finding asks.md:2 'No Retry button' 'Missing on downloads'"
+        note = ", open since an earlier check"
+        for repeated in ("", note):
+            done, told = self.again(both)
+            self.assertEqual(told.count("asks.md:1: No Retry button Missing on uploads"), 1)
+            self.assertEqual(done.out, "acme: 2 things its owner asked not in its work\n"
+                             f'- No Retry button\n  the owner: "{words}"\n'
+                             f"    owner/1.md | Retry on uploads{note}\n    owner/1.md | Retry on downloads{repeated}\n",
+                             done.err)
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as db:
+            self.assertEqual(db.execute("SELECT gaps, repeated FROM done_checks ORDER BY rowid").fetchall(),
+                             [(1, 0), (2, 1), (2, 2)])
 
     def test_a_turn_sees_no_others_answers_and_points_to_its_own_gap_alone(self):
         # outside /tmp, which a turn's box shows empty in any case
