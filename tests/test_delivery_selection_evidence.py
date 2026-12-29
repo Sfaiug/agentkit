@@ -425,9 +425,10 @@ class SelectionEvidence(Selection):
         first = "fixture\nclock.start()\n"
         second = "fixture\nclock::stop()\n"
         self._commit({"fixture.t": "LOST", "clock.lib": "old", "one.t": first, "two.t": second,
-                      "both.t": first + second, "lost.t": "fixture LOST", "alert.t": "pass"}, "readers")
+                      "both.t": first + second, "lost.t": "fixture LOST", "alert.t": "pass",
+                      "reader.t": "read('clock')"}, "readers")
         self.base = self.head()
-        self._commit({"fixture.t": "NEXT", "clock.lib": "new"}, "review")
+        self._commit({"fixture.t": "NEXT", "clock.lib": "export const time = 0"}, "review")
         self.times = {"fixture.t": 5, "one.t": round_tests.LONGEST - 1, "two.t": 6,
                       "part.py": 1, "both.t": 5}
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["one.t"]))
@@ -458,17 +459,20 @@ class SelectionEvidence(Selection):
 
     def test_removed_reference_has_priority_and_a_missing_signal_leaves_the_other_usable(self):
         head = self._call_review()
-        self.times["lost.t"] = 5
+        self.times.update({"lost.t": 5, "reader.t": 1})
         v = verification_patterns
         with patch.object(v, "call_references", wraps=v.call_references) as calls:
             chosen, saved = self._receipt(head)
             self.assertEqual(chosen, ["fixture.t", "one.t", "part.py", "lost.t"])
             self.assertEqual(saved["tests"][-1]["reason"], "removed_reference")
             self.assertEqual(saved["call_matches"], ["both.t"])
+            self.assertEqual(saved["module_matches"], ["reader.t"])
             self.assertEqual(self._receipt(head), (chosen, saved))
             calls.assert_called_once()
         with patch.object(v, "removed_references", side_effect=RuntimeError):
             self.assertEqual(self._receipt(head), ([*chosen[:-1], "both.t"], saved))
+            with patch.object(v, "call_references", side_effect=RuntimeError):
+                self.assertEqual(self._receipt(head), ([*chosen[:-1], "reader.t"], saved))
 
     def test_call_reference_retry_can_publish_missing_repair_alerts(self):
         head = self._call_review()
@@ -519,8 +523,8 @@ class SelectionEvidence(Selection):
 
     def test_call_retry_skips_blobs_without_two_unchanged_readers_and_a_module_identifier(self):
         peer = "fixture\nclock.start()\n"
-        self._commit({"fixture.t": "old", "clock.lib": "old", "clock-api.lib": "old",
-                      "peer.t": peer, "both.t": peer + "clock.stop()"}, "readers")
+        self._commit({"fixture.t": "old", "clock.lib": "old", "clock-api.lib": "old"}, "sources")
+        self._commit({"peer.t": peer, "both.t": peer + "clock.stop()"}, "readers without coedits")
         self.base = self.head()
         self._commit({"fixture.t": "new", "clock.lib": "new", "peer.t": "changed"}, "one reader")
         single = self.head()
@@ -1043,6 +1047,164 @@ class SelectionEvidence(Selection):
         lost.unlink()
         self.assertIsNone(verification_coedit.matches(self.wt, self.base, {"cost.t": 1}, {"src"}))
 
+    def _module_review(self):
+        self._commit({"grid-render.js": "draw()", "view.test": "old", "pane.test": "read('grid-render')",
+                      "other.test": "load('grid-render.js')", "alert.t": "pass"}, "together")
+        self.base = self.head()
+        self._commit({"grid-render.js": "import paint\ndraw()", "view.test": "new"}, "review")
+        self.times = {"view.test": 3, "pane.test": 3, "limit.py": round_tests.LONGEST}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        return self.head()
+
+    def test_module_reference_keeps_fill_and_refreshes_evidence_once_per_choice(self):
+        head = self._module_review()
+        self.times.update({"limit.py": round_tests.LONGEST - 1, "alert.t": 1})
+        ordinary = ["view.test", "limit.py", "alert.t"]
+        v = verification_patterns
+        with (patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as coedits,
+              patch.object(v, "module_references", wraps=v.module_references) as modules,
+              patch.object(v, "matches", side_effect=RuntimeError)):
+            chosen, saved = self._receipt(head)
+            self.assertEqual((list(chosen), chosen.fill), ([*ordinary, "pane.test"], {"alert.t"}))
+            self.assertEqual(saved["tests"][-1],
+                             dict(name="pane.test", reason="module_reference", estimated_seconds=3))
+            self.assertEqual(saved["coedit_matches"], ["pane.test"])
+            self.assertEqual(saved["module_matches"], ["pane.test"])
+            # Even an unaffordable peer can tie the winner on retry.
+            self.times["other.test"] = 4
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            del self.times["other.test"]
+            got, updated = self._receipt(head, waiting_on={"fixed": True})
+            self.assertEqual(got, chosen)
+            self.assertEqual(updated["tests"][2]["reason"], "repair_batch_alert")
+            self.assertEqual(updated["tests"][-1], saved["tests"][-1])
+            self.assertEqual((coedits.call_count, modules.call_count), (3, 3))
+        for owner, method in ((verification_coedit, "matches"), (v, "module_references")):
+            with patch.object(owner, method, side_effect=OSError):
+                self.assertEqual(self._receipt(head), (ordinary, updated))
+            for stop in (gitcall.Stopped("stop"), record.StopRequested("stop")):
+                with patch.object(owner, method, side_effect=stop):
+                    self.assertRaises(type(stop), self._receipt, head)
+
+    def test_module_reference_checks_both_edit_caps_before_history_on_retry(self):
+        original = self._module_review()
+        self._commit({"whole_edit.py": "short"}, "cheaper edit")
+        short = self.head()
+        self.times["whole_edit.py"] = 2
+        ordinary = ["view.test", "whole_edit.py", "limit.py"]
+        for head in (original, short):
+            got, saved = self._receipt(head)
+            self.assertEqual(got, ordinary)
+            self.assertEqual(saved["module_matches"], ["pane.test"])
+        self._commit({"whole_edit.py": "pass\n"}, "restore cheaper edit")
+        with (patch.object(verification_coedit, "matches") as coedits,
+              patch.object(verification_patterns, "module_references") as modules):
+            self.assertEqual(self._receipt(short), (["view.test", "limit.py"], saved))
+            coedits.assert_not_called()
+            modules.assert_not_called()
+        self.times["pane.test"] = 2
+        self.assertEqual(self._receipt(short), (["view.test", "limit.py", "pane.test"], saved))
+
+    def test_module_retry_needs_both_a_unique_source_name_and_a_reachable_reader(self):
+        sources = {"a/index.js": "old", "b/index.js": "old", ".config.js": "old"}
+        self._commit({**sources, "view.test": "old", "pane.test": "read('index.js')"}, "together")
+        self.base = self.head()
+        self.times = {"view.test": 3, "pane.test": 2, "limit.py": round_tests.LONGEST}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        for edits in (["a/index.js", "b/index.js"], [".config.js"], ["a/index.js"]):
+            if edits == ["a/index.js"]:
+                (self.wt / "compat.test").symlink_to("pane.test")
+            self._commit({**sources, "view.test": "new", **dict.fromkeys(edits, "import paint")}, "review")
+            head = self.head()
+            first = self._receipt(head)
+            self.assertEqual(first[0], ["view.test", "limit.py"])
+            with patch.object(verification_coedit, "_history") as walk:
+                self.assertEqual(self._receipt(head), first)
+                walk.assert_not_called()
+
+    def test_module_reference_keeps_a_full_receipt_readable(self):
+        from agentkit import verification_selection
+
+        head = self._module_review()
+        self.times["limit.py"] -= 20
+        self.times.update({f"part.py::case{i}": 1 for i in range(20)})
+        chosen, saved = self._receipt(head)
+        path = self.round_dir / f"selection-{head}.json"
+        path.unlink()
+        self.assertEqual(saved["tests"][-1]["reason"], "module_reference")
+        self.assertEqual(saved["coedit_matches"], ["pane.test"])
+        self.assertEqual(saved["module_matches"], ["pane.test"])
+        # Leave exactly the room the receipt had before adding the reader.
+        limit = len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1
+        with patch.object(verification_selection, "RECEIPT", limit):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertLessEqual(path.stat().st_size, limit)
+
+        path.unlink()
+        self.times["part.py::文書の読み込み"] = self.times.pop("part.py::case0")
+        chosen, saved = self._receipt(head)
+        path.unlink()
+        limit = len(json.dumps(saved, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+        with patch.object(verification_selection, "RECEIPT", limit):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertLessEqual(path.stat().st_size, limit)
+        path.unlink()
+        with patch.object(verification_selection, "RECEIPT", limit - 1):
+            self.assertEqual(self._receipt(head)[1]["tests"], saved["tests"])
+            self.assertLess(path.stat().st_size, limit)
+
+    def test_unpublishable_roster_skips_receipt_observations(self):
+        from agentkit import verification_selection
+
+        head = self._module_review()
+        self.keep_times({"view.test": 3, "limit.py": round_tests.LONGEST})
+        with (patch.object(gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(land, "red_tests", return_value=()),
+              patch.object(verification_selection, "RECEIPT", 100),
+              patch.object(verification_coedit, "matches") as coedits,
+              patch.object(verification_patterns, "matches") as patterns):
+            for _ in range(2):
+                self.assertEqual(round_tests.chosen(self.loop(head=head)), (SHARDED, ["view.test", "limit.py"]))
+            coedits.assert_not_called()
+            patterns.assert_not_called()
+        self.assertFalse((self.round_dir / f"selection-{head}.json").exists())
+
+    def test_module_reference_ignores_an_unrelated_symlink_loop(self):
+        self._module_review()
+        (self.wt / "loop").symlink_to("loop")
+        self._commit({}, "recursive fixture")
+        head = self.head()
+        chosen, saved = self._receipt(head)
+        self.assertEqual(chosen, ["view.test", "limit.py", "pane.test"])
+        self.assertEqual(self._receipt(head), (chosen, saved))
+
+    def test_module_reference_requires_an_uncovered_regular_whole_file(self):
+        head = self._module_review()
+        self.times["alert.t"] = round_tests.LONGEST
+        ordinary = ["view.test", "limit.py"]
+        chosen, saved = self._receipt(head)
+        self.assertEqual(chosen, [*ordinary, "pane.test"])
+        alias = self.wt / "alias#file"
+        alias.symlink_to("pane.test")
+        with patch.object(verification_coedit, "matches") as coedits:
+            for name in ("./pane.test::case", "alias#file#block", "alias#file::case"):
+                wait = {"fix": {"excused": [name]}}
+                self.assertEqual(self._receipt(head, waiting_on=wait), (ordinary, saved))
+            (self.wt / "red.t").symlink_to("pane.test")
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            (self.wt / "red.t").unlink()
+            self.times["./pane.test::case"] = 1
+            self.times["limit.py"] -= 1
+            self.assertEqual(self._receipt(head), ([*ordinary, "./pane.test::case"], saved))
+            del self.times["./pane.test::case"]
+            self.times["./pane.test"] = self.times.pop("pane.test")
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            self.times["pane.test"] = self.times.pop("./pane.test")
+            (self.wt / "pane.test").unlink()
+            (self.wt / "pane.test").symlink_to("view.test")
+            self.assertEqual(self._receipt(head), (ordinary, saved))
+            coedits.assert_not_called()
+
     def test_module_matches_reuse_coedits_once_per_receipt_and_read_reviewed_git_objects(self):
         self._commit({"grid-render.js": "draw()\n", "view.test": "old\n", "pane.test": "read('grid-render')\n",
                       "other.test": "grid-render\n", "noise.test": "read('grid-renderer')\n",
@@ -1057,7 +1219,8 @@ class SelectionEvidence(Selection):
         os.chmod(self.wt / "chmod.test", 0o644)
         self._commit({"grid-render.js": "draw()\n", "edited.test": "read('grid-render')\n"}, "moved")
         (self.wt / "pane.test").write_text("wiped on disk\n")
-        self.times = {"view.test": 9, "./pane.test": 3, "other.test": 5, "noise.test": 1,
+        # With no affordable reader, only publishing a receipt needs these observations.
+        self.times = {"view.test": 0.5, "./pane.test": 3, "other.test": 5, "noise.test": 1,
                       "edited.test": 4, "chmod.test": 6, "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
         path = self.round_dir / f"selection-{head}.json"
         v = verification_patterns
