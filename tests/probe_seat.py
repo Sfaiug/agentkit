@@ -161,6 +161,27 @@ def probe(name, wait):
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
 
+    def second_line():
+        def settled(pane):
+            nonlocal draft
+            draft = watch.composer_draft(harness, pane) if working(pane) else None
+            return not draft
+
+        try:
+            draft = watch.composer_draft(harness, seen[0])
+            if draft and wait:
+                # Even one missed capture breaks the evidence that this turn is still running.
+                ok, _ = wait_for(wait, settled, lambda timeout: read_pane(timeout) or "")
+                if not ok:
+                    draft = None
+        except ERRORS as exc:
+            return fail(4, str(exc), seen[0])
+        if draft != "":
+            fail(4, "type_checked returned None", seen[0])
+            return os.EX_TEMPFAIL
+        # Try once. The turn may end before Enter, but a retry could start a new turn.
+        return send_step(4, WORD)
+
     def asking(pane, found):
         # A hook can precede the card, and a permission dialog also reads asking.
         return (found["state"] == "asking"
@@ -176,11 +197,7 @@ def probe(name, wait):
              # ak puts a line off in a start's first moments, and its own passes try it again.
              lambda: send_step(2, HEADS, patience=wait),
              lambda: wait_step(3, working, "working"),
-             # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
-             # keeps a real seat's running, while a composer holding text hides Claude's working
-             # hint and a turn may end between the text and its Enter, which fails nothing.
-             # Tried once: a later try could land after the turn and hide that a working seat takes none.
-             lambda: send_step(4, WORD),
+             second_line,
              lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
     if claude:
         steps += (lambda: send_step(6, line=QUESTION),
