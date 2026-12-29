@@ -1298,32 +1298,33 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
         refused(add_empty, unset_wt)
 
-        # Initially empty included file (absolute, relative, and tilde) modified and emptied again.
+        # Initially empty included files (absolute, relative, %(prefix)/, tilde) modified and emptied.
         own = gitcall.git_dir(wt)
-        profiles, rel_inc = self.root / "default", own / "local.cfg"
-        profiles.touch()
-        rel_inc.touch()
-        for target_file, setting in ((profiles, str(profiles)), (rel_inc, "local.cfg")):
+        profiles, rel_inc, prefix_inc, home_inc = (
+            self.root / "default", own / "local.cfg", self.root / "prefix.cfg", self.root / "home.cfg")
+        for f in (profiles, rel_inc, prefix_inc, home_inc):
+            f.touch()
+        def refused_file(target_file, repo=wt):
+            refused(lambda _r: run.git(repo, "config", "--file", str(target_file), "remote.origin.url", ""),
+                    lambda _r: run.git(repo, "config", "--file", str(target_file), "--unset-all", "remote.origin.url"),
+                    repo=repo)
+        git_prefix = run.git(wt, "config", "--file", os.devnull, "--path", "--default", "%(prefix)/", "--get", "a.b")
+        for target_file, setting in ((profiles, str(profiles)), (rel_inc, "local.cfg"),
+                                     (prefix_inc, "%(prefix)/" + os.path.relpath(prefix_inc, git_prefix))):
             run.git(wt, "config", "--worktree", "include.path", setting)
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-            refused(lambda _r, f=target_file: run.git(wt, "config", "--file", str(f), "remote.origin.url", ""),
-                    lambda _r, f=target_file: run.git(wt, "config", "--file", str(f), "--unset-all", "remote.origin.url"))
+            refused_file(target_file)
             run.git(wt, "config", "--worktree", "--unset-all", "include.path")
-
-        home_inc = self.root / "home.cfg"
-        home_inc.touch()
         run.git(wt, "config", "--worktree", "include.path", "~/home.cfg")
         with patch.dict(os.environ, HOME=str(self.root)):
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-            refused(lambda _r: run.git(wt, "config", "--file", str(home_inc), "remote.origin.url", ""),
-                    lambda _r: run.git(wt, "config", "--file", str(home_inc), "--unset-all", "remote.origin.url"))
+            refused_file(home_inc)
         run.git(wt, "config", "--worktree", "--unset-all", "include.path")
 
         # Relinked config.worktree (direct and chained) and edited symlink target are refused.
         offline = self.root / "offline"
         run.git(wt, "config", "--file", str(offline), "remote.origin.url", "")
-        worktree = own / "config.worktree"
-        mid = self.root / "mid"
+        worktree, mid = own / "config.worktree", self.root / "mid"
         def select(link, target):
             tmp = link.parent / f".{link.name}.new"
             tmp.symlink_to(target)
@@ -1331,8 +1332,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         select(worktree, profiles)
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
         refused(lambda _r: select(worktree, offline), lambda _r: select(worktree, profiles))
-        refused(lambda _r: run.git(wt, "config", "--file", str(profiles), "remote.origin.url", ""),
-                lambda _r: run.git(wt, "config", "--file", str(profiles), "--unset-all", "remote.origin.url"))
+        refused_file(profiles)
         select(mid, profiles)
         select(worktree, mid)
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
@@ -1352,32 +1352,39 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
         self.assertEqual(len(attempts), 1)
 
-        # Linked worktree uses its own git_dir, tolerates status locks, and refuses overrides/.git swaps.
+        # Inactive includeIf symlink cycle does not block a stable checkout.
+        loop_a, loop_b = self.root / "loop-a", self.root / "loop-b"
+        loop_a.symlink_to(loop_b.name)
+        loop_b.symlink_to(loop_a.name)
+        run.git(wt, "config", "--worktree", "includeIf.gitdir:/other-projects/.path", str(loop_a))
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        # Linked worktree tolerates status locks and refuses worktree/include/.git/alias swaps.
         linked, decoy = self.root / "linked", self.root / "decoy"
         run.git(wt, "worktree", "add", "-b", "topic", str(linked))
         run.git(wt, "worktree", "add", "-b", "decoy", str(decoy))
-        nested_linked = linked / "origin"
-        run.git(self.root, "init", "-b", "main", str(nested_linked))
-        run.git(nested_linked, "commit", "--allow-empty", "-m", "nested", env=gitcall.STAMP)
+        (linked / "origin").symlink_to(nested)
         with patch.object(gitcall, "run_capped", side_effect=around(status_lock, repo=linked)):
             self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
         refused(add_empty, unset_wt, repo=linked)
-        linked_own = gitcall.git_dir(linked)
+        linked_own, decoy_own = gitcall.git_dir(linked), gitcall.git_dir(decoy)
         linked_rel = linked_own / "extra.cfg"
         linked_rel.touch()
         run.git(linked, "config", "--worktree", "include.path", "extra.cfg")
         self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
-        refused(lambda _r: run.git(linked, "config", "--file", str(linked_rel), "remote.origin.url", ""),
-                lambda _r: run.git(linked, "config", "--file", str(linked_rel), "--unset-all", "remote.origin.url"),
-                repo=linked)
+        refused_file(linked_rel, repo=linked)
         run.git(decoy, "config", "--worktree", "remote.origin.url", "")
-        saved_dotgit = (linked / ".git").read_bytes()
-        decoy_dotgit = (decoy / ".git").read_bytes()
+        saved_dotgit, decoy_dotgit = (linked / ".git").read_bytes(), (decoy / ".git").read_bytes()
         def write_dotgit(data):
             tmp = linked / ".git.new"
             tmp.write_bytes(data)
             tmp.replace(linked / ".git")
         refused(lambda _r: write_dotgit(decoy_dotgit), lambda _r: write_dotgit(saved_dotgit), repo=linked)
+        alias = self.root / "active-wt"
+        select(alias, linked_own)
+        write_dotgit(f"gitdir: {alias}\n".encode())
+        self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
+        refused(lambda _r: select(alias, decoy_own), lambda _r: select(alias, linked_own), repo=linked)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
