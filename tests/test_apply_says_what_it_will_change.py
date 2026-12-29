@@ -137,6 +137,45 @@ class ApplySaysWhatItWillChange(Sessions):
         self.opus("■", 0, 0)                # a role changed here joins it
         self.term.wait("□ orchestrates   ■ builds   ■ reviews")
 
+    def test_a_forgets_no_role_changed_on_c_before_every_session_has_them_all(self):
+        self.up({name: {"model": "fable", "record": CALM} for name in NAMES[:2]})
+        self.opus("□", 1, 1)
+        self.opus("□", 1, 2)
+        both = "□ orchestrates   ■ builds › ■ reviews"
+
+        def again(*escapes):
+            self.term.keys(*escapes)
+            self.term.wait("a apply to current sessions")
+            self.term.keys("a")
+            self.term.wait(both)
+
+        self.term.keys("a")
+        self.term.wait(both)
+        self.click("Apply to current", "■ reviews")         # a role left out
+        self.term.wait("□ reviews")
+        self.term.keys("Enter")
+        self.term.wait("2 sessions updated")
+        again("Escape")
+        self.click("Choose sessions", "Choose")             # a session left out
+        self.term.wait("■ acme-b")
+        self.click("■ acme-b", "acme-b")
+        self.term.wait("□ acme-b")
+        self.term.keys("Enter")
+        self.term.wait("1 session updated")
+        again("Escape", "Escape")
+        self.term.keys("Enter")
+        self.term.wait("1 session updated")
+        self.assertEqual({tuple(record["reviewers"]) for record in self.records().values()}, {("opus", "astra")})
+
+    def test_a_builder_unmarked_and_marked_again_is_no_change(self):
+        akconfig.write(self.home, MODELS, workers=["opus", "fable"], reviewers=["astra"])
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.opus("■", 0, 0)
+        self.opus("□", 1, 1)
+        self.opus("□", 1, 2)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
 
 class TheWords(unittest.TestCase):
     def test_several_marks_and_what_only_a_count_can_say(self):

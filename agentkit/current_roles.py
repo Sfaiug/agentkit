@@ -166,8 +166,12 @@ def noted(cfg, before, after):
 
 
 def differing(cfg, one, other, was=None):
-    """The roles two drafts show differently, `one` over the config `was` if that is another."""
-    return {role for role in config.ROLE_EFFORTS if _shown(was or cfg, one, role) != _shown(cfg, other, role)}
+    """The roles two drafts show differently, `one` over the config `was` if that is another: marks in
+    any order, as a run draws from them, what it continues with in its own, as it tries them in turn."""
+    def shown(cfg, record, role):
+        marks, continues = _shown(cfg, record, role)
+        return set(marks), continues
+    return {role for role in config.ROLE_EFFORTS if shown(was or cfg, one, role) != shown(cfg, other, role)}
 
 
 def either(cfg, original, draft, selected, after=None):
