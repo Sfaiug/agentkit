@@ -1409,7 +1409,8 @@ def seat_progress(name):
 
 # The three squares of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
-STAGES = {"executor": 0, "fixer": 0, "done-when": 0, "reviewer": 1, "merge": 2}
+STEPS = {"executor": (0, "building"), "fixer": (0, "fixing"), "done-when": (0, "running tests"),
+         "reviewer": (1, "reviewing"), "merge": (2, "merging")}
 
 
 def task_stage(state):
@@ -1426,12 +1427,12 @@ def task_stage(state):
             return 0
         step = state.get("step")
         pending = state.get("review_pending")
-        if isinstance(step, str) and step in STAGES:
+        if isinstance(step, str) and step in STEPS:
             if step == "done-when" and state.get("state") != "running" and (
                     (isinstance(pending, dict) and pending.get("parked"))
                     or transitions.exhausted_wait(state) == "reviewer"):
                 return 1
-            return STAGES[step]
+            return STEPS[step][0]
         if (transitions.exhausted_wait(state) == "reviewer"
                 or (state.get("review_pr") and not record.review_off(state))
                 or (isinstance(pending, dict) and pending)):
@@ -1441,58 +1442,159 @@ def task_stage(state):
         return 0
 
 
-def _worker_moving(state, now):
+def _model_retry(state):
+    wait, pid = state.get("transient_wait"), state.get("pid")
+    if (isinstance(wait, dict) and wait.get("reason") == "retry"
+            and type(pid) is int and pid > 0 and wait.get("pid") == pid):
+        return wait
+
+
+def _retry_wait(wait):
+    reason = wait.get("reason")
+    # These marks date one poll, not the wait for the answer.
+    if reason == "required checks":
+        return "waiting for checks", None
+    if reason == "GitHub mergeability":
+        return "waiting for GitHub", None
+    if reason not in ("remote retry", "GitHub retry"):
+        reason = "model retry" if reason == "retry" else "waiting to retry"
+    return reason, wait.get("since")
+
+
+def _slot_wait(state):
+    kind = state.get("slot_wait_kind")
+    if kind == "paused":
+        return "paused", None     # each poll sets queued_at to now until play
+    if kind == "setup":
+        return "waiting for setup", None
+    return "waiting for a slot", state.get("queued_at")
+
+
+def _worker_wait(state, now):
+    """What holds this worker and since when, or None only for a moving worker."""
     from . import gate, host, watch   # here, not at the top: watch imports this module
+    unknown = "waiting", None
     try:
         # Ask about the wait first: if the delivery owner dies between reads, the
         # loss of its wait must not look like a return to work.
-        if gate.gate_turn_note(state) or watch.loop_wait(state) > now:
-            return False
-        if handback.pending_handoff(state) or state.get("slot_waiting") or state.get("frozen_since"):
-            return False
+        if gate.gate_turn_note(state):
+            return "waiting for tests", state["gate_turn"].get("since")
+        until = watch.loop_wait(state)
+        if until == math.inf and state.get("delivery_wait"):
+            return "waiting to merge", None
+        if until > now:
+            return _retry_wait(state["transient_wait"])
+        if handback.pending_handoff(state):
+            return "waiting to start", state.get("launch_started_at")
+        if state.get("slot_waiting"):
+            return _slot_wait(state)
+        if state.get("frozen_since"):
+            return "frozen", state["frozen_since"]
         if "pid" not in state:
-            return "process_identity" not in state
+            return unknown if "process_identity" in state else None
         # Recovery spares a PID when /proc is unreadable. Showing work needs
         # a recorded birth we can still confirm.
         birth = handback._birth(state)
         if birth is None or not record.process_active(state):
-            return False
+            return unknown
         pid, boot, ticks = birth
         stat = host.proc_stat(pid)
-        return (stat is not None and not stat.exited and stat.start == ticks
-                and host.boot_id() == boot and not host.frozen_cgroup(pid))
+        if stat is None or stat.exited or stat.start != ticks or host.boot_id() != boot:
+            return unknown
+        return ("frozen", None) if host.frozen_cgroup(pid) else None
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
-        return False
+        return unknown
+
+
+def _working_step(state):
+    step, at = record.text(state, "step"), state.get("step_at")
+    slot = transitions.slot_started(state)
+    if slot and not (record.finite_number(at) and at >= slot):
+        # Admission keeps the previous loop's step. Only a retry by this same loop
+        # picks it up again, after sleeping and then queuing for a new slot.
+        wait, queued = _model_retry(state), state.get("queued_at")
+        if not (wait and all(map(record.finite_number, (at, wait.get("since"), wait.get("until"), queued)))
+                and 0 < at <= wait["since"] < wait["until"] <= queued <= slot):
+            return "preparing", slot
+        at = slot
+    if step == "executor" and state.get("own_pr") and state.get("own_pr_wait"):
+        return "fixing", at
+    if step in STEPS:
+        return STEPS[step][1], at
+    return "preparing", slot
+
+
+def _parked_wait(state):
+    word, ended = state["state"], state.get("finished_at")
+    if word == "queued":
+        # retry_slot.released keeps the receipt queued even while outside the queue.
+        if state.get("slot_waiting") is False and (wait := _model_retry(state)):
+            return _retry_wait(wait)
+        return _slot_wait(state)
+    if word == "stalled":
+        stalls = state.get("stalls")
+        last = stalls[-1] if isinstance(stalls, list) and stalls else None
+        return "stalled", last.get("time") if isinstance(last, dict) else None
+    if word == "waiting_login":
+        if state.get("login_back_at"):
+            return "waiting to resume", state["login_back_at"]
+        return "waiting for login", ended
+    if word == "exhausted":
+        return "waiting for reviewer", ended
+    if word == "error":
+        return "waiting to retry", ended
+    return "waiting for a merge", ended
 
 
 def task_projection(state, now=None, run_dir=None):
-    """The one in-flight projection shared by the bar (`own_tasks`) and listings (`run_state_word`):
-    `(stage, activity)` where `activity` is `moving`, `waiting` or `spent`, or None when not in
-    flight.  Only a `running` run can move: a live launcher never makes a queued run active.
-    """
+    """One Task for the bar and listings, or None when the run is no longer in flight."""
     from . import watch   # here, not at the top: watch imports this module
     if not isinstance(state, dict):
         return None
     now = time.time() if now is None else now
+    run = Path(run_dir).name if run_dir is not None else record.text(state, "run_id")
+    word, ended = state.get("state"), state.get("finished_at")
     if transitions.landing_line(state):
-        return 2, "waiting"
-    if state.get("state") == "running":
-        return task_stage(state), "moving" if _worker_moving(state, now) else "waiting"
+        line = state["waiting_on"]
+        if "fix" in line:
+            return Task(2, "waiting", run, "waiting for a fix")
+        return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
+    if word == "running":
+        wait = _worker_wait(state, now)
+        return Task(task_stage(state), "waiting" if wait else "moving", run,
+                    *(wait or _working_step(state)), now)
     if transitions.going(state, now=now):
-        spent = transitions.exhausted_wait(state) == "window"     # every pick out of usage
-        return task_stage(state), "spent" if spent else "waiting"
-    if run_dir is not None and state.get("state") != "stopped" and watch.awaiting_live(state, now=now):
-        return 2, "moving" if watch.verifying(run_dir, state) else "waiting"
+        stage = task_stage(state)
+        if transitions.exhausted_wait(state) == "window":
+            return Task(stage, "spent", run, "usage exhausted", ended, now)
+        return Task(stage, "waiting", run, *_parked_wait(state), now)
+    if (run_dir is not None and word != "stopped" and record.finite_number(ended)
+            and watch.awaiting_live(state, now=now)):
+        with suppress(OSError, ValueError, TypeError, AttributeError, OverflowError):
+            if probe := watch.verifying(run_dir, state):
+                reason = "checking deployment" if probe.kind == "deployed" else "checking health"
+                return Task(2, "moving", run, reason, probe.started_at, now)
+        since = ended
+        if state.get("deployed"):
+            deployed = state.get("deployed_at")
+            if not state.get("deployed_passed"):
+                # deployed_at is the first success. A later failure has no recorded start.
+                since = ended if deployed is None else None
+                return Task(2, "waiting", run, "waiting for deployment", since, now)
+            since = deployed if record.finite_number(deployed) and deployed >= ended else None
+        return Task(2, "waiting", run, "waiting for health", since, now)
     return None
 
 
 class Task(tuple):
-    """A task in flight, (stage, state) as it unpacks, and `run`, the run it is: what tells one
-    task's squares from another's from one draw to the next."""
+    """Still (stage, activity) for comparisons and unpacking, with the run and its current interval."""
 
-    def __new__(cls, stage, state, run):
+    def __new__(cls, stage, state, run, reason=None, since=None, now=None):
         task = super().__new__(cls, (stage, state))
         task.run = run
+        task.reason = reason or state
+        task.since = since if record.finite_number(since) and 0 < since <= now else None
+        task.age = terminal.format_age(now - since) if task.since is not None else None
         return task
 
     def __getnewargs__(self):
@@ -1507,7 +1609,7 @@ def seat_tasks(name, records=None, now=None):
 
 def own_tasks(mine, now=None):
     """Each task in flight among a seat's own runs, as (stage, state), furthest behind first: its
-    stage 0, 1 or 2 (`STAGES`), and `moving` while a model or ak works on it, `spent` while every
+    stage 0, 1 or 2 (`STEPS`), and `moving` while a model or ak works on it, `spent` while every
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
     older change, for a login, for its turn in the line, for the live check.  A run that ended is no task in flight, whatever it delivered:
     the owner's word of 19 Oct 2026, as red squares of ended runs read as work still going."""
@@ -1516,7 +1618,7 @@ def own_tasks(mine, now=None):
     for run_dir, state in mine:
         projected = task_projection(state, now=now, run_dir=run_dir)
         if projected is not None:
-            found.append(Task(*projected, Path(run_dir).name))
+            found.append(projected)
     return sorted(found, key=lambda task: (task[0], task[1] == "waiting"))
 
 

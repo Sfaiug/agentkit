@@ -8,13 +8,14 @@ run records and rename pointers, `orch.tmux_out` patched; no tmux seat is ever s
 
 import json
 import os
+import pickle
 import re
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, menu, orch, run, statusbar, terminal, transitions, watch
+from agentkit import activity, config, host, menu, orch, run, statusbar, terminal, transitions, watch
 from agentkit.guard import commands  # noqa: E402
 from agentkit import record
 
@@ -93,6 +94,87 @@ class SeatBar(Sandbox):
                                           (transitions, "supersession_index"))}
             word = watch.announce_state(seat, cfg=self.cfg, **facts)["word"]
         return word, {name for name, spy in spies.items() if spy.called}
+
+    def assertTask(self, state, pair, reason, since=None, now=NOW):
+        tasks = menu.own_tasks([(config.RUNS / "acme", state)], now)
+        task, = pickle.loads(pickle.dumps(tasks))
+        stage, moving = task
+        self.assertEqual(task, pair)
+        self.assertEqual((stage, moving, task.run), (*pair, "acme"))
+        age = terminal.format_age(now - since) if since is not None else None
+        self.assertEqual((task.reason, task.since, task.age), (reason, since, age))
+
+    def test_only_the_same_review_can_continue_across_admission(self):
+        owner = record.process_owner()
+        retry = dict(reason="retry", pid=owner["pid"], since=NOW - 3800, until=NOW - 200)
+        state = dict(state="queued", step="reviewer", step_at=NOW - 4000, slot_waiting=False,
+                     transient_wait=retry, **owner)
+        self.assertTask(state, (1, "waiting"), "model retry", NOW - 3800, NOW - 300)
+        state.update(slot_waiting=True, queued_at=NOW - 200)
+        self.assertTask(state, (1, "waiting"), "waiting for a slot", NOW - 200)
+        state.update(state="running", slot_waiting=False, slot_started_at=NOW - 80)
+        with patch.object(host, "frozen_cgroup", return_value=None):
+            self.assertTask(state, (1, "moving"), "reviewing", NOW - 80)
+            for old in (None, dict(retry, pid=owner["pid"] + 1), dict(retry, since=[])):
+                self.assertTask(dict(state, transient_wait=old), (1, "moving"), "preparing", NOW - 80)
+            state.update(step_at=NOW - 20)
+            self.assertTask(state, (1, "moving"), "reviewing", NOW - 20)
+
+    def test_the_current_workers_reason_wins_over_history(self):
+        owner = record.process_owner()
+        state = dict(state="running", step="executor", own_pr=True, own_pr_wait="a" * 40,
+                     stalls=[{"time": NOW - DAY}], step_at=NOW - 300, **owner)
+        mark = dict(pid=owner["pid"], since=NOW - 75, until=NOW + 20)
+        with patch.object(host, "frozen_cgroup", return_value=None):
+            self.assertTask(state, (0, "moving"), "fixing", NOW - 300)
+            self.assertTask(dict(state, gate_turn=mark), (0, "waiting"), "waiting for tests", NOW - 75)
+            state["transient_wait"] = dict(mark, reason="remote retry")
+            self.assertTask(state, (0, "waiting"), "remote retry", NOW - 75)
+            state["transient_wait"]["reason"] = "required checks"
+            self.assertTask(state, (0, "waiting"), "waiting for checks")
+            state["transient_wait"]["pid"] += 1
+            self.assertTask(state, (0, "moving"), "fixing", NOW - 300)
+            self.assertTask(dict(state, frozen_since=NOW - 15), (0, "waiting"), "frozen", NOW - 15)
+            self.assertTask(dict(state, launch_pending=True, launch_owner=owner),
+                            (0, "waiting"), "waiting to start")
+
+    def test_only_the_current_wait_dates_the_task(self):
+        self.seat("fix-api")
+        state = dict(step="merge", step_at=NOW - DAY, finished_at=NOW - 80, launched_session="fix-api")
+        self.assertTask(dict(state, state="running"), (2, "moving"), "merging", NOW - DAY)
+        self.assertTask(dict(state, state="exhausted", quota_dry=True),
+                        (2, "spent"), "usage exhausted", NOW - 80)
+        self.assertTask(dict(state, state="stalled", stalls=[{"time": NOW - DAY}, {"time": NOW - 45}]),
+                        (2, "waiting"), "stalled", NOW - 45)
+        self.assertTask(dict(state, state="error", error_since=NOW - 4000, error_retry_at=NOW + 220),
+                        (2, "waiting"), "waiting to retry", NOW - 80)
+        self.assertTask(dict(state, state="waiting", waiting_on={"line": "main", "joined": NOW - DAY},
+                             line_since=NOW - 125), (2, "waiting"), "waiting to land", NOW - 125)
+        self.assertTask(dict(state, state="queued", slot_wait_kind="paused", queued_at=NOW),
+                        (2, "waiting"), "paused")
+        for bad in (None, [], True, 0, -1, float("nan"), float("inf"), 10 ** 400, NOW + 1):
+            self.assertTask(dict(state, state="running", step_at=bad), (2, "moving"), "merging")
+
+    def test_the_matching_probe_supplies_both_colour_and_age(self):
+        identity = dict(pid=42, finished_at=NOW - 400, merge_sha="a" * 40)
+        state = dict(state="pass", repo=self.repo, merged=True, health={"command": "true"},
+                     deployed="true", deployed_passed=False, deployed_asked=NOW - 5, deployed_at=NOW - 200,
+                     **identity)
+        old = activity.Work("health", NOW - 360, dict(identity, pid=43))
+        for kind, reason in (("health", "checking health"), ("deployed", "checking deployment")):
+            probe = activity.Work(kind, NOW - 90, identity)
+            with patch.object(activity, "current", side_effect=[[old, probe], [old]]):
+                self.assertTask(state, (2, "moving"), reason, NOW - 90)
+                self.assertTask(state, (2, "waiting"), "waiting for deployment")
+        with patch.object(activity, "current", side_effect=OSError):
+            self.assertTask(dict(state, deployed=None), (2, "waiting"), "waiting for health", NOW - 400)
+            self.assertTask(dict(state, deployed_passed=True),
+                            (2, "waiting"), "waiting for health", NOW - 200)
+            self.assertTask(dict(state, deployed_passed=True, deployed_at=NOW - DAY),
+                            (2, "waiting"), "waiting for health")
+        with patch.object(activity, "current", side_effect=record.StopRequested), \
+                self.assertRaises(record.StopRequested):
+            menu.own_tasks([("acme", state)], NOW)
 
     def test_one_reading_supplies_the_word_and_its_task_squares(self):
         seat = self.seat("fix-api")
