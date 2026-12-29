@@ -174,14 +174,14 @@ class OneSettings(unittest.TestCase):
         named = self.root / ".claude-harbor"
         named.mkdir()
         watch, waiting, release = named / "projects", self.root / "waiting", self.root / "release"
-        (self.root / "bin/ln").write_text(
+        (self.root / "bin/python3").write_text(
             "#!/bin/bash\n"
             'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
             '  : >"$WAITING"\n'
             '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
             "fi\n"
-            f'exec "{shutil.which("ln")}" "$@"\n')
-        (self.root / "bin/ln").chmod(0o755)
+            f'exec "{sys.executable}" "$@"\n')
+        (self.root / "bin/python3").chmod(0o755)
         env = {**self.env, "AGENTKIT_ACCOUNT": "harbor", "WATCH": str(watch),
                "WAITING": str(waiting), "RELEASE": str(release)}
         cmd = [str(REPO / "adapters/claude.sh"), "interactive", "m-1", "high"]

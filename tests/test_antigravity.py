@@ -655,6 +655,25 @@ class Antigravity(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.token.parent.iterdir()),
                          ["antigravity-oauth-token", "brain", "conversations"])
 
+    def test_a_competing_directory_is_not_descended_into_when_linking_account_stores(self):
+        wrap = self.root / "wrap-bin"
+        wrap.mkdir()
+        (wrap / "python3").write_text(
+            "#!/bin/bash\n"
+            'if [ "${@: -1}" = "$DEST" ]; then mkdir "$DEST" || exit 1; fi\n'
+            f'exec "{sys.executable}" "$@"\n')
+        (wrap / "python3").chmod(0o755)
+        for store in ("brain", "conversations"):
+            with self.subTest(store=store):
+                account = f"race-{store}"
+                dest = self.home / f".gemini/antigravity-cli-{account}" / store
+                proc = self.adapter("auth", env={
+                    "AGENTKIT_ACCOUNT": account, "DEST": str(dest),
+                    "PATH": f"{wrap}{os.pathsep}{self.env['PATH']}"})
+                self.assertEqual(proc.returncode, 1)
+                self.assertTrue(dest.is_dir() and not dest.is_symlink())
+                self.assertFalse((dest / store).is_symlink())
+
     def test_logout_removes_the_named_login_alone(self):
         self.write_token("dummy-refresh")
         usual = self.token.read_text()

@@ -92,16 +92,29 @@ if [ -n "$ACCOUNT" ]; then
   unset XAI_API_KEY
 fi
 AUTH="$GROK_HOME/auth.json"
-# Link $2 -> $1 without descending into a directory that appeared in a simultaneous launch,
-# accepting an existing link to the same target.
+# Link $2 -> $1 atomically via symlink(2) so a directory or link appearing concurrently is never
+# traversed, accepting an existing link to the same target.
 share_link() {
-  local target=$1 link=$2 flag=-sn err
-  [ -e "$link" ] && return 0
-  [ "$(uname -s 2>/dev/null || true)" = Linux ] && flag=-sT
-  err=$(ln "$flag" -- "$target" "$link" 2>&1) && return 0
-  [ -L "$link" ] && { [ "$link" -ef "$target" ] || [ "$(readlink -- "$link" 2>/dev/null)" = "$target" ]; } && return 0
-  [ -z "$err" ] || printf '%s\n' "$err" >&2
-  return 1
+  [ -e "$2" ] && return 0
+  python3 -I -c 'import errno, os, sys
+target, link = sys.argv[1], sys.argv[2]
+try:
+    os.symlink(target, link)
+except FileExistsError:
+    try:
+        if os.path.islink(link) and (
+            os.readlink(link) == target
+            or (os.path.exists(target) and os.path.exists(link) and os.path.samefile(link, target))
+        ):
+            raise SystemExit(0)
+    except OSError:
+        pass
+    print(f"share_link: {link}: {os.strerror(errno.EEXIST)}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError as exc:
+    print(f"share_link: {link}: {exc.strerror or exc}", file=sys.stderr)
+    raise SystemExit(1)
+' "$1" "$2"
 }
 # Conversations and user preferences belong to every login; auth.json stays each one's.
 share() {

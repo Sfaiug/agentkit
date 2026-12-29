@@ -11,7 +11,6 @@ temporary, so no real login, endpoint or state is reached.
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -316,14 +315,14 @@ class GrokAccounts(unittest.TestCase):
 
     def test_two_first_launches_racing_on_sessions_leave_no_recursive_link(self):
         watch, waiting, release = self.second / "sessions", self.home / "waiting", self.home / "release"
-        (self.home / "bin/ln").write_text(
+        (self.home / "bin/python3").write_text(
             "#!/bin/bash\n"
             'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
             '  : >"$WAITING"\n'
             '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
             "fi\n"
-            f'exec "{shutil.which("ln")}" "$@"\n')
-        (self.home / "bin/ln").chmod(0o755)
+            f'exec "{sys.executable}" "$@"\n')
+        (self.home / "bin/python3").chmod(0o755)
         env = {**self.env, "AGENTKIT_ACCOUNT": "second", "WATCH": str(watch),
                "WAITING": str(waiting), "RELEASE": str(release)}
         cmd = [str(ADAPTER), "interactive", "grok-4.7", "xhigh"]

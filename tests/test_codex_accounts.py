@@ -312,14 +312,14 @@ class CodexAccounts(unittest.TestCase):
         rulebook.write_text("rules\n")
         wrap_bin = self.root / "wrap-bin"
         wrap_bin.mkdir()
-        (wrap_bin / "ln").write_text(
+        (wrap_bin / "python3").write_text(
             "#!/bin/bash\n"
             'if [ "${@: -1}" = "$WATCH" ] && [ "${SIDE:-}" = acme ]; then\n'
             '  : >"$WAITING"\n'
             '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
             "fi\n"
-            f'exec "{shutil.which("ln")}" "$@"\n')
-        (wrap_bin / "ln").chmod(0o755)
+            f'exec "{sys.executable}" "$@"\n')
+        (wrap_bin / "python3").chmod(0o755)
         cmd = ["bash", str(ADAPTER), "interactive", "default", "high"]
         for item in ("config.toml", "sessions", "archived_sessions"):
             with self.subTest(item=item):
@@ -358,19 +358,18 @@ class CodexAccounts(unittest.TestCase):
         rulebook.write_text("rules\n")
         wrap_bin = self.root / "wrap-bin-conflict"
         wrap_bin.mkdir()
-        (wrap_bin / "ln").write_text(
+        (wrap_bin / "python3").write_text(
             "#!/bin/bash\n"
             'if [ "${@: -1}" = "$WATCH" ]; then\n'
             '  : >"$WAITING"\n'
             '  while [ ! -e "$RELEASE" ]; do sleep 0.01; done\n'
             "fi\n"
-            f'exec "{shutil.which("ln")}" "$@"\n')
-        (wrap_bin / "ln").chmod(0o755)
+            f'exec "{sys.executable}" "$@"\n')
+        (wrap_bin / "python3").chmod(0o755)
         other = self.root / "other-sessions"
         other.mkdir()
-        cases = [("wrong-link", lambda p: p.symlink_to(other))]
-        if sys.platform == "linux":
-            cases.append(("real-dir", lambda p: p.mkdir()))
+        cases = [("wrong-link", lambda p: p.symlink_to(other)),
+                 ("real-dir", lambda p: p.mkdir())]
         for label, create in cases:
             with self.subTest(case=label):
                 target = self.second / "sessions"
