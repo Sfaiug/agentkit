@@ -3153,8 +3153,13 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         for owed in watch.seat_read(current).get("owed_lines") or ():
             if owed.get("switch"):
                 watch.owe_line(current, owed)
-        # An earlier launch's untyped mark is not for this pane; cleared under the typing lock.
-        watch.seat_write(current, midturn=None)
+        # Launched under this name again: not the stopped one, not the owner's closed one,
+        # carrying no earlier launch's untyped mark, running none of the background work the
+        # last one's screen showed (`watch.screen_holds`), and sent back by nothing yet:
+        # whatever refused the last one's `continue` says nothing of it.  Cleared under the
+        # typing lock so a stop that waits for this launch wins over it.
+        watch.seat_write(current, midturn=None, stopped_at=None, closed_by_owner=None,
+                         usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
     plugin.retire(before)   # its harness is gone now, replaced by this one
     if plugin.title_command(name):
         # A held rename survives a relaunch on the same conversation: our own last
@@ -3168,11 +3173,6 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         else:
             config.update_session(name, session_title=name if plugin.title_facts["at_launch"] else None,
                                   title_sync=None)
-    # launched under the name again: not the stopped one, and not the owner's closed one, and
-    # running none of the background work the last one's screen showed (`watch.screen_holds`),
-    # and sent back by nothing yet: whatever refused the last one's `continue` says nothing of it
-    watch.seat_write(name, stopped_at=None, closed_by_owner=None,
-                     usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
     if failed:
         raise failed
 
@@ -4537,7 +4537,10 @@ def mark_owner_closed(name):
     from . import watch
     written = watch.seat_write(name, stopped_at=time.time(), closed_by_owner=True,
                                usage_wait=None, usage_refusal=None, midturn=None, owed_lines=None)
-    return bool(written.get("closed_by_owner") and written.get("stopped_at"))
+    if not (written.get("closed_by_owner") and written.get("stopped_at")):
+        return False
+    saved = watch.seat_read(name)
+    return bool(saved.get("closed_by_owner") and saved.get("stopped_at"))
 
 
 def session_owned_files(name):

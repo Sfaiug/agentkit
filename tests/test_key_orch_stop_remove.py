@@ -12,6 +12,7 @@ its seat a real tmux session from tests/fixtures/akseat.py, and this test fails 
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -221,6 +222,30 @@ class UnwritableStopMark(unittest.TestCase):
             done = home.ak("orch", "stop", "acme")
             self.assertEqual(done.code, 0, done.err)
             self.assertEqual(done.out, "stopped acme; reopen it from past sessions\n")
+
+    def test_stop_publishes_a_readable_mark_under_restrictive_umask_or_write_only_tmp(self):
+        for case in ("umask", "write_only_tmp"):
+            with self.subTest(case=case), Home() as home:
+                seat = Seat(home, "acme")
+                if case == "write_only_tmp":
+                    leftover = home.path / STATE / "seat-acme.tmp"
+                    leftover.write_text("{}\n")
+                    leftover.chmod(0o200)
+                old = os.umask(0o477) if case == "umask" else None
+                try:
+                    done = home.ak("orch", "stop", "acme")
+                finally:
+                    if old is not None:
+                        os.umask(old)
+                self.assertEqual(done.code, 0, done.err)
+                self.assertEqual(done.out, "stopped acme; reopen it from past sessions\n")
+                self.assertEqual(seat.state_file.stat().st_mode & 0o777, 0o600)
+                menu = home.ak("--dry-run", input="\n")
+                self.assertEqual(menu.code, 0, menu.err)
+                self.assertIn("p past", menu.out)
+                why = home.ak("orch", "why", "acme")
+                self.assertEqual(why.code, 0, why.err)
+                self.assertIn("reopen it from past sessions", why.out)
 
 
 if __name__ == "__main__":

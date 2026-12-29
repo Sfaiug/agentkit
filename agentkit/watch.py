@@ -3183,7 +3183,11 @@ def _seat_put(name, data, fields):
     data = {**data, **fields, "session": name}
     path = config.seat_state_path(name)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data) + "\n")
+    # Publish 0600 so an unusual umask or a write-only `.tmp` never leaves an unreadable file.
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data) + "\n")
+        handle.flush()
+        os.fchmod(handle.fileno(), 0o600)
     tmp.replace(path)
     return data
 

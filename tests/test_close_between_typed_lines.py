@@ -141,6 +141,54 @@ class CloseBetweenTypedLines(Sandbox):
         self.assertEqual(events, ["first", "Enter", "second", "Enter"])
         self.assertEqual(results, [True, True])
 
+    def test_a_stop_after_launch_releases_its_lock_keeps_its_stop_mark(self):
+        ready, stopped = threading.Event(), threading.Event()
+        errors = []
+        watch.seat_write(SEAT, stopped_at=100.0, closed_by_owner=True)
+        self.seat = None
+
+        def start(name, cwd, cmd, started):
+            self.seat = {"name": name, "path": str(cwd), "created": 200, "attached": False,
+                         "exited": False, "legacy": False}
+            started()
+
+        plugin = type(orch.seat_plugin(config.session_records()[SEAT]))
+        real_retire = plugin.retire
+
+        def delayed_retire(plugin_self, record):
+            if not notify.holds_session(SEAT):
+                ready.set()
+                if not stopped.wait(10):
+                    raise AssertionError("stop did not release launch")
+            return real_retire(plugin_self, record)
+
+        def launching():
+            try:
+                orch.launch(SEAT, "opus", self.root, ["fake-harness"], "conv-next")
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                ready.set()
+
+        def finish_stop(_name):
+            stopped.set()
+            thread.join(10)
+
+        with (patch.object(orch, "start", side_effect=start),
+              patch.object(plugin, "retire", delayed_retire),
+              patch.object(stop, "release_session", side_effect=finish_stop)):
+            thread = threading.Thread(target=launching)
+            thread.start()
+            self.assertTrue(ready.wait(10), "launch did not reach retire")
+            self.assertFalse(errors, errors)
+            self.assertIsNone(watch.seat_stopped_at(SEAT))
+            self.assertEqual(orch.cmd_stop([SEAT]), 0)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(errors, errors)
+        self.assertTrue(watch.seat_closed_by_owner(SEAT))
+        self.assertIsNotNone(watch.seat_stopped_at(SEAT))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
