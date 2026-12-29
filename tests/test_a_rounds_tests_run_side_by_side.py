@@ -349,6 +349,94 @@ class ElsewhereToo(Groups):
                 here.assert_called_once()
                 self.assertEqual(here.call_args.kwargs["only"], ["a", "b"])
 
+    def test_a_group_refused_there_during_the_review_asks_at_each_look_until_it_has_run_there(self):
+        self.machine()
+        room = self.start.side_effect
+        for exits in ("true", "false"):
+            quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+            approve = lambda *_: quick.promoted.done() or quick.promoted.set_result(time.monotonic())    # noqa: E731
+            refusals = [(None, "machine full")] * 3
+            self.start.side_effect = lambda *args, **kw: refusals.pop() if refusals else room(*args, **kw)
+            self.start.reset_mock()
+            self.piece.side_effect, self.finish.side_effect = lambda *_: [exits], approve
+            unasked = threading.Timer(10, approve)
+            self.addCleanup(unasked.cancel)
+            unasked.start()
+            with self.subTest(exits=exits), patch.object(gate, "GATE_POLL", 0.01), \
+                    patch.object(gate, "run_done_when", return_value=(True, "here")) as here:
+                self.assertTrue(self.run_chosen(["a"], fits=False)[0])
+                self.assertEqual((self.start.call_count, here.call_count), (4, exits == "false"))
+
+    def waiting(self, tests, start, here, **how):
+        """Groups the review began without a place for, with a look every 0.05 s."""
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        approve = lambda *_: quick.promoted.done() or quick.promoted.set_result(time.monotonic())    # noqa: E731
+        unasked = threading.Timer(10, approve)
+        self.addCleanup(unasked.cancel)
+        unasked.start()
+        with patch.object(gate, "GATE_POLL", 0.05), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02), \
+                patch.object(helper, "start", side_effect=lambda *a, **kw: start(approve, *a, **kw)):
+            self.assertTrue(self.run_chosen(tests, fits=False, fake=here, **how)[0])
+
+    def test_an_approved_group_starts_here_while_it_asks_and_the_late_answer_is_dropped(self):
+        self.machine()
+        self.enterContext(patch.object(helper, "places", return_value=0))
+        ended, dropped, useful = threading.Event(), threading.Event(), []
+        self.finish.side_effect = lambda *_: dropped.set()
+        def start(approve, *_a, **kw):
+            useful.append(kw["useful"]("acme"))
+            approve()
+            ended.wait(15)    # a machine asleep: nothing here waits for it
+            useful.append(kw["useful"]("acme"))
+            return SimpleNamespace(alias="acme", tests=["true"]), ""
+        self.waiting(["a"], start, lambda *_a, **_kw: (True, "here"))
+        self.assertFalse(dropped.is_set())
+        ended.set()
+        self.assertTrue(dropped.wait(15))
+        self.assertEqual(useful, [True, False])
+        self.piece.assert_not_called()
+
+    def test_a_group_whose_room_there_went_as_it_started_asks_again(self):
+        self.machine()
+        exits = [helper.FULL, 0]
+        self.piece.side_effect = lambda *_: ["sh", "-c", f"exit {exits.pop(0)}"]
+        self.waiting(["a"], lambda _approve, *a, **kw: self.start(*a, **kw), self.fail)
+        self.assertEqual((exits, self.start.call_count), ([], 2))
+
+    def test_a_refused_ask_leaves_the_wait_here_on_the_limit(self):
+        self.machine()
+        self.enterContext(patch.object(helper, "places", return_value=0))
+        self.seed_times({"a": 10, "b": 10})
+        now, limits, asked, ended = [0.0], {}, threading.Semaphore(0), threading.Event()
+        def start(*_a, **_kw):
+            asked.release()
+            return None, "machine full"
+        def here(*args, only, **_kw):
+            limits[only[0]] = args[4]
+            if only == ["a"]:
+                now[0] = 50.0
+                for _ in range(3):    # the third is sent once the first two are read
+                    self.assertTrue(asked.acquire(timeout=15))
+                ended.set()
+            return True, "here"
+        self.enterContext(patch.object(helper, "start", side_effect=start))
+        with patch.object(roundloop, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time)), \
+                patch.object(gate, "GATE_POLL", 0), patch.object(roundloop, "CHOSEN_STOP_POLL", 0.02):
+            self.assertTrue(self.run_chosen(["a", "b"], fits=lambda *_a, **_kw: ended.is_set(), fake=here)[0])
+        self.assertEqual(limits, {"a": 60, "b": 10})
+
+    def test_each_ask_knows_what_broke_on_a_machine_before(self):
+        tried = []
+        def start(approve, *_a, prepared, **_kw):
+            tried.append(dict(prepared))
+            prepared["acme", "image"] = time.monotonic() + 60, 1
+            if len(tried) == 3:
+                approve()
+            return None, "machine broke"
+        self.machine()
+        self.waiting(["a"], start, lambda *_a, **_kw: (True, "here"))
+        self.assertEqual([len(broke) for broke in tried[:3]], [0, 1, 1])
+
     def test_stop_during_send_and_review_cancel_during_run(self):
         self.machine()
         quick = roundloop._QuickTests(self.lp, None, self.head)

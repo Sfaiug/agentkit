@@ -738,9 +738,8 @@ class ThreeStates(Sandbox):
 
     def test_s_a_turn_the_owner_took_up_is_never_told_to_continue_whatever_its_name(self):
         # Read under the send's own lock, not before the warmup: a turn the owner took up while
-        # the tick waited, for the warmup or for that lock, needs no line.  A seat renamed since
-        # its reopen loses its mark, whenever it was renamed: its harness stamps prompts under
-        # the name it was started with, not the one its stop file is read under now.
+        # the tick waited, for the warmup or for that lock, needs no line. A renamed seat's
+        # harness still stamps prompts under the name it was started with.
         live, reopened = self.reboot_fixture({"atoll": ("UserPromptSubmit", "")})
         typed, meanwhile, waiting, locking = [], [], [], notify.session_lock
 
@@ -787,6 +786,9 @@ class ThreeStates(Sandbox):
             self.assertEqual((typed, watch.seat_read("rigel")["midturn"]), ([], None))
             watch.seat_write("rigel", midturn={"boot": "after", "at": NOW - 3, "name": "rigel"})
             waiting.append(lambda: rename("rigel", "orion"))
+            watch.continue_turns(self.cfg, lambda _line: None)
+            self.assertEqual((typed, watch.marked_line("orion")), ([], watch.MIDTURN_LINE))
+            self.prompted("rigel", NOW - 1)
             watch.continue_turns(self.cfg, lambda _line: None)
             self.assertEqual((typed, watch.seat_read("orion")["midturn"]), ([], None))
 
