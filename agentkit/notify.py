@@ -746,8 +746,8 @@ def ak_prompt(session, said, notice):
                for sent in typed_since(session, 0))
 
 
-# Told to a seat as it asks, whichever way a message then reaches it: ak cannot tell which
-# questions one leaves open (`answered`), only the seat can.
+# Only the seat can tell which questions a message leaves open (`answered`). Tell it as it
+# asks and with the reply: Claude Code drops the card's context when the owner presses Esc.
 AGAIN = ("Any message the owner types counts as the answer to every open question: "
          "ask again at once any it leaves open.")
 QUESTION_CONTEXT = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": AGAIN}}
@@ -764,12 +764,12 @@ def answer_context(session, said):
     if not watch.owner_question(notice) or ak_prompt(session, said, notice):
         return ""
     dated = notice.get("asked_at") or {}
-    context = []
+    context = [AGAIN, "Questions you asked the owner that this prompt may answer:"]
     for question in questions(notice):
         asked = dated.get(question_key(question), notice["time"])
         stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
-    return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
+    return "\n\n".join(context)
 
 
 def progress(session, capture, seat_harness):
