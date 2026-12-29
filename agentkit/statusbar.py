@@ -58,6 +58,9 @@ OPTIONS = "@ak_buttons"   # line two's right end: its buttons
 HIT = "@ak_hit"   # the session id who needs you leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
 _TELLS = "#{>=:#{version},3.4}"     # a tmux that tells which word of the bar a click is on
+_MENU, *_LONGER = map(str, seat_options.runs())
+# An older tmux would cut the key from the left, making `Ctrl-b m` read as just `m`.
+_KEY_FITS = "#{e|<=:#{w:" + KEY + "},#{client_width}}"
 AT = "#{e|-:#{client_width},#{mouse_x}}"    # where the pointer is, in cells from the right edge
 CLICK = ("bind-key", "-n", "MouseDown1StatusRight", "if-shell", "-F", "#{E:" + HIT + "}",
          # a target is not a format, and the command run-shell -C runs is
@@ -122,7 +125,8 @@ def _left():
     client, a phone's included: the most squares that fit, then the reason -- whole where it fits,
     else cut where the three cells after the squares and one of its own fit, so its `…` never
     reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
-    end = "#{?" + _TELLS + "," + str(seat_options.runs()[0]) + ",#{e|+:#{w:" + KEY + "},1}}"
+    key = "#{?" + _KEY_FITS + ",#{e|+:#{w:" + KEY + "},1}," + _MENU + "}"
+    end = "#{?" + _TELLS + "," + _MENU + "," + key + "}"
     room = "#{e|-:#{client_width}," + end + "}"
     short = "#{e|-:" + room + ",1}"     # a cut's, its `…` after it
     found = _cut(WHYS[-1], short)
@@ -136,12 +140,13 @@ def _left():
 def _line_two():
     """The left part, then the longest run of whole buttons that fits beside it."""
     left = "#{e|-:#{client_width},#{w;E:" + LEFT + "}}"
-    cells, *longer = map(str, seat_options.runs())
-    for run in longer:
+    cells = _MENU
+    for run in _LONGER:
         cells = "#{?#{e|<=:" + run + "," + left + "}," + run + "," + cells + "}"
     buttons = ("#{?client_utf8,#{" + OPTIONS + "},#{" + seat_options.ARROWS + ":" + OPTIONS + "}}")
+    key = "#{?" + _KEY_FITS + ",#{" + KEY + "},#{=-" + _MENU + ":" + KEY + "}}"
     return ("#[align=left]#{E:" + LEFT + "}#[align=right]"
-            "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "},#{" + KEY + "}}")
+            "#{?" + _TELLS + ",#{=-" + cells + ":" + buttons + "}," + key + "}")
 
 
 # Each line as tmux draws it from those options, cut with one `…` where it would run off the

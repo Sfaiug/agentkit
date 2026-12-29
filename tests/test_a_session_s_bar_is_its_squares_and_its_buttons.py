@@ -107,7 +107,9 @@ class SquaresAndButtons(Sandbox):
 
     def test_e_a_tmux_that_tells_no_word_of_a_click_has_the_key_in_their_place(self):
         self.dress(TASKS)
-        for width in (20, 40, 120):
+        for width in range(6, 15):
+            self.assertEqual(self.line(width, "3.3a")[1], " menu ")
+        for width in (15, 20, 40, 120):
             self.assertEqual(self.line(width, "3.3a")[1], f"{statusbar.HINT} ")
         self.assertEqual(self.line(120, "3.3a")[0], f"  {TWO}   {REASON}")
         self.assertEqual(sum(map(len, self.line(40, "3.3a"))), 39)      # a blank between
