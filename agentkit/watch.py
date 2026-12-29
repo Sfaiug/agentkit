@@ -5388,19 +5388,24 @@ def _holds_text(pane, text):
     return needle in re.sub(r"\s+", "", "\n".join(region[at:]))
 
 
-def _pane_sent(session, harness, pane, text):
+def _pane_sent(session, harness, pane, text, framed=None):
     """The typed line left the composer, or a dialog took over the screen."""
     state = (_decided_state(session["name"], harness, pane)
              if harness is not None else None)
     if state == "asking":
         # A dialog owns the screen: the line landed, and no Enter goes into it blind.
         return True
+    # A wrap can put a key hint at the start of a row of the line itself. The
+    # ordinary read stops there even when the frame still holds the whole line.
+    whole = re.sub(r"\s+", "", text)
+    if framed and whole in (framed(pane, for_enter=False) or ""):
+        return False
     # read whole where the composer can be read: a long line wraps past the bottom rows, and
     # a line the harness took may be echoed above its empty composer; a box opened on its
     # scrolled top rule shows only the line's last rows
     rows = _composer_rows(harness, pane) if harness is not None else None
     if rows is not None:
-        chrome, whole, raws = screen(harness), re.sub(r"\s+", "", text), _content_rows(pane)
+        chrome, raws = screen(harness), _content_rows(pane)
         at, _ = ruled_composer(chrome, raws[-PANE_LINES:])
         shown = at is not None and _scrolled_top(chrome, raws[-PANE_LINES:][at])
         return (whole not in re.sub(r"\s+", "", "".join(rows))
@@ -5424,22 +5429,46 @@ def _shown(text):
     return " ".join(text[:60].splitlines())
 
 
-def _wait_alone(alone, held, text, log):
-    """`_wait_ready` on a typed line reading alone in its composer, which its Enter waits for;
-    where it never does, said, because a screen ak cannot read looks like this too: on 26 Nov
-    2026 a line sat four minutes over a row its adapter did not know, and the log held nothing."""
-    if _wait_ready(alone, held):
-        return True
+def _wait_framed(session, held, harness, pane, text, read):
+    """Wait once more while the last prefix holds or grows. Return the check a newer
+    capture must pass too. A wrapped prefix can already match the line's ending."""
+    def draft(pane, *, initial=False):
+        if not pane or side_chat(harness, pane):
+            return None
+        # Once the draft grows past the screen rule's window it may see only
+        # the prompt's footer. The frame must still show every row of text.
+        state = _decided_state(held, harness, pane)
+        if state == "draft" or not initial and state == "at_prompt":
+            return read(pane)
+
+    whole = re.sub(r"\s+", "", text)
+    prefix = draft(pane, initial=True)
+    if not prefix or prefix == whole or not whole.startswith(prefix):
+        return None
+    for _ in range(int(SENT_WAIT / SENT_POLL)):
+        shown = draft(pane_text(session))
+        if not shown or not shown.startswith(prefix) or not whole.startswith(shown):
+            return None
+        if shown == whole:
+            return lambda pane: draft(pane) == whole
+        prefix = shown
+        time.sleep(SENT_POLL)
+    return None
+
+
+def _no_enter(held, text, log):
+    """A screen ak cannot read looks like this too: on 26 Nov 2026 a line sat four
+    minutes over a row its adapter did not know, and the log held nothing."""
     log(f"WARN {held}: its composer does not read as the line typed, so no Enter: {_shown(text)}")
     return False
 
 
-def _wait_sent(session, harness, lines):
+def _wait_sent(session, harness, lines, framed=None):
     """Poll the pane for SENT_WAIT; True where every line an Enter went on left the composer in
     time: one still there may not have been taken, whatever became of those beside it."""
     for _ in range(int(SENT_WAIT / SENT_POLL)):
         pane = pane_text(session)
-        if all(_pane_sent(session, harness, pane, line) for line in lines):
+        if all(_pane_sent(session, harness, pane, line, framed) for line in lines):
             return True
         time.sleep(SENT_POLL)
     return False
@@ -5503,7 +5532,7 @@ def pane_cursor(session):
     return rows[:-1], read[1] == "1", row, column
 
 
-def off_composer(session):
+def off_composer(session, *, confirm=None):
     """Is that seat's terminal cursor outside its composer's box, of a harness keeping it there
     while keys go there (`[screen] cursor`): one opening a dialog moves it into the dialog, and
     a key sent then goes into the dialog's search, Enter picking one of its rows.  The box is
@@ -5511,7 +5540,8 @@ def off_composer(session):
     a dialog drawn inside that box itself, in a pane too short for it to clear the box, is not
     told apart.  A cursor or pane that cannot be read is outside, and so is a hidden cursor,
     which shows no field taking keys, wherever it stands.  So is every key while a side chat shows
-    (`side_chat`): whichever chat has them, a line for the seat is not for that one."""
+    (`side_chat`): whichever chat has them, a line for the seat is not for that one.
+    That newer capture must also pass `confirm` where an Enter depends on the visible draft."""
     try:
         harness = seat_model(config.load(), session["name"])[0]
         chrome = screen(harness) if harness else {}
@@ -5519,7 +5549,7 @@ def off_composer(session):
         return False
     if chrome.get("side"):
         pane = pane_text(session)
-        if side_chat(harness, pane) or not pane.strip():    # a capture that failed shows no chat
+        if side_chat(harness, pane) or not pane.strip() or confirm and not confirm(pane):
             return True
     if not chrome.get("cursor") or not chrome["composer"]:
         return False
@@ -5533,11 +5563,11 @@ def off_composer(session):
     return not top <= at <= bottom
 
 
-def _send_enter(session, log):
+def _send_enter(session, log, *, confirm=None):
     """One Enter completing a line already begun, its moment kept for `_unprompted`; False where
     the send failed or the seat's cursor is off its composer (`off_composer`)."""
     name = session["name"]
-    if off_composer(session):
+    if off_composer(session, confirm=confirm):
         return False
     rc, out = orch.tmux_out("send-keys", "-t", _pane(session), "Enter",
                             socket=orch.seat_socket(session))
@@ -5641,10 +5671,11 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     `prepare`, when given, prepares before the final `veto` and literal send and yields its
     `typed` callback.
     `pending` sends only its locked Enter.
-    The owner can type in the seat: each Enter goes only while `composer_lines`, under the
-    guard right after the gap, reads the composer as the line -- whitespace never compared, and
+    The owner can type in the seat: each Enter goes only while the locked read
+    (`composer_lines` or the whole frame) shows the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
-    first waits up to SENT_WAIT for that.  Read as anything else, the line gets no Enter and
+    first waits up to SENT_WAIT for that, once more for a visibly unfinished line
+    (`_wait_framed`). Read as anything else, the line gets no Enter and
     stays in the composer with what joined it, none of it removed, and this answers False as
     for any line not sent: only a later pass that knows the line sends it (`finish_own_lines`),
     and any other is the owner's to send or delete.
@@ -5666,10 +5697,15 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             harness = None
 
     lines = None        # what the composer held at the check an Enter goes on
+    last = ""
+    framed = confirm = None
 
     def alone(held):
-        nonlocal lines
-        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
+        nonlocal lines, last
+        last = pane_text(seat)
+        if confirm:
+            return held == who and confirm(last)
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=last)
         return bool(lines)
 
     with guard() as held:
@@ -5694,20 +5730,25 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                     return sent
         if not pending:
             time.sleep(KEY_GAP)
-        if (not _wait_alone(alone, who, text, log)
-                or not _send_enter(seat, log)):
+        if not _wait_ready(alone, who):
+            framed = None if pending else harness_load(harness)._hook("framed_draft")
+            confirm = framed and _wait_framed(seat, who, harness, last, text, framed)
+            if not confirm:
+                return _no_enter(who, text, log)
+            lines = [text]
+        if not _send_enter(seat, log, confirm=confirm):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, lines, framed):
         return True
     with guard() as held:
         if (veto(held if held is not None else name)
                 or not alone(held if held is not None else name)):
             return False
-        if not _send_enter(seat, log):
+        if not _send_enter(seat, log, confirm=confirm):
             return False
         entered(lines)
-    if _wait_sent(seat, harness, lines):
+    if _wait_sent(seat, harness, lines, framed):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
     return False
@@ -6458,12 +6499,12 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
     put up there, whose own field the editor's keys open too.  `receipt` has the mark, with the
     pane, once the line is in; what is left undone is that mark's pass's (`_line_left`)."""
     text = mark["line"]
-    if not (_send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
-                       source=source, put=lambda: _edit(session, where, "line", text) == "line",
-                       receipt_fields=receipt_fields)
-            and _wait_alone(lambda name: composer_holds(name, session, text, cfg) == "line",
-                            held, text, log)):
+    if not _send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
+                      source=source, put=lambda: _edit(session, where, "line", text) == "line",
+                      receipt_fields=receipt_fields):
         return False
+    if not _wait_ready(lambda name: composer_holds(name, session, text, cfg) == "line", held):
+        return _no_enter(held, text, log)
     _send_enter(session, log)
     return (_wait_ready(lambda name: composer_holds(name, session, text, cfg) == "empty", held)
             and _editor_read(session, where, cfg)

@@ -145,7 +145,7 @@ state = "working"
 [screen]
 # 0.167.0 opens its prompt row on `»` at `ultra` effort, and names a model in its status row by
 # its label, in two words for some (`GPT-6.1 Terra`).
-composer = '(?:[▌›»]\s+Ask Codex\b.*|⏎ send\b.*|tab to queue message\b.*|[\w.-]+(?: [\w.-]+)? (?:default|low|medium|high|xhigh|max|ultra|persistent) · .+)$'
+composer = '(?:[▌›»]\s+Ask Codex\b.*|⏎ send\b.*|(?P<queue>tab to queue message)\b.*|(?P<status>[\w.-]+(?: [\w.-]+)? (?:default|low|medium|high|xhigh|max|ultra|persistent) · .+))$'
 # Ctrl-G hands the composer to $VISUAL, ak's editor, mid-turn too (Codex 0.163.0)
 editor = ["C-g"]
 # 0.160.1 draws `⚠ 1 warning · f2 to view` at the footer's end on a seat resumed on another

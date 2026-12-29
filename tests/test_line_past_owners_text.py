@@ -175,8 +175,8 @@ class LinePastOwnersText(EditorSeat):
         question = (FIXTURES / "claude-question-pane.txt").read_text()
         enter = watch._send_enter
 
-        def asked(session, log):
-            sent = enter(session, log)
+        def asked(session, log, **kw):
+            sent = enter(session, log, **kw)
             self.pane = question
             return sent
         with patch.object(watch, "_send_enter", side_effect=asked):

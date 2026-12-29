@@ -2136,6 +2136,45 @@ def holds(record):
     return _asked(record, lambda client, thread: [task["type"] for task in in_flight(client, thread)])
 
 
+def framed_draft(pane, *, for_enter=True):
+    """A draft between plain rules, without whitespace. A picker's key hint
+    in place of the closing rule leaves no such draft."""
+    from .. import watch
+    chrome = watch.screen("codex")
+    composer, footer = chrome["composer"], chrome["footer"]
+    if for_enter and not composer:
+        return None
+
+    def marked(row, name):
+        match = composer.fullmatch(row)
+        return match and match.groupdict().get(name) == row
+
+    raws = watch._content_rows(pane)
+    rows = [watch.strip_sgr(row).rstrip() for row in raws]
+    at = next(iter(watch.prompt_rows(rows)), None)
+    if not at or rows[at][0] not in watch.PROMPT or not re.fullmatch("─+", rows[at - 1]):
+        return None
+    # Only below the closing rule can a status or a key hint be chrome. Inside the
+    # frame even a row that looks like another prompt is part of the owner's draft.
+    end = at + 1
+    while end < len(rows) and rows[end][0].isspace():
+        end += 1
+    if (end == len(rows) or not re.fullmatch("─+", rows[end])
+            or any(watch.dim_rows(raws, chrome["faint"])[at:end])):
+        return None
+    # An unknown footer rules out another Enter, but cannot prove the line left.
+    if for_enter:
+        below = [row.lstrip() for row in rows[end + 1:]]
+        if len(below) == 2 and marked(below[-1], "queue"):
+            below.pop()
+        elif below and footer and footer.fullmatch(below[-1]):
+            below.pop()
+        if below and (len(below) != 1 or not marked(below[0], "status")):
+            return None
+    first = watch._draft_text(rows[at], composer)
+    return re.sub(r"\s+", "", first + "".join(rows[at + 1:end])) if first else None
+
+
 def side_chat_open(record):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
     def source(client, thread):
