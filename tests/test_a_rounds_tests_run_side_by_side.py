@@ -274,10 +274,54 @@ class ElsewhereToo(Groups):
 
         self.enterContext(patch.object(helper, "places", return_value=places))
         self.start = self.enterContext(patch.object(helper, "start", side_effect=start))
-        self.finish = self.enterContext(patch.object(helper, "finish"))
+        self.finish = self.enterContext(patch.object(helper, "finish", return_value={}))
         self.piece = self.enterContext(patch.object(helper, "piece", return_value=["true"]))
         self.enterContext(patch.object(helper, "reports", side_effect=lambda a, _: self.reports(a.tests)))
         self.enterContext(patch.object(helper, "failed", side_effect=AssertionError("unexpected separate read")))
+
+    def test_chosen_helper_costs_belong_to_their_group(self):
+        self.machine(places=3)
+        self.seed_times(dict.fromkeys("abc", 10))
+        meet = threading.Barrier(3, timeout=15)
+        replies = {"a": {"1/1": (1.25, 74)}, "b": {"1/1": (5.5, 120)}, "c": {}}
+        self.finish.side_effect = lambda away: replies[away.tests[0]]
+
+        def piece(away, shard, _script):
+            self.assertEqual(shard, "1/1")
+            meet.wait()
+            return ["echo", f"PASS  {away.tests[0]} (2s)"]
+
+        self.piece.side_effect = piece
+        self.assertTrue(self.run_chosen(list("abc"), fake=self.fail)[0])
+        self.piece.side_effect = None
+        self.assertTrue(self.run_chosen(["b"], fake=self.fail)[0])
+        self.assertEqual(self.finish.call_count, 4)
+        self.assertTrue(history.check_passed(self.run_id, "chosen", self.head))
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute(
+                "SELECT split_id, helper_cpu_seconds, helper_peak_mb, cpu_seconds, peak_mb, "
+                "box_cpu_seconds, repository_id, selected_times IS NOT NULL FROM checks "
+                "WHERE kind='chosen' ORDER BY rowid").fetchall()
+        token = rows[0][0].partition(":")[0]
+        self.assertEqual(sorted(rows[:3]), [
+            (f"{token}:{i}/3", cpu, peak, None, None, None, None, 1)
+            for i, (cpu, peak) in enumerate(((1.25, 74), (5.5, 120), (None, None)), 1)])
+        self.assertRegex(rows[3][0], r"^[0-9a-f]{24}:1/1$")
+        self.assertEqual(rows[3][1:], (5.5, 120, None, None, None, None, 0))
+
+    def test_a_completed_red_keeps_its_helper_cost_apart_from_the_local_retry(self):
+        self.machine()
+        (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\n')
+        self.finish.return_value = {"1/1": (5.5, 120)}
+        for code in (helper.LOST, 1):
+            self.piece.return_value = ["sh", "-c", f"exit {code}"]
+            self.assertTrue(self.run_chosen(["a"])[0])
+            self.assertTrue(history.check_passed(self.run_id, "chosen", self.head))
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT place, exit, helper_cpu_seconds, helper_peak_mb FROM checks "
+                              "WHERE kind='chosen' ORDER BY rowid").fetchall()
+        here = history.machine_name(), 0, None, None
+        self.assertEqual(rows, [("acme", helper.LOST, None, None), here, ("acme", 1, 5.5, 120), here])
 
     def test_only_the_exact_clean_helper_report_leaves_times_on_its_check(self):
         self.machine()

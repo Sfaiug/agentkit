@@ -960,7 +960,7 @@ def check(checked, command, requested_at, place=None, narrow=False, changes=Fals
 def helper_costs(pieces):
     """Keep a parcel's measurements only on the same completed checks. A rowid can be reused
     and a retry can have the same command, tree and machine."""
-    rows = [(*cost, *ended["check"], ended["split_id"], ended["repository_id"], ended["exit"])
+    rows = [(*cost, *ended["check"], ended["split_id"], ended.get("repository_id"), ended["exit"])
             for ended, cost in pieces if ended.get("check")]
     if rows:
         _write(lambda db: db.executemany(
@@ -969,7 +969,8 @@ def helper_costs(pieces):
             "AND helper_cpu_seconds IS NULL AND helper_peak_mb IS NULL AND rowid=("
             "SELECT MIN(rowid) FROM checks INDEXED BY checks_run_id "
             "WHERE run_id=? AND round IS ? AND kind=? AND tree IS ? AND command=? AND place=? "
-            "AND split_id=? AND repository_id=? AND exit=? "
+            "AND split_id=? AND repository_id IS ? AND exit=? "
+            "AND (repository_id IS NOT NULL OR kind IN ('chosen', 'chosen-rest')) "
             "GROUP BY run_id HAVING COUNT(*)=1)", rows))
 
 

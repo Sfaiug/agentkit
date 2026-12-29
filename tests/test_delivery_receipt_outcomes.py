@@ -451,6 +451,15 @@ class DeliveryReceipts(Sandbox):
             self.assertEqual(observed(), 0)
             self.assertEqual(verification_selection.compare(1)["observed"], 1)
 
+    def test_one_chosen_group_can_have_its_own_helper_split_but_not_be_a_rerun(self):
+        self.failed_tip()
+        self.approve(groups=[("a" * 24 + ":1/1", {"fee.t": 1})])
+        self.propose(["fee.t"])
+        self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 1)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET rerun=1 WHERE kind='chosen'")
+        self.assertEqual(verification_selection.compare(1, measured=True)["observed"], 0)
+
     def test_measured_requires_one_bounded_stream_of_valid_times_per_group(self):
         self.failed_tip()
         self.approve()

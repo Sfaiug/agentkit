@@ -968,7 +968,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
             stop_check()
             group_checked = checked
-            if len(groups) > 1:
+            if ask or len(groups) > 1:
                 group_checked += (f"{token}:{index + 1}/{len(groups)}",)
             def say(message):
                 if log_fn:
