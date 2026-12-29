@@ -757,29 +757,29 @@ _RESUME_PICKUP = "pickup"      # single-token AK_SLOT_WAIT marker for a head res
 
 def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, validate=None):
     """A launch waiting for its slot holds nothing: where the installed agentkit moved since it
-    started, it replaces itself with the same launch on the new code, which takes up the same
-    receipt -- the pid and `queued_at`, so its place in line, stay -- and a change to admission
-    reaches the runs already waiting.  Waiting behind the first, with its wait counted up to
-    `behind`, it replaces itself
-    with a waiter holding next to no memory, which execs the same launch back (`waiter`).
+    started, an unpinned launch replaces itself with the same launch on the new code, which takes
+    up the same receipt -- the pid and `queued_at`, so its place in line, stay -- and a change to
+    admission reaches the runs already waiting.  Waiting behind the first, with its wait counted
+    up to `behind`, an unpinned launch or an owned detached resume pinned to a checkout replaces
+    itself with a waiter holding next to no memory, which execs the same launch back (`waiter`),
+    without polling git for a pinned version.
     Only a detached launch's own process moves; a job's threads share one.
     It moves only while the launch is still its own, judged under the run's lock as the admission
     read judges it (`validate`, `gate.own_launch`) and held to the exec: a launch a stop or a
     successor took while the install was read stops this process, which says nothing in it.
     `execv` and `current` are the injected exec and installed version the tests use."""
-    if (versions.pinned(run_record.read_state(run_dir))
-            or os.environ.get(config.RUN_DIR_ENV) != str(run_dir)
+    if (os.environ.get(config.RUN_DIR_ENV) != str(run_dir)
             or threading.current_thread() is not threading.main_thread()
             or getattr(jobs._JOB_MUTE, "depth", 0)):
         return False
     # ak's own entry, not `sys.argv[0]`: a link that started the launch may since point elsewhere
     launch = [sys.executable, str(config.REPO / "bin" / "ak"), *sys.argv[1:]]
     resume = sys.argv[1:3] == ["run", "resume"]
+    pinned = bool(versions.pinned(run_record.read_state(run_dir)))
+    if pinned and (not behind or not resume):
+        return False
     if behind:
         marker = " ".join(map(str, behind))
-        launch = [sys.executable, "-I", "-S", waiter.__file__, str(config.RUNS / ".slots.queue"),
-                  str(history.path()), run_dir.name, str(gate.SLOT_POLL), str(config.REPO),
-                  _PICKUP_START or "", *launch]
     else:
         now = installed_head() if current is None else current
         if not now or not _PICKUP_START or now == _PICKUP_START:
@@ -790,17 +790,25 @@ def pickup_while_queued(run_dir, behind=None, execv=None, current=None, *, valid
         if validate is not None:
             validate(state)
         gate.own_launch(run_dir, state)
-        if behind and state.get("process_identity") is None:
-            # A missed birth at launch leaves this process polling until admission can read it again.
+        pinned = bool(versions.pinned(state))
+        if pinned and (not behind or not resume):
             return False
-        if not behind:
-            logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
-        sys.stdout.flush()
         if behind:
+            if state.get("process_identity") is None:
+                # A missed birth at launch leaves this process polling until admission can read it again.
+                return False
             identity = waiter.launch_identity(state, run_dir.name)
             if not identity or resume and state.get("resume_from") not in _RESUME_ORIGINS:
                 raise run_record.StopRequested
+            if pinned and _resume_child_dir(sys.argv[3:]) != run_dir:
+                return False
             os.environ[waiter.SLOT_LAUNCH_ENV] = json.dumps([str(run_dir / run_record.RECOVERY_LOCK), identity])
+            launch = [sys.executable, "-I", "-S", waiter.__file__, str(config.RUNS / ".slots.queue"),
+                      str(history.path()), run_dir.name, str(gate.SLOT_POLL), str(config.REPO),
+                      "" if pinned else (_PICKUP_START or ""), *launch]
+        else:
+            logger(run_dir)(f"picked up agentkit {_PICKUP_START}..{now} while waiting for a slot")
+        sys.stdout.flush()
         if marker is not None:
             os.environ[waiter.SLOT_WAIT_ENV] = marker
         try:
