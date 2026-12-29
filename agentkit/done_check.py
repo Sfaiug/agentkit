@@ -99,8 +99,11 @@ RECORD = """\
 - the finished code of each project its runs merged into, as it is now, in a checkout of yours:
 {code}
   Read there what was built and run what the owner would use, on test data, start to finish
-  where several runs built it. `git show MERGE_SHA` is what one run changed. Every merge
-  passed its project's own suite, so never run that whole again.
+  where several runs built it. `git show MERGE_SHA` is what one run changed. Never run a project's
+  whole suite: ak does, before a merge, or after one whose message says `Suite-Follows-Tree`. Each
+  commit it failed at in the last day is named beside the checkout, with the tests that failed again
+  alone. Run those the seat's work could have broken: one that still fails because of it is a gap.
+  None named is no pass, as the suite may be still to come.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -130,7 +133,7 @@ and look at each in the finished code: run or open it as the owner would. Where 
 than their words, the words count, and they reach every place there is: each screen and width, each
 message, mail and state. Find all of a line's places first, look at each, and name them in your
 answer: the one that comes to mind first is mostly right, what is missing is in the others. A test
-of the project's that passes shows nothing, as all of them passed before you came.
+of the project's that passes shows nothing.
 - It holds: add `N | what you ran or saw` to {holds}, N its line number in asks.md.
 - It does not: `ak hand-in finding asks.md:N "what is missing" "why it matters"`, each difference
   they did not agree to, the small ones too. One cause behind several lines is one gap: hand it
@@ -505,15 +508,26 @@ def finished_code(merged, checkouts, turns):
         try:
             commit, _, checkout = checkouts.enter_context(plan.default_branch(Path(project)))
             own = [checkouts.enter_context(checkout()) for _ in given]
+            red = late_reds(own[0])
         except (config.Error, OSError, ValueError) as exc:
             for shown, _ in given:
                 shown.append(f"  - {run_field(f'{project}: {exc}')}")
             continue
         commits[project] = commit
         for (shown, trees), tree in zip(given, own):
-            shown.append(f"  - {tree}: {_at(project, commit)}")
+            shown.append(f"  - {tree}: {_at(project, commit)}{red}")
             trees.append(tree)
     return commits, [("\n".join(shown) or "  none merged", trees) for shown, trees in given]
+
+
+def late_reds(tree):
+    """Where the whole suite failed of late on the default branch of the checkout `tree`: tests to run
+    again, no verdict on the commit there, which the suite following most merges has seldom seen."""
+    from . import deliver, gitcall, land    # here, not at the top: they reach run
+    base = gitcall.git(tree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    line = deliver.merge_lock_path(gitcall.git(tree, "remote", "get-url", "origin"), base)
+    reds = [sha[:12] + (f" ({', '.join(tests)})" if tests else "") for sha, tests in land.late_reds(line)]
+    return "; its whole suite failed in the last day at " + run_field(", ".join(reds)) if reds else ""
 
 
 def at_once(turns, stop):

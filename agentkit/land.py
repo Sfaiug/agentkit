@@ -84,6 +84,13 @@ def red_tests(turn, tree):
     return (_red(turn, tree)[1] or {}).get("tests", [])
 
 
+def late_reds(turn):
+    """(commit, its tests that failed again alone) of each red the line holds of its target, found
+    within KEEP, the oldest first.  A later commit may have mended it, or a later try passed it."""
+    reds = [red for red in _trees(turn, "red")[1].values() if time.time() - red.get("at", 0) < KEEP]
+    return [(red["probe"]["sha"], red.get("tests", [])) for red in sorted(reds, key=lambda red: red["at"])]
+
+
 @functools.cache
 def _code():
     """The ak commit this lander checks under: what another commit's lander saw holds only once

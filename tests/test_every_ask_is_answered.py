@@ -2,11 +2,13 @@
 a gap, asks a model of each of two labs, and shares more than 40 lines between turns at once.
 Black-box: AK_BIN."""
 
+import hashlib
 import json
 from pathlib import Path
 import shlex
 import sqlite3
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -244,6 +246,25 @@ class EveryAskIsAnswered(unittest.TestCase):
             self.assertEqual(done.code, code, done.out + done.err)
             self.assertIn("line by line, none open,", told)
             self.assertEqual(unseen in told, named, told)
+
+    def test_a_commit_the_whole_suite_failed_at_is_named_for_a_day(self):
+        app, mail, now = Rig(self.home), Rig(self.home, "mail"), time.time()
+        for rig in (app, mail):
+            self.home.write(f".agentkit/runs/{rig.name}/run.json", {
+                "run_id": rig.name, "launched_session": "acme", "merged": True,
+                "merge_sha": rig.head(), "project": str(rig.path)})
+        line = hashlib.sha256(f"{app.bare}\norigin/main".encode()).hexdigest()
+        red = lambda sha, at, **tests: {"at": at, "probe": {"sha": sha * 40}, **tests}
+        self.home.write(f".agentkit/runs/.merge-{line}.green", {"red": {
+            "2": red("b", now), "1": red("a", now - 60, tests=["test_a.py", "test_b.py"]),
+            "0": red("c", now - 90000, tests=["test_c.py"]), "3": {"as": "1"}}})
+        done = self.check("Retry.", [("Retry.", "a button")],
+                          f"""cp $1 {self.dir}/told; echo '1 | pressed it' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        told = (self.dir / "told").read_text()
+        self.assertIn(f"{app.path} at {app.head()[:12]} init; its whole suite failed in the last day at "
+                      f"{'a' * 12} (test_a.py, test_b.py), {'b' * 12}\n", told)
+        self.assertIn(f"{mail.path} at {mail.head()[:12]} init\n", told)
 
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
