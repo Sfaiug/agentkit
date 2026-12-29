@@ -1158,20 +1158,24 @@ def _fetch_target(state, *, merged=False):
 
 
 def _unproven(turn, owed, repo, tip, log):
-    """The merges `owed` that no commit of the target settles.  One whose tree passed the whole
-    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands."""
+    """The merges `owed` that no commit of the target proves.  One whose tree passed the whole
+    suite proves each merge it holds: a passed stack leaves such a tree as its last member lands.
+    They are settled only once none is left: till then a proven one's run may still have to carry
+    the tip's check or its repair (`_prove_tip`)."""
     since = next((merge["commit"] for merge in owed if merge["commit"]), None)
     # not `git log`, which prints signatures among its lines where `log.showSignature` is on
     words = (since and gitcall.git(repo, "rev-list", "--first-parent", "--format=%T",
-                                   f"{since}..{tip}", check=False) or "").split()
+                                   tip, "--not", f"{since}^@", check=False) or "").split()
     rows, trees = list(zip(words[1::3], words[2::3])), _answering(turn, "trees")
     for index, (commit, tree) in enumerate(rows):
         kept = trees.get(tree, {})
         if kept.get("tested") == tree and gitcall.declared_suite(repo, ref=commit) in kept.get("checks", ()):
-            held = {since, *(older for older, _ in rows[index:])}
-            behind.settle(turn, proven := [merge for merge in owed if merge["commit"] in held])
-            log(f"{commit[:12]} passed the whole suite and settles the {len(proven)} merges it holds")
-            return [merge for merge in owed if merge not in proven]
+            held = {older for older, _ in rows[index:]}
+            left = [merge for merge in owed if merge["commit"] not in held]
+            if not left:
+                behind.settle(turn, owed)
+                log(f"{commit[:12]} passed the whole suite and settles the {len(owed)} merges it holds")
+            return left
     return owed
 
 
@@ -1184,16 +1188,16 @@ def _prove_tip(turn, held, log):
     owed = behind.owed(turn)
     # Merged, each left the line, and a PR's seat mends the target no more: a repair run does.
     runs = [(directory, {**state, "review_pr": None, "waiting_on": {
-                "line": turn.name, "joined": owed[0]["at"]}}) for merge in reversed(owed)
+                "line": turn.name}}) for merge in reversed(owed)
             if (state := record.read_state(directory := config.RUNS / merge["run"]))]
     if not runs:
         return owed and log(f"WARN {turn.name} owes a suite with no run left to check it under")
     repo, upstream, tip, tree = _fetch_target(runs[0][1], merged=True)
-    owed = _unproven(turn, owed, repo, tip, log)
-    runs = [each for each in runs if each[0].name in {merge["run"] for merge in owed}]
-    if not runs:
+    left = _unproven(turn, owed, repo, tip, log)
+    if not left:
         return
     directory, state = runs[0]
+    state["waiting_on"]["joined"] = left[0]["at"]
     kept, (root, red) = _answering(turn, "trees").get(tree, {}), _red(turn, tree)
     if red and kept.get("tested") != tree:
         repair = red.get("run") and record.read_state(config.RUNS / red["run"])
@@ -1210,11 +1214,11 @@ def _prove_tip(turn, held, log):
         suite = gitcall.declared_suite(scratch, ref=tip)
         if suite and not (kept.get("tested") == tree and suite in kept.get("checks", ())):
             held.waited = _waits_for_company(turn, held, [(directory, state, scratch, tree)],
-                                             (suite,), suite, log, owed[0]["at"])
+                                             (suite,), suite, log, left[0]["at"])
             if held.waited:
                 return
             identity = gitcall.commit_identity(scratch)
-            batch = [merge["run"] for merge in owed], len(owed)
+            batch = [merge["run"] for merge in left], len(left)
             with landing_history.check(directory, state, identity, "behind", batch,
                                        shadow=(tree, tree, (suite,))) as attempt:
                 ok, text, red = _check(directory, state, scratch, [suite], directory / "target-probe.log",
@@ -1226,7 +1230,7 @@ def _prove_tip(turn, held, log):
                                 red["piece"] if again else "", text, again, log)
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, owed)
-    log(f"{upstream} at {tip[:12]} settles the {len(owed)} merged ahead of its whole suite")
+    log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")
 
 
 def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):

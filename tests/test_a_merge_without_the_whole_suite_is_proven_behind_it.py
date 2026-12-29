@@ -116,19 +116,52 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.assertEqual((self.owed(), self.starts()), ([], (False, False)))
         self.assert_cleaned()
 
-    def test_a_passed_stack_settles_the_merges_before_it_once_its_last_member_has_landed(self):
+    def unproven(self):
+        owed = behind.owed(self.turn)
+        return [merge["run"] for merge in land._unproven(self.turn, owed, self.repo, self.base, print)]
+
+    def test_a_passed_stack_proves_the_merges_before_it_once_its_last_member_has_landed(self):
         self.merge("fix-a")
         stack = [self.member(f"member-{n}", joined=n, **{f"{n}.txt": "x\n"}) for n in (2, 3)]
         with patch.object(gate, "whole_checks_that_fit", return_value=1):   # one check covers both
             land.check_line(self.turn)
         self.land(stack[0])
-        owed = behind.owed(self.turn)       # its tree was only covered, so it proves nothing
-        self.assertEqual(land._unproven(self.turn, owed, self.repo, self.base, print), owed)
+        self.assertEqual(self.unproven(), ["fix-a"])    # its tree was only covered
         self.land(stack[1])
         self.late()
         self.merge("fix-b")
         self.member("later", joined=4, **{"later.txt": "x\n"})
-        self.assertEqual((self.led(), self.owed()), ("later", ["fix-b"]))
+        self.assertEqual((self.led(), self.unproven()), ("later", ["fix-b"]))
+
+    def test_the_oldest_merges_own_commit_that_passed_proves_it(self):
+        self.merge("fix-a")
+        land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
+        self.late()
+        self.merge("fix-b")
+        self.member("later", joined=2, **{"later.txt": "x\n"})
+        self.assertEqual((self.led(), self.unproven()), ("later", ["fix-b"]))
+
+    def test_a_proven_merges_run_still_carries_the_check_and_the_repair_of_a_later_one(self):
+        self.merge("fix-a", **{"test_tax.sh": "true\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[NAMING])
+        shutil.rmtree(self.merge("fix-b", **{"test_tax.sh": "exit 1\n"}))
+        with (patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip")):
+            for _ in range(2):
+                land.check_line(self.turn)
+        self.assertEqual(self.checks[0][2]["checked"][0].name, "fix-a")
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-a", "fix-b"]))
+
+    def test_one_merge_whose_tip_passed_already_settles_unrun_whether_its_commit_was_read_or_not(self):
+        owe = behind.owe
+        for name, unread in (("fix-a", False), ("fix-b", True)):
+            with self.subTest(name), patch.object(land, "_check", side_effect=AssertionError("checked again")):
+                with patch.object(behind, "owe", side_effect=lambda turn, tip, name: owe(
+                        turn, None if unread else tip, name)):
+                    self.merge(name)
+                self.assertEqual(behind.owed(self.turn)[0]["commit"], None if unread else self.base)
+                land.note(self.turn, [run.git(self.repo, "rev-parse", "HEAD^{tree}")], "earlier", checks=[SUITE])
+                land.check_line(self.turn)
+                self.assertEqual(self.owed(), [])
 
     def test_a_merge_cut_off_unrecorded_is_owed_and_only_a_tip_its_suite_passed_settles_unrun(self):
         self.assertTrue(record.read_state(self.merge("fix-a", upstreamed=True))["on_target"])
