@@ -589,9 +589,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
         if not branch:
             return None
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
-        # Resolve the exact remote-tracking ref so a tag named `origin/<branch>` cannot shadow it.
-        newer = run.git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}")
-        newer = run.git(repo, "rev-parse", "--verify", f"{newer}^{{commit}}")
+        newer = _upstream_tip(repo, upstream)
         new_tree = run.git(repo, "rev-parse", "--verify", f"{newer}^{{tree}}")
         if (newer == tip or new_tree == tree
                 or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
@@ -999,21 +997,23 @@ def _flaked(turn, directory, state, scratch, tree, log_path, log, flaky, failed,
         shutil.copyfile(log_path, shown)
         reds += [{"tree": tree, "command": cmd, "tests": named, "at": now, "log": shown}
                  for cmd, named in failed.items() if named]
+        tip = None
         for file in dict.fromkeys(map(_file, logs)):
             upstream = _upstream(state)
             held = max((repair for repair in repairs if repair["file"] == file),
                        key=lambda repair: repair["at"], default=None)
-            if held and not run.git_out(scratch, "diff", "--quiet", held["sha"], upstream, "--",
-                                        file)[0]:
-                seen = [sight for sight in seen if _file(sight["test"]) != file]    # the repair's
-                continue
+            if held:
+                tip = tip or _upstream_tip(scratch, upstream)
+                if not run.git_out(scratch, "diff", "--quiet", held["sha"], tip, "--", file)[0]:
+                    seen = [sight for sight in seen if _file(sight["test"]) != file]    # the repair's
+                    continue
             repairs = [repair for repair in repairs if repair["file"] != file]  # released for good
             seen += [{"test": test, "tree": tree, "at": now, "logs": [*before, shown]}
                      for test, before in logs.items() if _file(test) == file]
             sights = [sight for sight in seen if _file(sight["test"]) == file]
             trees = {sight["tree"] for sight in sights}
             if len(trees) > 1:
-                tip = run.git(scratch, "rev-parse", f"{upstream}^{{commit}}")
+                tip = tip or _upstream_tip(scratch, upstream)
                 suite = gitcall.declared_suite(scratch, ref=tip)
                 # its first sight keys the repair: no run of an earlier hold answers for it
                 name = _start_repair(state, directory, {
@@ -1298,8 +1298,8 @@ def _fetch_target(state, *, merged=False):
         run.fetch(repo, "origin", f"+refs/heads/{branch}:refs/remotes/{upstream}", check=True)
     else:
         run.fetch(repo, "origin", "--prune", check=True)
-    tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
-    return repo, upstream, tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
+    tip = _upstream_tip(repo, upstream)
+    return repo, upstream, tip, run.git(repo, "rev-parse", "--verify", f"{tip}^{{tree}}")
 
 
 def _unproven(turn, owed, repo, tip, log):
@@ -1587,6 +1587,13 @@ def _upstream(state):
     """The remote branch `state`'s run lands on."""
     upstream = state.get("target") or state["base"]
     return upstream if upstream.startswith("origin/") else f"origin/{upstream}"
+
+
+def _upstream_tip(repo, upstream):
+    """Exact commit at `upstream`'s remote-tracking ref, never a same-named tag."""
+    from . import run
+    oid = run.git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}")
+    return run.git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}")
 
 
 def _put_back(scratch, commit):
