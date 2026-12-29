@@ -411,34 +411,36 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             return data
         sources, target_a, lock_dir, swap, *originals = prepare()
         src_b_data = read_b()
-        targets = [t for t in (target_a, plan_dst(dst_b)) if t]
         lock_path = os.path.join(ensure_parent(lock_dir, create=False), ".stage-pair.lock")
-        # each file written is its own, never another one written or a source; sources may share one
-        paths, ids = targets + [lock_path], file_ids(targets) + file_ids([lock_path], os.lstat)
-        if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
-                or len(set(ids)) < len(ids) or set(ids) & set(file_ids(sources + [src_b]))):
-            raise ValueError("invalid destination pair")
         guard = _provider_guard()
         check_email = bool(guard or os.environ.get("AGENTKIT_FORBID_EMAILS"))
         lock_paths = tuple(_kc_lock_path(s) for s in kc_services) + ((_kc_lock_path(*guard),) if guard else ())
-        def check_locks(cur_ids):
+        def destinations(lock_fd=None):
+            targets = [t for t in (target_a, plan_dst(dst_b)) if t]
+            paths = targets + [lock_path]
+            lock_ids = file_ids([lock_path], os.lstat) if lock_fd is None else file_ids([lock_fd], os.fstat)
+            ids, source_ids = file_ids(targets) + lock_ids, file_ids(sources + [src_b])
+            # each file written is its own, never another one written or a source; sources may share one
+            if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
+                    or len(set(ids)) < len(ids) or set(ids) & set(source_ids)):
+                raise ValueError("invalid destination pair")
             if (kc_services or guard or _held_lock_ids()) and _overlaps_locks(
-                    paths + originals + [dst_b, lock_dir, *sources, src_b], cur_ids, lock_paths):
+                    paths + originals + [dst_b, lock_dir, *sources, src_b], ids + source_ids, lock_paths):
                 raise ValueError("destination overlaps Keychain locks")
+            return targets
         def bad_email(data, fresh=True):
             if not check_email: return False
             email = follow(data, f"{merge_key}.emailAddress")
             return bool(check("stage_login", email, fresh=fresh) if isinstance(email, str) else fail("stage_login"))
-        check_locks(ids + file_ids(sources + [src_b]))
+        targets = destinations()
         if bad_email(src_b_data, fresh=False): return 1
-        target_b = targets[-1]
         with ExitStack() as locks:
             if guard:
                 locks.enter_context(_kc_lock(*guard))
                 src_b_data = read_b()
                 if bad_email(src_b_data): return 1
-                check_locks(file_ids(targets) + file_ids([lock_path], os.lstat) + file_ids(sources + [src_b]))
-            for path in paths: ensure_parent(os.path.dirname(path))
+                targets = destinations()
+            for path in targets + [lock_path]: ensure_parent(os.path.dirname(path))
             lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             locks.callback(os.close, lock_fd)
             st = os.fstat(lock_fd)
@@ -448,9 +450,9 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
-            check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat) + file_ids(sources + [src_b]))
-            # Seat preparation locks the config by its original name, even through a symlink.
+            # A seat can replace a config symlink while we wait. Resolve and check it under its lock.
             locks.enter_context(config.harness_lock(Path(dst_b)))
+            target_b = destinations(lock_fd)[-1]
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")

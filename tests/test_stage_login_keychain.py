@@ -91,6 +91,30 @@ class StageLoginKeychain(unittest.TestCase):
             self.assertEqual(data["acct"], {"email": "new@acme.test"})
             self.assertTrue(data["projects"][str(Path.cwd())]["hasTrustDialogAccepted"])
 
+    def test_seat_replaces_profile_link_before_login_gets_the_lock(self):
+        self.enterContext(contextlib.chdir(self.root))
+        self.home.mkdir()
+        self.kc["stage", "me"] = (self.root / "a.json").read_bytes()
+        lock = config.harness_lock
+
+        def launch_first(path):
+            with mock.patch.object(config, "harness_lock", lock):
+                claude.account_config()
+            return lock(path)
+
+        for account, commit in (("", self.pair), ("harbor", self.keychain)):
+            os.environ["AGENTKIT_ACCOUNT"] = account
+            profile = (self.root / f".claude-{account}" if account else self.root) / ".claude.json"
+            profile.parent.mkdir(exist_ok=True)
+            self.cfg.write_text('{"acct": "old"}')
+            profile.symlink_to(self.cfg)
+            with mock.patch.object(config, "harness_lock", launch_first):
+                self.assertEqual(commit(dst_b=profile), 0)
+            data = json.loads(profile.read_text())
+            self.assertEqual(data["acct"], {"email": "new@acme.test"})
+            self.assertTrue(data["projects"][str(Path.cwd())]["hasTrustDialogAccepted"])
+            self.assertEqual(self.cfg.read_text(), '{"acct": "old"}')
+
     def test_stdin_json_reading_and_quoting(self):
         for raw, want in ((b'{"a": {"b": "x"}}', 0), (b'{"a": {"b": " "}}', 1), (b'{"a": ', 1), (b"\xff", 1)):
             self.assertEqual(subprocess.run([sys.executable, "-I", STAGE, "has-json-stdin", "a.b"], input=raw).returncode,
