@@ -1,6 +1,6 @@
 """One checked worker channel for every harness: append evidence and close turns."""
 
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 import fcntl
 import json
@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-from functools import partial
 
 from . import command_help, config
 
@@ -590,7 +589,7 @@ def check_disputes(turn, records):
 def failed_checks(turn, commands, *, thrown=False):
     """Those of the named `commands` that fail in the turn's checkout, each with its last lines.  With
     `thrown` each runs in a copy of it as it stands, which goes with whatever the command did there."""
-    from . import record, worker
+    from . import box, record, worker
     timeout = shutil.which("timeout")
     if not timeout:
         return []
@@ -599,29 +598,43 @@ def failed_checks(turn, commands, *, thrown=False):
     env = dict(os.environ)
     for key in (ENV, CONTINUE, FINDINGS_ENV, CHECKS_ENV):
         env.pop(key, None)
+
+    def started():
+        nonlocal launched
+        launched = True
+
     failed = []
-    run = partial(worker.boxed, first="true") if thrown else worker.limited
+    cwd = turn["workspace"]
+    # The worker's private /var/tmp stays outside the copy even when TMPDIR is in
+    # the checkout or its Git storage. Keep the output outside the writable cache too.
+    temp = "/var/tmp" if thrown else None
     for name, command in commands:
-        left = deadline - time.monotonic()
-        if left <= 0:
+        if time.monotonic() >= deadline:
             break
-        # The worker already has its checkout and sandbox; never reset its uncommitted fix.  The
-        # box's temporary folder, not the run's (`record.scratch`): in the box's own pid
-        # namespace this process's pid names another one outside it.
-        with tempfile.TemporaryDirectory() as cache, \
-                tempfile.NamedTemporaryFile(dir=cache) as output:
-            env["PYTHONPYCACHEPREFIX"] = cache
+        with tempfile.TemporaryDirectory(dir=temp) as cache, tempfile.NamedTemporaryFile(dir=temp) as output:
+            env["PYTHONPYCACHEPREFIX"] = str(Path(cache) / "pycache") if thrown else cache
+            context = (box.command([], env, cache, cwd=cwd, thrown=True, home_overlay=True, drain=True)
+                       if thrown else nullcontext(([], env, {})))
+            launched = False
             try:
-                # A timeout kills the group, distinct from a check that itself exits 124.
-                code, _, killed = run(
-                    [timeout, "-s", "KILL", str(left), "bash", "-c", command], left,
-                    silence=checks.get("silence", record.SILENCE_MINUTES * 60),
-                    # The declared bound holds off the turn's silence, not this check's.
-                    declared=lambda pid: False, activity=output.name, output=output,
-                    cwd=turn["workspace"], env=env, stdin=subprocess.DEVNULL,
-                    stderr=subprocess.STDOUT)
+                with context as (prefix, child, spawn):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    # A timeout kills the group, distinct from a check that itself exits 124.
+                    # Its bound holds off the turn's silence, not this check's.
+                    spawn["declared"] = lambda pid: False
+                    code, _, killed = worker.limited(
+                        [*prefix, timeout, "-s", "KILL", str(left), "bash", "-c", command], left,
+                        silence=checks.get("silence", record.SILENCE_MINUTES * 60),
+                        activity=output.name, output=output, on_spawn=started,
+                        cwd=cwd, env=child, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, **spawn)
             except (OSError, subprocess.SubprocessError, config.Error):
-                continue    # it could not run here, or not in a copy: ak runs it again after the turn
+                if launched:
+                    raise
+                continue    # it could not start here: ak runs it again after the turn
+            if thrown and not killed:
+                code = worker.check_returncode(cache, code)
             if proof_failed({"returncode": code, "killed": killed}):
                 tail = "\n".join(output_excerpt(output).splitlines()[-10:])
                 failed.append(f"{name} [exit {code}]\n{tail}")

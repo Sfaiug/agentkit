@@ -690,6 +690,12 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     return (TIMEOUT if killed else proc.returncode), out or "", killed
 
 
+def check_returncode(out_dir, code):
+    # Bubblewrap exits 1 when it cannot build the box. Without the supervisor's
+    # report that is no exit of the command: it never started, the shell's 126.
+    return box.returncode(out_dir, 126 if code == 1 else code)
+
+
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,
           failed=None, ran=None, flaky=None, absent=None, offline=False, worktree_view=False,
           first=None, **kwargs):
@@ -749,8 +755,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             began, kills = time.monotonic(), oom_kills()
             if check:
                 cmd = check.launch(cmd)
-            # what the caller says of a bound goes before the box's own word
-            code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **{**spawn, **kwargs})
+            code, text, killed = limited(cmd, limit, env=env, cwd=cwd, **spawn, **kwargs)
             if oom_kills() > kills:
                 box.spilled(cwd).touch()
             if cpu is not None and (spent := box.cpu_seconds(out_dir)) is not None:
@@ -758,9 +763,7 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times
             if used is not None:
                 used.update(box.used(out_dir))
             if not killed:
-                # Bubblewrap exits 1 when it cannot build the box. Without the supervisor's
-                # report that is no exit of the command: it never started, the shell's 126.
-                code = box.returncode(out_dir, 126 if code == 1 else code)
+                code = check_returncode(out_dir, code)
                 if code == 126 and not (Path(out_dir) / box.PROCESSES).exists():
                     message = box.launch_error(out_dir, env)
                     if first is not None:
