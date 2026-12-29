@@ -14,11 +14,11 @@ import test_checkout_removal_keeps_work as removal
 from agentkit import gitcall, record, worktrees
 
 DIAGNOSTIC = "fatal: index file corrupt"
-STAGES = {"tracked": lambda cmd: "diff" in cmd and "--cached" not in cmd and "HEAD" in cmd,
+STAGES = {"tracked": lambda cmd: "diff" in cmd and "--ignore-submodules=dirty" in cmd,
           "untracked": lambda cmd: "--others" in cmd,
           "ignore rules": lambda cmd: "check-ignore" in cmd,
-          "staged diff": lambda cmd: "diff" in cmd and "--cached" in cmd and "HEAD" in cmd,
-          "index diff": lambda cmd: "diff" in cmd and "--cached" not in cmd and "HEAD" not in cmd}
+          "staged diff": lambda cmd: "diff" in cmd and "--cached" in cmd,
+          "index diff": lambda cmd: "diff" in cmd and cmd[-2:] == ["-z", "--"]}
 
 
 class InventoryFailure(unittest.TestCase):
@@ -30,7 +30,7 @@ class InventoryFailure(unittest.TestCase):
 
     def failing(self, stage, reads, *, seen=None, code=128):
         """Git as it is, except that `stage` fails in the inventories `reads` (1: before saving,
-        2: verification), each starting with its tracked listing against HEAD."""
+        2: verification), each starting with its tracked listing against a commit."""
         real, inventories = gitcall.tool_run, []
 
         def tool_run(cmd, *args, **kwargs):
@@ -55,7 +55,7 @@ class InventoryFailure(unittest.TestCase):
                 with self.failing(stage, reads, seen=seen):
                     self.assertFalse(worktrees.stop_checkout(state, lines.append, keep_branch=True))
                 self.assertEqual(len(seen), min(reads))
-                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]) == tip, 1 in reads)
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), tip)
                 self.assertEqual((wt / "new file.txt").read_text(), "new work\n")
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith(f"WARN left worktree {wt}: "))

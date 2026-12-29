@@ -364,6 +364,9 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.records("note"), [("api.py", 2, "could not run (exit 127); kept as a note")])
         self.assertIn("api.py:2 - flag is wrong - could not run (exit 127); kept as a note",
                       self.prompt())
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode alone")
+        self.assertEqual(self.review(), "PASS")
+        self.assertIn("could not run (exit 127)", "".join(self.lp.state["notes"]))     # nobody mended it
 
     def test_unfinished_and_unexecutable_replays_reach_the_reviewer_as_notes(self):
         for code, killed, message in ((124, True, "did not finish"), (-9, False, "did not finish"),

@@ -644,7 +644,7 @@ def _listing(wt, *args, check=False, env=None):
     return trimmed(args, out)
 
 
-def dirty_paths(wt, env=None, check=False):
+def dirty_paths(wt, env=None, check=False, *, rev="HEAD"):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
@@ -657,7 +657,7 @@ def dirty_paths(wt, env=None, check=False):
     """
     # The parent records only the gitlink. Build output inside a submodule must not mark
     # that link as a gate artifact and hide a later change to its commit.
-    tracked = _diff_paths(wt, "HEAD", check=check, env=env, ignore_submodules="dirty")
+    tracked = _diff_paths(wt, rev, check=check, env=env, ignore_submodules="dirty")
     untracked = _listing(wt, "ls-files", "--others", "--exclude-standard", "-z",
                          check=check, env=env)
     return tracked + [p for p in untracked.split("\0") if p]
@@ -667,6 +667,57 @@ def nested_holds(entry, paths):
     """Whether `entry` is a nested repository, which `dirty_paths` lists whole as `<dir>/`,
     holding any of `paths`: Git names the directory and no longer the paths inside it."""
     return entry.endswith("/") and any(path.startswith(entry) for path in paths)
+
+
+class AmbiguousArtifact(config.Error):
+    """An old gate receipt cannot distinguish a draft from generated output."""
+
+
+def _legacy_name(raw):
+    return raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _sensitive(name):
+    return "\n" in name or "\ufffd" in name
+
+
+def _artifact_names(labels):
+    # Git never lists a leading ./, so it vouches for an exact name even where a
+    # text read could have produced the same label from different bytes.
+    exact, ambiguous = {}, set()
+    for label in labels:
+        raw = label.encode("utf-8", "surrogateescape")
+        if not label.startswith("./") and _sensitive(label) and label == _legacy_name(raw):
+            ambiguous.add(label)
+        else:
+            exact[label] = probe_decode(raw.removeprefix(b"./"))
+    return exact, ambiguous
+
+
+def update_artifacts(labels, before, after):
+    # A nested repository over a draft is the executor's, however new its listing
+    # or old its label. Only known output can be ruled out as a draft.
+    exact, ambiguous = _artifact_names(labels)
+    drafts = before.difference(exact.values())
+    if ambiguous:
+        drafts.update(p for p in before if _legacy_name(os.fsencode(p)) in ambiguous)
+    labels.difference_update(label for label, p in exact.items() if nested_holds(p, drafts))
+    for path in after - before:
+        if not nested_holds(path, drafts):
+            name = os.fsencode(path).decode("utf-8", "surrogateescape")
+            labels.add("./" + name if _sensitive(name) else name)
+
+
+def artifact_paths(labels, *listings):
+    """Exact gate output in Git's current spelling. A match for an older text
+    receipt is unsafe even if only one candidate remains or a later gate marked it."""
+    exact, ambiguous = _artifact_names(labels)
+    if ambiguous:
+        for paths in listings:
+            for path in paths:
+                if _legacy_name(os.fsencode(path)) in ambiguous:
+                    raise AmbiguousArtifact(f"ambiguous done-when output for {shown(path)}")
+    return set(exact.values())
 
 
 def head_branch(wt):
@@ -948,7 +999,8 @@ def _checkout_env(repo):
     if not (own.is_dir() or own.is_file()):
         raise config.Error(f"no Git checkout at {repo}")
     # A failed --local-env-vars probe must never leave another repository in charge.
-    env = dict.fromkeys(name for name in tool_env() if name.startswith("GIT_"))
+    env = dict.fromkeys(name for name in tool_env()
+                        if name.startswith("GIT_") and name != "GIT_TERMINAL_PROMPT")
     env.update(GIT_DIR=str(own), GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
                GIT_NO_REPLACE_OBJECTS="1")
     named = git_bytes(repo, "rev-parse", "--show-toplevel", "--verify", "HEAD", env=env)
@@ -1208,9 +1260,8 @@ def commit_leftovers(wt, log, artifacts, state):
             index = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
             _stage_work(wt, real, gone, index)
             git(wt, "commit", "-m", state["title"], env=index)
-    except Stopped:
-        # a git that stopped verifies nothing: the round ends on the stop, never on a review
-        # of a diff the loop did not pin
+    except (Stopped, AmbiguousArtifact):
+        # An untracked draft alone can leave a clean diff. Never review past uncertainty.
         raise
     except config.Error as exc:
         log(f"WARN could not commit the executor's uncommitted changes: {exc}")
@@ -1231,18 +1282,19 @@ def committable_paths(wt, artifacts=(), env=None, check=False):
     return _sort_dirty(wt, artifacts, env, check)[:2]
 
 
-def _sort_dirty(wt, artifacts=(), env=None, check=False):
+def _sort_dirty(wt, artifacts=(), env=None, check=False, *, rev="HEAD"):
     """`committable_paths`, and the old side it does not name (`_displaced`), which an index
     read from HEAD still holds."""
-    dirty = dirty_paths(wt, OWN_INDEX if env is None else env, check)
-    deleted, displaced = refuse_undone_deletions(wt, artifacts, env, dirty)
+    dirty = dirty_paths(wt, OWN_INDEX if env is None else env, check, rev=rev)
     real, sandbox, hidden = [], [], set()
     if check:
         hidden = hidden_edits(wt, env or project_env(wt),
                               lambda path: os.path.lexists(Path(wt, path)))
+    output = artifact_paths(artifacts, dirty, hidden)
+    deleted, displaced = refuse_undone_deletions(wt, artifacts, env, dirty, rev=rev)
     env = OWN_INDEX if env is None else env     # only now: the refusal above pins more than the index
     for path in dict.fromkeys([*dirty, *sorted(hidden)]):
-        if path in artifacts:
+        if path in output:
             continue
         if leftover_junk(wt, path):
             sandbox.append(path)
@@ -1302,13 +1354,13 @@ def hidden_edits(wt, env, wanted):
         return set(_diff_paths(wt, env=tmp_env, check=True)) & flagged
 
 
-def refuse_mixed_staged(wt, artifacts=(), env=None):
+def refuse_mixed_staged(wt, artifacts=(), env=None, *, rev="HEAD"):
     """Refuse any path staged differently from HEAD that also differs on disk, skipping
     `leftover_junk` unless in `artifacts` (matching `refuse_undone_deletions`).  `env`
     defaults to `project_env(wt)`, and all listings are checked so a read error holds."""
     call_env = project_env(wt) if env is None else env
-    staged = _diff_paths(wt, "--cached", "HEAD", env=call_env, check=True)
-    _refuse_mixed(wt, staged, artifacts, call_env)
+    staged = _diff_paths(wt, "--cached", rev, env=call_env, check=True)
+    _refuse_mixed(wt, staged, artifact_paths(artifacts, staged), call_env)
 
 
 def _refuse_mixed(wt, staged, artifacts, env):
@@ -1323,7 +1375,7 @@ def _refuse_mixed(wt, staged, artifacts, env):
                            "index and disk hold different versions")
 
 
-def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
+def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None, *, rev="HEAD"):
     """Refuse a staged deletion a cleanup would undo, or a file/directory replacement or a
     submodule move it would split.  Done-when artifacts are left out, and staging adds
     some names back (`_restaged`).  Junk's own deletions are committed as they are.
@@ -1336,7 +1388,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     out = _listing(wt, "-c", "core.safecrlf=false", "-c", "core.warnAmbiguousRefs=false",
                    "diff-index", "--cached", "--ita-invisible-in-index",
                    "--ignore-submodules=none", "--no-renames", "--diff-filter=ADMTU", "--raw",
-                   "--no-abbrev", "-z", "HEAD", "--", check=True, env=env)
+                   "--no-abbrev", "-z", rev, "--", check=True, env=env)
     added, deleted, staged = set(), {}, {}
     old_links, new_links = {}, {}
     fields = iter(out.split("\0"))
@@ -1352,6 +1404,8 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
             old_links[path] = old
         if " 160000 " in info:
             new_links[path] = new
+    # A staged edit restored on disk to HEAD is absent from the dirty listing.
+    artifacts = artifact_paths(artifacts, staged, deleted)
     undone = []
     for path in deleted:
         # git refuses to stage a name inside a submodule the index holds
@@ -1378,7 +1432,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
             if split or path in artifacts:
                 raise config.Error(f"a cleanup would split a staged submodule move at {shown(path)}: "
                                    "done-when output, junk, or not checked out at the staged commit")
-    displaced = _displaced(wt, deleted, staged, dirty, artifacts, env)
+    displaced = _displaced(wt, deleted, staged, dirty, artifacts, env, rev)
     if not added or not deleted:
         return deleted, displaced
 
@@ -1417,7 +1471,7 @@ def refuse_undone_deletions(wt, artifacts=(), env=None, dirty=None):
     return deleted, displaced
 
 
-def _displaced(wt, deleted, staged, dirty, artifacts, env):
+def _displaced(wt, deleted, staged, dirty, artifacts, env, rev):
     """The staged deletions whose names staged work took: a file's by the files of a directory,
     a directory's files' by a file, link or submodule.  Refuse a replacement whose new side is
     not staged, not on disk, or all junk and done-when output, and one that would drop staged
@@ -1425,7 +1479,7 @@ def _displaced(wt, deleted, staged, dirty, artifacts, env):
     unstaged leftovers go with it, a replacement with nothing staged passes."""
     listed = dirty or ()
     if dirty is None and (deleted or staged):
-        listed = dirty_paths(wt, env, check=True)
+        listed = dirty_paths(wt, env, check=True, rev=rev)
     names = {path.rstrip("/"): path for path in (*deleted, *staged, *listed)}
     sides, whole = {}, set()
     for path in names.values():
@@ -1503,6 +1557,7 @@ def ignored_sandbox_paths(wt, artifacts, env):
     """
     out = git(wt, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
               check=False, env=env, decode=probe_decode)
+    artifacts = artifact_paths(artifacts)
     found = []
     for entry in out.split("\0"):
         if not entry or entry in artifacts:

@@ -6,22 +6,25 @@ durations by nearest rank."""
 
 import itertools
 import math
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import history
+from fixtures.live_runs import LiveRuns
+from agentkit import gitcall, history, suite_times, transitions
 from agentkit.delivery_latency import measure, summary
 
 ONE, TWO, MERGE = "a" * 40, "b" * 64, "c" * 40       # reviewed heads and merge commit
 SINCE, UNTIL, NOW = 1000, 2000, 2100
-# History's own tables and migrations, and the columns this reads, made where history lacks them
-TABLES = {"runs": (history.SCHEMA, (*history.MIGRATIONS, ("suite_repository_id", "TEXT"))),
-          "reviews": (history.REVIEWS_SCHEMA, (*history.REVIEW_MIGRATIONS, ("approved_at", "REAL"),
-                                               ("reviewed_head_sha", "TEXT"))),
+TABLES = {"runs": (history.SCHEMA, history.MIGRATIONS),
+          "reviews": (history.REVIEWS_SCHEMA, history.REVIEW_MIGRATIONS),
           "checks": (history.CHECKS_SCHEMA, history.CHECK_MIGRATIONS)}
 REVIEW_IDS = itertools.count()
 LIVE_RUN = ("INSERT INTO runs (run_id, started_at, final_state, live_at) "     # of any schema
@@ -115,6 +118,48 @@ def acme(encoding="UTF-8"):
     run(db, "fix-ui", 1100, live=1110, project="acme-2")    # another project named acme
     approve(db, "fix-ui", 1100)
     return db
+
+
+class ProjectRuns(LiveRuns):
+    def test_runs_without_suite_checks_belong_to_their_own_checkout(self):
+        other = self.root / "other" / "acme"
+        self.git(self.root, "clone", "-q", self.repo, other)
+        one, two = (suite_times.snapshot(repo)[0] for repo in (self.repo, other))
+        self.assertNotEqual(one, two)
+        spawn = subprocess.Popen
+
+        def observe(cmd, *args, **kw):
+            if cmd[0] == "git":
+                self.assertFalse(history._LOCK.locked())
+                self.assertEqual(kw["env"].get("GIT_TERMINAL_PROMPT"), "0")
+                self.assertEqual(kw["env"].get("GH_PROMPT_DISABLED"), "1")
+            return spawn(cmd, *args, **kw)
+
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                        GIT_TERMINAL_PROMPT="1", GH_PROMPT_DISABLED="0"), \
+                patch.object(subprocess, "Popen", observe):
+            transitions.history_start({"run_id": "first", "started_at": SINCE})
+            for name, repo in (("first", self.repo), ("second", other), ("first", other)):
+                transitions.history_start({"run_id": name, "repo": str(repo), "started_at": SINCE})
+        history.approved("first", 1100, self.base)
+        history.approved("second", 1200, self.base)
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT repo FROM runs").fetchall(), [("acme",), ("acme",)])
+            self.assertEqual(measure(db, SINCE, UNTIL, NOW, project=one)["unfinished"], [1000])
+            self.assertEqual(measure(db, SINCE, UNTIL, NOW, project=two)["unfinished"], [900])
+
+    def test_worktree_and_borrowed_clone_share_the_explicit_suite_key(self):
+        linked, clone = self.root / "linked", self.root / "check"
+        self.git(self.repo, "config", "ak.repository", "a" * 12)
+        self.git(self.repo, "config", "ak.suiteRepository", "b" * 12)
+        self.git(self.repo, "worktree", "add", "-q", "--detach", linked)
+        gitcall.clone_borrowing(self.repo, clone, "--no-checkout")
+        for repo in (self.repo, linked, clone):
+            self.assertEqual(suite_times.snapshot(repo)[0], "b" * 12)
+            history.start_run(repo.name, repo=repo)
+            self.assertNotIn("suite_repository_id", history.get(repo.name))
+        with closing(sqlite3.connect(history.path())) as db:
+            self.assertEqual(db.execute("SELECT suite_repository_id FROM runs").fetchall(), [("b" * 12,)] * 3)
 
 
 class Measure(unittest.TestCase):

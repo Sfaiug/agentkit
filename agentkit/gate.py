@@ -3643,11 +3643,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
     as run, and those it named as failed (`AK_FAILED`), whatever its exit.  `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
-    showed ran failing (`_shown_run`): a test it names as not there that it or they named so, or a
-    part of one so named, was there, and a failure it does not name as not there and not as run,
-    nor as a part of one so named, or shows ran with them, is one (a handed group run failing a
-    part named as not there may have run it), so that go tells nothing its tree lacks and is red
-    where it exited 0.
+    showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
+    there that it or they named so, or a part of one so named, was there, and a failure it does not
+    name as not there and not as run, nor as a part of one so named, or shows ran with them, is one
+    (a handed group run failing a part named as not there may have run it), so that go tells nothing
+    its tree lacks and is red where it exited 0.
     Every piece gets `times`, the file times recorded as the suite starts (`_record`), in the
     file AK_TIMES names: a record another suite changes meanwhile would cut a later piece's share
     differently.
@@ -4783,11 +4783,7 @@ def _update_artifacts(cwd, artifacts, before):
     if before is None:
         return
     after = set(gitcall.dirty_paths(cwd, check=True))
-    # A nested repository over a draft the before read named is the executor's, however
-    # new its listing or old its label; a path an earlier gate generated is no draft.
-    drafts = before - artifacts
-    artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
-    artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+    gitcall.update_artifacts(artifacts, before, after)
 
 
 @contextmanager
@@ -4804,7 +4800,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
-                  before_replay=None, helper_free=None):
+                  before_replay=None, helper_free=None, night=False):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4894,6 +4890,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `excluded` gets the seconds outside the ceiling and the cost of retrying the check,
     spent waiting for turns and collecting those samples.  `before_replay` is `_run_suite`'s,
     and so is `helper_free`, for the first run of the first command alone.
+    With `night`, a failed night's tests on the target (`roundloop.check_fix_on_tip`, a `shard`
+    and `only`), the whole of `silence` holds: a pace the suite's small pieces set would stop a
+    list only slow.  Each go is held to what it reported by `run_suite`'s `replayed`, none
+    before it.  One exiting 0 that leaves a test unnamed as run, or names a failure or a test it
+    ran as not there, is red with no re-run, as its runner would report the same again.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -4940,7 +4941,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             flakes = [] if flaky is not None or checked is not None else None
             busy = False
             # stopped sooner at its suite's pace on its first go; a second has the rest
-            window = quiet_window(cmd, cwd, run_dir, silence) if heavy else None
+            window = quiet_window(cmd, cwd, run_dir, silence) if heavy and not night else None
             rest = silence - (window or 0)
             how = "failed"
             handed = only
@@ -4950,7 +4951,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
-            raw = {} if exits is not None or timings is not None or fill_only else None
+            raw = {} if exits is not None or timings is not None or fill_only or night else None
             first_attempt = True
             last_go = None
 
@@ -5010,7 +5011,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=failures, replayed=replayed, used=ended,
+                        failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
                         clashed=clashed, before_replay=before_replay, helper_free=helper_free)
                     helper_free = None
@@ -5064,7 +5065,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # Keep unnamed's failed coverage check on record, never a cached pass.
                 unreported = (fill_only and first_span is None and raw.get(shard) == [0]
                               and not (seen or missing or failures or flakes))
-                if unreported or code == 0 or first_span is not None or split(cmd):
+                unproven = night and raw[shard][-1] == 0    # its runner's own exit
+                if unreported or unproven or code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
                     if not window or reason[-1:] != ["silence"]:

@@ -634,6 +634,67 @@ class CodexLiveQuestions(Sandbox):
         notify.retry_pending(log=lambda _: None)
         self.assertEqual(notify._read_event(event["id"])["status"], "delivered")
 
+    def test_one_asked_right_after_a_typed_message_gets_an_alert_of_its_own(self):
+        """A message the owner types into the turn puts away every card on the screen, so none of
+        them holds back a later question's alert, though no look came between.  One that replies to
+        a card answers that card alone: the others stand, with the alert they had."""
+        said, ids = [], [codex.question_id("call", n) for n in range(4)]
+        for of, name, how in ((orch, "launch_pane", {"return_value": "%7"}),
+                              (notify.time, "time", {"side_effect": lambda: self.now}),
+                              (notify, "conversation_of", {
+                                  "return_value": (orch.harness_plugin("codex"), {}, "", "acme")}),
+                              (notify, "owner_messages", {"side_effect": lambda *_a: said})):
+            self.stack.enter_context(patch.object(of, name, **how))
+        self.status = "delivered"
+
+        def ask(*numbers):
+            watch.keep_questions(SEAT, [(f"Which option {n}?", ids[n]) for n in numbers])
+
+        def types(**reply):
+            self.now += 1
+            said.append({"at": self.now, "text": "words", **reply})
+            self.now += 1
+
+        def look(posts, name="counting"):
+            notify.answer_typed(log=str)
+            self.assertEqual((self.looked(name)[0], len(self.posts)), ("needs you", posts))
+
+        ask(0, 1), look(0, "queued"), look(1, "queued")
+        types(replies=ids[:1]), look(1), look(1)
+        self.status = "disabled"      # no webhook: the notice on the desktop is the alert
+        types(), ask(2), look(1), look(2)
+        types(), ask(3), look(2), look(3)
+        types()
+        with notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which option 3?")      # the same again, in the chat and not on a card
+        self.now += 1
+        look(3, "worked-on"), look(4, "worked-on")
+        watch.keep_questions(SEAT, [("Which port?", 7), ("Which host?", None)])      # an id nobody can read
+        types(), notify.answer_typed(log=str)
+
+    def test_a_message_typed_past_a_card_lets_go_of_the_stall_its_owner_was_told_of(self):
+        """The latch and its alert go, so ak types past the seat's next error."""
+        said, qid = [], codex.question_id("call", 0)
+        for of, name, how in ((notify.time, "time", {"side_effect": lambda: self.now}),
+                              (notify, "conversation_of", {
+                                  "return_value": (orch.harness_plugin("codex"), {}, "", "acme")}),
+                              (notify, "owner_messages", {"side_effect": lambda *_a: said})):
+            self.stack.enter_context(patch.object(of, name, **how))
+        with watch.state_lock():
+            state = watch.load_state()
+            state["stalls"][SEAT] = {"signature": "at capacity", "since": self.now, "told": self.now}
+            watch._write_state(state)
+        notify.record(SEAT, "needs", "fix-api is stalled", watcher=True)
+        watch.keep_questions(SEAT, [("Which option?", qid)])
+        notify.answer_typed(log=str)
+        self.assertIn(SEAT, watch.load_state()["stalls"])      # nothing typed yet
+        self.now += 1
+        said.append({"at": self.now, "text": "words"})
+        self.now += 1
+        notify.answer_typed(log=str)
+        self.assertNotIn(SEAT, watch.load_state()["stalls"])
+        self.assertIsNone(notify.last(SEAT))
+
     def test_case_sensitive_stop(self):
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         for mod in (notify, watch):

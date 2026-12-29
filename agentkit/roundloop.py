@@ -317,8 +317,10 @@ def _check_checkout(source, checkout, head):
 
 
 def check_fix_on_tip(lp):
-    """A given command passing on the target needs no model turn to fix it."""
-    from . import gate  # here, not at the top: it reaches run
+    """A given command passing on the target needs no model turn to fix it.  A failed night's
+    sharded suite goes as one piece handed its tests, and passes only by naming each as run and
+    nothing against it: every share would run the whole list again, and none says whether it ran."""
+    from . import gate, nightly  # here, not at the top: they reach run
     if (lp.scratch or not lp.fix_run or not lp.every or lp.state.get("split_suite")
             or lp.state.get("tidy_suite")
             or (lp.state.get("repair") or {}).get("flaky")):
@@ -334,10 +336,13 @@ def check_fix_on_tip(lp):
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
             _check_checkout(lp.wt, checkout, tip)
-            ok, _ = gate.run_round(lp.every, checkout, lp.run_dir / "tip.log", set(),
-                                   lp.done_when_limit, lp.log, silence=lp.turn_limit,
-                                   run_dir=lp.run_dir,
-                                   checked=(lp.run_dir, 0, "done-when", tip))
+            check, cmds, how = gate.run_round, lp.every, {}
+            if night := nightly.target_check(lp.state, lp.run_dir / "task.md", lp.every):
+                check, cmds = gate.run_done_when, [night[0]]
+                how = {"only": night[1], "shard": "1/1", "heavy": True, "night": True}
+            ok, _ = check(cmds, checkout, lp.run_dir / "tip.log", set(), lp.done_when_limit,
+                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                          checked=(lp.run_dir, 0, "done-when", tip), **how)
     except (config.Error, OSError) as exc:
         lp.log(f"fix check unavailable: {exc}; continuing to the first executor turn")
         return
@@ -2440,7 +2445,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         overridden_log = None
         lp.log(f"WARN {overridden}; overriding to FAIL")
     prompts.record_findings(lp, review_dir, submitted, verdict)
-    lp.state["notes"] = submitted.notes
+    unproven = {**(lp.state.get("unproven") or {}), **submitted.unproven}       # of every round
+    lp.state["unproven"] = unproven = {defect: items for defect, items in unproven.items() if items}
+    lp.state["notes"] = list(dict.fromkeys([*sum(unproven.values(), []), *submitted.notes]))
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
     # to what merges
