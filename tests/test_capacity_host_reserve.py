@@ -175,11 +175,16 @@ class CapacityHostReserve(unittest.TestCase):
         def reason(readings):
             admitted, state = self.claim(readings)
             return None if admitted else (state["slot_wait_reason"], state["slot_wait_kind"])
+        def wait(free, needs):
+            return f"waiting for disk · {free} free, needs {needs} while over 85% full", "disk"
         self.stack.enter_context(patch.object(config, "STATE", self.root))
-        self.stack.enter_context(patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}))
-        self.assertEqual(reason(disk(4)), ("waiting for disk · 4 G free, needs 5 G", "disk"))
-        self.assertEqual(reason(disk(5 - 1 / 1024)),
-                         ("waiting for disk · 5119 M free, needs 5120 M", "disk"))
+        os.environ.pop("AGENTKIT_GC_DISK_PERCENT", None)
+        self.assertEqual(reason(disk(4)), wait("4 G", "5 G"))
+        self.assertEqual(reason(disk(5 - 1 / 1024)), wait("5119 M", "5120 M"))
+        with patch.object(readings, "disk_hour", return_value=2561):
+            self.assertEqual(reason(disk(4)), wait("4096 M", "5122 M"))
+        self.assertEqual(reason({**disk(62, total=80), "virtiofs_free_mb": [2048]}), wait("2 G", "5 G"))
+        self.assertIsNone(reason({**disk(69, total=80), "virtiofs_free_mb": [2048]}))
         for hour in range(168):
             # each day's worst hour is its noon: 1 to 6 G, and an odd day's 90
             fell = (90, *range(1, 7))[hour // 24] if hour % 24 == 12 else 0
@@ -187,10 +192,9 @@ class CapacityHostReserve(unittest.TestCase):
                 "load": 1, "cores": 2, "memory_mb": 2048, "free_mb": 1024,
                 "disk_mb": 400 * 1024, "disk_free_mb": (100 - fell) * 1024}})
         with patch.object(stuck, "slot_stall", return_value="r"):      # not even one stalled first
-            self.assertEqual(reason(disk(11)), ("waiting for disk · 11 G free, needs 12 G", "disk"))
+            self.assertEqual(reason(disk(11)), wait("11 G", "12 G"))
         self.assertIsNone(reason(disk(12)))
-        self.assertEqual(reason(disk(10, total=70)),
-                         ("waiting for disk · 10 G free, needs 10.5 G", "disk"))
+        self.assertEqual(reason(disk(10, total=70)), wait("10 G", "12 G"))
         self.assertIsNone(reason(disk(10.5, total=70)))
         self.assertIsNone(reason(disk(11, total=70)))     # no fuller than any disk may be
 

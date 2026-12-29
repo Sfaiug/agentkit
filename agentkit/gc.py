@@ -10,7 +10,6 @@ import errno
 import fcntl
 import functools
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -47,7 +46,7 @@ SPACE_ERRNOS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT"
 
 
 def disk_pressure():
-    """(percent used, limit) when the disk holding ~/.agentkit is over the limit, else None.
+    """(free MiB, percent limit) when the disk holding ~/.agentkit is over the limit, else None.
 
     $AGENTKIT_GC_DISK_PERCENT moves the limit, which is how the smoke suite gets a full disk.
     """
@@ -61,34 +60,28 @@ def disk_pressure():
         return None
     used, size = disk
     pct = 100.0 * used / size if size else 0.0
-    return (pct, limit) if pct > limit else None
+    return (size - used, limit) if pct > limit else None
 
 
 def disk_short():
-    """(free, needs) in MiB while the disk, full enough to be cleared every hour (`gc_due`), has
-    less room than two bad hours of work take (`readings.disk_hour`), the one until it is next
-    cleared and the one that may take, or than `DISK_FLOOR_MB`; else None.  On 28 Dec 2026 work
-    filled a disk to its end: the write that failed broke its file system, and ak stood still for
-    five hours."""
-    pressure = disk_pressure()
-    disk = host.disk_use(config.HOME) if pressure else None
-    if disk is None:
+    """Free space and the reserve while starts must wait, else None.
+
+    Leave room for two bad hours of work, one until the next collection and one for the
+    collection itself. On 28 Dec 2026 a write to a full disk broke its file system and ak
+    stood still for five hours.
+    """
+    if not (pressure := disk_pressure()):
         return None
-    used, size = disk
-    free = size - used
-    target = max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
-    # Starts resume as soon as pressure lifts, even if two hours of work still won't fit.
-    needs = min(target, size * (100 - pressure[1]) / 100)
-    return (free, needs) if free < needs else None
-
-
-def disk_wait():
-    """Keep the wait and the page legible even when rounding would say 5 G free, needs 5 G."""
-    if short := disk_short():
-        free, needs = map(host._g, short)
-        if free == needs:
-            return f"{int(short[0])} M", f"{math.ceil(short[1])} M"
-        return f"{free} G", f"{needs} G"
+    free, limit = pressure
+    needs = max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
+    if free >= needs:
+        return None
+    room, reserve = map(host._g, (free, needs))
+    unit = "G"
+    if room == reserve or float(reserve) * 1024 != needs:
+        room, reserve, unit = int(free), str(needs).removesuffix(".0"), "M"
+    # A guest can fall below the pressure limit without gaining any free space on its host.
+    return f"{room} {unit}", f"{reserve} {unit} while over {str(limit).removesuffix('.0')}% full"
 
 
 def page_disk_short():
@@ -96,7 +89,7 @@ def page_disk_short():
     has cleared all it may.  What fails here, as the outbox's write on a full disk may, costs the
     pass nothing."""
     with suppress(Exception):
-        if short := disk_wait():
+        if short := disk_short():
             free, needs = short
             here = machines.label(machines.HERE)
             line = (f"\U0001f534 the disk of {here if here != machines.HERE else 'this machine'} is "

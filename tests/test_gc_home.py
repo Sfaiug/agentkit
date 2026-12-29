@@ -8,6 +8,7 @@ inode's change time.
 
 from datetime import datetime
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -167,21 +168,23 @@ class GcHome(Sandbox):
             self.now += hours * 3600
             with patch.object(gc.host, "disk_use", return_value=((total - free) * 1024, total * 1024)):
                 gc.gc(lambda _: None, automatic=True)
+            return [json.loads(path.read_text())["status"] for path in notify.outbox().glob("*.json")]
 
         with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}), \
                 patch.object(notify, "post", side_effect=post):
-            sweep(10)
+            self.assertEqual(sweep(10), [])
             self.assertEqual(posts, [])
-            sweep(4)
-            self.assertIn("nearly full · 4 G free, no run starts below 5 G", posts[0])
-            sweep(8)
+            self.assertEqual(sweep(4), ["pending"])
+            self.assertIn("nearly full · 4 G free, no run starts below 5 G while over 85% full", posts[0])
+            self.assertEqual(sweep(8), ["pending"])
             self.assertEqual(len(posts), 1)
             with patch.object(notify, "installed_at", return_value=self.now):
-                sweep(2, total=20)
-                sweep(1, total=20)
+                self.assertEqual(sweep(2, total=20), ["delivered"])
+                self.assertEqual(sweep(1, total=20), ["delivered"])
             self.assertEqual(len(posts), 2)
-            self.assertIn("2 G free, no run starts below 3 G", posts[1])
-            sweep(3, hours=8)  # past local midnight, less than a day since delivery
+            self.assertIn("2 G free, no run starts below 5 G while over 85% full", posts[1])
+            # Past local midnight, less than a day since delivery.
+            self.assertEqual(sweep(3, hours=8), ["delivered", "delivered"])
             self.assertEqual(len(posts), 3)
             with patch.object(notify, "page", side_effect=OSError(errno.ENOSPC, "full")) as page:
                 sweep(3)

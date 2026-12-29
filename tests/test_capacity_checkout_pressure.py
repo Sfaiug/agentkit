@@ -13,7 +13,7 @@ from agentkit import gc, run
 class CheckoutPressure(OwnPr):
     def setUp(self):
         super().setUp()
-        self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=(99, 85)))
+        self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=(10 * 1024, 85)))
         self.words = self.stack.enter_context(patch.object(gc.jobs, "forget_owner_words"))
         self.collect = self.stack.enter_context(patch.object(gc, "gc"))
 
