@@ -7169,7 +7169,8 @@ def tell_owed(name, log, cfg=None):
     sent = None if thread is None else False
     if thread:      # keys go to whichever chat its pane has open
         with notify.session_lock(name) as held:
-            sent = None if overtaken(held) else plugin.switch_main(held, thread, **move)
+            beside = lambda: side_chat(plugin.name, pane_text(seat))
+            sent = None if overtaken(held) else plugin.switch_main(held, thread, beside=beside, **move)
     if sent is False:
         sent = type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=kept, stale=overtaken,
                               answered=(lambda: keep("answered")) if asks else None,

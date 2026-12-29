@@ -31,7 +31,7 @@ import tomllib
 from typing import NamedTuple
 import uuid
 
-from .. import config, host, waiter
+from .. import config, host, look, waiter
 from ..parsed import _stamp
 
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
@@ -1954,32 +1954,65 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
-def _sources(client, skip=None):
-    """Who opened each thread that server has loaded: "user", "tui_side_chat", ..., or None where it
+def _sources(client, skip=()):
+    """Each loaded thread and who opened it: "user", "tui_side_chat", ..., or None where it
     does not say, as of one unloaded since it was listed."""
     for thread in client.call("thread/loaded/list", {})["data"]:
-        if thread == skip:
+        if thread in skip:
             continue
         source = None
         with contextlib.suppress(config.Error):
             source = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
-        yield source
+        yield thread, source
 
 
-def switch_main(name, thread, model, effort):
+def switch_main(name, thread, model, effort, beside):
     """Its rollout says so at once (`running`), and its screen.  The server takes any name, and each
     turn on a wrong one then fails: one it does not list is its screen's to refuse (0.180.0, 27 Dec 2026).
-    So is a move while another chat of the owner's is loaded: after `/new` or `/resume` that one is in
-    the pane, unknown here until prompted (`_open_thread`).  One left unloads within a minute or so."""
-    def move(client, _target):
+    Before the first prompt after `/new` or `/resume` only the pane knows which chat is open. With a
+    side chat it takes no keys: trust `follow` if every other user chat is one the seat already left."""
+    with look.aside():
+        record = config.session_record(name) or {}
+
+    def move(client, target):
         listed = client.call("model/list", {}).get("data") or []     # hidden ones, which its screen refuses, left out
         efforts = [at.get("reasoningEffort") for each in listed if each.get("model") == model
                    for at in each.get("supportedReasoningEfforts") or ()]
-        if effort not in efforts or any(source in (None, "user") for source in _sources(client, skip=thread)):
+        if effort not in efforts:
             return False
+        main = thread if target else None
+        known = {thread}
+        if record.get("left") and (not target or beside()):
+            known.update(was["conversation"] for was in record["left"] if was.get("harness") == "codex")
+        for other, source in _sources(client, skip=known):
+            if source is None:
+                return False
+            if source == "user":
+                if main is not None:
+                    return False
+                main = other
+        if main is None:
+            return None
         return client.call("thread/settings/update", {
-            "threadId": thread, "model": model, "effort": effort}) is not None
-    return _with_main(name, thread, time.monotonic() + 5, on_known=move)    # an old list is fetched anew: 1 s
+            "threadId": main, "model": model, "effort": effort}) is not None
+
+    def archived(receipt, fh):
+        # New after `/archive` has no rollout until its first prompt. Command Center beside
+        # it can keep its pane from taking keys, so ask that launch for the new user thread.
+        found = _open_thread(record, receipt)
+        if (found and found[0] == thread and _valid_remote(remote := receipt.get("remote"))
+                and not Path(found[1]).exists()
+                and (seat_conversations(remote) / "archived_sessions" / Path(found[1]).name).is_file()):
+            return _launch_socket(receipt, fh, read=lambda path: config.read_regular(path, 1 << 20))
+
+    deadline = time.monotonic() + 5    # an old list is fetched anew: 1 s
+    if sock := _with_receipt(record, archived, blocking=False, load=_bounded_receipt):
+        try:
+            with contextlib.closing(Client(sock, deadline=deadline)) as client:
+                return move(client, None)
+        except (OSError, ValueError, KeyError, TypeError, struct.error, config.Error):
+            return None
+    return _with_main(name, thread, deadline, on_known=move)
 
 
 def _asked_beside(rollout):
@@ -2166,7 +2199,7 @@ def holds(record):
 
 def side_chat_open(record):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
-    return _asked(record, lambda client, _: "tui_side_chat" in _sources(client), own=False)
+    return _asked(record, lambda client, _: any(source == "tui_side_chat" for _, source in _sources(client)), own=False)
 
 
 def goal(record):

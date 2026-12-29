@@ -24,7 +24,7 @@ class SideChat(MainResult):
         self.status, self.lost, self.starts, self.after_read = "idle", False, True, QUIET
         self.overloaded = False
         self.goal = "usageLimited"
-        self.loaded = {}        # beside main: each thread's source, or the error its server answers of it
+        self.loaded = {}        # beside the rollouts: each thread's source, or the error its server answers of it
         self.seats, self.paths = [{"name": "acme", "created": 9000}], {"main": self.path}
         codex.time.time = watch.time.time
         os.utime(self.receipt, (9000, 9000))
@@ -53,15 +53,15 @@ class SideChat(MainResult):
 
     def answer(self, method, params=None, **_request):
         if method == "thread/loaded/list":
-            return {"data": ["main", *self.loaded]}
+            return {"data": [*self.paths, *self.loaded]}
         if method == "thread/read" and params["threadId"] in self.loaded:
             if isinstance(source := self.loaded[params["threadId"]], str):
                 return {"thread": {"threadSource": source}}
             return self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "error": {"code": source, "message": ""}}))
         if method == "thread/read":
             self.after_read()
-            return {"thread": {"id": params["threadId"], "ephemeral": False, "status": {"type": self.status},
-                               "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
+            return {"thread": {"id": params["threadId"], "threadSource": "user", "ephemeral": False,
+                               "status": {"type": self.status}, "path": str(self.paths[params["threadId"]]), "updatedAt": 10000}}
         if method == "thread/queue/list":
             return {"data": [], "nextCursor": None}
         if method == "thread/settings/update":
@@ -400,21 +400,43 @@ class SideChat(MainResult):
         models, typed = self.cfg["models"], self.enterContext(patch.object(watch, "type_at_prompt"))
         cfg = self.cfg | {"models": models | {"next": models["astra"] | {"model": "next"}}}
         side, new = {"side": "tui_side_chat", "named": "thread_title"}, {"new": "user"}
-        for self.status, effort, self.loaded, taken, keyed in (
-                ("notLoaded", "high", {}, False, 0), ("active", "high", side, True, 0), ("idle", "high", {}, True, 0),
-                ("idle", "max", {}, False, 1),      # not on its list
-                ("idle", "high", new, False, 1), ("idle", "high", {"unsaid": -32600}, False, 1)):   # `/new`, no prompt yet
+
+        def move(loaded, target=None, keyed=0, status="idle", effort="high"):
+            self.status, self.loaded = status, loaded
             typed.reset_mock()
             typed.side_effect = [False, True]     # the pane takes keys on the next pass
             watch.seat_write("acme", owed_lines=orch.switch_lines(cfg, "acme", "next", effort, lambda _name: "%7"))
             watch.tell_owed("acme", QUIET, cfg)
+            expected = [{"threadId": target, "model": "next", "effort": effort}] if target else []
             self.assertEqual((self.queued, not watch.seat_read("acme").get("owed_lines"), typed.call_count),
-                             ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken, keyed))
+                             (expected, bool(target), keyed))
             if keyed:
                 watch.tell_owed("acme", QUIET, cfg)
                 self.assertEqual([call.args[1] for call in typed.call_args_list], [f"/model next --reasoning={effort}"] * 2)
                 self.assertFalse(self.queued or watch.seat_read("acme").get("owed_lines"))
             self.queued.clear()
+
+        move({}, status="notLoaded")
+        move(side, "main", status="active")
+        move({}, "main")
+        move({}, keyed=1, effort="max")     # not on its list
+        move(new, keyed=1)                  # `/new`, no prompt yet
+        move({"unsaid": -32600}, keyed=1)
+        self.goes_on_in("current")          # first prompt, previous chat still loaded
+        self.pane = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        move(side, "current")
+        move(side | new, keyed=1)           # another `/new`
+        self.pane = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+        move(side, keyed=1)                 # `/resume` back, side chat closed but still loaded
+        archived = self.path.parent.parent / "archived_sessions"
+        archived.mkdir()
+        path = self.paths.pop("current")
+        moved = path.rename(self.root / path.name)
+        move(new)                           # missing, not known to be archived
+        moved.rename(archived / path.name)
+        move({"title": "thread_title"})     # Command Center, before New
+        move(new | {"another": "user"}, keyed=1)
+        move(new | {"title": "thread_title"}, "new")
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
         self.pane = "■ Declined.\n\n› Ask Codex\n  Astra high · /acme"
