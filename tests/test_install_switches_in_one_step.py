@@ -107,6 +107,7 @@ class InstallSwitchesInOneStep(unittest.TestCase):
 
     def test_a_new_run_version_prepares_the_watch_bytecode_once(self):
         commit = self.watch_commit()
+        self.enterContext(patch.dict(os.environ, {"PYTHONOPTIMIZE": str(sys.flags.optimize)}))
         with versions.checkout() as first:
             self.assertEqual(first, config.HOME / versions.VERSIONS / commit)
             spec = importlib.util.spec_from_file_location("agentkit.watch", first / "agentkit" / "watch.py")
@@ -122,13 +123,26 @@ class InstallSwitchesInOneStep(unittest.TestCase):
             self.assertEqual(second, first)
             self.assertFalse(cache.exists())
 
-    def test_a_run_can_enter_without_a_writable_cache(self):
+    def test_watch_cache_uses_the_optimization_enter_inherits(self):
+        self.watch_commit()
+        level = "1" if sys.flags.optimize == 2 else "2"
+        with patch.dict(os.environ, {"PYTHONOPTIMIZE": level}), versions.checkout() as path:
+            watch = path / "agentkit" / "watch.py"
+            self.assertTrue(Path(importlib.util.cache_from_source(str(watch), optimization=level)).is_file())
+
+    def check_failed_preparation(self, error):
         commit = self.watch_commit()
-        with patch.object(py_compile, "compile", side_effect=PermissionError) as compile_watch, \
+        with patch.object(py_compile, "compile", side_effect=error) as compile_watch, \
                 versions.checkout() as path:
             compile_watch.assert_called_once()
             self.assertEqual(path, config.HOME / versions.VERSIONS / commit)
             self.assertFalse(self.ran.exists())
+
+    def test_a_run_can_enter_without_a_writable_cache(self):
+        self.check_failed_preparation(PermissionError)
+
+    def test_a_run_can_enter_without_memory_to_compile_before_exec(self):
+        self.check_failed_preparation(MemoryError)
 
     def test_a_lock_a_killed_git_left_is_in_no_move_s_way(self):
         for name in ("HEAD.lock", "index.lock"):

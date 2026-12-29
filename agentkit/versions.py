@@ -73,16 +73,21 @@ def _prepare_watch(path):
     if (path == config.REPO or sys.modules.get("agentkit.watch") is None
             or sys.dont_write_bytecode or sys.pycache_prefix is not None):
         return
-    import py_compile
-    package = path / "agentkit"
-    source = package / "watch.py"
     try:
+        import py_compile
+        package = path / "agentkit"
+        source = package / "watch.py"
         if package.is_symlink() or os.path.lexists(package / "__pycache__"):
             return
         info = source.lstat()
         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-            py_compile.compile(str(source), doraise=True)
-    except (OSError, py_compile.PyCompileError):
+            # enter inherits PYTHONOPTIMIZE but drops the launcher's -O and -OO.
+            level = os.environ.get("PYTHONOPTIMIZE") or "0"
+            optimize = int(level) if level.isdecimal() else 1
+            if optimize == sys.flags.optimize:
+                optimize = -1   # the interpreter's own level can exceed compile()'s explicit maximum of 2
+            py_compile.compile(str(source), optimize=optimize, doraise=True)
+    except Exception:
         pass    # leave it to the normal import
 
 
