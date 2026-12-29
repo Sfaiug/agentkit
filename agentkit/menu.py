@@ -3391,8 +3391,8 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False, seat=None):
     With `strict`, a run that a retry may read raises (`record.runs_now`).
 
     With `seat`, a tick's card for that seat, only the runs that can decide for it are given
-    (`transitions.seat_candidates`) and only their paths resolved, as every seat asks in turn; the
-    census is neither read nor written.
+    (`transitions.seat_candidates`), their directory `Path`s built and paths resolved only once
+    chosen, as every seat asks in turn; the census is neither read nor written.
     """
     global _RUN_RECORDS
     with parsed.CENSUS_LOCK:
@@ -3400,11 +3400,12 @@ def run_records(*, cache=True, rest_may_lag=False, strict=False, seat=None):
             _RUN_RECORDS = _RunRecords.current(_RUN_RECORDS, cache=cache)
             if rest_may_lag:
                 return _RUN_RECORDS.reader.read(attended, _RUN_RECORDS.save)
-        runs = record.runs_now(strict=True) if strict else record.runs()
+        runs = record.runs_now(strict=True) if strict else (record.runs() if seat is None else record.runs(paths=False))
         if seat is None:
             return _RUN_RECORDS.snapshot(runs)
     resolved = {}
-    return [(directory, state) for directory, state in transitions.seat_candidates(seat, runs)
+    return [(Path(directory) if isinstance(directory, str) else directory, state)
+            for directory, state in transitions.seat_candidates(seat, runs)
             if attended(state, resolved)]
 
 
