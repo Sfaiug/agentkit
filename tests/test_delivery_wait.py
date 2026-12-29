@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver as delivery, gitcall, record, run, watch
+from agentkit import activity, config, deliver as delivery, gitcall, record, run, watch
 
 PID = 999999991
 
@@ -166,6 +166,22 @@ class DeliveryWait(unittest.TestCase):
         self.assertNotIn("delivery_wait", record.read_state(lp.run_dir))
         old = self.age_files()
         self.assertLess(watch.stall_clock(lp.run_dir, record.read_state(lp.run_dir)), old + 1)
+
+    def test_a_display_report_never_restarts_the_stall_clock(self):
+        directory, state = self.lp.run_dir, self.lp.state
+        self.age_files()
+        before = watch.stall_clock(directory, state)
+        with patch.object(activity.os, "unlink", side_effect=PermissionError):
+            with activity.scope(directory, "test"):
+                self.assertTrue(activity.current(directory))
+                self.assertEqual(watch.stall_clock(directory, state), before)
+        self.assertFalse(activity.current(directory))
+        self.assertEqual(watch.stall_clock(directory, state), before)
+        # A check's own files still count, even if a nested folder has the same name.
+        output = directory / "round-1" / ".activity" / "output"
+        output.parent.mkdir(parents=True)
+        output.touch()
+        self.assertEqual(watch.stall_clock(directory, state), output.stat().st_mtime)
 
     def test_dead_or_resumed_wait_does_not_exempt_silence(self):
         old = self.age_files()
