@@ -349,7 +349,8 @@ class CapacityProjectGrowth(Sandbox):
         unit = self.root / "runs.slice/agentkit-run-caller.scope"
         unit.mkdir(parents=True)
         owner = dict(pid=os.getpid(), process_identity=BIRTH)
-        roomy = self.unit_readings(4096)
+        tight, roomy = self.unit_readings(400), self.unit_readings(4096)
+        readings = [tight, roomy, roomy, roomy, tight, roomy]
 
         def advance(delay):
             history.time.time.return_value += delay
@@ -360,7 +361,7 @@ class CapacityProjectGrowth(Sandbox):
                     patch.object(host, "boot_id", return_value=BIRTH["boot"]),
                     patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, BIRTH["ticks"], 0)),
                     patch.object(record, "process_owner", return_value=owner),
-                    patch.object(host, "host_readings", side_effect=[self.unit_readings(400), roomy, roomy]),
+                    patch.object(host, "host_readings", side_effect=readings),
                     patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
                     patch.object(turns, "time", Clock(advance))):
             self.enterContext(ctx)
@@ -389,6 +390,8 @@ class CapacityProjectGrowth(Sandbox):
 
         out = directory / "round-1" / "reviewer"
         launch(80, 200)
+        with patch.object(host, "process_cgroup", return_value=None):
+            self.assertIsNone(launch(120))    # still in the old slot
         with patch.object(memory_forecast, "forecast", side_effect=[(337, 0), (337, 15)]):
             turns.transient_wait(out, 60)
         retry = launch(135, 155)
@@ -397,10 +400,17 @@ class CapacityProjectGrowth(Sandbox):
         launch(140)         # no sample before the next worker
         (directory / worker.LAUNCHED).unlink()
         later = launch(170, 500)
+        turns.transient_wait(out, 60)
+        launch_memory.launch(None, "reviewer")    # worker started without a readable run directory
+        launch(180, 600)
+        # A failed scope lookup at the grant can change its price without changing the episode.
+        with patch.object(launch_memory, "continuing", side_effect=[True, False]):
+            turns.transient_wait(out, 60)
+        launch(150, 180)
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
         history.finish_run("caller", final_state="pass")
 
-        startup, waiting, grant, missing = memory_comparison.evaluate(NOW)
+        startup, waiting, grant, missing, unreadable, held_poll, repriced = memory_comparison.evaluate(NOW)
         self.assertEqual(startup["startup"]["observed_mb"], 200)
         self.assertIsNone(startup["growth"])
         for poll, estimate, delayed in ((waiting, 0, True), (grant, 15, False)):
@@ -412,6 +422,12 @@ class CapacityProjectGrowth(Sandbox):
                 estimate_mb=estimate, observed_mb=20, shortfall_mb=20 - estimate,
                 delayed=delayed, grant_at=NOW + 90))
         self.assertIsNone(missing["growth"])
+        self.assertIsNone(unreadable["growth"])
+        self.assertTrue(held_poll["growth"]["delayed"])
+        self.assertEqual(held_poll["growth"]["observed_mb"], 30)
+        self.assertEqual(repriced["startup_mb"], 337)
+        self.assertIsNone(repriced["startup"])
+        self.assertIsNone(repriced["growth"])
         with closing(history._connect(readonly=True)) as db:
             _, launches = launch_memory.completed(db, NOW)
         self.assertEqual(launches["caller", "acme", later.stamp[1], later.observed_ns]["growth_mb"], 330)

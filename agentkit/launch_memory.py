@@ -330,18 +330,19 @@ def _baseline(path, role):
         prior_slot == slot if prior_slot is not None else at >= slot)
     stamped = prior is not None and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot
     first = not (prior_scope == scope or same_slot or stamped)
-    # Only the attempt crossing from a known earlier slot can use the grant. Even
-    # an unsampled or unreadable attempt consumes it before the next worker.
-    retry = (attempt_scope == scope and prior_slot is not None and 0 < prior_slot <= at < slot
-             and not stamped)
+    # The last confirmed scope proves continuity. The latest attempt, even if it
+    # couldn't confirm its scope, must predate the new grant.
+    retry = (prior_scope == scope and at < slot and not stamped
+             and (prior_slot is None or 0 < prior_slot <= at))
     return owner, mb, first, retry
 
 
 def launch(run_dir, role):
     """Touch the usual stamp only after measuring, so admission gets its full startup window."""
-    global _current
+    global _current, _last_attempt
     _current = None
     if not run_dir:
+        _last_attempt = None, None, time.time(), None
         return
     from . import worker
     path = Path(run_dir, worker.LAUNCHED)

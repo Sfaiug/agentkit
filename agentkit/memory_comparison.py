@@ -101,7 +101,9 @@ def _incoming(row, kind, estimate, grants, launches):
         grant = row
     elif row["admitted"] == 0:
         match = grants.get(_episode(row))
-        if not match or match[0] != kind:
+        # An explicit retry link proves continuity even if the scope lookup
+        # failed while pricing the grant. Startup has no such link.
+        if not match or kind == "startup" and match[0] != kind:
             return None
         grant = match[1]
     else:
@@ -208,7 +210,7 @@ def _compare(rows, launches, by_key, window):
 
         for row, kind in zip(polls, kinds):
             if row["admitted"] == 1 and (key := _episode(row)):
-                grants[key] = None if key in grants else (kind, row)
+                grants[key] = None if key in grants or kind is None else (kind, row)
             boot = row["boot"]
             free, reserve = row["free_mb"], row["min_free_mb"]
             if boot and all(record.finite_number(mb) and mb >= 0 for mb in (free, reserve)):
