@@ -263,11 +263,11 @@ def _slot_places(state):
 def _paused_out(state, sessions=None, paused=None):
     """Whether a waiting run is excluded from the line because its session is paused."""
     name = transitions.launched_name(state)
-    if not name or transitions.slot_started(state) or not slot_order(state)[0]:
+    if not name or transitions.slot_started(state):
         return False
     if sessions is None or paused is None:
         sessions, _, paused = _slot_sessions([state])
-    return sessions.get(name) in paused
+    return sessions.get(name) in paused and bool(slot_order(state)[0])
 
 
 def _slot_census(state, *, green=False):
