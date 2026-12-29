@@ -317,16 +317,17 @@ class ClaimOnce(Sandbox):
         (config.RUNS / "deep" / "run.json").unlink()
         self.assertEqual(deep_seen, [])
         wait_dir, waited = config.RUNS / "me", []
-        self.put("me", os.getpid(), state="queued", queued_at=1, launched_session="acme")
+        self.put("me", os.getpid(), state="queued", queued_at=now - 1, launched_session="acme")
         (wait_dir / "log.txt").write_text("")
-        with patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": BIRTH}), \
+        with patch.object(gate.time, "time", return_value=now), \
+                patch.object(record, "process_owner", return_value={"pid": os.getpid(), "process_identity": BIRTH}), \
                 patch.object(gate, "_run_readings", return_value=dict(SMALL, free_mb=3840)), \
                 patch.object(gate, "observe_admission", lambda d: (waited.append(d), (_ for _ in ()).throw(RuntimeError()))):
             final = gate.wait_for_slot(wait_dir)
-        self.assertEqual((final["state"], len(waited), waited[0].admitted, waited[0].admits(3841, waited[0].starting)),
-                         ("running", 1, True, False))
+        self.assertEqual((final["state"], len(waited), waited[0].admitted, waited[0].starting,
+                          waited[0].admits(2049, waited[0].starting)), ("running", 1, True, (768, 1), False))
         by_thread = {}
-        with patch.object(gate, "observe_admission", lambda d: by_thread.setdefault(threading.get_ident(), []).append(d.free_mb)):
+        with patch.object(gate, "observe_admission", lambda d: by_thread.setdefault(threading.current_thread(), []).append(d.free_mb)):
             threads = [threading.Thread(target=poll, args=(dict(self.me), dict(SMALL, free_mb=mb))) for mb in (2000, 2100)]
             for fn in (threading.Thread.start, threading.Thread.join):
                 list(map(fn, threads))
