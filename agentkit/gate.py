@@ -863,7 +863,13 @@ def _sleep_poll(kind, bound):
         for _ in range(waiter.PROBE_PARTS - 1):
             if deadline - t1 <= step:
                 break
-            time.sleep(step)
+            if on_load:
+                time.sleep(step)
+                used = waited = None
+            else:
+                # Sample builders around the same sleep: unrelated host load can hide their relief.
+                used, waited = host.building_cpu(orch.run_slice_cgroup,
+                                                 during=lambda: time.sleep(step))
             t2 = time.monotonic()
             if not t1 < t2 < deadline:
                 break
@@ -872,7 +878,9 @@ def _sleep_poll(kind, bound):
                 before, after, bound, step, SLOT_POLL, t2 - t1, t3 - t0)
             if t3 >= deadline or verdict is None:
                 break
-            if verdict == "wake":
+            if (verdict == "wake" or not on_load and verdict == "busy"
+                    and run_record.finite_number(used) and run_record.finite_number(waited)
+                    and 0 <= waited <= used and used > 0):
                 return deadline
             t0, before, t1 = t2, after, t3
     if (remaining := deadline - time.monotonic()) > 0:
