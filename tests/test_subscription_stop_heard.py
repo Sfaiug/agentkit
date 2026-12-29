@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentkit import config, turn_end, watch
 from fixtures import akconfig
 from fixtures.akbin import Home
-from fixtures.hookdrive import Hooks, _env, _fired, transcript
+from fixtures.hookdrive import ALLOWED, Hooks, _env, _fired, transcript
 from fixtures.sandbox import Sandbox
 
 PROMPT = {"prompt": "go", "session_id": "x"}
@@ -217,7 +217,7 @@ class TurnEndJudgeBehavior(Sandbox):
              patch.object(turn_end, "start_look") as look:
             pre = json.dumps({"hook_event_name": "PreToolUse", "background_tasks": [],
                               "tool_input": {"questions": [{"question": "Ship acme?"}]}})
-            self.assertEqual(turn_end.judge("ask-seat", pre), "")
+            self.assertEqual(json.loads(turn_end.judge("ask-seat", pre)), ALLOWED)
             kept = [q["text"] for q in watch.questions_kept(
                 watch.seat_read("ask-seat").get("unasked"))]
             self.assertEqual(kept, ["Ship acme?"])

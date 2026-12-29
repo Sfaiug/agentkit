@@ -2802,19 +2802,17 @@ def _confirmed_ids(fact, seen):
 
 def _open_form(fact, seen, when):
     """(text, since, identity) of the first form `fact` still lists among `seen`, else None.
-    Only a complete list can prove that Discord already took every open form."""
+    Only a complete list can prove that Discord already took every open form.  A form's id is its
+    own for good: found again after a gap it is dated anew (`since`), and still the same one."""
     ids = _confirmed_ids(fact, seen)
     forms = fact.get("forms") or ()
     form = next((f for f in forms if isinstance(f, dict) and f.get("id") in ids), None)
     if form is None:
         return None
     since = when if (at := _stamp(form.get("at"))) is None else at
-    identity = {"question_ids": ids}
+    identity = {"question_ids": ids, "form_since": since}
     if ids == _question_ids(fact):
-        if len(ids) == 1:
-            identity["current_form"] = [ids[0], since]
-        elif len(forms) == len(ids) and all(_stamp(f.get("at")) is not None for f in forms):
-            identity["current_form"] = sorted([f["id"], f["at"]] for f in forms)
+        identity["current_form"] = ids
     return " ".join(str(form.get("text") or "").split()), since, identity
 
 
@@ -2981,7 +2979,7 @@ def _clipped_question(name, harness, found, record):
     return (live, " ".join(notify.ALSO.join(by_id[qid] for qid in live).split())) if live else None
 
 
-def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
+def classify(harness, pane, fact, opened_at, previous, now, interrupted=None, main=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
     The hook decides the states its manifest reserves for it, except where a rule positively
@@ -2997,13 +2995,14 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     screen says: what the user reads is one of `session_state`'s three, and this is one of the
     things it reads.  `interrupted` is when the harness recorded the owner interrupting the
     turn, which then ended with no Stop: it ends a turn its hook began before it.
+    `main` is what its harness's server says (`_main_state`), in place of the screen.
     """
     authority = config.manifest(harness).get("authority") or {}
     opened = (opened_at if isinstance(opened_at, (int, float))
               and not isinstance(opened_at, bool) else None)
     hooked, event, spoken, when = hook_state(harness, fact)
-    matched, line = screen_rule(harness, pane)
-    seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
+    matched, line = (None, "its own chat, beside or behind a side chat") if main else screen_rule(harness, pane)
+    seen, rule = (matched["state"], matched["id"]) if matched else (main, "main")
     answerable = bool(matched and matched["answer"])
     hidden_questions = []
     # A current card is still open. Only positive evidence of another view hides it.
@@ -3038,7 +3037,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
-    rule_key = _rule_key(harness, matched) if source == "screen" else None
+    rule_key = _rule_key(harness, matched) if matched and source == "screen" else None
     if source and began is None:
         same = (previous.get("state") == state
                 and (not answerable or (rule_key is not None
@@ -3264,37 +3263,20 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     return found
 
 
-def _resolve_busy_conflict(name, harness, fact, found, record=None):
-    """When a stopped seat's Stop hook and a screen busy indicator disagree, read the verified
-    main conversation's activity under one short local budget.  Status stays separate from
-    permission to type: an idle correction marks `screen_busy` so callers never send keys into
-    an ambiguous pane."""
-    found["screen_busy"] = False
-    if (found["state"] != "working" or found["authority"] != "screen"
-            or found["hooked"] != "at_prompt"
-            or not isinstance(found["hooked_event"], str)
-            or found["hooked_event"].partition("/")[0] != "Stop"):
-        return found
+def _main_state(name, harness, record=None):
+    """What its harness's server says the seat's verified main conversation does, in one short budget, or None."""
     plugin = harness_load(harness)
     if not (hasattr(plugin.module, "result_thread") and hasattr(plugin.module, "read_thread_status")):
-        return found
-    hooked, event, spoken, when = hook_state(harness, fact)
-    if (hooked != "at_prompt" or event.partition("/")[0] != "Stop"
-            or (config.manifest(harness).get("authority") or {}).get("at_prompt") != "hooks"):
-        return found
+        return None
     deadline = time.monotonic() + MAIN_ACTIVITY_WAIT
     seat = record if isinstance(record, dict) else config.session_record(name)
     if not isinstance(seat, dict) or time.monotonic() >= deadline:
-        return found
+        return None
     expected = plugin.queues_on(seat)
     if not isinstance(expected, str) or not expected or time.monotonic() >= deadline:
-        return found
+        return None
     activity = plugin.main_activity(name, expected, deadline=deadline)
-    if activity != "idle" or time.monotonic() >= deadline or seat_fact(name, harness, record) != fact:
-        return found
-    return {**found, "state": "at_prompt", "since": when, "began": when,
-            "authority": "hook", "rule": event, "rule_key": None,
-            "evidence": spoken, "screen_busy": True}
+    return None if time.monotonic() >= deadline else {"idle": "at_prompt", "active": "working"}.get(activity, activity)
 
 
 def observed(name, harness, pane, previous, at, *, saw=None, record=None):
@@ -3313,9 +3295,18 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
             ended = max(at, _stamp(fact.get("at")) or at)
     if ended is not None and seat_fact(name, harness, record) != fact:
         ended = None
-    found = classify(harness, pane, fact, previous.get("opened_at"), previous, at,
-                     interrupted=ended)
-    found = _resolve_busy_conflict(name, harness, fact, found, record)
+    facts = fact, previous.get("opened_at"), previous, at, ended
+    found = drawn = classify(harness, pane, *facts)
+    # What a pane that draws a side chat shows, or a busy row after its Stop, need not be the seat's:
+    # its server says, or beside a side chat the hooks.  Text typed in either chat still shows.
+    side, busy = side_chat(harness, pane), drawn["authority"] == "screen" and drawn["state"] in ("working", "asking")
+    stopped = busy and drawn["state"] == "working" and str(drawn["hooked_event"]).partition("/")[0] == "Stop"
+    main = _main_state(name, harness, record) if side or stopped else None
+    if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
+        return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
+    if side and (drawn["state"], main or drawn["hooked"] or "at_prompt") != ("draft", "at_prompt") or stopped and main == "at_prompt":
+        found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
+    found["screen_busy"] = busy and found["state"] == "at_prompt"
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
@@ -5472,9 +5463,10 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     """Type one literal line; the caller waits KEY_GAP before sending its Enter.
 
     `typed` is told the moment the text is in, before the Enter that can still fail.
-    `source="owner"` marks an owner's reply relayed unchanged, including from Discord.
+    `source="owner"` marks an owner's reply relayed unchanged, including from Discord, "move" a
+    line that moves the seat's model.
     None means unread input, a cursor off the composer (`off_composer`) or, for ak's own line,
-    the owner's pause deferred this line before any receipt or key was written.
+    the owner's pause deferred it before any receipt or key was written.
     `put`, where given, puts the text in in place of its keys, and says whether it did.
     `receipt_fields`, where given, adds caller metadata to the input receipt before typing, so
     it survives a failed `typed` callback.
@@ -5484,7 +5476,7 @@ def _send_line(session, text, log, typed=lambda: None, *, source="ak", put=None,
     name = session["name"]
     record = config.session_records().get(name, {})
     # The owner, 17 Dec 2026, of the seats they paused: "let them finish their work, btu then not
-    # continue".  Every line ak went on typing into them began another turn.
+    # continue".  Every line ak typed into them began another turn; a move's begins none.
     if source == "ak" and config.paused(name):
         return None
     plugin = orch.seat_plugin(record)
@@ -6649,8 +6641,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     text, overtaken = line, stale
+    # a move's line begins no turn, so it waits for no relaunch's and for no pause's end
+    source = "move" if switch else source
 
-    def stale(held):    # a move's line begins no turn, so it waits for no relaunch's
+    def stale(held):
         return overtaken(held) or not switch and relaunch_first(held, line)
 
     if not switch and usage_out(session["name"]):
@@ -10843,7 +10837,7 @@ def say(dry_run, log, text, url, session, merged=False):
 
 AFTER_MERGE_WINDOW = 3 * 3600  # seconds a merge's live health is followed
 HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of the tick
-LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap
+LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
@@ -11108,7 +11102,12 @@ def follow_live(run_dir, records=None):
                         handback.announce(st, run_dir, print, records=records)
                     if not handback.live_owed(st, records) or handback.rides(st, records):
                         return 0
-            time.sleep(LIVE_INTERVAL)
+            # Until it is live, the next look comes a tenth of the wait so far later, or as long as
+            # this one took where that is more: 15 s was a sixth of the time from approval to
+            # live (29 Dec 2026).
+            ended = time.time()
+            time.sleep(LIVE_INTERVAL if st.get("live_at") else
+                       min(LIVE_INTERVAL, max(3, ended - now, (ended - began) / 10)))
 
 
 def merge_record(repo, sha, pr_url=None):
@@ -12078,7 +12077,7 @@ def local_passes(state, dry_run, log):
     tick to the next loses its race.
     """
     from . import (alive, cores, gc, history, job as jobs, kept_count, logins, machine_setup,
-                   machines, night_review, nightly, retire, run, verification_service, waiter)
+                   machines, night_review, nightly, retire, run, verification_service, waiter, warm)
     providers, fetched = {}, set()
 
     def fetch_rules():
@@ -12104,6 +12103,9 @@ def local_passes(state, dry_run, log):
         # and the seats' passes below read its `live_at` this tick (`awaiting_live`).  The pass's
         # own gh calls fail on their own, and the next tick asks again.
         ("merge checks", lambda: after_merge_checks(state, dry_run, log), True),
+        # Up before the seats a reboot closed are back, though no menu was opened since: each event
+        # of theirs would else be looked at by a Python of its own, which reads every run.
+        ("warm looker", lambda: config.session_records() and warm.start("look"), False),
         ("boot resume", lambda: resume_after_boot(config.load(), dry_run=dry_run, log=log), True),
         # The owner, 9 Nov 2026, removed seat sleeping: a seat stays open until the owner closes
         # it, whatever its rest and whatever memory reads.  One an older ak put to sleep comes

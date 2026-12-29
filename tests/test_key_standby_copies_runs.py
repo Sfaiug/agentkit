@@ -5,9 +5,10 @@ folder; a `.git` file crosses.  What the home removed of a run goes from the cop
 run the home removed or only the copy holds; what the home deleted as passes met a file
 vanishing, rsync's exit 24, goes with the next.  A link here where a run's folder was goes,
 whatever it points at, and that stays as it was.  A file beside the runs, a lock, queue or wait
-of each machine's own, neither crosses nor goes.  Runs whose names together pass what one command
-may be given cross too.  A pass from a home whose runs' folder is a link fails, saying so, before
-it copies anything.  Black-box, through tests/fixtures/twohomes.py.
+of each machine's own, neither crosses nor goes; what a landing line knows does both.  Runs whose
+names together pass what one command may be given cross too.  A pass from a home whose runs'
+folder is a link fails, saying so, before it copies anything.  Black-box, through
+tests/fixtures/twohomes.py.
 """
 
 import os
@@ -191,6 +192,22 @@ class APassCopiesEveryRun(unittest.TestCase):
         self.assertEqual(own(), before)
         for folder in (*OPEN, ENDED):
             self.assertCopied(folder)
+
+    def test_what_a_landing_line_knows_is_the_homes(self):
+        home, here = self.home, self.here
+        line, settled, own = (f"{RUNS}.merge-{name}" for name in ("1a", "2b", "3c"))
+        for name in ("behind", "green", "flakes"):
+            home.write(f"{line}.{name}", f"the home's {name}")
+            here.write(f"{settled}.{name}", "settled on the home since")
+        for name in ("lock", "behind.lock", "log", "passes"):
+            here.write(f"{own}.{name}", "this machine's own")
+        self.standby()
+        self.assertEqual({path: data for path, data in here.tree().items()
+                          if path.startswith(f"{RUNS}.merge-")},
+                         {**{f"{line}.{name}": f"the home's {name}".encode()
+                             for name in ("behind", "green", "flakes")},
+                          **{f"{own}.{name}": b"this machine's own"
+                             for name in ("lock", "behind.lock", "log", "passes")}})
 
     def test_runs_whose_names_together_pass_what_one_command_may_be_given_cross(self):
         home, here = self.home, self.here

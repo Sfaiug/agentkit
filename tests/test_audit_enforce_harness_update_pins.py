@@ -205,6 +205,59 @@ echo "$1" >>"$HOME/ran"
                 time.sleep(.02)
             self.assertFalse((home.path / "updated").exists())
 
+    def test_a_grok_started_by_hand_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            home.write(".local/bin/grok", f"""#!{sys.executable}
+# the rule of its guide: it updates on launch unless its environment or its settings say not to
+import os, pathlib, tomllib
+os.chdir(pathlib.Path.home())
+cli = tomllib.loads(pathlib.Path(".grok/config.toml").read_text()).get("cli", {{}})
+told = os.environ.get("GROK_DISABLE_AUTOUPDATER") == "1" or cli.get("auto_update") is False
+pathlib.Path("ran").write_text("as it was" if told else "updated")
+""").chmod(0o755)
+            mine = ('# mine\n[ui]\nb = 1\na = 2\n\n[cli]  # its installer\'s\ninstaller = "internal"\n'
+                    'auto_update = true  # on launch\n\n[acme]\nauto_update = true\n')
+            kept, link = home.write("dotfiles/grok.toml", mine), home.path / ".grok/config.toml"
+            link.parent.mkdir()
+            link.symlink_to(kept)
+            def tmux(*words):
+                done = home.run("tmux", "-L", "acme", *words)
+                self.assertEqual(done.code, 0, done.err)
+            tmux("new-session", "-d", "-s", "work", "sleep 60")     # older than the switches
+            for _ in range(2):
+                done = installer.run(home, "--server")
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(kept.read_text(), mine.replace("true", "false", 1))
+                self.assertTrue(link.is_symlink())
+            tmux("new-window", "-d", "-t", "work:", "~/.local/bin/grok; tmux -L acme wait-for -S ran")
+            tmux("wait-for", "ran")
+            self.assertEqual((home.path / "ran").read_text(), "as it was")
+            off = "[cli]\nauto_update = false\n"
+            for before, after in (("", off), ("a = 1", "a = 1\n" + off), ("[cli]\n[b]\n", off + "[b]\n"),
+                                  ("not toml\n", None), ('cli.installer = "internal"\n', None),
+                                  ("cli = { auto_update = true }\n", None)):
+                with self.subTest(before):
+                    kept.write_text(before)
+                    done = home.run("bash", str(REPO / "adapters/grokbuild.sh"), "hooks")
+                    self.assertEqual((done.code, kept.read_text()), (0, after or before), done.err)
+                    self.assertEqual([str(link) in line for line in done.err.splitlines()],
+                                     [] if after else [True])
+
+    def test_an_antigravity_in_a_terminal_opened_by_hand_updates_nothing(self):
+        with Home() as home:
+            installer.prepare(home)
+            home.fake("agy", '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || echo updated\n')
+            shell, rc = ("zsh", ".zshrc") if sys.platform == "darwin" else ("bash", ".bashrc")
+            wrote = []
+            for _ in range(2):
+                done = installer.run(home, "--server")
+                self.assertEqual(done.code, 0, done.out + done.err)
+                wrote.append((home.path / rc).read_text())
+            self.assertEqual(*wrote)
+            done = home.run(shell, "-ic", "agy")
+            self.assertEqual((done.code, done.out), (0, ""), done.err)
+
     def test_a_muse_outside_home_is_changed_from_the_accounts_own_home_alone(self):
         with Home() as home:
             home.fake("muse", "#!/bin/sh\nexit 1\n")        # on PATH, beside this HOME

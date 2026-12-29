@@ -446,6 +446,7 @@ import marshal
 import os
 import subprocess
 import sys
+import threading
 
 env, inputs = marshal.load(sys.stdin.buffer)
 for path, dev, ino in inputs:
@@ -456,7 +457,17 @@ for path, dev, ino in inputs:
     if not info or (info.st_dev, info.st_ino) != (dev, ino):
         os.write(1, b"!" + path)
         sys.exit(1)
-status = subprocess.call(sys.argv[2:], cwd=sys.argv[1], env=env, stdin=subprocess.DEVNULL,
+
+
+def ends_with_ak():
+    # `fails` holds the pipe's other end, so this returns once its ak is gone, however it was
+    # killed: a check that waits for what never comes would run on for good.
+    os.read(int(sys.argv[1]), 1)
+    os.killpg(0, 9)
+
+
+threading.Thread(target=ends_with_ak, daemon=True).start()
+status = subprocess.call(sys.argv[3:], cwd=sys.argv[2], env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if status >= 0:
     os.write(1, b"F" if status else b"P")
@@ -596,16 +607,19 @@ def fails(tree, cmd, env):
         cwd = tree.absolute()
         entries = _check_env(cwd, env)
         mounts, inputs = _check_mounts(cwd, entries)
-        args = [bwrap, "--dev-bind", "/", "/", *mounts, "--", sys.executable, "-I", "-S", "-c",
-                _CHECK, cwd, "bash", "-c", cmd]
         # A signal on the main thread could interrupt allocation before we own the fd.
         output = os.memfd_create("plan-verdict")
         files.callback(os.close, output)
-        with os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
+        gone, held = os.pipe()
+        files.callback(os.close, held)
+        args = [bwrap, "--dev-bind", "/", "/", *mounts, "--", sys.executable, "-I", "-S", "-c",
+                _CHECK, str(gone), cwd, "bash", "-c", cmd]
+        with os.fdopen(gone), os.fdopen(os.memfd_create("plan-env"), "w+b") as source:
             marshal.dump((entries, inputs), source)
             source.seek(0)
             proc = subprocess.Popen(args, cwd="/", env={}, stdin=source, stdout=output,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
+                                    stderr=subprocess.DEVNULL, start_new_session=True,
+                                    pass_fds=(gone,))
         return output
 
     def stop():

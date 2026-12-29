@@ -12,7 +12,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
-from agentkit import config, gc, gitcall, run, staffing, transitions, turns, usage, watch  # noqa: E402
+from agentkit import config, gc, gitcall, notify, run, staffing, transitions, turns, usage, watch  # noqa: E402
 from agentkit import record as run_record
 
 
@@ -282,13 +282,33 @@ class TransientResume(unittest.TestCase):
                 self.assertEqual((code, dead, session, sleeps), (0, False, "s1", [60]))
                 self.assertEqual(calls[1][6], "s1")
 
-    def executor_loop(self):
+    def executor_loop(self, run_id=""):
         from types import SimpleNamespace
-        return SimpleNamespace(cfg=self.cfg, state={"executor": "opus"}, executor="opus",
+        return SimpleNamespace(cfg=self.cfg, state={"executor": "opus", "run_id": run_id}, executor="opus",
                                every=[], done_when_limit=60, scratch=True,
                                exec_sid=None, wt=self.root, turn_limit=60, rnd=1,
-                               dir=lambda name: self.root / "round-1" / name,
+                               dir=lambda name: self.root / run_id / "round-1" / name,
                                role=lambda role: role, save=lambda: None, log=lambda _: None)
+
+    def test_only_a_failed_start_pages_once_per_cause(self):
+        def post(payload, place, message, receipt):
+            receipt.update(status="delivered")
+
+        first, second = "401 Unauthorized, request id: req_1", "error: unknown option '--effort'"
+        outage = [(1, "API Error: 500", "s1"), (1, "Usage limit reached", "s1")]
+        cases = ((None, 0), (first, 1), (first, 1), ("401 Unauthorized, request id: req_2", 1), (second, 2))
+        with patch.object(notify, "post", side_effect=post) as sent, \
+                patch.object(turns, "transient_wait", side_effect=[None]), \
+                patch.object(staffing, "hand_executor", return_value=None):
+            for i, (line, count) in enumerate(cases):
+                _, fake = self.worker([(2, "", "", line)] if line else outage)
+                with patch.object(run.worker, "call", side_effect=fake), \
+                        self.assertRaises(turns.CannotRun if line else turns.QuotaDry):
+                    run.execute(self.executor_loop(f"run-{i}"), "executor", "Do the task.", "executor")
+                self.assertEqual(sent.call_count, count)
+        for call, line in zip(sent.call_args_list, (first, second)):
+            self.assertIn(config.model_name(self.cfg, "opus"), call.args[0]["content"])
+            self.assertIn(line, call.args[0]["content"])
 
     def test_an_executor_that_cannot_run_hands_over_at_once(self):
         line = "opencode.sh: opencode is not installed"

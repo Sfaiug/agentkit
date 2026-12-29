@@ -980,4 +980,4 @@ def turn_usage(out):
         return None
     counts = token_counts((result or {}).get("usage"))
     if counts is not None:
-        return result.get("sessionID"), True, {launched_model(out): counts}
+        return result.get("sessionID"), (0,) * 4, {launched_model(out): counts}
