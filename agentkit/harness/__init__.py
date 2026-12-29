@@ -1240,7 +1240,7 @@ class Harness:
         return hook(record, cwd, self.conversation(record, cwd)) if hook else None
 
     def forms(self, record, cwd, conversation):
-        """The native question forms its launch lists open in that conversation, each with its
+        """The native question forms its launch lists open in that conversation, or `every` one, each with its
         `id`: [] for none, or None where it publishes no list, as by default.  OSError where
         its list exists and cannot be read."""
         hook = self._hook("forms")

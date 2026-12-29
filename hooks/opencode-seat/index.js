@@ -135,46 +135,58 @@ function titleSync(ctx) {
 
 // The question forms open in each session the receipt has named, as OpenCode 2.4.6 lists them
 // (`ctx.session.form.list`), published in the receipt for opencode.card as `forms.json`:
-// {sessionID: [{id, text, at}]} in the list's order, `at` when this plugin first saw it.
+// {sessionID: [{id, text, at}]} in the list's order, `at` since when this plugin has seen it, and
+// `every` with them all, as one in a session the seat left still takes its answer.
 // The live list is the one truth: an interrupt leaves opencode.db's question part running.
-// Each session keeps its own list, so a slow read of one the seat left never erases another's,
-// and the server reads one at a time, whichever copy of this module asks (a config reload loads
+// Each session is read by itself, so a slow read of one never erases another's list or holds it up,
+// and one read at a time, whichever copy of this module asks (a config reload loads
 // it again, a read perhaps still out), so a slow read never lands after a later one of its session.
-// A failed read writes nothing, as an unread list is no evidence that none is open.
-const reads = globalThis[Symbol.for("agentkit.seat.forms")] ??= { out: false, waiting: null };
-async function publishForms(ctx) {
+// A list that fails twice running is published empty until it can be read: what cannot be read
+// asks nobody (the owner, 21 Dec 2026).  A form found again asks from then on; its id says which.
+const tabs = globalThis[Symbol.for("agentkit.seat.tabs")] ??= {};
+function publishForms(ctx) {
+  try {
+    const own = readFileSync(join(RECEIPT, "session"), "utf8").trim();
+    if (/^ses_[0-9A-Za-z]+$/.test(own)) tabs[own] ??= { out: false, waiting: null };
+  } catch {
+    // No session yet.
+  }
+  for (const sessionID in tabs) void publishTab(ctx, sessionID, tabs[sessionID]);
+}
+async function publishTab(ctx, sessionID, reads) {
   if (reads.out) {
     reads.waiting = ctx;
     return;
   }
   reads.out = true;
   try {
-    const sessionID = readFileSync(join(RECEIPT, "session"), "utf8").trim();
-    if (!/^ses_[0-9A-Za-z]+$/.test(sessionID)) return;
-    const listed = await ctx.session.form.list({ sessionID });
+    const list = async () => [...await ctx.session.form.list({ sessionID })];
+    const listed = await list().catch(list).catch(() => null);
     const file = join(RECEIPT, "forms.json");
     let known;
     try {
       known = JSON.parse(readFileSync(file, "utf8"));
     } catch {
+      if (!listed) return;   // an OpenCode without forms: opencode.db speaks for it
       known = {};   // none published yet
     }
     const was = JSON.stringify(known);
     const seen = new Map((known[sessionID] ?? []).map((form) => [form.id, form.at]));
-    known[sessionID] = listed.map((form) => ({
+    known[sessionID] = (listed ?? []).map((form) => ({
       id: form.id, at: seen.get(form.id) ?? Date.now() / 1000,
       text: form.fields?.find((field) => typeof field?.description === "string"
         && field.description.trim())?.description ?? "" }));
+    known.every = Object.keys(tabs).flatMap((tab) => known[tab] ?? []);
     if (JSON.stringify(known) === was) return;
     writeFileSync(join(RECEIPT, "forms.next"), JSON.stringify(known));
     renameSync(join(RECEIPT, "forms.next"), file);
   } catch {
-    // No session yet, an OpenCode without forms, or a refused read: the list stays as it was.
+    // A refused write: the lists stay as they were.
   } finally {
     reads.out = false;
     const next = reads.waiting;
     reads.waiting = null;
-    if (next) await publishForms(next);
+    if (next) await publishTab(next, sessionID, reads);
   }
 }
 

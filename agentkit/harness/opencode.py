@@ -844,7 +844,7 @@ def answers(record, cwd, conversation):
 
 
 def forms(record, cwd, conversation):
-    """The question forms the launch's plugin lists open in that session, as it last replaced its
+    """The question forms the launch's plugin lists open in that session, or `every` one, as it last replaced its
     whole list (hooks/opencode-seat `publishForms`): [] for none, None where it publishes no list
     -- no receipt, an OpenCode or plugin from before forms, or one in no shape it writes -- and
     OSError where the list there cannot be read."""

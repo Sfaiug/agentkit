@@ -1359,7 +1359,8 @@ def _carry_card(session, card):
         if kept := list(dict.fromkeys(q for q in seen if q in open_ids)):
             carried["delivered_question_ids"] = kept
     if isinstance(terminal := card.get("terminal_queue"), list):
-        if kept := [item for item in _pending_question_ids(session).identity() if item in terminal]:
+        queue = _pending_question_ids(session).identity()
+        if kept := [item for item in terminal if isinstance(item, str) or item in queue]:     # a form's id is its own for good
             carried["terminal_queue"] = kept
     for current, delivered in DELIVERED.items():
         if question := went.get(current) or card.get(delivered):
@@ -1596,7 +1597,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     if confirmed is None:
         return 0
     question_ids, candidates = confirmed
-    terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else None
+    terminal_queue = answer.get("terminal_queue") if asking and recheck and question_ids else answer.get("current_form")
     delivered = card.get("delivered_question_ids")
     # A current question Discord already took (`_carry_card`), found again after a gap, is no news.
     if (candidates and isinstance(delivered, list)
