@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -2517,6 +2518,47 @@ def _preserve_empty_roles(table, stored, touched):
     kept = {role: {} for role, choices in stored.items()
             if role not in touched and choices == {}}
     return {**kept, **(table or {})} if kept else table
+
+
+def make_dir(path, mode=0o700):
+    """Create `path` and any missing parents with `mode`, leaving existing directories alone."""
+    path = Path(path)
+    if path.is_dir():
+        return
+    if path.parent != path and not path.parent.exists():
+        make_dir(path.parent, mode)
+    try:
+        path.mkdir(mode=mode)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+        return
+    os.chmod(path, mode)
+
+
+def replace_config(path, text, mode=0o600):
+    """Replace `path` atomically, keeping an existing file's mode or giving a new one `mode`."""
+    path = Path(path)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        pass
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            handle.write(text)
+            handle.flush()
+            # fchmod after flushing bypasses umask and keeps special mode bits write() would clear.
+            os.fchmod(handle.fileno(), mode)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def harness_lock(path):

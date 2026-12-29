@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, retention
-from agentkit.harness import claude, codex
+from agentkit.harness import antigravity, claude, codex
 from test_capacity_reserve_before_slots import nfs_flock
 
 
@@ -239,6 +240,140 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 with self.assertRaises(config.Error):
                     codex.install_defaults()
                 self.assertEqual(path.read_bytes(), raw)
+
+    def test_first_launch_under_restrictive_umask_leaves_config_usable(self):
+        cases = (
+            (REPO / "tools/codex-seat.py", ".codex/config.toml", tomllib.loads,
+             "trust_level", "trusted", "", 0o200, True),
+            (REPO / "tools/codex-seat.py", ".codex/config.toml", tomllib.loads,
+             "trust_level", "trusted", "", 0o177, False),
+            (claude.__file__, ".claude.json", json.loads,
+             "hasTrustDialogAccepted", True, "", 0o400, True),
+            (claude.__file__, ".claude-harbor/.claude.json", json.loads,
+             "hasTrustDialogAccepted", True, "harbor", 0o177, False),
+        )
+        for script, rel, parser, field, value, account, mask, existing_parent in cases:
+            with self.subTest(rel=rel, mask=oct(mask)):
+                with tempfile.TemporaryDirectory(prefix="ak-umask-") as tmp:
+                    home = Path(tmp).resolve()
+                    path = home / rel
+                    if existing_parent and path.parent != home:
+                        path.parent.mkdir()
+                        path.parent.chmod(0o755)
+                    folders = []
+                    for name, umask in (("acme", mask), ("quay", 0o022)):
+                        work = home / name
+                        work.mkdir()
+                        folders.append(str(work))
+                        subprocess.run(
+                            [sys.executable, script, "--", "true"], cwd=work, check=True,
+                            env=dict(HOME=str(home), PATH=os.defpath, AGENTKIT_ACCOUNT=account),
+                            umask=umask)
+                    if path.parent != home:
+                        expected_dir = 0o755 if existing_parent else 0o700
+                        self.assertEqual(path.parent.stat().st_mode & 0o777, expected_dir)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    projects = parser(path.read_text())["projects"]
+                    for folder in folders:
+                        self.assertEqual(projects[folder][field], value)
+
+    def test_replacing_or_pruning_preserves_mode_under_restrictive_umask(self):
+        codex_dir = self.root / ".codex"
+        codex_dir.mkdir()
+        codex_dir.chmod(0o755)
+        agy = antigravity.config_entries()["file"]
+        agy.parent.mkdir(parents=True)
+        stale = str(self.root / ".agentkit" / "wt" / "gone")
+        cases = (
+            (self.root / ".claude.json", json.dumps({"projects": {stale: {}}}), 0o600),
+            (codex_dir / "config.toml", f'[projects."{stale}"]\ntrust_level = "trusted"\n', 0o2640),
+        )
+        with patch.object(config, "HOME", self.root / ".agentkit"):
+            for path, text, mode in cases:
+                with self.subTest(path=path.name, mode=oct(mode)):
+                    path.write_text(text)
+                    path.chmod(mode)
+                    previous = os.umask(0o400)
+                    try:
+                        self.assertTrue(retention.prune_harness(path))
+                    finally:
+                        os.umask(previous)
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+            agy.write_text("{}")
+            agy.chmod(0o2640)
+            (self.root / ".claude.json").chmod(0o2640)
+            previous = os.umask(0o400)
+            try:
+                claude.account_config()
+                codex.install_defaults()
+                antigravity.register_mcp({"acme": {"url": "http://localhost:8931/mcp"}})
+            finally:
+                os.umask(previous)
+        for path in (self.root / ".claude.json", codex_dir / "config.toml", agy):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o2640)
+        self.assertEqual(stat.S_IMODE(codex_dir.stat().st_mode), 0o755)
+
+    def test_codex_trusts_through_symlink_to_missing_target(self):
+        cfg = self.root / ".codex" / "config.toml"
+        cfg.parent.mkdir()
+        shared = self.root / "dotfiles" / "codex.toml"
+        shared.parent.mkdir()
+        cfg.symlink_to(shared)
+        previous = os.umask(0o200)
+        try:
+            self.codex_launch()
+        finally:
+            os.umask(previous)
+        self.assertTrue(cfg.is_symlink())
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o600)
+        self.assertEqual(tomllib.loads(shared.read_text())["projects"][self.here],
+                         {"trust_level": "trusted"})
+
+        # A writer publishing the target right before exclusive creation keeps its own mode.
+        shared.unlink()
+        incoming = shared.with_suffix(".new")
+        incoming.write_text('model = "acme"\n')
+        incoming.chmod(0o640)
+        real_open = os.open
+
+        def publish_before_create(target, flags, *args):
+            if Path(target) == shared and flags & os.O_CREAT and incoming.exists():
+                incoming.replace(shared)
+            return real_open(target, flags, *args)
+
+        with patch.object(codex.os, "open", publish_before_create):
+            self.codex_launch()
+        self.assertFalse(incoming.exists())
+        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o640)
+        data = tomllib.loads(shared.read_text())
+        self.assertEqual(data["model"], "acme")
+        self.assertEqual(data["projects"][self.here], {"trust_level": "trusted"})
+
+        # A dangling directory link (ending in / or /.) must never create a regular file.
+        for suffix in ("/", "/."):
+            with self.subTest(suffix=suffix):
+                cfg.unlink()
+                dir_target = self.root / "dotfiles" / "codex-dir"
+                cfg.symlink_to("../dotfiles/codex-dir" + suffix)
+                self.codex_launch()
+                self.assertFalse(dir_target.exists())
+
+        # Symlink chains up to the OS-supported depth still create the final target.
+        cfg.unlink()
+        link = cfg
+        for i in range(40):
+            link.symlink_to(f"version-{i}")
+            link = link.with_name(f"version-{i}")
+        try:
+            with cfg.open("a+"):
+                pass
+        except OSError:
+            pass
+        else:
+            link.unlink()
+            self.codex_launch()
+            self.assertEqual(tomllib.loads(cfg.read_text())["projects"][self.here],
+                             {"trust_level": "trusted"})
 
 
 if __name__ == "__main__":

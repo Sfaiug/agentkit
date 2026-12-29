@@ -13,7 +13,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 
 SOURCE = "claude-hook"
 TMP_CLAUDE_AGE = 86400          # a gone session's scratch folder goes after a day
@@ -998,20 +997,11 @@ def _write(path, data):
     """Replace a config file from a temp file no other launch shares.
 
     Seats open side by side, so a fixed temp name collides: one launch renames
-    it away while another is still writing.  A replace inherits the temp file's
-    mode rather than the old one's, so an existing file keeps the mode it had
-    and a new one stays as mkstemp made it, 0600.
+    it away while another is still writing.  An existing file keeps its mode
+    and a new one gets 0600, regardless of umask.
     """
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps(data) + "\n")
-        if path.exists():
-            os.chmod(name, path.stat().st_mode & 0o777)
-        os.replace(name, path)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    from agentkit import config
+    config.replace_config(path, json.dumps(data) + "\n")
 
 
 def config_entries():
@@ -1128,9 +1118,10 @@ def _prepare_account(account):
         answered(values[1])
         _write(paths[1], values[1])
         return
+    from agentkit import config
     home = Path.home()
     directory = home / f".claude-{account}"
-    directory.mkdir(parents=True, exist_ok=True)
+    config.make_dir(directory)
     try:
         usual = json.loads((home / ".claude.json").read_text())
     except (OSError, ValueError):
