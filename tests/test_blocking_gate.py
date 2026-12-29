@@ -25,8 +25,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
-from agentkit import config, gitcall, hand_in, machine_turn, prompts, run, stop, transitions, turns, worker
-from fixtures.rounds import fixture_workers
+from agentkit import config, gitcall, hand_in, prompts, run, stop, transitions, turns, worker
+from fixtures.rounds import fixture_workers, local_adapters
 
 
 def finding(site, what, command):
@@ -81,15 +81,16 @@ class BlockingGate(unittest.TestCase):
         self.directory = self.root / "run"
         self.directory.mkdir()
 
-        def reviewer(entry, cmd, cwd, out, env, places, session, watch):
+        def reviewer(cmd, env):
             with patch.dict(os.environ, {hand_in.ENV: env[hand_in.ENV]}):
                 for args in (*self.commands, ["done"]):
                     self.assertEqual(hand_in.main(args), 0)
-            (out / "final.md").write_text("Handed in.")
-            return 0, False, "fixture-session"
+            (Path(cmd[6]) / "final.md").write_text("Handed in.")
+            return 0, "fixture-session"
 
-        self.stack.enter_context(patch.object(config, "adapter", return_value=Path("/bin/false")))
-        self.stack.enter_context(patch.object(machine_turn, "call", reviewer))
+        adapter = self.root / "reviewer"
+        self.stack.enter_context(patch.object(config, "adapter", return_value=adapter))
+        local_adapters(self, {str(adapter)}, reviewer)
         state = {"run_id": "gate-fixture", "title": "Later rounds", "state": "running", "base": "main",
                  "base_sha": self.base, "branch": "ak/fix-api", "rounds": 3, "executor": "opus",
                  "reviewer": "astra", "round_summaries": [], "repo": str(self.wt), "worktree": str(self.wt)}

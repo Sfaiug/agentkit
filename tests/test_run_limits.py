@@ -213,22 +213,31 @@ class Limits(unittest.TestCase):
     @contextmanager
     def slow_tools(self):
         """Only the armed command gets a hanging executable and a short real deadline."""
-        slow = self.root / "slow"
-        slow.mkdir(exist_ok=True)
-        for tool in ("git", "gh"):
-            self.script(slow / tool, 'import time\ntime.sleep(60)\n')
-        real = gitcall.tool_run
+        slow = self.root / "sleeper"
+        self.script(slow, 'import time\ntime.sleep(60)\n')
+        real, capped = gitcall.tool_run, gitcall.run_capped
+        stalled = []
 
         def tool_run(cmd, cwd=None, timeout=None, env=None, **kw):
             marker = self.root / f"slow-{cmd[0]}"
             want = marker.read_text().split() if marker.exists() else []
-            if want and any(cmd[i:i + len(want)] == want for i in range(1, len(cmd))):
-                env = {**(env or {}), "PATH": f"{slow}:{os.environ['PATH']}"}
-                timeout = TOOL_LIMIT
-            return real(cmd, cwd=cwd, timeout=timeout, env=env, **kw)
+            if not want or not any(cmd[i:i + len(want)] == want for i in range(1, len(cmd))):
+                return real(cmd, cwd=cwd, timeout=timeout, env=env, **kw)
+
+            def launch(argv, timeout, **options):
+                # A rebase first asks git config for its attributes file.
+                if argv == cmd:
+                    stalled.append(argv)
+                    options["executable"] = slow
+                elif timeout == TOOL_LIMIT:
+                    timeout = gitcall.local_cap()
+                return capped(argv, timeout=timeout, **options)
+
+            with patch.object(gitcall, "run_capped", launch):
+                return real(cmd, cwd=cwd, timeout=TOOL_LIMIT, env=env, **kw)
 
         with patch.object(gitcall, "tool_run", tool_run), patch.object(run, "tool_run", tool_run):
-            yield
+            yield stalled
 
     def stopped_run(self, name, **extra):
         """A receipt for a run that stopped, with just enough state to report on."""
@@ -920,9 +929,10 @@ class Limits(unittest.TestCase):
         tip = run.git(self.work, "rev-parse", "origin/main^{commit}")
         self.plan({"arm_git_on_review": 1, "arm_git": f"rebase {tip}"})
         task = self.task(["true"])
-        with self.slow_tools():
+        with self.slow_tools() as stalled:
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
 
+        self.assertEqual([cmd[3:] for cmd in stalled], [["rebase", tip]])
         self.assertEqual(code, 1)
         self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
         self.assertTrue(state["merge_failed"])              # so `ak run merge` will take it

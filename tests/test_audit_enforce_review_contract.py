@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.rounds import ScriptedRuns
 from fixtures.clock import Clock
 from fixtures.landing import landing
-from agentkit import config, history, notify, run, staffing, turns
+from agentkit import config, gate, history, notify, run, staffing, turns
 from agentkit import usage, worktrees
 from agentkit import record
 
@@ -27,7 +27,8 @@ class ReviewContract(ScriptedRuns):
         self.stack.enter_context(patch.object(notify, "shaped",
                                              side_effect=AssertionError("notification")))
         self.sleep = Mock()
-        self.stack.enter_context(patch.object(turns, "time", Clock(self.sleep)))
+        for module in (turns, run, gate):
+            self.stack.enter_context(patch.object(module, "time", Clock(self.sleep)))
         # The fixtures rewrite a delivered scratch run into an interrupted or older record, and
         # such a record always still has its workspace: settling the delivery must not take it.
         self.stack.enter_context(patch.object(worktrees, "drop_checkout", return_value=False))

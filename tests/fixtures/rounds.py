@@ -1,5 +1,6 @@
 """Offline runs with a scripted model behind the worker's real prompt and hand-in files."""
 
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import time
@@ -30,6 +31,28 @@ def fixture_workers(stack):
     # The fixture has neither host services to copy into each private /run nor logins to probe.
     stack.enter_context(patch.object(box, "_copy_run", lambda *_args: None))
     stack.enter_context(patch.object(worker, "auth_ok", return_value=(True, "fixture")))
+
+
+def local_adapters(case, adapters, turn):
+    # Keep the local worker's launch and session recovery. Only the fake adapter runs here.
+    command, limited = box.command, worker.limited
+
+    def local(cmd, env, out_dir=None, *, cwd=None, **kw):
+        if cmd[0] in adapters:
+            case.assertEqual((cmd[1], cmd[4], cmd[6]), ("run", str(cwd), str(out_dir)))
+            return nullcontext((cmd, env, {}))
+        return command(cmd, env, out_dir, cwd=cwd, **kw)
+
+    def launch(cmd, limit, **kw):
+        if cmd[0] in adapters:
+            code, session = turn(cmd, kw["env"])
+            (Path(cmd[6]) / "session_id").write_text(session)
+            return code, "", False
+        return limited(cmd, limit, **kw)
+
+    case.stack.enter_context(patch.object(machine_turn, "call", return_value=None))
+    case.stack.enter_context(patch.object(box, "command", local))
+    case.stack.enter_context(patch.object(worker, "limited", launch))
 
 
 class ScriptedRuns(Sandbox):
@@ -63,8 +86,9 @@ class ScriptedRuns(Sandbox):
         self.reviewer = next(name for name in workers if config.model(self.cfg, name)["provider"] !=
                              config.model(self.cfg, self.executor)["provider"])
         # The picker still reads and caches the meters through the adapter.
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            meter(tools / f"{harness}.sh")
+        adapters = {str(tools / (entry["harness"] + ".sh")) for entry in self.cfg["models"].values()}
+        for adapter in adapters:
+            meter(Path(adapter))
         fixture_workers(self.stack)
         boxed = worker.boxed
 
@@ -77,7 +101,7 @@ class ScriptedRuns(Sandbox):
         enter(patch.object(worker, "boxed", check))
         self.turns = []
         self.responses = {}
-        enter(patch.object(machine_turn, "call", self.turn))
+        local_adapters(self, adapters, self.turn)
 
     def calls(self, role=None):
         return [row for row in self.turns if role is None or row["role"] == role]
@@ -91,7 +115,8 @@ class ScriptedRuns(Sandbox):
     def role(self, prompt):
         return "reviewer" if prompt.startswith("You are the reviewer") else "executor"
 
-    def turn(self, entry, cmd, cwd, out, env, places, session, watch):
+    def turn(self, cmd, env):
+        cwd, out = Path(cmd[4]), Path(cmd[6])
         prompt = Path(cmd[5]).read_text()
         role = self.role(prompt)
         name = self.models[cmd[2]]
@@ -105,12 +130,12 @@ class ScriptedRuns(Sandbox):
             row = {"text": row}
         code = row.get("code", 0)
         if role != "reviewer" and not code:
-            self.execute(Path(cwd) / "deliverable")
+            self.execute(cwd / "deliverable")
         (out / "final.md").write_text(row.get("text", row.get("final", "")))
         (out / "stderr.log").write_text(row.get("stderr", "diagnostic for " + name))
         (out / "events.jsonl").write_text(row.get("events", ""))
         write(out, env)
-        return code, False, row.get("session", "session-" + key)
+        return code, row.get("session", "session-" + key)
 
     def execute(self, deliverable):
         deliverable.write_text("fixture work\n")
