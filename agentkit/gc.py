@@ -1600,7 +1600,7 @@ def gc(report, automatic=False):
                                 or (recovery.exists() and not retention.safe(recovery))):
                             continue
                         paths = retention.process_paths()
-                        # Creating recovery.lock changes the fallback clock of an undated run.
+                        # Creating the lock file changes the directory mtime used for undated runs.
                         mtime = None if recovery.exists() else directory.stat().st_mtime
                         with record.recovery_lock(directory):
                             state = retention.read_json(directory / "run.json")
