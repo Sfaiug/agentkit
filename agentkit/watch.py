@@ -687,13 +687,17 @@ def _write_state(data):
 
 def save_state(data):
     with state_lock():
-        current = load_state()
-        sync_seen(data, current)
-        # A menu may have completed boot recovery while this watcher was checking GitHub.
-        for key in ("boot_id", "boot_resume"):
-            if key in current:
-                data[key] = current[key]
-        _write_state(data)
+        _save_state_locked(data)
+
+
+def _save_state_locked(data):
+    current = load_state()
+    sync_seen(data, current)
+    # A menu may have completed boot recovery while this watcher was checking GitHub.
+    for key in ("boot_id", "boot_resume"):
+        if key in current:
+            data[key] = current[key]
+    _write_state(data)
 
 
 def cut_off(cfg, name, moved=None):
@@ -11770,9 +11774,9 @@ def after_merge_checks(state, dry_run, log, now=None):
     if not dry_run:
         release_history.prune(state, now)   # saved by this tick's state save, if by nothing sooner
 
-    def _save():
+    def _save(write=save_state):
         try:
-            save_state(state)
+            write(state)
             return True
         except (config.Error, OSError, ValueError, AttributeError, KeyError,
                 TypeError) as exc:
@@ -11981,12 +11985,15 @@ def after_merge_checks(state, dry_run, log, now=None):
 
         def kept(mark, pending=pending):
             pending["typed"] = mark
-            _save()
+            _save(_save_state_locked)
 
         session = pending.get("session")
-        if after_merge_deliver(config.RUNS / run_name,
-                               {"launched_session": session} if session else {}, key, line,
-                               log, typed=pending.get("typed"), receipt=kept):
+        # The receipt runs under the seat lock. Take state_lock first, as orch.rename does.
+        with state_lock():
+            told = after_merge_deliver(config.RUNS / run_name,
+                                       {"launched_session": session} if session else {}, key, line,
+                                       log, typed=pending.get("typed"), receipt=kept)
+        if told:
             episodes[key] = {"notified": sha, "at": now, "run": run_name, "check": check,
                              "finished": finished}
             release_history.handed_back(state, pending, _at())
