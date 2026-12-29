@@ -114,34 +114,32 @@ def read(since, until):
         except (OSError, sqlite3.Error):
             return [], []
 
-    def collect(db):
-        made(db)
-        missing, owners, marks = [], {}, {}
+    registrations, missing, owners, marks = [], [], {}, {}
+
+    def register(paths, adapter, seat_name, repo, login, mark, owned):
+        adapter = _utf8(adapter)
+        login = _utf8(login) or config.DEFAULT_ACCOUNT
+        for path in paths:
+            try:
+                if not owned and not Path(path).is_file():
+                    continue
+                path = _utf8(str(Path(path).resolve()))
+            except (OSError, RuntimeError, ValueError):
+                path = None
+            if not path or not adapter:
+                if owned:
+                    missing.append(f"{seat_name} ({adapter or 'unknown harness'})")
+                continue
+            owners[path] = seat_name
+            if mark is not None:
+                marks[path] = mark
+            registrations.append((path, adapter, repo, login))
+
+    unreadable = ([], ["seat usage unreadable"])
+    # Finish even lazy directory walks before taking the writer. Another tick may
+    # advance a cursor in the meantime, so read it only after registration below.
+    try:
         cfg = orch.loaded()
-
-        def register(paths, adapter, seat_name, repo, login, mark, owned):
-            adapter = _utf8(adapter)
-            login = _utf8(login) or config.DEFAULT_ACCOUNT
-            for path in paths:
-                try:
-                    if not owned and not Path(path).is_file():
-                        continue
-                    path = _utf8(str(Path(path).resolve()))
-                except (OSError, RuntimeError, ValueError):
-                    if owned:
-                        missing.append(f"{seat_name} ({adapter or 'unknown harness'})")
-                    continue
-                if not path or not adapter:
-                    if owned:
-                        missing.append(f"{seat_name} ({adapter or 'unknown harness'})")
-                    continue
-                owners[path] = seat_name
-                if mark is not None:
-                    marks[path] = mark
-                db.execute("INSERT INTO seat_sources VALUES (?, ?, ?, '{}', ?) ON CONFLICT(path) "
-                           "DO UPDATE SET repo = excluded.repo, account = excluded.account",
-                           (path, adapter, repo, login))
-
         for name, seat in seats.items():
             plugin = orch.seat_plugin(seat, cfg=cfg)
             repo = Path(raw).name if (raw := _utf8(seat.get("repo"))) else ""
@@ -174,6 +172,15 @@ def read(since, until):
                 missing.append(f"{name} ({plugin.name or 'unknown harness'})")
                 continue
             register(sources, plugin.name, name, repo, seat.get("account"), mark, owned=True)
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        history.warn(exc)
+        return unreadable
+
+    def collect(db):
+        made(db)
+        db.executemany("INSERT INTO seat_sources VALUES (?, ?, ?, '{}', ?) ON CONFLICT(path) "
+                       "DO UPDATE SET repo = excluded.repo, account = excluded.account",
+                       registrations)
         # Keep reading known conversations after a clear, rename, harness change or seat removal.
         for source, adapter, repo, saved, account in db.execute(
                 "SELECT * FROM seat_sources").fetchall():
@@ -250,7 +257,7 @@ def read(since, until):
                           (since, until)).fetchall()
         return rows, sorted(set(missing))
 
-    return history._write(collect) or ([], ["seat usage unreadable"])
+    return history._write(collect) or unreadable
 
 
 def lines(source, cursor):

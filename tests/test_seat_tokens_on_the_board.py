@@ -1,6 +1,6 @@
 """Offline seat spending: invented harness records, a temporary HOME, no model calls."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 import json
 import os
@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, scoreboard
+from agentkit import config, history, scoreboard, waiter
 from agentkit.harness import claude, muse
 
 NOW, WEEK = 1_800_000_000, 7 * 86400
@@ -116,6 +116,46 @@ class SeatTokens(unittest.TestCase):
         self.assertEqual(scoreboard.compute(NOW - 2 * WEEK)["tokens"][0]["seat_tokens"], 9)
         self.write(self.main, message("seven", 7, NOW - WEEK), message("fourteen", 11, NOW - 2 * WEEK))
         self.assertEqual([cell["total_tokens"] for cell in scoreboard.compute(NOW)["tokens"]], [532, 121])
+
+    def test_history_free_while_locating_transcripts(self):
+        self.fixtures()
+        seat = self.seat("larch", "claude", conversation="current", repo=str(config.REPO),
+                         left=[{"harness": "claude", "conversation": "larch", "account": "second"}])
+        self.write(claude.transcript_path(seat, "current"))
+        locate, parse = claude.seat_token_sources, claude.seat_token_usage
+        located, parsed = [], []
+
+        def sources(record, conversation=None):
+            try:
+                with waiter.writing(history.path(), wait=False):
+                    located.append(conversation or record["conversation"])
+                    paths = locate(record, conversation)
+            except BlockingIOError:
+                self.fail("history locked during transcript discovery")
+            yield from paths
+
+        def usage(entry, cursor):
+            with self.assertRaises(BlockingIOError), waiter.writing(history.path(), wait=False):
+                pass
+            parsed.append(entry)
+            return parse(entry, cursor)
+
+        with (patch.object(claude, "seat_token_sources", sources),
+              patch.object(claude, "seat_token_usage", usage)):
+            self.assertEqual(scoreboard.compute(NOW)["tokens"][0]["seat_tokens"], 325)
+            parsed.clear()
+            new = message("late", 50)
+            self.write(self.main, new)
+            for _ in range(2):
+                self.assertEqual(scoreboard.compute(NOW)["tokens"][0]["seat_tokens"], 375)
+                with closing(history._connect(readonly=True)) as db:
+                    rows = db.execute("SELECT tokens, account FROM seat_usage WHERE event = 'claude:late'")
+                    self.assertEqual(rows.fetchall(), [(50, "second")])
+                    cursor, = db.execute("SELECT cursor FROM seat_sources WHERE path = ?",
+                                         (str(self.main),)).fetchone()
+                    self.assertEqual(json.loads(cursor)["offset"], self.main.stat().st_size)
+        self.assertEqual(located, ["larch", "current"] * 3)
+        self.assertEqual(parsed, [new])
 
     def test_only_appended_complete_lines_are_read_and_replacements_do_not_recount(self):
         self.fixtures()
