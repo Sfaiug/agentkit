@@ -649,13 +649,28 @@ def earlier_findings(state):
             if isinstance(row, dict) and row.get("kind") == "finding"]
 
 
+def advisory_findings(state):
+    """A replay that could not run or finish is only a note in its own run. The reviewer's
+    hand-in still has the proven exit, with the site already moved to the note's commit."""
+    yield from earlier_findings(state)
+    missed = {hand_in.site_proof(row): row["evidence"]["commit"]
+              for row in state.get("review_records") or []
+              if isinstance(row, dict) and row.get("kind") == "note" and row.get("replayed")
+              and not hand_in.proof_ran(row["evidence"])}
+    if missed and state.get("findings_file"):
+        review = hand_in.read(Path(state["findings_file"]).with_name(hand_in.FILE))
+        for row in review.handed_findings if review else ():
+            if commit := missed.get(hand_in.site_proof(row)):
+                yield {**row, "evidence": {**row["evidence"], "commit": commit}}
+
+
 def left_broken(lp, head):
-    """What a run's first review hears of the others on its change or pull request: each finding their
-    last reviews blocked on whose proof fails on `head` as it did.  Of 31 that relaunched tasks inherited
+    """What a run's first review hears of the others on its change or pull request: each unresolved
+    finding whose proof fails on `head` as it did.  Of 31 that relaunched tasks inherited
     9 still failed in what merged (Dec 2026).  None blocks by itself: a task may drop one on purpose."""
     runs = transitions.runs_on(pr=lp.state.get("review_pr"), change=transitions.change_of(lp.state),
                                exclude=lp.run_dir)
-    rows = [row for state in runs for row in earlier_findings(state) if "run" in (row.get("evidence") or {})]
+    rows = [row for state in runs for row in advisory_findings(state) if "run" in (row.get("evidence") or {})]
     left = [f"- {row['what']} (stood at {row['path']}:{row['line']} on {row['evidence'].get('commit')})\n"
             f"  proof: {row['evidence']['run']}"
             for row, _, failing in replay_findings(lp, rows, head) if failing]
@@ -761,7 +776,7 @@ def replay_word(row, now, failing):
     code = now["returncode"]
     if now.get("killed") or code < 0:
         return "did not finish; kept as a note"
-    if code in (126, 127):
+    if not hand_in.proof_ran(now):
         return f"could not run (exit {code}); kept as a note"
     if failing:
         return f"still fails (exit {code})"

@@ -44,10 +44,14 @@ def proof_text(proof):
     return f"[{status}]\n{proof['output']}"
 
 
-def proof_failed(proof):
+def proof_ran(proof):
     # Output can report a missing application file even when the proof ran.
-    return (proof["returncode"] > 0 and proof["returncode"] not in (126, 127)
+    return (proof["returncode"] >= 0 and proof["returncode"] not in (126, 127)
             and not proof.get("killed"))
+
+
+def proof_failed(proof):
+    return proof_ran(proof) and proof["returncode"] != 0
 
 
 def fails_as(proof, proven):

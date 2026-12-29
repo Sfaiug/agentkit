@@ -376,6 +376,12 @@ out = pathlib.Path(sys.argv[6])
                 self.assertEqual(self.records("finding"), [])
                 self.assertEqual(self.records("note"), [("api.py", 2, message + "; kept as a note")])
                 self.assertIn("flag is wrong - " + message + "; kept as a note", self.prompt())
+                # Another run can execute the proof again. Only the original exit 7 counts.
+                with patch.object(transitions, "runs_on", return_value=[self.lp.state]), \
+                        patch.object(prompts, "proof_on", side_effect=[{"returncode": 1}, {"returncode": 7}]):
+                    self.assertEqual(prompts.left_broken(self.lp, self.head), "")
+                    self.assertIn(f"flag is wrong (stood at api.py:2 on {self.head})\n  proof: {self.flag_fixed}",
+                                  prompts.left_broken(self.lp, self.head))
 
     def test_the_record_this_review_took_of_the_earlier_findings_outlives_an_attempt(self):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
