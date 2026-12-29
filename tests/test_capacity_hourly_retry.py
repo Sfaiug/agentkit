@@ -88,6 +88,22 @@ class HourlyRetry(Sandbox):
         self.rejoin(promote)
         self.assertEqual(self.attempts, [0, 6])
 
+    def test_invalid_polls_reach_the_timer_before_another_admission(self):
+        def backoff(delay):
+            time.time.return_value += delay
+
+        for i in range(waiter.PROBE_PARTS):
+            self.queue(f"peer-{i}")
+        for poll in (-1, 0, float("nan"), float("inf")):
+            record.save_state(self.run_dir, self.before)
+            with self.subTest(poll=poll), patch.object(gate, "SLOT_POLL", poll), \
+                    patch.object(waiter, "time", gate.time), \
+                    patch.object(gate.time, "sleep", side_effect=RuntimeError) as sleep, \
+                    patch.object(gate, "count_wait", side_effect=AssertionError("no sleep")):
+                with self.assertRaises(RuntimeError):
+                    self.retry(backoff)
+                sleep.assert_called_once_with(poll)
+
     def test_memory_refusal_after_promotion_keeps_the_poll_deadline(self):
         def promote(elapsed):
             if elapsed == 6:

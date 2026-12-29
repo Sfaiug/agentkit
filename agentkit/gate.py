@@ -864,12 +864,15 @@ def _load_state(maximum):
     return "wake" if load <= maximum else "busy"
 
 
+def _can_probe():
+    return run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1
+
+
 def _sleep_poll(kind, bound):
     """Sleep up to SLOT_POLL; after a front refusal for CPU or load, given with the `bound` its
     relief is judged by, look per step and return the poll's deadline once it may have eased.
     One for memory, given with the launch in its way (`_relief`), sleeps until that ages out."""
-    if not (run_record.finite_number(bound) and bound > 0
-            and run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1):
+    if not (run_record.finite_number(bound) and bound > 0 and _can_probe()):
         return time.sleep(SLOT_POLL)
     if kind in MEMORY_KINDS:
         deadline = time.monotonic() + SLOT_POLL
@@ -992,7 +995,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 remaining, retry_deadline = retry_deadline - time.monotonic(), None
                 if remaining > 0:
                     time.sleep(remaining)
-            elif between is None and validate is not None and ahead:
+            elif between is None and validate is not None and ahead and _can_probe():
                 # A live retry cannot exec the waiter. Probe from the place that made us
                 # wait: rereading it here could miss a promotion that just happened.
                 retry_deadline = waiter.sleep_poll(config.RUNS / ".slots.queue", run_dir.name,
