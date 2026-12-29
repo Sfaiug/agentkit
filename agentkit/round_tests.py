@@ -504,6 +504,8 @@ def chosen(lp):
             return {
                 **patterns(),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
+                "reintroduced_matches": _observed(verification_coedit.reintroduced,
+                                                  lp.wt, lp.base_sha, context[-1], times, excluded),
                 "coedit_matches": _observed(verification_coedit.matches,
                                             lp.wt, lp.base_sha, times, files, excluded)}
         _publish(context, at, repository_id, line, proposals, observe)
