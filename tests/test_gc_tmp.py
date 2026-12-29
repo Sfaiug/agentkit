@@ -152,6 +152,20 @@ class GcTmp(Sandbox):
         self.assertFalse(old.exists())
         self.assertIn("gc: automatic sweep finished · unknown before, unknown after", said)
 
+    def test_a_failed_stamp_retry_still_logs_the_finished_sweep(self):
+        old = self.entry("old-dir")
+        self.now += 3 * DAY
+        with patch.object(gc.host, "disk_use", return_value=(900, 900)), \
+                patch.object(gc, "_write_gc_stamp", side_effect=[False, OSError()]) as stamp, \
+                patch.object(gc, "pack_repositories") as pack:
+            gc.gc(lambda _: None, automatic=True)
+        self.assertFalse(old.exists())
+        self.assertEqual(stamp.call_count, 2)
+        pack.assert_not_called()
+        logged = (config.STATE / "gc.log").read_text()
+        finished = "gc: automatic sweep finished · 0 MiB free before, 0 MiB free after"
+        self.assertEqual(logged.count(finished), 1)
+
     def test_a_name_that_is_no_text_ends_no_pass(self):
         def collect():
             with patch.object(sys, "argv", ["retention", "collect"]), patch.object(owner, "mark"), \

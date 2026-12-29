@@ -1642,9 +1642,11 @@ def gc(report, automatic=False):
                     report(f"gc: kept {path}: {exc}")
             if automatic:
                 after = _free_space()
-                if not stamped and _write_gc_stamp(stamp, stamp_data):
-                    pack_due = due
-                report(f"gc: automatic sweep finished · {before} before, {after} after")
+                try:
+                    if not stamped and _write_gc_stamp(stamp, stamp_data):
+                        pack_due = due
+                finally:
+                    report(f"gc: automatic sweep finished · {before} before, {after} after")
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
     if pack_due:
