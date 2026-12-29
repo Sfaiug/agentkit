@@ -43,6 +43,7 @@ class SquaresAndButtons(Sandbox):
         # the mark ak's own start leaves on a seat: no bar names a session without it
         self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", orch.MARK, "1")[0], 0)
         watch.seat_write("fix-api", word="working", reason="", word_since=None)
+        self.picks = dict(statusbar.layout())[statusbar.LEFT]
 
     def dress(self, tasks, word="needs you", paused=False, first=False):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
@@ -52,7 +53,6 @@ class SquaresAndButtons(Sandbox):
                 patch.object(config, "marks", return_value={"paused": paused, "first": first}):
             statusbar.redress({"name": "fix-api"}, {"word": word, "reason": REASON})
         buttons.assert_called_once()
-        self.picks = dict(statusbar.layout())[statusbar.LEFT]
 
     def line(self, width, version="3.4", utf8="version"):
         """(left, right) of line two on a client `width` cells wide of a tmux `version`, which draws
@@ -104,6 +104,43 @@ class SquaresAndButtons(Sandbox):
     def test_d_no_button_moves_as_a_mark_is_turned_or_a_seat_ends(self):
         self.dress([], "done", paused=True, first=True)
         self.assertEqual(self.line(70)[1], " ▸ play   models  ■ first  close  ↑  ↓  menu ")
+
+    def test_explanations_give_way_before_squares_the_owner_question_and_every_button(self):
+        tasks = menu.own_tasks([("acme", dict(state="running", step="reviewer", step_at=910))], 1000)
+        for word, left in (("working", "  ■■□"), ("needs you", f"  ■■□   {REASON}")):
+            self.dress([tuple(task) for task in tasks], word)
+            narrow = self.line(30)
+            self.dress(tasks, word)
+            self.assertEqual(self.line(30), narrow)
+            explained = left + "   reviewing 1m"
+            width = len(explained + BUTTONS)
+            self.assertEqual(self.line(width), (explained, BUTTONS))
+            self.assertEqual(self.line(width - 1), (left, BUTTONS))
+        self.assertEqual(self.line(90, "3.3a"),
+                         (f"  ■■□   {REASON}   reviewing 1m", statusbar.HINT + " "))
+
+    def test_only_adjacent_groups_with_the_same_reason_and_age_share_a_number_range(self):
+        tasks = [menu.Task(0, "moving", "acme", "building", at, 1000) for at in (840, 850, 910)]
+        tasks.append(menu.Task(1, "waiting", "fix-api", "stalled"))
+        self.dress(tasks, "working")
+        left = "  ■□□  ■□□  ■□□  ■■□"
+        for extra in ("", "   1-2 building 2m", "   3 building 1m", "   4 stalled"):
+            left += extra
+            self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
+
+    def test_the_first_redraw_can_read_an_older_sessions_squares_and_question(self):
+        # The new layout can arrive before any of its text on a long write.
+        old = "  ■■□   Choose a branch?"
+        self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", "@ak_why", old)[0], 0)
+        self.assertEqual(self.line(119)[0], old)
+
+    def test_a_redraw_between_options_keeps_explanations_off_until_the_write_finishes(self):
+        self.dress([menu.Task(1, "moving", "acme", "reviewing")], "working")
+        self.assertIn("reviewing", self.left(100))
+        # A long write clears the digest before replacing any of the options, one by one.
+        for option, text in ((statusbar.TOLD, ""), (statusbar.WHYS[0], "  ■■■   merging")):
+            self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", option, text)[0], 0)
+            self.assertEqual(self.line(100), ("  ■■□", BUTTONS))
 
     def test_e_a_tmux_that_tells_no_word_of_a_click_has_the_key_in_their_place(self):
         self.dress(TASKS)

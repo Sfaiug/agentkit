@@ -22,11 +22,11 @@ from fixtures.akbin import REAL_TMUX, Home, owner
 from fixtures.akseat import Seat
 from fixtures.akscreen import seat_models
 from fixtures.akterm import Terminal
+from test_key_a_bar_draws_its_tasks_first import WIDE
 
 OPENS = 60      # a loaded host makes a first draw slow
 UNDER = " " * 7     # an open line starts under the row's name
 CREW = "build: Spark 1.3 Contributor xhigh   review: Opus 5.5 xhigh"
-KEY = "║ pause  models  □ first  stop   ↑  ↓  menu"
 SQUARES = re.compile("[■□](?! first)")     # a task's, never the `first` option's of the lit row
 COLOURS = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -39,13 +39,10 @@ def opened(screen, name, piped=False):
 
 
 def bar(name):
-    """A test of a seat's screen: its bar names `name` and its line two holds both tasks'
-    squares, one building and one in review, then its buttons alone."""
-    two = re.compile(rf"^ *■□□  ■■□ +{KEY}$")
-
+    """The bar names `name` and keeps both tasks and their explanations across a rename."""
     def holds(screen):
         lines = ["", *screen.rstrip("\n").split("\n")]
-        return name in lines[-2] and bool(two.match(lines[-1]))
+        return name in lines[-2] and bool(WIDE.match(lines[-1]))
     return holds
 
 

@@ -10,7 +10,8 @@ lets it be.  Its right end, while another seat on ak's own server needs you, say
 the left part the line narrows, then it folds to `! 2 need you`, and only then is the left part
 cut.  Line two is each task in flight as its squares, then what
 the seat needs you for where its chat cannot say it: an expired login, a parked run,
-a failed move (`whys`); its question is the chat's last message or card.  At its right end stand
+a failed move (`whys`); its question is the chat's last message or card.  Spare cells explain
+what each task is doing or waiting for and for how long.  At its right end stand
 its buttons, a click away (`seat_options.on_bar`): the options the main screen has at this seat's
 name, `↑`, `↓` and `menu`, as many whole ones from the right as fit; the owner, 25 Dec 2026: "we
 replace the control B menu, etc, with buttons".  Its `stop`, and `Ctrl-b x`, ask there whether
@@ -46,9 +47,10 @@ which is nothing.
 
 import fcntl
 import hashlib
+import itertools
 import os
 
-from . import config, look, motion, orch, seat_options, seat_switch, terminal, update
+from . import config, look, motion, orch, record, seat_options, seat_switch, terminal, update
 
 HINT = "Ctrl-b m  menu"            # line two's right end where no click tells its word (`_TELLS`)
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and that key
@@ -78,9 +80,12 @@ TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left pa
 CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
-# Line two: every task's squares and what it needs you for, then those squares alone; again
-# with them cut to six, then to one (`whys`).
-WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
+# Line two: all explanations, then the first two or one; without them, every task's squares
+# with the seat's reason and alone, again cut to six, then to one (`whys`).
+DETAILS = {"@ak_why_all": None, "@ak_why_two": 2, "@ak_why_one": 1}
+# Keep the names an older session already has when the new layout arrives before its text.
+COMPACT = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
+WHYS = (*DETAILS, *COMPACT)
 
 
 def _cut(option, room, prefix="0", otherwise=""):
@@ -179,17 +184,25 @@ def _left():
     else cut where the three cells after the squares and one of its own fit, so its `…` never
     reads as a cut square, else not drawn; the fewest squares cut where not even they fit."""
     key = "#{?" + _KEY_FITS + "," + str(_KEY_CELLS + 1) + "," + _MENU + "}"
-    end = "#{?" + _TELLS + "," + _MENU + "," + key + "}"
-    room = "#{e|-:#{client_width}," + end + "}"
+
+    def beside(buttons):
+        return "#{e|-:#{client_width},#{?" + _TELLS + "," + buttons + "," + key + "}}"
+
+    room = beside(_MENU)
     short = "#{e|-:" + room + ",1}"     # a cut's, its `…` after it
 
-    def whole(option, otherwise):
-        return "#{?#{e|<=:#{w:" + option + "}," + room + "},#{" + option + "}," + otherwise + "}"
+    def whole(option, otherwise, space=room):
+        return "#{?#{e|<=:#{w:" + option + "}," + space + "},#{" + option + "}," + otherwise + "}"
 
-    found = _cut(WHYS[-1], short)
-    for reasoned, alone in reversed(list(zip(WHYS[::2], WHYS[1::2]))):
+    found = _cut(COMPACT[-1], short)
+    for reasoned, alone in reversed(list(zip(COMPACT[::2], COMPACT[1::2]))):
         prefix = "#{e|+:#{w:" + alone + "},3}"
         found = whole(reasoned, _cut(reasoned, short, prefix, whole(alone, found)))
+    # Reserve every button (or the key). Until the write finishes (`_own`), a long
+    # explanation may still be arriving in pieces, so none fits.
+    spare = "#{?" + TOLD + "," + beside(_LONGER[-1]) + ",-1}"
+    for option in reversed(DETAILS):
+        found = whole(option, found, spare)
     return found
 
 
@@ -286,11 +299,29 @@ def _hint(text):
     return f"#[fg=#{dim}]{key}#[fg=#{muted}]  {verb} #[default]"
 
 
+def _details(tasks):
+    """Number square groups from the left. Only neighbours saying the same thing for the
+    same time share a label. Plain (stage, state) pairs still occupy their positions."""
+    def label(task):
+        reason = getattr(task, "reason", None)
+        if reason:
+            return orch.tmux_text(terminal.plain(" ".join(filter(None, (reason, task.age)))))
+
+    start = 1
+    for text, group in itertools.groupby(tasks, label):
+        end = start + sum(1 for _ in group) - 1
+        if text:
+            number = str(start) if start == end else f"{start}-{end}"
+            yield f"{number} {text}" if len(tasks) > 1 else text
+        start = end + 1
+
+
 def whys(info):
     """Line two, one version for each of `WHYS`, as tmux text: every task's squares
     (`menu.squares`) -- then, where it needs you, the reason no chat shows, or what an idle seat
-    has yet to be told, alone where no task is in flight -- then those squares alone; and
-    again with them cut to six, then to one and the count of the rest, so a narrow client still
+    has yet to be told, alone where no task is in flight -- with task explanations after that,
+    then without them, then those squares alone; the last two again with the squares
+    cut to six, then to one and the count of the rest, so a narrow client still
     sees its tasks (`_left`).  The owner picked the squares first, 17 Nov 2026.  A question
     is not repeated when it is the agent's last message or its card is up (owner, 23 Oct 2026:
     "if we dont need it, lets remove it"); once a turn runs past it (`in_turn`), the bar says it."""
@@ -302,8 +333,12 @@ def whys(info):
         if not tasks:   # no squares to keep over it: cut, never dropped, on the narrowest client
             return [reason] * len(WHYS)
     every, few, least = (menu.squares(tasks, tmux=True, most=most) for most in (None, 6, 1))
-    return [version for squares in (every, few, least)
-            for version in ("   ".join(filter(None, (squares, reason))), squares)]
+    compact = [version for squares in (every, few, least)
+               for version in ("   ".join(filter(None, (squares, reason))), squares)]
+    # Each choice carries its own squares: even a redraw between two set-options on a
+    # long write cannot put an old explanation beside new squares.
+    details = list(_details(tasks))
+    return ["   ".join([compact[0], *details[:limit]]) for limit in DETAILS.values()] + compact
 
 
 def sessions():
@@ -497,7 +532,7 @@ def dress(name):
 
 def redress(session, answer, records=None, mine=None):
     """Write that seat's bar and window title from its row's own values, where that moves them
-    (`_tell`); never raises.
+    (`_tell`); only a stop propagates.
 
     The one writer: the watch tick, every menu draw and a seat's own hook come through here --
     all call `watch.announce_state` -- so the bar says what the row says: the state function's
@@ -528,6 +563,8 @@ def redress(session, answer, records=None, mine=None):
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
         _write(name, word, lasts, whys(info), progress=progress)
+    except record.StopRequested:
+        raise
     except Exception:  # noqa: BLE001 - dressing a bar never breaks the draw or the tick beneath it
         pass
 

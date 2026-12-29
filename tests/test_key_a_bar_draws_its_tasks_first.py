@@ -1,7 +1,7 @@
 """A seat's bar draws its tasks first: line two opens with their squares.
 
-The squares are the only place a task's state shows, so they stand where a narrow client keeps
-them, with only the buttons at the line's right end.  A seat that needs you for a reason no chat
+The squares stand where a narrow client keeps them. A wide one explains them in the space
+before the buttons at the line's right end.  A seat that needs you for a reason no chat
 shows draws it three cells after them, cut with one `…` where they and `menu` leave it too little.
 Black-box: a person attaches to a seat of tests/fixtures/akseat.py by `AK_BIN`'s `ak orch NAME`
 (tests/fixtures/akterm.py), two runs start in flight, records like those `ak run` writes, and
@@ -26,7 +26,7 @@ OPENS = 60      # a loaded host makes a first draw slow
 GH = "GitHub is logged out: run `gh auth login -p https -w`"
 KEY = "↑  ↓  menu"
 SQUARES = "■□□  ■■□"    # one building, one in review
-WIDE = re.compile(rf"^ *{SQUARES} +║ pause  models  □ first  stop   {KEY}$")
+WIDE = re.compile(rf"^ *{SQUARES}   1 building   2 reviewing +║ pause  models  □ first  stop   {KEY}$")
 REASONED = re.compile(rf"^ *{SQUARES}   {re.escape(GH)} .*  {KEY}$")
 NARROW = re.compile(rf"^ *{SQUARES}   (.+)… *menu$")
 
@@ -65,7 +65,7 @@ class Attached(unittest.TestCase):
 
 
 class ABarDrawsItsTasksFirst(Attached):
-    def test_a_wide_client_draws_the_squares_then_the_buttons(self):
+    def test_a_wide_client_explains_the_squares_before_the_buttons(self):
         self.seat.resize(100, 30)
         self.seat.wait(lambda screen: WIDE.match(line_two(screen)), bound=OPENS)
 
