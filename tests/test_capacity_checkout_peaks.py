@@ -12,6 +12,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, history, record  # noqa: E402
+from agentkit.memory_forecast import forecast  # noqa: E402
 
 NOW = 20 * 86400
 WINDOW_START = NOW - 7 * 86400
@@ -59,6 +60,33 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         self.assertEqual(peak, expected_median)
         self.assertEqual(peak, history.recent_peak_rss_mb())
         self.assertEqual(prices, expected_prices)
+
+    def test_startup_and_later_growth_adjust_separately(self):
+        starts = [180] * 4
+        growth = [20] * 3
+        self.assertEqual(forecast(500, 4, [], []), (None, None))
+        self.assertEqual(forecast(500, 4, starts, growth), (281.25, None))
+        self.assertEqual(forecast(500, 4, starts + [700], growth + [0]), (700, 171.875))
+
+        early = [700, 180, 180, 180]
+        late = early[::-1]
+        self.assertEqual(forecast(500, 4, early, late), (399.375, 700))
+        self.assertEqual(forecast(500, 4, late, early), (700, 399.375))
+
+        # At k=5 the fourth value by rank (300) limits the release after the first sample.
+        self.assertEqual(forecast(1000, 5, [625, 100, 200, 250, 300], starts), (556, None))
+
+        invalid = [None, True, False, "700", -1, float("nan"), float("inf"), float("-inf")]
+        for lifetime in [0, *invalid]:
+            with self.subTest(lifetime=lifetime):
+                self.assertEqual(forecast(lifetime, 4, starts, late), (None, None))
+        self.assertEqual(forecast(500, 4, [0] + growth + invalid, growth + invalid), (None, None))
+        noisy = [9000, 180, *invalid, 180, 180, 180]
+        self.assertEqual(forecast(500, 4, noisy + [0], noisy), (281.25, 281.25))
+        self.assertEqual(forecast(500, 4, [], [0] * 4), (None, 158.203125))
+
+        largest = sys.float_info.max
+        self.assertEqual(forecast(largest, 4, [largest] * 4, [largest] * 4), (largest, largest))
 
     def test_same_basename_checkouts_stay_separate_and_median_stays_intact(self):
         peaks = [self.add_run(f"a-{i}", peak=p, finished=NOW - 100 + i, receipt_repo=TEAM_A)
