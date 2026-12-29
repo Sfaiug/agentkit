@@ -280,6 +280,50 @@ class SeatTrustsItsFolder(unittest.TestCase):
             self.assertEqual(stage_login.commit_pair(str(src_a), str(config.harness_lock_path(cfg)),
                                                      "tok.key", str(src_b), str(cfg), "oauthAccount"), 1)
 
+        # Symlinked ~/.claude.json replaced by a seat before the lock is acquired: retries on live target
+        shared = self.root / "dotfiles.json"
+        for kind in ("pair", "keychain"):
+            cfg.unlink(missing_ok=True)
+            shared.write_text('{"oauthAccount": {"displayName": "Old"}}')
+            cfg.symlink_to(shared)
+            src_b.write_text(json.dumps({"oauthAccount": {"displayName": f"Live-{kind}"}}))
+            ran = []
+
+            def replace_link_before_lock(fd, op):
+                if not ran:
+                    ran.append(1)
+                    claude.account_config()
+                return real_flock(fd, op)
+
+            with (patch.object(fcntl, "flock", replace_link_before_lock),
+                  patch.object(stage_login, "_kc_lock_dir_path", lambda: str(self.root / "kc")),
+                  patch.object(stage_login, "_kc_read",
+                               side_effect=lambda svc, acct=None: (True, "me", src_a.read_bytes()) if svc == "stage" else (False, None, None)),
+                  patch.object(stage_login, "_kc_write")):
+                rc = (stage_login.commit_pair(str(src_a), str(creds), "tok.key", str(src_b), str(cfg), "oauthAccount")
+                      if kind == "pair" else
+                      stage_login.commit_keychain("stage", "live", "me", str(creds.parent), "tok.key", str(src_b), str(cfg), "oauthAccount"))
+            data = json.loads(cfg.read_text())
+            self.assertEqual((rc, data["oauthAccount"]["displayName"], json.loads(shared.read_text())["oauthAccount"]["displayName"]),
+                             (0, f"Live-{kind}", "Old"), kind)
+            self.assertIs(data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
+        # External CLAUDE_CONFIG_DIR outside HOME reached through ~/.claude-quayside symlink
+        ext_root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ak-ext-store-"))).resolve()
+        store = ext_root / "quayside"
+        store.mkdir()
+        (self.root / ".claude-quayside").symlink_to(store, target_is_directory=True)
+        ext_cfg = store / ".claude.json"
+        ext_cfg.write_text('{"theme": "dark"}')
+        src_b.write_text('{"oauthAccount": {"displayName": "Quayside"}}')
+        with patch.dict(os.environ, {"AGENTKIT_ACCOUNT": "quayside"}):
+            run_racing(lambda: stage_login.commit_pair(str(src_a), str(store / ".credentials.json"),
+                                                       "tok.key", str(src_b), str(ext_cfg), "oauthAccount"),
+                       ext_cfg, claude.account_config)
+        ext_data = json.loads((self.root / ".claude-quayside/.claude.json").read_text())
+        self.assertEqual(ext_data["oauthAccount"], {"displayName": "Quayside"})
+        self.assertIs(ext_data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
     def test_codex_opens_on_a_config_it_cannot_read_or_write(self):
         if os.geteuid() == 0:
             self.skipTest("root reads and writes a file whatever its mode")
