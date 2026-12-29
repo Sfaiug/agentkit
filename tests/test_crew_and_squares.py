@@ -213,6 +213,49 @@ class CrewAndSquares(Sandbox):
             self.assertEqual(activity.current(directory), [("test", 10000, {"child": 55})])
         self.assertEqual(activity.current(directory), [])
 
+    def test_fork_during_attempt_encoding_never_writes_to_the_inherited_address(self):
+        child = None
+
+        class Items(list):
+            def __iter__(self):
+                nonlocal child
+                child = os.fork()
+                return super().__iter__()
+
+        directory = self.ended("checks")
+        with activity.progress(directory, "test") as show, patch.object(activity, "_copy") as copy:
+            try:
+                show(child=22, items=Items([1]))
+                if child == 0:
+                    os._exit(int(copy.called))
+            finally:
+                if child == 0:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+            copy.assert_called_once()
+
+    def test_preparation_and_updates_stop_encoding_at_the_report_limit(self):
+        class Lines(list):
+            def __iter__(self):
+                yield "x" * activity._LIMIT
+                raise AssertionError("kept expanding an oversized report")
+
+        directory = self.ended("checks")
+        with activity.progress(directory, "test", line=Lines([1])) as show:
+            show(child=22)
+            self.assertEqual(activity.current(directory), [])
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            show(child=33, lines=Lines([1]))
+            self.assertEqual(activity.current(directory), [])
+            show(child=44)
+            self.assertEqual(activity.current(directory), [("test", 10000, {"child": 44})])
+            with patch.object(json.JSONEncoder, "iterencode", side_effect=MemoryError):
+                show(child=55)
+                with activity.progress(directory, "test") as other:
+                    other(child=66)
+            self.assertEqual(activity.current(directory), [])
+
     def test_failed_attempt_updates_leave_no_old_or_partial_report(self):
         directory = self.ended("checks")
         with activity.progress(directory, "test") as show:

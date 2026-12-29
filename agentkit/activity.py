@@ -30,7 +30,7 @@ _LIMIT = 4096
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
 _SPAN = ((_LIMIT - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
 _MAX_PID = 1 << 22    # Linux PID_MAX_LIMIT
-_ERRORS = (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError,
+_ERRORS = (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError, MemoryError,
            ctypes.ArgumentError)
 _CLEAR = bytes(_LIMIT)
 _PROGRESS = ".progress.json"
@@ -78,11 +78,14 @@ def _copy(write, address, data):
         raise OSError("cannot update activity")
 
 
-def _encode(work, owner, address, *, changing=False):
-    data = json.dumps((*work, owner, address), allow_nan=False).encode()
+def _encode(row, *, changing=False):
     limit = _LIMIT - _DIGEST if changing else _LIMIT
-    if len(data) > limit:
-        raise ValueError("activity too large")
+    # A small list of references can expand to arbitrarily large JSON.
+    data = bytearray()
+    for chunk in json.JSONEncoder(allow_nan=False).iterencode(row):
+        if len(data) + len(chunk) > limit:
+            raise ValueError("activity too large")
+        data.extend(chunk.encode("ascii"))
     if changing:
         # A read racing a copy can mix two otherwise valid reports. Check the entire
         # snapshot, including padding, without making the writer wait on readers.
@@ -119,11 +122,14 @@ def _report(run_dir, kind, identity, changing):
         data = _CLEAR
         if fields:
             with suppress(*_ERRORS):
-                work = Work(kind, time.time(), fields | identity)
-                data = _encode(work, owner, address, changing=True)
-        # Exit may have unmapped the page while we encoded the update.
+                work = Work(base.kind, time.time(), fields | base.identity)
+                data = _encode((*work, owner, address), changing=True)
+        # An iterator can fork during encoding. The child can reuse the address
+        # and inherit a guard held by a thread that no longer exists there.
+        if os.getpid() != owner:
+            return
         with guard:
-            if address is None:
+            if address is None:    # the scope exited during encoding
                 return
             with suppress(*_ERRORS):
                 _copy(write, address, data)
@@ -138,20 +144,20 @@ def _report(run_dir, kind, identity, changing):
     try:
         try:
             work = Work(kind, 0 if changing else time.time(), identity)
-            base = json.dumps(work, allow_nan=False).encode()
+            # Snapshot caller-owned values once, before acquiring the mapping.
+            base = Work(*json.loads(_encode(work), object_pairs_hook=waiter._strict))
             folder = Path(run_dir) / _FOLDER
-            if len(base) < _LIMIT and not folder.is_symlink():
+            if os.getpid() == owner and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
                     path = report.name
                     address, libc = _lock(report.fileno(), held, changing)
                     if changing:
-                        identity = json.loads(base, object_pairs_hook=waiter._strict)[2]
                         write = libc.process_vm_writev
                         report.truncate(_LIMIT)
                         _copy(write, address, _CLEAR)
                     else:
-                        report.write(_encode(work, owner, address))
+                        report.write(_encode((*base, owner, address)))
                         report.flush()
                 final = path + (_PROGRESS if changing else ".json")
                 os.rename(path, final)
