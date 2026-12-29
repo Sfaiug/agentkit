@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -293,6 +294,38 @@ class SamplerDiskWrites(unittest.TestCase):
         with patch.object(host, "process_cgroup", side_effect=RuntimeError("boom")):
             self._finish("acme", pid=12345, log=messages.append)
         self.assertEqual(messages, [])
+
+    def test_full_detached_stdout_log_keeps_clean_process_exit(self):
+        if not os.path.exists("/dev/full"):
+            self.skipTest("/dev/full unavailable")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).absolute()
+        unit = root / "agentkit-run-acme.scope"
+        unit.mkdir()
+        (unit / "io.stat").write_text("8:0 wbytes=4096\n")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        env["AK_CGROUP_ROOT"] = str(root)
+        script = (
+            "import os, sys; from pathlib import Path; from agentkit import gitcall, history, host\n"
+            "run = Path(sys.argv[1]); gitcall.run_streams(run); assert gitcall.log_is_stdout(run)\n"
+            "host.PROC = run / 'proc'; proc = host.PROC / str(os.getpid()); proc.mkdir(parents=True)\n"
+            "(proc / 'cgroup').write_text('0::/agentkit-run-acme.scope\\n')\n"
+            "s = history.Sampler('acme', log=gitcall.logger(run)); s.start(); s.stop(); s.join(3)\n"
+            "assert not s.is_alive()\n")
+        log_file = root / "log.txt"
+        with log_file.open("wb") as out:
+            ok = subprocess.run([sys.executable, "-B", "-c", script, str(root)],
+                                cwd=Path(__file__).resolve().parents[1], env=env,
+                                stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
+        self.assertEqual((ok.returncode, ok.stderr), (0, ""))
+        self.assertIn("disk writes (agentkit-run-acme.scope, cumulative bytes written): 8:0=4096",
+                      log_file.read_text())
+        log_file.unlink()
+        log_file.symlink_to("/dev/full")
+        with open("/dev/full", "wb") as full:
+            done = subprocess.run([sys.executable, "-B", "-c", script, str(root)],
+                                  cwd=Path(__file__).resolve().parents[1], env=env,
+                                  stdout=full, stderr=subprocess.PIPE, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
 
 if __name__ == "__main__":

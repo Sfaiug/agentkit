@@ -11,6 +11,7 @@ import codecs
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -2014,10 +2015,30 @@ def tell(line, flush=False):
     """Print `line`, spelling out what a strict stream refuses: neither a file's name nor a reader
     that left ends the work told of.  It waits in the buffer unless `flush`, as `print`'s does."""
     try:
+        stream = sys.stdout
+        buf = getattr(stream, "buffer", None) if flush else None
+        if (type(stream) is io.TextIOWrapper and type(buf) is io.BufferedWriter
+                and type(getattr(buf, "raw", None)) is io.FileIO):
+            # Bypass BufferedWriter on flushed writes so a failed ENOSPC write leaves nothing
+            # buffered for Python shutdown to retry and turn a clean exit into 120.
+            encoding, errors = stream.encoding or "utf-8", stream.errors or "strict"
+            try:
+                data = f"{line}\n".encode(encoding, errors)
+            except UnicodeEncodeError:
+                data = f"{shown(str(line))}\n".encode(encoding, "backslashreplace")
+            stream.flush()
+            fd = stream.fileno()
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError(errno.EIO, "short write")
+                view = view[written:]
+            return
         try:
             print(line, flush=flush)
         except UnicodeEncodeError:
-            encoding = sys.stdout.encoding
+            encoding = stream.encoding
             print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=flush)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
