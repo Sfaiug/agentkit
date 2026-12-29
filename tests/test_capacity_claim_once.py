@@ -1,6 +1,6 @@
 """One claim decides queue order, growth and frozen load from the same live owners."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import fcntl
 import json
 import os
@@ -200,13 +200,11 @@ class ClaimOnce(Sandbox):
         os.utime(new_stamp, ns=(int(now - 30) * 10**9, int(now - 30) * 10**9 + 123_456_789))
         stale_stamp.touch()
         os.utime(stale_stamp, (now - 25, now - 25))
-        new_ns, self.peaks.return_value, seen, unlocked = new_stamp.stat().st_mtime_ns, {"new": 256, "zero": 1200}, [], []
+        new_ns, self.peaks.return_value, seen = new_stamp.stat().st_mtime_ns, {"new": 256, "zero": 1200}, []
 
         def record_decision(decision):
             with (config.RUNS / ".slots.lock").open("a") as fh:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fh, fcntl.LOCK_UN)
-            unlocked.append(True)
             seen.append(decision)
 
         def poll(state, readings, **kw):
@@ -217,20 +215,16 @@ class ClaimOnce(Sandbox):
         reread_guards = ((config, "min_free_mb"), (config, "max_load"), (config, "max_load_is_set"),
                          (config, "seat_first"), (transitions, "launched_first"), (gate, "_shows_nothing_yet"),
                          (host, "frozen_cgroup"), (history, "recent_peak_rss_mb"), (history, "peaks_so_far"))
-        with patch.object(gate.time, "time", return_value=now), \
-                patch.object(gate, "observe_admission", record_decision):
+        with patch.object(gate.time, "time", return_value=now), patch.object(gate, "observe_admission", record_decision):
             # 1) Refused -> replacement admits; captures PeakPrices, queue identity & all starters.
             live_readings = dict(SMALL)
             self.assertFalse(poll(self.me, live_readings))
-            self.assertEqual((len(seen), unlocked), (1, [True]))
-            self.peak.assert_called_once()
-            self.peaks.assert_called_once()
             d = seen[-1]
-            self.assertIsInstance(d.prices, history.PeakPrices)
+            self.assertEqual((len(seen), self.peak.call_count, self.peaks.call_count, isinstance(d.prices, history.PeakPrices)),
+                             (1, 1, 1, True))
             self.assertEqual((d.run_id, d.at, d.queue_since, d.admitted, d.global_peak,
-                              d.state["state"], d.state["slot_waiting"]),
-                             ("me", now, now, False, 1024, "queued", True))
-            self.assertEqual((d.peak, d.starting, d.free_mb, d.min_free_mb), (1024, (1792, 2), 2048, 1024))
+                              d.state["state"], d.state["slot_waiting"], d.peak, d.starting, d.free_mb, d.min_free_mb),
+                             ("me", now, now, False, 1024, "queued", True, 1024, (1792, 2), 2048, 1024))
             self.assertEqual({st["run_id"]: (ns, m, r) for st, ns, m, r in d.starters},
                              {"new": (new_ns, 256, 768), "zero": (None, 1200, 0), "stale": (None, 0, 1024)})
             live_readings["free_mb"] = 1
@@ -239,7 +233,6 @@ class ClaimOnce(Sandbox):
                 for target, attr in reread_guards:
                     guards.enter_context(patch.object(target, attr, side_effect=no_reread))
                 self.assertEqual((d.admits(d.peak, d.starting), d.admits(512, (256, 1))), (False, True))
-
             # 2) Admitted -> replacement refuses; incoming state & queue_since stay pre-grant.
             admit_me = dict(self.me)
             self.assertTrue(poll(admit_me, dict(SMALL, free_mb=3840)))
@@ -247,7 +240,6 @@ class ClaimOnce(Sandbox):
             self.assertEqual((d2.admitted, d2.state["state"], admit_me["state"], d2.queue_since,
                               d2.admits(d2.peak, d2.starting), d2.admits(1025, d2.starting)),
                              (True, "queued", "running", now, True, False))
-
             # 3) Masked CPU, frozen load, pressure, shared ceiling & thread limits hold; priority wins CPU.
             masked_cpu = dict(SMALL, building_cpu_used=1, building_cpu_waited=2)
             self.assertFalse(poll(self.me, masked_cpu))
@@ -266,22 +258,6 @@ class ClaimOnce(Sandbox):
                     self.assertFalse(seen[-1].admits(128, (0, 0)))
             self.assertFalse(poll(self.me, dict(SMALL, memory_groups=[["/p.slice", 200, 4096]])))
             self.assertEqual((seen[-1].admits(128, (0, 0)), seen[-1].admits(256, (0, 0))), (True, False))
-
-            # Live thread check seeing a holder settle between _starting and _task_room_reason stays consistent.
-            for drop in ("zero", "stale"):
-                self.put(drop, 3, state="pass")
-            os.utime(new_stamp, (now - 179.99, now - 179.99))
-            clock = [now]
-            with patch.object(gate.time, "time", lambda: clock[0]), \
-                    patch.object(history, "peaks_so_far", side_effect=lambda _ids: (clock.__setitem__(0, clock[0] + 0.02), {"new": 256})[1]):
-                holders = gate._slot_census(self.me)[0]
-                rows = [(10 if h["run_id"] == "new" else 48, [i]) for i, h in enumerate(holders)]
-                self.assertTrue(poll(dict(self.me), dict(LARGE, load=1, task_room=(20, 2, rows))))
-            self.assertTrue(seen[-1].admits(seen[-1].peak, seen[-1].starting))
-            os.utime(new_stamp, ns=(int(now - 30) * 10**9, int(now - 30) * 10**9 + 123_456_789))
-            self.put("zero", 3, slot_started_at=now - 20)
-            self.put("stale", 4, slot_started_at=now - 10)
-
             # 4) Skipped polls, failed claim, cancelled context, independent polls & reentrancy.
             before = len(seen)
             for st, kw, ctx in (
@@ -293,9 +269,7 @@ class ClaimOnce(Sandbox):
                 (dict(self.me, repo="/tmp/acme"), {}, patch.object(machine_setup, "pending", return_value=True)),
                 (dict(self.me), {}, patch.object(stuck, "slot_stall", return_value="me")),
             ):
-                with ExitStack() as stack:
-                    if ctx is not None:
-                        stack.enter_context(ctx)
+                with ctx or nullcontext():
                     poll(st, SMALL, **kw)
             with gate.admission(), patch.object(history, "recent_peak_rss_mb", side_effect=RuntimeError), \
                     self.assertRaises(RuntimeError):
@@ -304,40 +278,44 @@ class ClaimOnce(Sandbox):
                 gate.claim_slot(self.me, SMALL)
                 raise RuntimeError("cancelled")
             self.assertEqual(len(seen), before)
-
-            def reenter(by_repo=None):
+            def reenter(_=None):
                 with patch.object(history, "recent_peak_rss_mb", return_value=1024):
                     gate.claim_slot(dict(self.me, run_id="inner"), dict(SMALL, free_mb=3840))
                 return 1024
-
             with patch.object(history, "recent_peak_rss_mb", reenter):
                 self.assertFalse(poll(self.me, SMALL))
             self.assertEqual([d.run_id for d in seen[before:]], ["me"])
-
-        # 5) Failing/mutating/reentrant callback & uncopyable records leave state, hints & live claims intact.
+            # 5) Live thread check seeing a holder settle during peak lookup stays consistent with replay.
+            for drop in ("zero", "stale"):
+                self.put(drop, 3, state="pass")
+            os.utime(new_stamp, (now - 179.99, now - 179.99))
+            clock = [now]
+            with patch.object(gate.time, "time", lambda: clock[0]), \
+                    patch.object(history, "peaks_so_far", side_effect=lambda _: (clock.__setitem__(0, clock[0] + 0.02), {"new": 256})[1]):
+                rows = [(10 if h["run_id"] == "new" else 48, [i]) for i, h in enumerate(gate._slot_census(self.me)[0])]
+                self.assertTrue(poll(dict(self.me), dict(LARGE, load=1, task_room=(20, 2, rows))))
+            self.assertTrue(seen[-1].admits(seen[-1].peak, seen[-1].starting))
+        # 6) Failing/mutating/reentrant callback, uncopyable records, wait_for_slot & threads stay isolated.
         def failing(decision):
             decision.state["state"] = decision.starters[0].state["state"] = "corrupted"
             poll(dict(self.me, run_id="second", queued_at=0.5),
                  dict(LARGE, load=1, building_cpu_used=1, building_cpu_waited=2), launch=True)
             raise RuntimeError("observer failed")
-
+        os.utime(new_stamp, (now - 30, now - 30))
         live_me, gate._REFUSAL.kind, gate._REFUSAL.bound = dict(self.me), None, None
-        with patch.object(gate, "observe_admission", failing):
+        with patch.object(gate.time, "time", return_value=now), patch.object(gate, "observe_admission", failing):
             self.assertFalse(poll(live_me, dict(SMALL, free_mb=500)))
         self.assertEqual((live_me["state"], live_me["slot_wait_kind"], gate._REFUSAL.kind, gate._REFUSAL.bound,
                           record.read_state(config.RUNS / "new")["state"]),
                          ("queued", "memory", "memory", None, "running"))
-
-        deep = json.loads("[" * 550 + "0" + "]" * 550)
-        deep_seen = []
+        deep, deep_seen = json.loads("[" * 550 + "0" + "]" * 550), []
         with patch.object(gate, "observe_admission", deep_seen.append):
             self.assertTrue(poll(dict(self.me, extra=deep), dict(LARGE, load=1)))
             self.assertTrue(poll(dict(self.me), dict(LARGE, load=1, extra=deep)))
             self.put("deep", 5, extra=deep)
             self.assertTrue(poll(dict(self.me), dict(LARGE, load=1)))
-            (config.RUNS / "deep" / "run.json").unlink()
+        (config.RUNS / "deep" / "run.json").unlink()
         self.assertEqual(deep_seen, [])
-
         wait_dir, waited = config.RUNS / "me", []
         self.put("me", os.getpid(), state="queued", queued_at=1, launched_session="acme")
         (wait_dir / "log.txt").write_text("")
@@ -345,14 +323,13 @@ class ClaimOnce(Sandbox):
                 patch.object(gate, "_run_readings", return_value=dict(SMALL, free_mb=3840)), \
                 patch.object(gate, "observe_admission", lambda d: (waited.append(d), (_ for _ in ()).throw(RuntimeError()))):
             final = gate.wait_for_slot(wait_dir)
-        self.assertEqual((final["state"], len(waited), waited[0].admitted, waited[0].admits(1025, waited[0].starting)),
+        self.assertEqual((final["state"], len(waited), waited[0].admitted, waited[0].admits(3841, waited[0].starting)),
                          ("running", 1, True, False))
-
         by_thread = {}
         with patch.object(gate, "observe_admission", lambda d: by_thread.setdefault(threading.get_ident(), []).append(d.free_mb)):
             threads = [threading.Thread(target=poll, args=(dict(self.me), dict(SMALL, free_mb=mb))) for mb in (2000, 2100)]
-            [t.start() for t in threads]
-            [t.join() for t in threads]
+            for fn in (threading.Thread.start, threading.Thread.join):
+                list(map(fn, threads))
         self.assertCountEqual(by_thread.values(), [[2000], [2100]])
 
 

@@ -20,13 +20,11 @@ import sys
 import tempfile
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, deque, namedtuple
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import NamedTuple
 
 from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
 from . import machine_setup, suite_times, terminal, transitions, turns
@@ -103,12 +101,13 @@ def slot_lock(run_dir=None):
             return
 
 
-class StartingHolder(NamedTuple):
-    """One starting slot holder captured from `_starting`'s existing reads."""
-    state: dict
-    launched_ns: int | None
-    measured_mb: float
-    remaining_mb: float
+# Isolated snapshot of one ordinary head-of-queue admission check, delivered best-effort to
+# `observe_admission` after `admission()` releases the slot lock so alternate memory prices
+# replay against the same readings and non-memory gates without rereads or side effects.
+StartingHolder = namedtuple("StartingHolder", "state launched_ns measured_mb remaining_mb")
+AdmissionDecision = namedtuple(
+    "AdmissionDecision",
+    "prices global_peak state run_id queue_since at admitted peak starting free_mb min_free_mb starters admits")
 
 
 class _LaunchTime(float):
@@ -119,37 +118,15 @@ class _LaunchTime(float):
         return value
 
 
-@dataclass(frozen=True, slots=True)
-class AdmissionDecision:
-    """Isolated snapshot of one ordinary head-of-queue admission decision.
-
-    Captured under `admission()` from the live check's existing reads and delivered to
-    `observe_admission` after the slot lock is released, so alternate memory prices can be
-    replayed against the exact same readings and non-memory gates without rereads or side effects.
-    """
-    prices: history.PeakPrices
-    global_peak: float
-    state: dict
-    run_id: str
-    queue_since: float
-    at: float
-    admitted: bool
-    peak: float
-    starting: tuple[float, int]
-    free_mb: float | None
-    min_free_mb: float
-    starters: tuple[StartingHolder, ...]
-    _gate: tuple
-
-    def admits(self, peak, starting):
-        """Whether the same readings and non-memory gates admit replacement `(peak, starting)`."""
-        readings, load_max, frozen, cpu_exempt, task_blocked = self._gate
-        reason, _ = _wait_reason(readings, self.min_free_mb, load_max, peak, frozen, starting)
+def _replayer(readings, minimum, load_max, frozen, cpu_exempt, task_blocked):
+    def admits(peak, starting):
+        reason, _ = _wait_reason(readings, minimum, load_max, peak, frozen, starting)
         if not (reason or cpu_exempt):
             reason, _ = _starved_reason(readings)
         if not reason:
-            reason, _ = _overlap_reason(readings, self.min_free_mb, peak, starting)
+            reason, _ = _overlap_reason(readings, minimum, peak, starting)
         return reason is None and not task_blocked
+    return admits
 
 
 _OBSERVE = threading.local()    # per-thread admission observation frame, capture and callback guard
@@ -158,15 +135,14 @@ observe_admission = None        # optional best-effort callback(AdmissionDecisio
 
 
 def _active_capture():
-    capture = getattr(_OBSERVE, "capture", None)
-    return capture if isinstance(capture, dict) else None
+    return capture if isinstance(capture := getattr(_OBSERVE, "capture", None), dict) else None
 
 
 def _copy_for_observe(value):
     try:
         return copy.deepcopy(value)
     except Exception:
-        if isinstance(getattr(_OBSERVE, "capture", None), dict):
+        if _active_capture() is not None:
             _OBSERVE.capture = _REENTRANT
         return _FAILED
 
@@ -189,8 +165,7 @@ def admission(run_dir=None):
     finally:
         _OBSERVE.frame, _OBSERVE.capture = prev_frame, prev_capture
     if completed and frame:
-        refusal = dict(_REFUSAL.__dict__)
-        _OBSERVE.in_callback = True
+        refusal, _OBSERVE.in_callback = dict(_REFUSAL.__dict__), True
         try:
             for decision in frame:
                 with suppress(Exception):
@@ -564,13 +539,10 @@ def _starting(state, peak, holders=None, forecasts=None, growing=None, observed=
         mb = _run_peak(other, peak, forecasts) - measured
         if mb > 0:
             growth.append((mb, at))
-        if observed is not None:
-            copied = _copy_for_observe(other)
-            if copied is _FAILED:
-                observed = None
-            else:
-                observed.append((index, StartingHolder(
-                    copied, getattr(at, "ns", None), measured, max(0, mb))))
+        if observed is not None and (copied := _copy_for_observe(other)) is not _FAILED:
+            observed.append((index, StartingHolder(copied, getattr(at, "ns", None), measured, max(0, mb))))
+        else:
+            observed = None
     if growing is not None:
         growing.extend(growth)
     return sum(mb for mb, _ in growth), len(growth)
@@ -866,18 +838,16 @@ def _gates_admit(state, readings, is_first, holders):
         return False
     else:
         task_blocked, admitted = False, True
-    if observed is not None and _active_capture() is capture:
-        if (copied_readings := _copy_for_observe(readings)) is not _FAILED:
-            if task_blocked is None:
-                starting_indices = {index for index, _ in observed}
-                flags = tuple(i in starting_indices for i in range(len(holders)))
-                task_blocked = bool(_task_room_reason(copied_readings, flags, is_starting=bool)[0])
-            exempt = bool(is_first or (capture.get("seat_first") if cpu_exempt is None else cpu_exempt))
-            capture["decision"] = AdmissionDecision(
-                forecasts, global_peak, capture["state"], capture["state"].get("run_id") or "",
-                capture["queue_since"], capture["at"], admitted, peak, starting, _free_mb(readings),
-                minimum, tuple(holder for _, holder in observed),
-                (copied_readings, load_max, frozen, exempt, task_blocked))
+    if observed is not None and _active_capture() is capture and (copied := _copy_for_observe(readings)) is not _FAILED:
+        if task_blocked is None:
+            flags = tuple(i in {idx for idx, _ in observed} for i in range(len(holders)))
+            task_blocked = bool(_task_room_reason(copied, flags, is_starting=bool)[0])
+        exempt = bool(is_first or (capture.get("seat_first") if cpu_exempt is None else cpu_exempt))
+        capture["decision"] = AdmissionDecision(
+            forecasts, global_peak, capture["state"], capture["state"].get("run_id") or "",
+            capture["queue_since"], capture["at"], admitted, peak, starting, _free_mb(readings),
+            minimum, tuple(h for _, h in observed),
+            _replayer(copied, minimum, load_max, frozen, exempt, task_blocked))
     return admitted
 
 
@@ -902,12 +872,10 @@ def _claim_slot(state, readings=None, launch=False):
     if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
-    if (capture := _active_capture()) is not None:
-        copied = _copy_for_observe(state)
-        if copied is _FAILED:
-            capture = None
-        else:
-            capture["state"] = copied
+    if (capture := _active_capture()) is not None and (copied := _copy_for_observe(state)) is not _FAILED:
+        capture["state"] = copied
+    else:
+        capture = None
     green = landing.green_delivery(state.get("waiting_on") or {})
     # Asked before the line is read: a run held for it is in none, and polls by itself.
     if setup := not green and machine_setup.pending(state.get("repo")):
@@ -920,8 +888,7 @@ def _claim_slot(state, readings=None, launch=False):
     try:
         holders, ahead, queue, turns = _slot_census(state, green=green)
     finally:
-        if capture is not None:
-            capture.pop("census", None)
+        capture and capture.pop("census", None)
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
