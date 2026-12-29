@@ -3,7 +3,7 @@
 import time
 from contextlib import contextmanager, nullcontext
 
-from . import beside_review, config, gate, host, record
+from . import beside_review, config, gate, host, launch_memory, record
 
 
 def backoff(receipt):
@@ -38,6 +38,7 @@ def released(receipt, check):
                        and not state.get("landing") and not state.get("delivery_wait")
                        and not state.get("waiting_on") and gate.slot_order(state)[0])
             if release:
+                launch_memory.clear_launch()
                 state.update(state="queued", slot_waiting=False, slot_wait_reason="model retry backoff")
                 for key in ("queued_at", "slot_waited", "slot_wait_kind"):
                     state.pop(key, None)

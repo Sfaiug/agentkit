@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import config, gate, history, host, launch_memory, memory_comparison, memory_forecast  # noqa: E402
-from agentkit import record, stuck, waiter, worker  # noqa: E402
+from agentkit import orch, record, stuck, turns, waiter, worker  # noqa: E402
 
 NOW = 20 * 86400
 BIRTH = {"boot": "acme", "ticks": 1}
@@ -339,6 +340,125 @@ class CapacityProjectGrowth(Sandbox):
         self.assertEqual((missing["queue_since"], invalid["queue_since"]), (None, None))
         for poll in (previous, missing, invalid):
             self.assertIsNone(poll["startup"])
+
+    def test_retry_grant_uses_its_own_increment(self):
+        self.seed_launch_history()
+        directory = config.RUNS / "caller"
+        directory.mkdir()
+        (directory / "log.txt").touch()
+        unit = self.root / "runs.slice/agentkit-run-caller.scope"
+        unit.mkdir(parents=True)
+        owner = dict(pid=os.getpid(), process_identity=BIRTH)
+        tight, roomy = self.unit_readings(400), self.unit_readings(4096)
+
+        def advance(delay):
+            history.time.time.return_value += delay
+
+        for ctx in (patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root)),
+                    patch.object(orch, "run_slice_cgroup", return_value=unit.parent),
+                    patch.object(host, "process_cgroup", return_value=f"/runs.slice/{unit.name}"),
+                    patch.object(host, "boot_id", return_value=BIRTH["boot"]),
+                    patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, BIRTH["ticks"], 0)),
+                    patch.object(record, "process_owner", return_value=owner),
+                    patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
+                    patch.object(turns, "time", Clock(advance))):
+            self.enterContext(ctx)
+        held = self.enterContext(patch.object(host, "held_mb"))
+        history.start_run("caller")
+        ok, state = self.probe(SMALL_REPO, roomy, extra=dict(
+            owner, scope=unit.stem, queued_at=NOW, step="reviewer", step_at=NOW))
+        self.assertTrue(ok)
+        record.save_state(directory, state)
+
+        touch = Path.touch
+
+        def stamp(path):
+            touch(path)
+            now = history.time.time()
+            os.utime(path, (now, now))
+
+        def launch(baseline, peak=None, *, path=directory):
+            held.return_value = baseline
+            with patch.object(Path, "touch", stamp):
+                launch_memory.launch(path, "reviewer")
+            if peak:
+                held.return_value = peak
+                self.assertEqual(history.sample_rss("caller"), peak)
+            return launch_memory.snapshot()
+
+        def backoff(*readings):
+            with patch.object(host, "host_readings", side_effect=readings):
+                turns.transient_wait(directory / "round-1" / "reviewer", 60)
+
+        launch(80, 200)
+        with patch.object(host, "process_cgroup", return_value=None):
+            self.assertIsNone(launch(120))    # still in the old slot
+        with patch.object(memory_forecast, "forecast", side_effect=[(337, 0), (337, 15)]):
+            backoff(tight, roomy)
+        retry = launch(135, 155)
+        other = launch(160, 400)    # same stamp and role, different observation
+        advance(-60)        # the next grant reuses the slot timestamp in a different episode
+        backoff(roomy)
+        held.return_value = 900
+        self.assertEqual(history.sample_rss("caller"), 900)    # between the grant and the new worker
+        advance(1)
+        launch(140)         # no sample before the next worker
+        (directory / worker.LAUNCHED).unlink()
+        later = launch(170, 500)
+        advance(-61)        # even the queue entry time can repeat
+        backoff(roomy)
+        measured = launch(170, 210)
+        # A clock correction can put an unreadable first attempt before its own grant.
+        for path in (directory, None):
+            backoff(roomy)
+            advance(-1)
+            with patch.object(host, "_read_regular", return_value=None):
+                self.assertIsNone(launch(140, path=path))
+            advance(10)
+            self.assertIsNotNone(launch(180, 600))
+        # A failed scope lookup at the grant can change its price without changing the episode.
+        with patch.object(launch_memory, "continuing", side_effect=[True, False]):
+            backoff(tight, roomy)
+        launch(150, 180)
+        self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
+        history.finish_run("caller", final_state="pass")
+
+        polls = memory_comparison.evaluate(NOW)
+        startup, waiting, grant, missing, repeated, no_receipt, no_dir, held_poll, repriced = polls
+        self.assertEqual(startup["startup"]["observed_mb"], 200)
+        self.assertIsNone(startup["growth"])
+        self.assertEqual(grant["slot_started_at"], missing["slot_started_at"])
+        self.assertNotEqual(grant["queue_since"], missing["queue_since"])
+        self.assertEqual(repeated["queue_since"], missing["queue_since"])
+        self.assertEqual(repeated["growth"]["observed_ns"], measured.observed_ns)
+        for poll, estimate, delayed in ((waiting, 0, True), (grant, 15, False)):
+            self.assertIsNone(poll["startup"])
+            self.assertEqual(poll["starters"], [])
+            self.assertEqual(poll["growth"], dict(
+                run_id="caller", boot="acme", role="reviewer", kind="growth",
+                launched_ns=retry.stamp[1], observed_ns=retry.observed_ns, fallback=False,
+                estimate_mb=estimate, observed_mb=20, shortfall_mb=20 - estimate,
+                delayed=delayed, grant_at=NOW + 90))
+        for poll in (missing, no_receipt, no_dir):
+            self.assertIsNone(poll["growth"])
+        self.assertTrue(held_poll["growth"]["delayed"])
+        self.assertEqual(held_poll["growth"]["observed_mb"], 30)
+        self.assertEqual(repriced["startup_mb"], 337)
+        self.assertIsNone(repriced["startup"])
+        self.assertIsNone(repriced["growth"])
+        with closing(history._connect(readonly=True)) as db:
+            _, launches = launch_memory.completed(db, NOW)
+        self.assertEqual(launches["caller", "acme", other.stamp[1], other.observed_ns]["peak_mb"], 400)
+        self.assertEqual(launches["caller", "acme", later.stamp[1], later.observed_ns]["growth_mb"], 330)
+        self._sql("UPDATE memory_comparisons SET queue_since=at-1 WHERE admitted=0")
+        self.assertIsNone(memory_comparison.evaluate(NOW)[1]["growth"])
+        self._sql("DELETE FROM launch_memory WHERE observed_ns=?", (retry.observed_ns,))
+        self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
+        # A conflicting link is ambiguous even if only one of the measurements survived.
+        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at, launched_ns, ?, "
+                  "grant_id, queue_since FROM retry_launches WHERE observed_ns=?",
+                  (other.observed_ns, retry.observed_ns))
+        self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
 
     def test_trial_reports_a_delayed_fallback_shortfall(self):
         self.seed_launch_history()

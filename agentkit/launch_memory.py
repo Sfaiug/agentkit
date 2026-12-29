@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS launch_memory (
 ) WITHOUT ROWID
 """
 
+# Older samplers still insert positional values into launch_memory.
+_RETRIES = """
+CREATE TABLE IF NOT EXISTS retry_launches (
+    run_id TEXT, boot TEXT, slot_started_at REAL NOT NULL,
+    launched_ns INTEGER, observed_ns INTEGER,
+    grant_id INTEGER NOT NULL, queue_since REAL,
+    PRIMARY KEY (launched_ns, run_id, boot, observed_ns)
+) WITHOUT ROWID
+"""
+
 
 def _ns(seconds, *, round_up=False):
     # Scaling epoch seconds as a float loses low bits of the launch stamp. Round inward
@@ -144,6 +154,23 @@ def completed(db, since):
     return {key: value for key, value in first_by_slot.items() if value is not None}, by_key
 
 
+def completed_retries(db, since, by_key):
+    """Resolve unique grant links against the same snapshot's completed measurements."""
+    retries = {}
+    with suppress(sqlite3.Error):
+        rows = db.execute(
+            "SELECT run_id, boot, slot_started_at, launched_ns, observed_ns, grant_id, queue_since "
+            "FROM retry_launches WHERE slot_started_at >= ? GROUP BY grant_id HAVING COUNT(*)=1",
+            (float(since),))
+        for run, boot, slot, launched, observed, grant_id, queued_at in rows:
+            if type(launched) is not int or type(observed) is not int:
+                continue
+            launch = by_key.get((run, boot, launched, observed))
+            if launch and not launch["first"] and launch["slot_started_at"] == slot:
+                retries[run, boot, slot, grant_id, queued_at] = launch
+    return retries
+
+
 class Identity(NamedTuple):
     run_dir: Path
     pid: int
@@ -175,6 +202,7 @@ class Observation:
     stamp: tuple[int, int]
     mb: float
     first: bool
+    retry_grant: tuple[int, float | None] | None
     # Two touches of the same stamp may have the same filesystem timestamp.
     observed_ns: int = field(default_factory=time.monotonic_ns)
 
@@ -184,18 +212,39 @@ class Observation:
 
     def keep(self, db, peak_mb, since):
         owner = self.identity
+        key = owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns
+        cutoff = (int(since * NS_PER_SECOND),)
         db.execute(SCHEMA)
         db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                    "ON CONFLICT(launched_ns, run_id, boot, observed_ns) "
                    "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
-                   (owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns,
-                    owner.step, self.first, self.mb, peak_mb))
-        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * NS_PER_SECOND),))
+                   (*key, owner.step, self.first, self.mb, peak_mb))
+        db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", cutoff)
+        db.execute(_RETRIES)
+        if self.retry_grant:
+            db.execute("INSERT OR IGNORE INTO retry_launches VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (*key, *self.retry_grant))
+        db.execute("DELETE FROM retry_launches WHERE launched_ns < ?", cutoff)
 
 
 _current = None
 _last_attempt = None, None, None, None
 _last_scope = None
+_grant = None
+
+
+def clear_launch():
+    """Only the process and scope continue across a slot release, even if its timestamp repeats."""
+    global _current, _grant
+    _current = _grant = None
+
+
+def granted(decision, rowid, queued_at):
+    """Only the next attempt can use this grant, in the same process and scope."""
+    global _grant
+    # A clock correction can repeat a slot timestamp. Keep the exact poll and
+    # its queue episode too, since SQLite can reuse a deleted rowid.
+    _grant = (decision.run_id, decision.slot_boot, decision.slot_started_at, _last_scope), (rowid, queued_at)
 
 
 def snapshot():
@@ -304,7 +353,8 @@ def _baseline(path, role):
 def launch(run_dir, role):
     """Touch the usual stamp only after measuring, so admission gets its full startup window."""
     global _current
-    _current = None
+    grant = _grant
+    clear_launch()    # even a worker with no readable receipt consumes the grant
     if not run_dir:
         return
     from . import worker
@@ -317,4 +367,6 @@ def launch(run_dir, role):
         owner, mb, first = baseline
         with suppress(Exception):
             if launched := owner.stamp(path.lstat()):
-                _current = Observation(owner, launched, mb, first)
+                key = owner.run_dir.name, owner.boot, owner.slot_started_at, owner.scope()
+                retry = grant[1] if grant and grant[0] == key else None
+                _current = Observation(owner, launched, mb, first, retry)

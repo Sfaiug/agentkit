@@ -39,8 +39,9 @@ def _keep(row):
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
             db.execute("CREATE INDEX IF NOT EXISTS memory_comparisons_at ON memory_comparisons(at)")
-            db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
+            saved = db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
             db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
+            return saved.lastrowid if saved.rowcount else None
 
 
 def _queue_start(value, at):
@@ -63,10 +64,12 @@ def observe(decision):
         detail = starters
     # Priority work can reset the head's queue_since while the same run is still queued.
     queued_at = _queue_start(decision.state.get("queued_at"), decision.at)
-    _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
-           decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
-           decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
-           startup_mb, json.dumps(detail, separators=(",", ":"), allow_nan=False)))
+    rowid = _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
+                   decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
+                   decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
+                   startup_mb, json.dumps(detail, separators=(",", ":"), allow_nan=False)))
+    if decision.admitted and rowid is not None:
+        launch_memory.granted(decision, rowid, queued_at)
 
 
 def _score(launch, estimate):
@@ -92,22 +95,28 @@ def _episode(row):
         return run, boot, queued_at
 
 
-def _startup(row, grants, first_by_slot):
-    fallback = row["startup_mb"] is None
+def _incoming(row, kind, estimate, grants, launches):
+    fallback = kind == "startup" and estimate is None
     price = row["trial_peak_mb"]
-    if price != (row["peak_mb"] if fallback else row["startup_mb"]):
+    if price != (row["peak_mb"] if fallback else estimate):
         return None
     if row["admitted"] == 1:
         grant = row
     elif row["admitted"] == 0:
-        grant = grants.get(_episode(row))
-        if not grant:
+        match = grants.get(_episode(row))
+        # An explicit retry link proves continuity even if the scope lookup
+        # failed while pricing the grant. Startup has no such link.
+        if not match or kind == "startup" and match[0] != kind:
             return None
+        grant = match[1]
     else:
         return None
     slot = grant["slot_started_at"]
     if record.finite_number(slot) and slot >= grant["at"]:
-        launch = first_by_slot.get((row["run_id"], grant["slot_boot"], slot))
+        key = row["run_id"], grant["slot_boot"], slot
+        if kind == "growth":
+            key += grant["rowid"], grant["queue_since"]
+        launch = launches.get(key)
         if launch and (score := _score(launch, price)):
             return dict(score, fallback=fallback, delayed=not row["admitted"], grant_at=grant["at"])
 
@@ -150,26 +159,29 @@ def _fields(pairs):
     return fields if len(fields) == len(pairs) else {}
 
 
-def _detail(raw):
+def _detail(row):
     # Earlier rows and ordinary startups store a list; continuing retries store a typed object.
+    raw = row["starters"]
     if not isinstance(raw, str):
-        return None, None
+        return None, None, None
     try:
         parsed = json.loads(raw, object_pairs_hook=_fields)
     except (ValueError, RecursionError):
-        return None, None
+        return None, None, None
     if isinstance(parsed, list):
-        return "startup", parsed
+        return "startup", row["startup_mb"], parsed
     if not isinstance(parsed, dict) or parsed.keys() != {"incoming", "starters"}:
-        return None, None
+        return None, None, None
     incoming, starters = parsed["incoming"], parsed["starters"]
     if not (isinstance(incoming, dict) and isinstance(starters, list)
             and incoming.keys() == {"kind", "growth_mb"} and incoming["kind"] == "growth"):
-        return None, None
+        return None, None, None
     growth = incoming["growth_mb"]
     if growth is not None and (not record.finite_number(growth) or growth < 0):
-        return None, None
-    return "growth", starters
+        return None, None, None
+    if row["startup_mb"] is not None or row["incoming_boot"] != row["boot"]:
+        return None, None, starters
+    return "growth", growth, starters
 
 
 def _starters(row, items, by_key, window):
@@ -179,7 +191,7 @@ def _starters(row, items, by_key, window):
         return [_starter(item, by_key, row, lower, upper) for item in items]
 
 
-def _compare(rows, first_by_slot, by_key, window):
+def _compare(rows, launches, by_key, window):
     grants = {}
     samples = defaultdict(lambda: (deque(), deque()))
     # Work backwards. Polls at the same instant are never evidence for one another.
@@ -188,9 +200,11 @@ def _compare(rows, first_by_slot, by_key, window):
         kinds = []
         for row in polls:
             row["boot"] = _boot(row)
-            kind, items = _detail(row["starters"])
+            kind, estimate, items = _detail(row)
             kinds.append(kind)
-            row["startup"] = _startup(row, grants, first_by_slot) if kind == "startup" else None
+            row["startup"] = row["growth"] = None
+            if kind:
+                row[kind] = _incoming(row, kind, estimate, grants, launches[kind])
             row["starters"] = _starters(row, items, by_key, window)
             times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
@@ -202,7 +216,7 @@ def _compare(rows, first_by_slot, by_key, window):
 
         for row, kind in zip(polls, kinds):
             if row["admitted"] == 1 and (key := _episode(row)):
-                grants[key] = None if key in grants or kind != "startup" else row
+                grants[key] = None if key in grants or kind is None else (kind, row)
             boot = row["boot"]
             free, reserve = row["free_mb"], row["min_free_mb"]
             if boot and all(record.finite_number(mb) and mb >= 0 for mb in (free, reserve)):
@@ -235,13 +249,16 @@ def evaluate(since):
             db.execute("BEGIN")
             db.row_factory = sqlite3.Row
             db.text_factory = _decode
-            polls = db.execute("SELECT * FROM memory_comparisons WHERE at BETWEEN ? AND ? "
+            polls = db.execute("SELECT rowid, * FROM memory_comparisons WHERE at BETWEEN ? AND ? "
                                "AND at > 0 ORDER BY at, rowid", (float(since), time.time()))
             rows = [dict(row) for row in polls]
             if not rows:
                 return []
             first_by_slot, by_key = launch_memory.completed(db, since - gate.STARTING)
+            retries = launch_memory.completed_retries(db, since, by_key)
     except (OSError, sqlite3.Error):
         return []
-    _compare(rows, first_by_slot, by_key, gate.STARTING)
+    _compare(rows, {"startup": first_by_slot, "growth": retries}, by_key, gate.STARTING)
+    for row in rows:
+        del row["rowid"]
     return rows
