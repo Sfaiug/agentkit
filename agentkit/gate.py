@@ -3728,8 +3728,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     starts at, where it exited 0 naming as run just those tests and none as failed, flaky or not
     there.
     """
-    def observed(share, code, killed, reported=False):
-        if raw is not None and (code != SUITE_BUSY or killed or reported):
+    def observed(share, code, killed):
+        if raw is not None and (code != SUITE_BUSY or killed):
             raw.setdefault(share, []).append(None if killed else code)
 
     if commit:
@@ -3753,13 +3753,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if timeout is not None:
                 timeout(why, pid)
 
-        before_flaky = len(flaky) if flaky is not None else 0
         code, text, killed = worker.boxed(
             ["bash", "-c", command], limit, cwd=str(cwd), activity=activity, output=output,
             env={**env, "AK_SHARD": share}, times=times, only=only, ran=ran, failed=failed,
             absent=gone, flaky=flaky, used=used, on_timeout=stopped, **prepare, **kwargs)
-        observed(shard, code, killed, bool(only is not None and (
-            ran or failed or gone or flaky is not None and len(flaky) > before_flaky)))
+        observed(shard, code, killed)
         both = chosen is not None and not killed and code == 0 and [
             test for test in ran if test in failed]
         if both:
@@ -5013,7 +5011,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
                   before_replay=None, spare_replay=None, helper_free=None, night=False,
-                  stop_after=None, seen=None, missing=None):
+                  stop_after=None, seen=None, missing=None, failed=None):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -5250,8 +5248,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
-                if (heavy and code == SUITE_BUSY and not killed
-                        and not (only is not None and (seen or named or missing or held or flakes))):
+                if heavy and code == SUITE_BUSY and not killed:
+                    if failed is not None and (named or missing):
+                        failed.extend(named)
+                        unreported = False
+                        break
                     if log is not None and not busy:
                         log(f"done-when: busy: {cmd} exited {SUITE_BUSY}; it runs again "
                             "each poll, its heavy suite turn given back meanwhile")

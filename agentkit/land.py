@@ -605,12 +605,12 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
             fresh, _ = _scratch(repo, newer, opened)
             if fresh is None:
                 return None
-            marks, exits, flaky, absent, seen, missing = [], [], [], [], [], []
+            marks, exits, flaky, absent, seen, missing, failed = [], [], [], [], [], [], []
             ok, _, fresh_red = _check(
                 directory, state, fresh, [suite], directory / f"target-probe-{newer[:12]}.log",
                 log, suite=suite, shard="1/1", only=list(again), kind="tip",
                 marks=marks, exits=exits, flaky=flaky, absent=absent,
-                seen=seen, missing=missing, night=True, identity=expected)
+                seen=seen, missing=missing, failed=failed, night=True, identity=expected)
             still_pinned = (gitcall.commit_identity(fresh) == expected
                             and run.git_out(fresh, "diff", "--quiet", "HEAD")[0] == 0)
         if (ok is True and still_pinned
@@ -618,7 +618,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
                 and len(exits) == 1 and len(exits[0]) == 1
                 and type(exits[0][0]) is int and exits[0][0] == 0
                 and set(seen) == set(again)
-                and not flaky and not absent and not missing and not fresh_red):
+                and not flaky and not absent and not missing and not failed and not fresh_red):
             return newer
     except (gitcall.Stopped, record.StopRequested):
         raise
@@ -1449,7 +1449,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
-           marks=None, night=False, seen=None, missing=None, identity=None):
+           marks=None, night=False, seen=None, missing=None, failed=None, identity=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests, a landing check's where those cost less together than the
@@ -1532,7 +1532,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
                 shard or only or over) else None, helper_free=helper_free,
             **({"night": True} if night else {}),
             **({"seen": seen} if seen is not None else {}),
-            **({"missing": missing} if missing is not None else {}))
+            **({"missing": missing} if missing is not None else {}),
+            **({"failed": failed} if failed is not None else {}))
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
@@ -1542,7 +1543,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
              or run.git_out(scratch, "diff", "--quiet", "HEAD")[0])
     if moved:
         ok = False
-        for items in (exits, seen, missing):
+        for items in (exits, seen, missing, failed):
             if items is not None:
                 items.clear()
         confirmed.clear()   # a test that failed on whatever it moved to says nothing of the pin
