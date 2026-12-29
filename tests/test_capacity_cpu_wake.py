@@ -592,6 +592,31 @@ class CapacityCpuWake(Sandbox):
                 self.assertEqual((clock.sleeps, polls, history.get(f"b-{tag}")["slot_wait_seconds"]),
                                  (sleeps, [0.0, 30.0], 30.0))
 
+        # A delivery promoted to top weight mid-step discards that step's hint rather than spending the one early retry.
+        for recover, want_sleeps, want_polls in (
+                (False, [6.0] * 5, [0.0, 30.0]),
+                (True, [6.0, 6.0], [0.0, 12.0])):
+            with self.subTest(promoted_recover=recover):
+                runs = self.root / f"runs-promo-{recover}"
+                worker_s, delivery = runs / "worker.scope", runs / "delivery.scope"
+                write_scope(worker_s, 1, 0, 0)
+                write_scope(delivery, 1, 0, 0)
+
+                def on_sleep(clock, seconds, rec=recover, w=worker_s, d=delivery):
+                    clock.advance(seconds, idle_ticks=0)
+                    elapsed = round(clock.mono - START)
+                    working = max(0, elapsed - 6) if rec else 0
+                    write_scope(w, 1, working * 600_000, (elapsed - working) * 600_000)
+                    write_scope(d, host.CPU_WEIGHT_MAX, elapsed * 1_000_000, 0)
+
+                clock = FakeClock(on_sleep)
+                with patch.object(gate.orch, "run_slice_cgroup", lambda: runs):
+                    _, polls, _, _ = self.run_wait(
+                        self.queued(f"b-promo-{recover}", clock), clock,
+                        lambda c, rec=recover: STARVED if c.mono < START + (12.0 if rec else 30.0) else HOST)
+                self.assertEqual((clock.sleeps, polls, history.get(f"b-promo-{recover}")["slot_wait_seconds"]),
+                                 (want_sleeps, want_polls, want_polls[-1]))
+
 
 if __name__ == "__main__":
     unittest.main()
