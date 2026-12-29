@@ -134,7 +134,7 @@ def _measured(rows, tests, matches, written, merged):
     for command, split, rerun, code, narrow, requested, started, finished, blob in rows:
         if (len(splits) == CHECKS or split in splits or not matches(command)
                 or any(type(value) is not int or value != 0 for value in (code, narrow))
-                or type(rerun) is not int or rerun not in (0, 1) or (rerun and split is None)
+                or type(rerun) is not int or rerun not in (0, 1)
                 or not batch_replay._in_order(written, requested, started, finished, merged)
                 or type(blob) is not bytes or len(blob) > packed):
             return False
@@ -148,7 +148,9 @@ def _measured(rows, tests, matches, written, merged):
     if missing:
         return False
     count = len(splits)
-    if count == 1 or None in splits:
+    if count == 1 and rerun:
+        return False
+    if None in splits:
         return splits == {None}
     token = next(iter(splits)).partition(":")[0]
     return (re.fullmatch("[0-9a-f]{24}", token)

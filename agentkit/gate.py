@@ -2952,6 +2952,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     script, files = pinned(command, times, only=tests, here=here)
     away, why = (None, "") if here else helper.start(
         *cost, cwd, lambda _: None, script, one=True, files=files, **asked)
+    attempts = []
 
     def run(limit, used, *, flaky=False, **how):
         named = {"ran": [], "failed": [], "absent": []}
@@ -2960,6 +2961,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
         if away:
             code, _, killed = worker.limited(helper.piece(away, "1/1", script), limit,
                                              env=suite_env(), **how)
+            attempts.append((used, code))
             if not killed and code == helper.SHORT:
                 # Raising the floor is only a scheduling hint; an I/O error never hides the outcome.
                 with suppress(OSError):
@@ -2976,7 +2978,12 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
         yield away and away.alias, why, run
     finally:
         if away:
-            helper.finish(away)
+            costs = helper.finish(away)
+            # Each selected group has its own tree. Only its one completed check owns 1/1.
+            if len(attempts) == 1 and costs and "1/1" in costs:
+                ended, code = attempts[0]
+                if ended.get("split_id") and ran_to_end(code) and ended.get("exit") == code:
+                    history.helper_costs([(ended, costs["1/1"])])
 
 
 def busy_turn(run_dir, log_path, log, command=None, cwd=None):
