@@ -1364,8 +1364,8 @@ def stop_marks(harness, pane, found, previous, at):
         return {}       # an ambiguous busy pane cannot move main-turn output marks
     if found["state"] == "working":
         return {} if previous.get("state") == "working" else {"turn_began": found["began"]}
-    if found["state"] != "at_prompt":
-        return {}       # a dialog or a half-typed line ends no turn and begins none
+    if found["state"] != "at_prompt" or side_chat(harness, pane):
+        return {}       # a dialog, a half-typed line or another chat's words end no turn and begin none
     said = progress_output(harness, pane_tail(pane))
     spoke = previous.get("stop_said") != said       # it has said something it was not saying
     came = previous.get("state") != "at_prompt"     # ... or it has only just got back here
@@ -3351,7 +3351,7 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
     if side and (drawn["state"], main or drawn["hooked"] or "at_prompt") != ("draft", "at_prompt") or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
-    found["screen_busy"] = busy and found["state"] == "at_prompt"
+    found["side"], found["screen_busy"] = side, busy and found["state"] == "at_prompt"
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
@@ -4278,14 +4278,14 @@ def goes_back(name, harness, found, session, stalls):
     Not where the tick's own passes keep it from that rule: an account pass past a refusal
     (`usage_refusal`), a stall it holds (`stalls`).  A draft is the owner's, and a screen nothing
     reads takes no line."""
-    marks = seat_read(name)
+    marks, side = seat_read(name), found.get("side")
     said = marks.get("stop_said")
-    if (not harness or not said or found.get("state") != "at_prompt" or not found.get("authority")
+    if (not harness or not (side or said) or found.get("state") != "at_prompt" or not found.get("authority")
             or found.get("screen_busy")
             or marks.get("unasked") or marks.get("usage_refusal") or stalls.get(name)
             or session.get("legacy")):
         return False
-    return marks.get("stop_nudged") != stop_episode(harness, _stamp(marks.get("turn_began")), said)
+    return not stop_answered(harness, marks, said, side)
 
 
 def _news_owed(name, mine, read=True, marks=None):
@@ -7249,6 +7249,14 @@ def stop_episode(harness, began, said):
     return [began, said] if stop_enforced(harness) else said
 
 
+def stop_answered(harness, marks, said, side):
+    """Whether ak sent that seat back for this stop already: for the words it `said`, beside a side chat for its hooks' last report."""
+    sent, told = marks.get("stop_nudged"), marks.get("stop_nudged_at")      # 0: no report since the launch; None: an older ak's
+    at = (marks.get("hooked_at") or 0) if screen(harness)["side"] else None     # it counts beside none too: one can have closed
+    same = (not side or told is None) and sent == stop_episode(harness, _stamp(marks.get("turn_began")), said)
+    return sent is not None and (same or told == at and bool(side or at or not sent))
+
+
 def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     from . import stop
     name = session["name"]
@@ -7260,8 +7268,8 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     owing = stop.owed(name)
     if not stop_enforced(harness) and (not owing or news_owed(name, own_runs(name, records))):
         return
-    stood = _stamp(live.get("stop_said_at"))
-    if stood is None:
+    side = side_chat(harness, pane)
+    if not side and _stamp(live.get("stop_said_at")) is None:
         return
     tail = pane_tail(pane)
     if (auth_expired_on(harness, tail, name) or stuck_on(harness, tail, name)
@@ -7269,10 +7277,10 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
             or (load_state()["stalls"].get(name) or {}).get("told")):
         return
     began = _stamp(live.get("turn_began"))
-    said = progress_output(harness, pane_tail(pane))
-    episode = stop_episode(harness, began, said)
-    if not said or live.get("stop_nudged") == episode:
+    said = live.get("stop_said") or "" if side else progress_output(harness, pane_tail(pane))
+    if not (side or said) or stop_answered(harness, live, said, side):
         return
+    answers = {"stop_nudged": stop_episode(harness, began, said), "stop_nudged_at": live.get("hooked_at") or 0}
     # a question left out of the chat goes back, past one standing and with no turn watched to
     # its end
     unseen = questions.unseen(name, harness, live)
@@ -7301,11 +7309,14 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         if all(nudged.get(run, 0) >= PARKED_NUDGES for run in parked):
             # it has had its nudges for every run parked: this stop stands, as `goes_back` reads
             if not dry_run:
-                seat_write(name, stop_nudged=episode)
+                seat_write(name, **answers)
             return
         nudged = {"notice": since,
                   "runs": {**nudged, **{run: nudged.get(run, 0) + 1 for run in parked}}}
     tail = pane_tail(pane)
+    if side:        # no screen there names its goal, and its server resumes none that is stopped
+        stopped = orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {})
+        tail = "" if stopped else "/goal"
     keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, tail)
     why = ("left its question out of the chat" if unseen
            else "stopped with work open, no question and no run")
@@ -7315,11 +7326,12 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     current = pane_text(session)
     # A prompt hook can precede the composer redraw: the turn must be over too.
     found = observed(name, harness, current, live, time.time()) if current.strip() else {}
-    if (not _free(harness, found) or found.get("interrupted")
-            or progress_output(harness, pane_tail(current)) != said):
+    if (not _free(harness, found) or found.get("interrupted") or found["side"] != side
+            or (found.get("hooked_at") != live.get("hooked_at") if side
+                else progress_output(harness, pane_tail(current)) != said)):
         return          # it moved, or the seat is the user's again: neither is this rule's
     if type_into(session, keys, log, asked=bool(unseen)):
-        seat_write(name, stop_nudged=episode, **({"parked_nudged": nudged} if nudged else {}))
+        seat_write(name, **answers, **({"parked_nudged": nudged} if nudged else {}))
         log(f"{name}: {why}; typed {keys!r}")
         return True
 
