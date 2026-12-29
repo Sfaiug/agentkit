@@ -3974,7 +3974,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             not code or tests and not _shown_run([test], [test], tests))]
                         passed_alone.extend(passed)
                         if flaky is not None:
-                            flaky.extend(test for test in passed if test not in flaky)
+                            flaky.extend(test for test in only if test not in flaky
+                                         and _in_tests(test, passed_alone))
                 except BaseException:
                     cancel.set()    # its siblings stop rather than wait out the limit for it
                     raise
@@ -4417,7 +4418,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     else:
                         break
                     if only and stopped_by and index != pieces_left.early:
-                        only = [test for test in only if test not in stopped_by]
+                        only = [t for t in only if not _shown_run([t], [t], stopped_by)]
                         if not only:
                             break
                     code, piece, killed, tests, ran = yield only
@@ -4482,7 +4483,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
                 for index in which:
                     answer(index)
-                while going or running:
+                while True:
                     side_by_side()
                     for shard, (index, resume) in list(paused.items()):
                         tests = confirmed[shard]
@@ -4494,6 +4495,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if sure():    # maybe only now, by a sibling's tests: these reds stand
                         for index in repeated.keys() & going.keys():
                             answer(index, repeated[index])
+                    elif pending and not over():    # a sibling passed what stopped these repeats
+                        index = pending.pop()
+                        results[index] = run_alone(f"{index + 1}/{count}", named[index][1])
+                        going[index] = goes(index)
+                        answer(index)
+                        continue
                     if not going:
                         break
                     if before_replay is not None:
@@ -4509,6 +4516,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     for index in whole:
                         answer(index, results[index])
 
+            pending = sorted(set(named) - retried, reverse=True)
             # Later named reds keep their helper output.
             alones.update((f"{index + 1}/{count}", None) for index in named if index not in retried)
             # never started, or lost by a machine, once a red confirmed alone settled a landing's
@@ -4521,12 +4529,6 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             last = [index for index in ours if f"{index + 1}/{count}" in silenced | starved]
             go_again([index for index in ours if index not in last])
             for index in last:
-                go_again([index])
-            # A sibling may have passed the test that stopped the helper repeats.
-            for index in sorted(set(named) - retried):
-                if sure() or over():
-                    break
-                results[index] = run_alone(f"{index + 1}/{count}", named[index][1])
                 go_again([index])
             started = {f"{index}/{count}": result
                        for index, result in enumerate(results, 1) if result}

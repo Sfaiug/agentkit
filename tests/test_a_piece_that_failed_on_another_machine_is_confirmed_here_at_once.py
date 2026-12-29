@@ -1,6 +1,5 @@
 """The first piece red on another machine has its named tests run alone here on the next free turn,
-before any waiting piece: failing there, and again once the pieces started have ended, they end a
-landing check's allocation, passing either time they do not.
+before any waiting piece. Two failures end allocation, the last after all started pieces end.
 Offline, on test_suite_helper's sandbox: a suite in four pieces starts on a machine's VMs, the
 first piece run there is red, and the others there hold their VM until its repeat here has decided.
 """

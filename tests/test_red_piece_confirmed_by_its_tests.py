@@ -160,7 +160,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
             ([one] * 3, [], [(one, []), (one, one), (one, one)], None, one),
             ([NAMED], [], [(NAMED, one), (NAMED, other)], None, NAMED),
             ([one], [one], [(one, one), (one, one), (one, [])], None, one),
-            ([file, one], [], [(file, one), (file, []), (one, one)], None, file),
+            ([file, one], [], [(file, one), (file, []), (one, one)], None, file + one),
             ([file], [], [(file, one), (file, other)], [], []),    # changing name, red unnamed
             # stopped at its first failure, it told nothing of the other, which then failed once
             ([NAMED], [], [(one, one), (NAMED, other), (NAMED, other)], other, one),

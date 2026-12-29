@@ -455,8 +455,7 @@ class SuitePieces(unittest.TestCase):
                                  (1, {"1/4": ["a"]}, "alone"), text)
 
     def test_a_landing_check_keeps_the_red_that_started_no_more_pieces_past_a_later_stop(self):
-        # 2/4, stopped for silence, hits the ceiling on its second go, once 1/4's tests, failing
-        # again alone as its first had ended, started no more pieces: the red stays confirmed
+        # 2/4's retry hits the ceiling after 1/4's tests have stopped further starts.
         slots = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
         hold, hold_back = gate._GateHold(ExitStack(), slots), gate._Pieces.hold_back
         sibling, closed = threading.Event(), threading.Event()

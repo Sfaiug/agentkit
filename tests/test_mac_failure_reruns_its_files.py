@@ -1,5 +1,5 @@
-"""A piece that fails on the suite helper naming its failed tests runs those alone here: failing
-twice, it is red; passing, the piece runs whole here, and passing that too, the suite passes with a
+"""A piece red on the helper runs its failed tests alone here: failing twice,
+it is red; passing, the piece runs whole here, and passing that too, the suite passes with a
 flake note naming the helper. One that names none runs whole here. Offline: the fake `ssh` of test_suite_helper, whose piece 2/6 fails there.
 """
 
