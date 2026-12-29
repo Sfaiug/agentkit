@@ -242,6 +242,79 @@ class SelectionEvidence(Selection):
         self.git(self.wt, "add", ".")
         self.git(self.wt, "commit", "-qm", msg)
 
+    def test_removed_references_pair_whole_names_per_edited_file_and_reader_line(self):
+        readers = {
+            "test.py": "from helper import TITLE\n", "a.js": "// TITLE\rhelper",
+            "split": "helper\nTITLE\n", "still": "helper COST", "self": "helper helper",
+            "case": "Helper TITLE\nhelper title", "parts": "helper2 TITLE\nhelper 1TITLE TITLE_more",
+            "other": "helper BONUS\nextra TITLE", "short": "helper ID", "digits": "helper COUNT",
+            "changed": "helper TITLE", "removed": "helper TITLE", "binary": "helper TITLE\n\0",
+            "listed": "helper TITLE",
+        }
+        source = "tests/helper.py"
+        self._commit({**readers, source: "helper TITLE COST COST ID 1COUNT", "extra.rs": "BONUS"}, "readers")
+        before = self.git(self.wt, "write-tree")
+        (self.wt / "removed").unlink()
+        self._commit({source: "COST", "extra.rs": "TITLE", "changed": "helper TITLE again",
+                      "added": "helper TITLE"}, "drop names")
+        after = self.git(self.wt, "write-tree")
+        (self.wt / "test.py").write_text("nothing here")
+        self.git(self.wt, "replace", before, after)
+        edited = [source, source, "extra.rs", "listed"]
+        proposed = [*readers, "test.py", "added", "missing"]
+        probe = verification_patterns.removed_references
+        with patch.object(verification_patterns, "_LOOKUP_BATCH", 2):
+            self.assertEqual(probe(self.wt, before, after, edited, proposed), ["test.py", "a.js"])
+        self.assertEqual(probe(self.wt, before, after, edited + ["absent/helper.go"], proposed), [])
+        self.assertEqual(probe(self.wt, after, before, [source], proposed), [])
+
+    def test_removed_references_need_regular_text_at_both_trees(self):
+        (self.wt / "link").symlink_to("source LOST")
+        self._commit({"source": "LOST", "gone": "LOST", "raw": "LOST\0", "data": "LOST",
+                      "alias": "LOST", "read": "gone LOST\nraw LOST\ndata LOST\nalias LOST",
+                      "dir/test": "source LOST"}, "original")
+        before = self.git(self.wt, "write-tree")
+        (self.wt / "gone").unlink()
+        (self.wt / "alias").unlink()
+        (self.wt / "alias").symlink_to("source")
+        self._commit({"source": "", "raw": "", "data": "\0", "new": "LOST"}, "edit")
+        after = self.git(self.wt, "write-tree")
+        self.assertEqual(verification_patterns.removed_references(
+            self.wt, before, after, ["source", "gone", "raw", "data", "alias", "new"],
+            ["link", "read", "dir", "dir/test"]), ["dir/test"])
+
+    def test_removed_references_decline_bad_requests_unknown_reads_and_excess(self):
+        self._commit({"source": "LOST", "first": "source LOST", "second": "source LOST"}, "shared")
+        before = self.git(self.wt, "write-tree")
+        self._commit({"source": ""}, "drop")
+        after = self.git(self.wt, "write-tree")
+        v = verification_patterns
+        def probe(edited=["source"], readers=["second", "first"], left=before, right=after):
+            return v.removed_references(self.wt, left, right, edited, readers)
+        for bad in (None, "source", [None], ["./source"], ["../source"], ["a//b"], ["/source"],
+                    ["source::case"], ["bad\0"], ["é" * 2049]):
+            self.assertIsNone(probe(edited=bad))
+            self.assertIsNone(probe(readers=bad))
+        for bad in (None, "HEAD", self.head(), before[:12], "0" * 40, "1" * 40, "2" * 64):
+            self.assertIsNone(probe(left=bad))
+            self.assertIsNone(probe(right=bad))
+        self.assertIsNone(probe(edited=["source"] * (v.MAX_CHANGED + 1)))
+        self.assertIsNone(probe(readers=["first"] * (v.MAX_OUTPUT + 1)))
+        size = len("LOST") + 2 * len("source LOST")
+        with patch.object(v, "MAX_CHANGE_BYTES", size), patch.object(v, "_read_blobs", wraps=v._read_blobs) as read:
+            self.assertEqual(probe(), ["second", "first"])
+            self.assertEqual(sum(len(call.args[1]) for call in read.call_args_list), 3)
+        with patch.object(v, "MAX_CHANGE_BYTES", size - 1), patch.object(v, "_read_blobs", side_effect=AssertionError):
+            self.assertIsNone(probe())
+        with patch.object(v, "MAX_COMBINATIONS", 1):
+            self.assertIsNone(probe())
+        for method in ("_blob_sizes", "_read_blobs"):
+            with patch.object(v, method, return_value=None):
+                self.assertIsNone(probe())
+        for exc in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(v, "_read_blobs", side_effect=exc):
+                self.assertRaises(type(exc), probe)
+
     def test_impact_counts_frequency_shifts_per_path_in_protected_blobs(self):
         removed = os.fsdecode(b"legacy_\xe9.old")
         tests = {"repeat": "DROP", "move": "moved", "single": "fresh " * 20,
