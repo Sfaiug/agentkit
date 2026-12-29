@@ -188,17 +188,16 @@ class PrioritySample(unittest.TestCase):
             self.assertEqual(self.older(readings), (6, 2, 2, 1))
             self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
 
-    def test_idle_counter_must_stay_under_the_measured_root_and_slice(self):
+    def test_peer_counters_must_stay_under_the_same_ancestors(self):
+        self.tree("mid.slice/runs.slice")
         alias = self.root / "alias"
         alias.symlink_to(self.cg)
-        idle = self.slice / "idle"
-        self.weigh(idle, 1)
-        (idle / "cpu.idle").write_text("1")
-        self.rates[idle] = 1
+        peer = self.runs.parent / ("chosen-4151-" + "ab12" * 6)
+        self.rates[peer] = 1
         read = host._usec_read
 
         def moved(path, *args, **kw):
-            if path.name != idle.name:
+            if path.name != peer.name or not self.clock:
                 return read(path, *args, **kw)
             # Keep the peer's inode and restore the tree before the closing layout.
             saved = parent.rename(self.root / "saved")
@@ -211,9 +210,14 @@ class PrioritySample(unittest.TestCase):
                 parent.rmdir()
                 saved.rename(parent)
 
-        for parent, child in ((self.cg, self.slice), (self.slice, idle)):
-            with self.subTest(parent=parent), patch.object(host, "_usec_read", moved):
-                self.assertEqual(self.facts(cgroup_root=alias), (None, None))
+        for idle in (0, 1):
+            self.weigh(peer, 1 if idle else 1000)
+            (peer / "cpu.idle").write_text(str(idle))
+            self.assertEqual(self.facts(cgroup_root=alias), (4 if idle else 5, 1))
+            for child in (self.slice, self.runs.parent, peer):
+                parent = child.parent
+                with self.subTest(idle=idle, parent=parent), patch.object(host, "_usec_read", moved):
+                    self.assertEqual(self.facts(cgroup_root=alias), (None, None))
 
     def test_failed_peer_listing_only_loses_the_shared_budget(self):
         iterdir = Path.iterdir

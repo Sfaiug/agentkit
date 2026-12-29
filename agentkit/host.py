@@ -834,8 +834,10 @@ def _cpu_identity(group, fd=None):
 def _direct_group(path, root=None, identities=None):
     root = root or cgroup_path()
     for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
-        if identities is not None and group in identities and _cpu_identity(group, fd) != identities[group]:
-            return
+        if identities is not None:
+            expected = identities.get(group)
+            if expected is None or _cpu_identity(group, fd) != expected:
+                return
         if group == path:
             yield fd
 
@@ -1395,9 +1397,16 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
             if path in weights and identities[path] != weights[path][1]:
                 return lower, None
         chosen = {}
-        # The peer walk uses the caller's spelling through whole, even for resolved slices.
-        identities[whole / parent.relative_to(root)] = identities[slice_dir]
         idle = _idle_peers(caller.parent, whole, chosen=chosen if _top_weight(caller) == CPU_WEIGHT_MAX else None)
+        if idle or chosen:
+            # A peer can keep its inode under a replacement ancestor. Use the same paths
+            # through whole as the counter walk, even when slice_dir is resolved.
+            identities[whole / parent.relative_to(root)] = identities[slice_dir]
+            for ancestor in caller.parent.parents:
+                if ancestor == whole:
+                    break
+                if ancestor not in identities:
+                    identities[ancestor] = _cpu_identity(ancestor)
         return lower, (identities | (idle or {}) | chosen, idle, chosen, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
         return lower, None
