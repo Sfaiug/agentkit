@@ -49,7 +49,8 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
-# Seconds after its first look from which a suite's pieces, each with a turn, ask for no free core.
+# Seconds after its first look from which a measured suite's pieces, each with a turn, ask for no
+# free core, and an unmeasured one's each after its own first look.
 # The turns' cores were counted as they were taken (`_more`); a look since counts whatever anyone on
 # the host has ready, and in the night of 26 December 2026 found no core free 160 times of 173.
 # Each piece waiting its own half minute, one after another, took 5 to 12 minutes to start them all.
@@ -57,7 +58,8 @@ CORE_WAIT = 30
 
 
 class _Estimate(int):
-    """MiB nobody measured of the suite they price: its turns reserve no live room (`_held_cost`)."""
+    """MiB nobody measured of the suite they price: its turns reserve no live room of a grant
+    (`_held_cost`), and each of its pieces waits for a free core anew (`_GateHold.take`)."""
 
 
 HEAVY_CPUS = 0.7      # initial measured estimates; a repository's pieces may cost more
@@ -1092,10 +1094,10 @@ def _heavy_held(since=math.inf):
         return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False, since=math.inf, mine=()):
+def _held_prices(count, vouched=False, since=math.inf, mine=(), estimates=False):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
     turns held now but `mine`, by file name, read inside `_place_costs`; `vouched`, None for one no
-    holder vouches for (`_vouch`).
+    holder vouches for (`_vouch`); `estimates` as `_held_cost` has it.
 
     Slot files persist after their suites finish; only a lock still held counts.
     Probe existing files without creating any, so status never grows the pool.  One is open at a
@@ -1113,7 +1115,7 @@ def _held_prices(count, vouched=False, since=math.inf, mine=()):
                     fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     held[index] = (None if vouched and not _vouched(slot) else
-                                   _held_cost(slot, since))
+                                   _held_cost(slot, since, estimates))
         except OSError:
             pass
     return held
@@ -1215,14 +1217,14 @@ def _begun_lately(slot, since=None):
             or (now if since is None else since) - GATE_POLL < at / 1e9 < now + GATE_POLL)
 
 
-def _held_cost(slot, since):
+def _held_cost(slot, since, estimates=False):
     """What one piece of the holder of the turn open at `slot` costs, the cgroup it runs in
     (`_say_cost`) and the MiB a sample begun at `since` may not show yet, or None where the file
     says nothing: a holder on code from before 11 Nov 2026.
     One on code from before groups names no cgroup: None in its place.
 
     Until a measured piece's memory shows (`_begun_lately`) two holders each took two turns at
-    500 MiB in the same 1,050 free."""
+    500 MiB in the same 1,050 free.  One at a price nobody measured counts only with `estimates`."""
     try:
         said = json.load(slot)
     except (OSError, ValueError):
@@ -1231,7 +1233,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and _begun_lately(slot, since)
+    starting = (estimates or said.get("measured") is True) and _begun_lately(slot, since)
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -1655,7 +1657,7 @@ class _GateHold:
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
         one more piece (`_piece_fits`) and those begun too lately for memory to show them, other
         suites' too, read as it claims: two that looked at once started into the same memory. It
-        asks for a free core only until `CORE_WAIT`, which the suite waits once. It waits for room
+        asks for a free core only until `CORE_WAIT`, which a measured suite waits once. It waits for room
         without joining the host's line, since it already holds a turn. The next piece looks once this
         one has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
@@ -1673,6 +1675,10 @@ class _GateHold:
                 if stopped():
                     return None
             try:
+                if self.cost and not _measured(self.cost):
+                    # Its pieces may take far more than the estimate: spaced, each one's memory
+                    # shows before the next looks.
+                    self.asked = None
                 fits = running_at_check = busy = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
@@ -1700,7 +1706,7 @@ class _GateHold:
                                             raise
                                 if looked and running and self.stamp and not busy:
                                     looked = looked(_held_prices(
-                                        _heavy_max_existing() + 1, since=since,
+                                        _heavy_max_existing() + 1, since=since, estimates=True,
                                         mine={s.name for s in self.slots}).values())
                                 if not busy and looked is not False:
                                     if claim():

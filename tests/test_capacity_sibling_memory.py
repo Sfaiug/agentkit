@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from itertools import product
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -73,10 +74,11 @@ class SiblingMemory(unittest.TestCase):
                 self.assertEqual(wait.call_count, waits)
 
     def test_a_piece_counts_another_suite_s_begun_as_it_looked(self):
-        for free, waits in ((1999, 1), (2000, 0)):
-            with self.subTest(free=free), self.running() as (hold, _):
+        for (free, waits), mem_mb in product(((1999, 1), (2000, 0)), (500, gate._Estimate(500))):
+            with self.subTest(free=free, measured=mem_mb), self.running() as (hold, _):
                 self.sample(free=1500, cpu_wanted=0)
-                with self.request() as rival:
+                with patch.object(gate, "suite_cost", return_value=(None, 1, mem_mb)), \
+                        self.request() as rival:
                     reserve.age_turns(rival)    # its grant is no start
                     self.sample(free=free, cpu_wanted=0)
                     read = host.host_readings

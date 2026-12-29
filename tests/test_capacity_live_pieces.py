@@ -105,7 +105,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
     def test_no_free_core_holds_a_suite_for_half_a_minute_once_and_no_memory_as_long_as_it_lasts(self):
         meminfo = self.proc / "meminfo"
         # A sibling's end brings a look forward, which can fall just short of the half minute.
-        for held_by, wake in ((None, None), (None, 29.9), ("memory", None), ("share", None)):
+        for held_by, wake in ((None, None), (None, 29.9), ("memory", None), ("share", None), ("estimate", None)):
             with self.subTest(held_by=held_by, wake=wake), self.running() as (held, first):
                 self.assertIsNotNone(held.take(lambda: False))
                 (self.proc / "stat").write_text("procs_running 60\n")      # others' tests all night
@@ -130,6 +130,8 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
 
                 start, pauses = self.clock, []
                 held.asked = None    # the look above went by another clock than the one below
+                if held_by == "estimate":
+                    held.cost = held.cost[0], gate._Estimate(held.cost[1])
 
                 def sleep(seconds):
                     pauses.append(seconds)
@@ -140,14 +142,17 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                             patch.object(host, "cpu_room", wraps=host.cpu_room) as cpu, \
                             patch.object(host.time, "sleep", side_effect=sleep), \
                             patch.object(held.lock, "wait", side_effect=poll):
-                        # The next piece waits out the half minute, and the one after it none.
-                        for looks, soonest, latest in (((3 if wake else 2, 30, 47), (0, 0, 1))
-                                                       if held_by is None else ((2, 600, 620),)):
+                        # The next piece waits out the half minute, and the one after it none,
+                        # or its own where nobody measured what a piece takes.
+                        starts = held_by in (None, "estimate")
+                        for looks, soonest, latest in (
+                                ((2, 30, 47),) * 2 if held_by == "estimate" else
+                                ((3 if wake else 2, 30, 47), (0, 0, 1)) if starts else ((2, 600, 620),)):
                             cpu.reset_mock()
                             pauses.clear()
                             begun = self.clock
                             taken = held.take(lambda: waited() > 600)
-                            self.assertEqual(taken is not None, held_by is None)
+                            self.assertEqual(taken is not None, starts)
                             self.assertEqual(cpu.call_count, looks)
                             after = pauses[4 * looks:]
                             self.assertTrue(after and all(0.5 <= s <= 1.0 for s in after), after)
