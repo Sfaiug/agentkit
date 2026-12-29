@@ -75,6 +75,10 @@ class DecisionLine(Sandbox):
         line, stopped = told()
         self.assertIn("Next: split or redesign the task (original branch `ak/late`). Result:", line)
         self.assertEqual(stopped, "stopped late: branch ak/late kept; its reviews are spent: split or redesign the task")
+        # only a seat's own pull request has a budget to spend
+        for own, step in ((True, "split or redesign the task"), (False, "read the result")):
+            self.assertEqual(handback.next_move({**review, "own_pr": own}, "")[0], step)
+            self.assertEqual("reviews are spent" in stop.stop_line("late", {**review, "own_pr": own, "stop_kept": True}), own)
         # a resume is named only while there is a checkout to go on in
         for place in (directory, directory / "gone"):
             named = "ak run resume late" in status._recovery_line({**state, "worktree": str(place)}, "late")

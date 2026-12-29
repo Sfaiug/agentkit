@@ -1747,7 +1747,9 @@ def lineage_cap(state, run_dir):
 
 def change_spent(state):
     """Whether a launch `from:` that run's branch would be refused, every review of its change
-    spent.  A budget that cannot be read may have one left."""
+    spent.  A budget that cannot be read may have one left, and somebody else's pull request has none."""
+    if state.get("review_pr") and not state.get("own_pr"):
+        return False
     try:
         return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1,
                              rounds_spent(state, reserved=False))[1] is not None
