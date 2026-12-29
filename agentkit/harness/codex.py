@@ -2520,7 +2520,25 @@ def first_prompt(cmd):
     return cmd[:at], cmd[at:]
 
 
+def predates_hooks(program):
+    # Only its help tells an older Codex: on a busy host, or amid an update, none may come.
+    try:
+        asked = subprocess.run([program, "--help"], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return (asked.returncode == 0 and bool(asked.stdout.strip())
+            and b"--dangerously-bypass-hook-trust" not in asked.stdout)
+
+
 def main(argv, launch=None):
+    if argv == ["hooks"]:
+        # The SessionStart receipt differs on every launch, so no hooks go in the user's file.
+        print("codex: hooks are installed per launch by tools/codex-seat.py (SessionStart, "
+              f"{', '.join(SEAT_EVENTS)}, PreToolUse, PostToolUse); nothing to write here")
+        if predates_hooks("codex"):
+            print("codex: this build reports no hook support; its seats fall back to screen rules",
+                  file=sys.stderr)
+        return 0
     if argv == ["capture"]:
         try:
             path = os.environ.get(CAPTURE_ENV)
@@ -2584,15 +2602,7 @@ def main(argv, launch=None):
     receipt = os.environ.pop(RECEIPT_ENV, None)
     os.environ.pop(CAPTURE_ENV, None)
     if receipt:
-        # Only its help tells an older Codex: on a busy host, or amid an update, none may come.
-        # One replaced by a newer right after its answer is told at the next opening.
-        try:
-            asked = subprocess.run([cmd[0], "--help"], capture_output=True, timeout=5)
-            older = (asked.returncode == 0 and asked.stdout.strip()
-                     and b"--dangerously-bypass-hook-trust" not in asked.stdout)
-        except (OSError, subprocess.TimeoutExpired):
-            older = False
-        if not older:
+        if not predates_hooks(cmd[0]):
             # CLI overrides form their own hook layer; existing configured hooks still run.
             # The help flag is a capability check only: never bypass trust for other hooks.
             hooks = {"SessionStart": [(shlex.join(

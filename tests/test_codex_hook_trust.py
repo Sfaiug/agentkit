@@ -44,6 +44,10 @@ def state(flag):
             .removeprefix("sha256:") for key, value in tomllib.loads(flag)["hooks"]["state"].items()}
 
 
+def overrides(cmd):
+    return [cmd[i + 1] for i, word in enumerate(cmd) if word == "-c"]
+
+
 class HookTrust(unittest.TestCase):
     def test_hashes_are_codexs_own(self):
         self.assertEqual(state(codex.trust(HOOKS)), CODEX)
@@ -63,7 +67,7 @@ class HookTrust(unittest.TestCase):
             with patch.dict(os.environ, {codex.RECEIPT_ENV: str(Path(tmp) / "receipt"),
                                          "HOME": tmp}):
                 codex.main(["--", str(fake)], launch=lambda cmd, receipt: seen.append(cmd) or 0)
-        flags = [seen[0][i + 1] for i, word in enumerate(seen[0]) if word == "-c"]
+        flags = overrides(seen[0])
         installed, matchers = {}, {}
         for flag in flags:
             hooks = tomllib.loads(flag).get("hooks", {})
@@ -94,7 +98,7 @@ class HookTrust(unittest.TestCase):
 
     def test_a_check_with_no_answer_tells_no_older_codex(self):
         run, launched, opened = subprocess.run, [], []
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="ak-codex-hooks.") as tmp:
             fake = Path(tmp) / "codex"
             env = {codex.RECEIPT_ENV: str(Path(tmp) / "receipt"), "HOME": tmp, "AGENTKIT_SESSION": ""}
             def ask(cmd, **how):
@@ -116,7 +120,21 @@ class HookTrust(unittest.TestCase):
                     codex.main(["--", str(fake)], launch=lambda cmd, _receipt: launched.append(cmd))
                     self.assertEqual((len(started), len(opened + launched)), (1, 1))
                     # the server's launch has the hooks, the other has none
-                    self.assertEqual("hooks." in " ".join(started.pop()), started is launched)
+                    flags = overrides(started.pop())
+                    self.assertEqual(any(f.startswith("hooks.") for f in flags), started is launched)
+
+    def test_installer_warns_only_for_an_older_codex(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "codex"
+            env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
+            for says, warn in (("echo old CLI", True), ("echo old; exit 1", False),
+                               ("echo '  '", False), ("echo --dangerously-bypass-hook-trust", False)):
+                with self.subTest(says=says):
+                    fake.write_text(f"#!/bin/sh\n{says}\n")
+                    fake.chmod(0o755)
+                    info = subprocess.run([REPO / "adapters/codex.sh", "hooks"], env=env,
+                                          capture_output=True, text=True, check=True)
+                    self.assertEqual("fall back to screen rules" in info.stderr, warn, info.stderr)
 
     def test_fresh_home_fails_instead_of_declining_hook_review(self):
         source = (REPO / "tests/e2e-fresh.sh").read_text()
