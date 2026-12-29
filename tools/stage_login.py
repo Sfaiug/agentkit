@@ -412,14 +412,20 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
         sources, target_a, lock_dir, swap, *originals = prepare()
         src_b_data = read_b()
         lock_path = os.path.join(ensure_parent(lock_dir, create=False), ".stage-pair.lock")
+        raw_h_lock = str(config.harness_lock_path(Path(dst_b)))
         guard = _provider_guard()
         check_email = bool(guard or os.environ.get("AGENTKIT_FORBID_EMAILS"))
         lock_paths = tuple(_kc_lock_path(s) for s in kc_services) + ((_kc_lock_path(*guard),) if guard else ())
-        def destinations(lock_fd=None):
+        def destinations(lock_fd=None, harness_locked=False):
             targets = [t for t in (target_a, plan_dst(dst_b)) if t]
-            paths = targets + [lock_path]
+            h_lock = os.path.join(os.path.realpath(os.path.dirname(raw_h_lock)), os.path.basename(raw_h_lock))
+            paths = targets + [lock_path, h_lock]
             lock_ids = file_ids([lock_path], os.lstat) if lock_fd is None else file_ids([lock_fd], os.fstat)
-            ids, source_ids = file_ids(targets) + lock_ids, file_ids(sources + [src_b])
+            try: h_ids = file_ids([h_lock], os.lstat)
+            except PermissionError:
+                if harness_locked: raise
+                h_ids = []
+            ids, source_ids = file_ids(targets) + lock_ids + h_ids, file_ids(sources + [src_b])
             # each file written is its own, never another one written or a source; sources may share one
             if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
                     or len(set(ids)) < len(ids) or set(ids) & set(source_ids)):
@@ -452,7 +458,7 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
             # A seat can replace a config symlink while we wait. Resolve and check it under its lock.
             locks.enter_context(config.harness_lock(Path(dst_b)))
-            target_b = destinations(lock_fd)[-1]
+            target_b = destinations(lock_fd, harness_locked=True)[-1]
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
