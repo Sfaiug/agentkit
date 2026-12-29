@@ -1105,6 +1105,41 @@ class SelectionEvidence(Selection):
         self.times["pane.test"] = 2
         self.assertEqual(self._receipt(short), (["view.test", "limit.py", "pane.test"], saved))
 
+    def test_module_retry_needs_both_a_unique_source_name_and_a_reachable_reader(self):
+        sources = {"a/index.js": "old", "b/index.js": "old", ".config.js": "old"}
+        self._commit({**sources, "view.test": "old", "pane.test": "read('index.js')"}, "together")
+        self.base = self.head()
+        self.times = {"view.test": 3, "pane.test": 2, "limit.py": round_tests.LONGEST}
+        self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
+        for edits in (["a/index.js", "b/index.js"], [".config.js"], ["a/index.js"]):
+            if edits == ["a/index.js"]:
+                (self.wt / "compat.test").symlink_to("pane.test")
+            self._commit({**sources, "view.test": "new", **dict.fromkeys(edits, "import paint")}, "review")
+            head = self.head()
+            first = self._receipt(head)
+            self.assertEqual(first[0], ["view.test", "limit.py"])
+            with patch.object(verification_coedit, "_history") as walk:
+                self.assertEqual(self._receipt(head), first)
+                walk.assert_not_called()
+
+    def test_module_reference_keeps_a_full_receipt_readable(self):
+        from agentkit import verification_selection
+
+        head = self._module_review()
+        self.times["limit.py"] -= 20
+        self.times.update({f"part.py::case{i}": 1 for i in range(20)})
+        chosen, saved = self._receipt(head)
+        path = self.round_dir / f"selection-{head}.json"
+        path.unlink()
+        self.assertEqual(saved["tests"][-1]["reason"], "module_reference")
+        self.assertEqual(saved["coedit_matches"], ["pane.test"])
+        self.assertEqual(saved["module_matches"], ["pane.test"])
+        # Leave exactly the room the receipt had before adding the reader.
+        limit = len(json.dumps(dict(saved, tests=saved["tests"][:-1]))) + 1
+        with patch.object(verification_selection, "RECEIPT", limit):
+            self.assertEqual(self._receipt(head), (chosen, saved))
+            self.assertLessEqual(path.stat().st_size, limit)
+
     def test_module_reference_requires_an_uncovered_regular_whole_file(self):
         head = self._module_review()
         self.times["alert.t"] = round_tests.LONGEST

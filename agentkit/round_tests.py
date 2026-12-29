@@ -258,6 +258,8 @@ def _review(lp):
 def _publish(context, at, repository_id, line, proposals, observe):
     """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
     Defer observations used only for reporting until a receipt is about to be written."""
+    from . import verification_selection
+
     round_dir, run_id, rnd, head_sha = context
     dest, tmp, seen, items = Path(round_dir) / f"selection-{head_sha}.json", None, set(), []
     for name, reason, cost in proposals:
@@ -281,15 +283,23 @@ def _publish(context, at, repository_id, line, proposals, observe):
             "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
             "budget_seconds": LONGEST, "tests": items,
         }
-        payload.update((field, found) for field, found in observed.items() if found)
-        body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
-        if "module_matches" in payload:
-            from . import verification_selection
-            if len(body.encode("utf-8")) > verification_selection.RECEIPT:
-                without = json.dumps({k: v for k, v in payload.items() if k != "module_matches"},
-                                     sort_keys=True, allow_nan=False) + "\n"
-                if len(without.encode("utf-8")) <= verification_selection.RECEIPT:
-                    body = without
+        panels = {field: found for field, found in observed.items() if found}
+        body = json.dumps(payload | panels, sort_keys=True, allow_nan=False) + "\n"
+        if len(body) > verification_selection.RECEIPT:
+            # Keep the evidence for a selected reader. JSON escapes non-ASCII, so lengths are bytes.
+            options = [panels]
+            if seen.isdisjoint(panels.get("module_matches", ())):
+                panels.pop("module_matches", None)
+            elif len(panels) > 2:
+                options.append({key: panels[key] for key in ("coedit_matches", "module_matches")})
+            if panels:
+                options.append({})
+            for fields in options:
+                body = json.dumps(payload | fields, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n"
+                if len(body) <= verification_selection.RECEIPT:
+                    break
+            else:
+                return
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
                 mode="w", encoding="utf-8", delete=False) as fh:
@@ -558,12 +568,17 @@ def chosen(lp):
             if not eligible:
                 return
             root = Path(lp.wt).resolve(strict=True)
+
+            @cache
+            def resolved(name):
+                return os.path.relpath((root / name).resolve(), root)
+
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
             # Each # might start a smoke block or belong to a path linking to the reader.
             for other in _files((*tests, *red, *excused)):
                 while other:
-                    eligible.discard(os.path.relpath((root / other).resolve(), root))
+                    eligible.discard(resolved(other))
                     other = other.rpartition("#")[0]
 
             @cache
@@ -592,8 +607,13 @@ def chosen(lp):
 
             # Only walk history for a possible winner. All its peers still count towards a tie.
             eligible.difference_update(files, map(path_of, excluded))
-            if (not any(times[name] <= min(delivery_latency.TARGETS) and regular(name) for name in eligible)
-                    or module_prices().issuperset(reviewed.edited)):
+            if not eligible:
+                return
+            spellings = verification_patterns._spellings(reviewed.edited)
+            if module_prices().issuperset(spellings.values()):
+                return
+            eligible.difference_update(map(resolved, excluded))
+            if not any(times[name] <= min(delivery_latency.TARGETS) and regular(name) for name in eligible):
                 return
             readers = candidates(coedits())
             if readers and (matches := modules()) and matches[0] in readers:
