@@ -158,14 +158,31 @@ class ExpiredSample(HealthAfterMerge):
                      pr="https://github.com/acme/z-tool/pull/8")
         return first
 
+    def test_a_fallback_hears_the_notice_once_and_leaves_the_merge_owed(self):
+        first = self.two_projects()
+        with record.record(first) as current:
+            current.update(launched_session="damaged", handed_back=None, reported=False,
+                           handback_pending=True)
+        config.session_path("damaged").write_text("{")
+        self.merged(current["merge_sha"], name="older", age=watch.AFTER_MERGE_WINDOW + 900)
+
+        self.tick()
+        self.state = watch.load_state()
+        self.tick(NOW + 1)
+        self.assertEqual(len(self.lines), 2)
+        self.assertIn("first project expired", self.lines[0][1])
+        self.assertIn("second project expired", self.lines[1][1])
+        self.assertTrue(handback.owes_ending(record.read_state(first)))
+
     def test_a_sent_notice_marks_only_the_merge_its_seat_heard(self):
         for change in ("directory", "missing", "broken", {"pid": 4242}, {"run_id": "run-c"},
                        {"process_identity": {"boot": "other", "ticks": 42}},
                        {"merged": False}, {"merge_sha": "a" * 40}, {"delivery_sha": "b" * 40},
-                       {"launched_session": "other"}, None):
+                       {"launched_session": "other"}, {"launched_session": "damaged"}, None):
             with self.subTest(change=change):
                 self.setUp()
                 first = self.two_projects()
+                config.session_path("damaged").write_text("{")
                 path = first / "run.json"
                 with record.record(first) as current:
                     current.pop("handed_back")
