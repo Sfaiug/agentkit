@@ -188,6 +188,13 @@ class PrioritySample(unittest.TestCase):
             self.assertEqual(self.older(readings), (6, 2, 2, 1))
             self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
 
+    def test_missing_pressure_does_not_hide_a_run_promotion(self):
+        for weight, used in ((RUN_CPU_WEIGHT, 4), (MAX, 6)):
+            with self.after_last_read(lambda: self.weigh(self.run, weight)):
+                readings = self.sample(during=self.stalls.unlink)
+            self.assertEqual(self.older(readings), (used, 2, None, None))
+            self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+
     def test_peer_counters_must_stay_under_the_same_ancestors(self):
         self.tree("mid.slice/runs.slice")
         alias = self.root / "alias"

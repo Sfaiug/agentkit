@@ -2017,11 +2017,11 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         if scopes and all(path in rates for path in (*scopes, *stalls)):
             building = (_combine_rates(rates, scopes), _combine_rates(rates, stalls))
         same_layout = False
-        # Peers outside the runs slice affect only the shared budget, never a run's promotion.
-        steady = getattr(rates, "steady", set())
-        if layout is not None and set(targets).difference(siblings) <= steady:
+        if layout is not None:
             _, final = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
-            same_layout = idle is not None and layout == final and steady.issuperset(siblings)
+            # Only the shared budget needs every counter to be steady.
+            steady = getattr(rates, "steady", set())
+            same_layout = idle is not None and layout == final and steady.issuperset(targets)
             if final is not None and not same_layout:
                 # Only a confirmed promotion cancels a deduction, even across a rename.
                 top = {identity for weight, identity in final[-1].values() if weight >= CPU_WEIGHT_MAX}
