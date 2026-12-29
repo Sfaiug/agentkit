@@ -92,7 +92,7 @@ class Join(JoinBench):
             return answers.get(args[:2], (0, json.dumps("Work")))
 
         with patch.object(gitcall, "gh", side_effect=gh), patch.object(deliver, "time", clock), \
-                patch.object(history, "time", clock):
+                patch.object(roundloop, "time", clock), patch.object(history, "time", clock):
             history.start_run(run_id, repo="acme")
             history.open_step(run_id, "merge", 990)
             self.assertFalse(deliver.join_line(lp, lp.upstream, lambda: self.merge(lp)))
