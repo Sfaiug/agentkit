@@ -358,9 +358,10 @@ def _open():
     """Give this machine's owner back each folder in ~/code and ak's folder it cannot list or enter.
     rsync empties a folder to delete it: one shut here that the home has not got, as a test leaves
     one on a machine that was the home itself, would fail every pass.  Only once rsync has failed,
-    as the walk takes long, so the pass after it ends well."""
-    subprocess.run(["find", str(config.CODE), str(config.HOME), "-type", "d", "!", "-perm", "-u+rx",
-                    "-exec", "chmod", "u+rwx", "{}", ";"], stdin=subprocess.DEVNULL,
+    as the walk takes long, so the pass after it ends well.  The slash takes the walk into ak's
+    folder where that is a link, as rsync's own does."""
+    subprocess.run(["find", str(config.CODE), f"{config.HOME}/", "-type", "d", "!", "-perm",
+                    "-u+rx", "-exec", "chmod", "u+rwx", "{}", ";"], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
