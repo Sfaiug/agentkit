@@ -1606,18 +1606,27 @@ def gc(report, automatic=False):
                     elif item.get("throwaway") or item.get("whole"):
                         directory = Path(item["run"])
                         recovery = directory / record.RECOVERY_LOCK
-                        if (not retention.safe(directory) or recovery.is_symlink()
-                                or (recovery.exists() and not retention.safe(recovery))):
+                        delivery = directory / record.DELIVERY_LOCK
+                        if (not retention.safe(directory)
+                                or any(retention.present(lock) and not retention.safe(lock)
+                                       for lock in (recovery, delivery))):
                             continue
                         paths = retention.process_paths()
                         # Only our own lock creation can be discounted from the directory mtime.
                         # A writer can still publish between exclusive creation and flock.
-                        first_lock = item.get("undated", False) and not recovery.exists()
+                        undated = item.get("undated", False)
+                        first_recovery = undated and not recovery.exists()
+                        first_delivery = undated and not delivery.exists()
                         mtime = None
-                        if first_lock:
+                        if undated:
                             entries = run_entries(directory)
-                            mtime = directory.stat().st_mtime
-                        with record.recovery_lock(directory, create_only=first_lock):
+                            if first_recovery or first_delivery:
+                                mtime = directory.stat().st_mtime
+                        with (record.recovery_lock(directory, create_only=first_recovery),
+                              handback.delivery_lock(directory, wait=False,
+                                                     create_only=first_delivery) as delivery_held):
+                            if not delivery_held:
+                                continue
                             state = retention.read_json(directory / "run.json")
                             if (retention.fingerprint(directory / "run.json") != item["state_identity"]
                                     or retention.writer_active(state or {})
@@ -1627,7 +1636,7 @@ def gc(report, automatic=False):
                             if item.get("whole"):
                                 if not state or uncertain_checkout(state):
                                     continue
-                                if first_lock and entries != run_entries(directory):
+                                if undated and entries != run_entries(directory):
                                     continue
                                 # A resume can finish between reading the record and fingerprinting it.
                                 if not (run_aged_out(directory, state, time.time(), mtime)
@@ -1885,7 +1894,8 @@ def run_entries(directory):
     """Direct entries only, including a result replaced or extended under the same name."""
     with retention.reading(directory, directory=True) as fd:
         return {name: retention.fingerprint(directory / name)
-                for name in os.listdir(fd) if name != record.RECOVERY_LOCK}
+                for name in os.listdir(fd)
+                if name not in (record.RECOVERY_LOCK, record.DELIVERY_LOCK)}
 
 
 def run_timestamp(state):

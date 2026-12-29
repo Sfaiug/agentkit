@@ -984,7 +984,7 @@ def clear_delivery(state):
 
 
 @contextmanager
-def delivery_lock(run_dir, wait=True):
+def delivery_lock(run_dir, wait=True, *, create_only=False):
     """The one delivery an ending gets, held from deciding to say it until it is said.
 
     The loop that finished a run and the `ak watch` tick that found it unheard can both be
@@ -996,15 +996,18 @@ def delivery_lock(run_dir, wait=True):
     Reentrant within a thread, and counted here because flock is not: `mark_delivery` takes it
     for every write it makes, and `hand_back` holds it across the whole decision the write is
     the end of.  Yields whether it is held: without `wait`, False when another holds it.
-    What `run_record.after_release` was given runs once the outermost hold lets go.
+    What `run_record.after_release` was given runs once the outermost hold lets go.  With
+    `create_only`, fail if another caller already created the lock file.
     """
     held, mine = run_record.held_locks(), f"{run_dir}/{run_record.DELIVERY_LOCK}"
     if mine in held:
+        if create_only:
+            raise FileExistsError(mine)
         yield True
         return
     finish = None
     try:
-        with open(mine, "a") as lock:
+        with open(mine, "x" if create_only else "a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             except BlockingIOError:

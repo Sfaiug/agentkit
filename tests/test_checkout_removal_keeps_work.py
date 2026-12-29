@@ -3,6 +3,7 @@
 Real Git repositories; workers, GitHub, seats and process readings are fixtures.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext, redirect_stdout
 import io
 import os
@@ -12,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -561,6 +563,96 @@ class CheckoutRemoval(unittest.TestCase):
                     self.assertEqual(record.read_state(directory)["run_id"], directory.name)
                     self.assertTrue(wt.is_dir())
                     self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+    def test_old_run_collection_serializes_with_delivery_writers(self):
+        cleanup = gc.worktrees.run_repo_cleanup
+        for mode in ("prior-result", "recovery-only", "no-locks"):
+            with self.subTest(during_cleanup=mode):
+                directory, wt, state = self.checkout(
+                    f"during-{mode}", started_at=None, finished_at=None,
+                    handed_back=False, launched_session=None)
+                if mode == "prior-result":
+                    gc.handback.save_result(directory, "prior")
+                elif mode == "recovery-only":
+                    with record.recovery_lock(directory):
+                        pass
+                self._age_dir(directory, 34 * DAY)
+                saved = []
+
+                def deliver():
+                    with gc.handback.delivery_lock(directory, wait=False) as held:
+                        if held:
+                            gc.handback.save_result(directory, "updated result")
+                            saved.append((directory / "result.md").read_text())
+
+                def during_cleanup(*args, **kwargs):
+                    with ThreadPoolExecutor(1) as pool:
+                        pool.submit(deliver).result()
+                    return cleanup(*args, **kwargs)
+
+                with patch.object(gc.worktrees, "run_repo_cleanup", during_cleanup):
+                    removed = gc.gc(lambda _: None)
+                self.assertEqual(saved, [])
+                self.assertEqual(removed, [str(directory)])
+                self.assertFalse(directory.exists())
+                self.assertFalse(wt.exists())
+                self.assertEqual(self.git(self.repo, "branch", "--list", state["branch"]), "")
+
+        delivery_lock = gc.handback.delivery_lock
+        for mode in ("first-delivery", "existing-delivery"):
+            with self.subTest(before_delivery_lock=mode):
+                directory, wt, state = self.checkout(
+                    f"race-{mode}", started_at=None, finished_at=None,
+                    handed_back=False, launched_session=None)
+                with record.recovery_lock(directory):
+                    if mode == "existing-delivery":
+                        gc.handback.save_result(directory, "prior")
+                self._age_dir(directory, 34 * DAY)
+                published = False
+
+                def publish_before_lock(path, *args, **kwargs):
+                    nonlocal published
+                    if path == directory and not published:
+                        published = True
+                        with delivery_lock(path):
+                            gc.handback.save_result(path, "new result")
+                    return delivery_lock(path, *args, **kwargs)
+
+                with patch.object(gc.handback, "delivery_lock", publish_before_lock):
+                    self.assertEqual(gc.gc(lambda _: None), [])
+                self.assertEqual((directory / "result.md").read_text(), "new result")
+                self.assertTrue(wt.is_dir())
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+        when = time.time() - 34 * DAY
+        busy_dir, busy_wt, _ = self.checkout("busy-delivery", started_at=when, finished_at=when,
+                                             handed_back=False, launched_session=None)
+        gc.handback.save_result(busy_dir, "prior")
+        acquired, release = threading.Event(), threading.Event()
+
+        def hold_delivery():
+            with gc.handback.delivery_lock(busy_dir):
+                acquired.set()
+                release.wait()
+
+        with ThreadPoolExecutor(1) as pool:
+            holder = pool.submit(hold_delivery)
+            self.assertTrue(acquired.wait(timeout=5))
+            try:
+                self.assertEqual(gc.gc(lambda _: None), [])
+            finally:
+                release.set()
+                holder.result()
+        self.assertEqual((busy_dir / "result.md").read_text(), "prior")
+        self.assertTrue(busy_wt.is_dir())
+
+        linked_dir, _, _ = self.checkout("linked-delivery", started_at=when, finished_at=when,
+                                         handed_back=False, launched_session=None)
+        outside = self.root / "outside-delivery.lock"
+        (linked_dir / record.DELIVERY_LOCK).symlink_to(outside)
+        self.assertEqual(gc.gc(lambda _: None), [str(busy_dir)])
+        self.assertTrue(linked_dir.is_dir())
+        self.assertFalse(outside.exists())
 
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
