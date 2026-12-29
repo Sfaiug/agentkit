@@ -159,6 +159,32 @@ class LinePastOwnersText(EditorSeat):
         watch.type_at_prompt(self.seat, LINE, lambda _: None, cfg=self.cfg, typed=marks[0])
         self.assertEqual(self.sent, [LINE])
 
+    def test_finishing_a_line_whose_pane_closed_or_had_no_pid_never_retypes_into_another_pane(self):
+        from agentkit import handback, orch
+        for case in ("editor pane removed", "no pid at send"):
+            with self.subTest(case=case):
+                self.panes, self.selected = [PANE], PANE
+                self.typed.clear()
+                self.sent.clear()
+                self.show("" if case == "no pid at send" else DRAFT)
+                marks = []
+                tmux = lambda *args, c=case, **kw: (
+                    (124, "timed out") if c == "no pid at send"
+                    and args[-1] == "#{pane_id}\t#{pane_pid}" else self.tmux(*args, **kw))
+                with patch.object(orch, "tmux_out", tmux), \
+                        patch.object(watch, "_send_enter", return_value=False):
+                    watch.type_at_prompt(self.seat, DOCS, lambda _: None, cfg=self.cfg,
+                                         receipt=marks.append)
+                self.panes, self.selected = ["%8"], "%8"
+                self.show("")
+                self.typed.clear()
+                removed = lambda *args, **kw: (
+                    (1, "no such pane") if PANE in args else self.tmux(*args, **kw))
+                with patch.object(orch, "tmux_out", removed):
+                    self.assertTrue(handback.finish_typed(self.seat["name"], marks[0],
+                                                          lambda _: None, self.cfg))
+                self.assertEqual((self.typed, self.sent), ([], []))
+
     def test_a_line_the_screen_never_drew_is_told_by_its_editor_never_by_that_screen(self):
         self.buffers.update(kept(aside_editor.GIVEN))   # given back, its screen still empty
         self.show("")

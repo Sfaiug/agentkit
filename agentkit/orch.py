@@ -3195,11 +3195,16 @@ def side_chat_kept(name):
 
 
 def launch_pane(name, server):
-    """The pane our launch created, even if another window is active; None once it is gone."""
+    """The pane our launch created, even if another window is active; None once it is gone,
+    or "" when tmux did not answer in time."""
     rc, pane = tmux_out("show-options", "-qv", "-t", f"={name}:", PANE_OPTION, socket=server)
+    if rc not in (0, 1):
+        return ""
     if rc == 0 and re.fullmatch(r"%[0-9]+", pane):
         rc, owner = tmux_out("display-message", "-p", "-t", pane, "#{session_name}",
                              socket=server)
+        if rc not in (0, 1):
+            return ""
         if rc == 0 and owner == name:
             return pane
     return None
@@ -3228,11 +3233,14 @@ def running_panes():
 def harness_pane(name, server):
     """The pane our launch created (`launch_pane`); if it was removed, the session's current
     pane, as older launches used, by id: what is read there is what a respawn replaces,
-    whichever window the owner selects meanwhile.  None where tmux names none."""
+    whichever window the owner selects meanwhile.  None where tmux names none, or "" when a
+    lookup did not answer in time."""
     pane = launch_pane(name, server)
-    if pane:
+    if pane is not None:
         return pane
     rc, pane = tmux_out("display-message", "-p", "-t", f"={name}:", "#{pane_id}", socket=server)
+    if rc not in (0, 1):
+        return ""
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 

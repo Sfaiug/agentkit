@@ -16,6 +16,7 @@ from agentkit import config, gitcall, handback, land, orch, record, run, transit
 
 PR = "https://github.com/acme/widget/pull/7"
 DONE = {"state": "not_needed", "not_needed": "the fix is on main: " + "the whole reason " * 100}  # still compacted
+_REAL_ORCH = {name: getattr(orch, name) for name in ("find", "watching", "sessions")}
 
 
 class RunNotice(Sandbox):
@@ -249,6 +250,60 @@ class RunNotice(Sandbox):
                              if args[-1].endswith("\t#{pane_pid}") else self.tmux(*args, **kw)):
             watch.after_merge_checks(episodes, False, self.logs.append, now=100000)
         self.assertEqual((episodes["after_merge"], self.keys), ({}, []))
+
+    def test_retiring_a_notice_keeps_its_receipt_across_sibling_seats_and_pane_timeouts(self):
+        line = "nightly failed on main after this merge."
+        key = watch.after_merge_repo(PR)[3]
+        for case in ("same second", "other window", "no extra session lookup"):
+            with self.subTest(case=case):
+                self.composer, self.sent, self.keys = "", [], []
+                seats, marks, miss, listings = [self.seat], [], [], []
+
+                def tmux(*args, **kw):
+                    if kw.get("socket") == "":
+                        return 1, ""
+                    if args[0] == "list-sessions":
+                        listings.append(True)
+                        return (124, "timed out") if len(listings) == 3 else (
+                            0, "fix-api\t/tmp\t100\t0\t1\t$1")
+                    if args[0] == "list-panes":
+                        return 0, "fix-api\t0"
+                    if args[-1] == orch.PANE_OPTION:
+                        if miss and miss.pop():
+                            return 124, "timed out"
+                        return 0, "%2" if "=acme:" in args else "%1"
+                    if args[-1] == "#{session_name}":
+                        return 0, "acme" if "%2" in args else "fix-api"
+                    if args[-1] == "#{pane_id}":
+                        return 0, "%2" if case != "no extra session lookup" else "%1"
+                    if args[-1] == "#{pane_id}\t#{pane_pid}":
+                        return 0, "%2\t42" if "%2" in args else "%1\t41"
+                    return self.tmux(*args, **kw)
+
+                original = lambda s, **_kw: s.get("pane") != "%2" and s["name"] == "fix-api"
+                pane = lambda s, **_kw: "❯ " + self.composer + "\n" if original(s) else "Working"
+                orch_patches = ({**_REAL_ORCH, "tmux_out": tmux}
+                                if case == "no extra session lookup"
+                                else {"sessions": lambda: list(seats), "tmux_out": tmux})
+                with patch.multiple(orch, **orch_patches), \
+                        patch.multiple(watch, pane_text=pane, at_prompt=original):
+                    with patch.object(watch, "_send_enter", return_value=False):
+                        watch.type_at_prompt(self.seat, line, self.logs.append,
+                                             cfg=self.cfg, receipt=marks.append)
+                    self.keys.clear()
+                    listings.clear()
+                    episodes = {"after_merge": {key: {"pending": {
+                        "source": "checks", "session": "fix-api", "typed": marks[0]}}}}
+                    if case == "same second":
+                        seats.insert(0, dict(self.seat, name="acme"))
+                    elif case == "other window":
+                        miss.append(True)
+                    for tick in range(3):
+                        watch.after_merge_checks(episodes, False, self.logs.append, now=100000 + tick)
+                        seats[:] = [self.seat]
+                self.assertEqual((episodes["after_merge"], self.sent, self.keys), ({}, [line], ["Enter"]))
+                if case == "no extra session lookup":
+                    self.assertLessEqual(len(listings), 3)
 
     def test_a_report_finishing_after_failure_delivery_keeps_the_whole_notice(self):
         directory, state = self.result(merged=True, pr=PR, repo=str(self.root), finished_at=9999,

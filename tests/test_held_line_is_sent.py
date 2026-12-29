@@ -102,6 +102,12 @@ class HeldLineIsSent(Seats):
             self.assertFalse(self.type(FIRST, receipt=marks.append))
         with running(42):       # reopened in place, its composer empty
             self.assertTrue(handback.finish_typed(SEAT, marks[0], lambda _: None, self.cfg))
+        for first in ((0, f"{PANE}\t41"), (124, "")):   # respawn after lookup, or lookup timeout
+            reads = []
+            with patch.object(orch, "tmux_out", lambda *args, f=first, r=reads, **kw: (
+                    (r.append((0, f"{PANE}\t42") if r else f), r[-1])[1]
+                    if args[-1].endswith("\t#{pane_pid}") else tmux(*args, **kw))):
+                self.assertFalse(handback.finish_typed(SEAT, marks[0], lambda _: None, self.cfg))
         self.assertEqual((self.typed, self.keys), ([FIRST], []))
         self.draw(FIRST)
         with running(41):

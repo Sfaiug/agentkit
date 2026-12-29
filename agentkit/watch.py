@@ -1765,13 +1765,26 @@ def _same_pane(session):
             or orch.harness_pane(session["name"], orch.seat_socket(session)) == session["pane"])
 
 
+def _pane_gone(session, pane):
+    """Whether tmux says that pane is no longer in that seat's session."""
+    rc, out = orch.tmux_out("list-panes", "-s", "-t", f"={session['name']}:",
+                            "-F", "#{pane_id}", socket=orch.seat_socket(session))
+    return rc == 0 and pane not in out.splitlines()
+
+
 def pinned(session):
     """That seat held to its harness's pane (`_harness_session`), by id: what is read and typed for
     one line goes to that pane, whichever pane the owner selects; as it was where tmux cannot say.
     With it, in the same ask, the pane's process (`pid`), where this ask has tmux say it: a
     harness started there since, respawned in place or its session made again within the second,
     runs under another, and so matches no mark of a line typed before (`type_at_prompt`)."""
-    session = _harness_session(session)
+    pane = session.get("pane")
+    if not pane and not any(session.get(key) for key in orch.CLOSED):
+        pane = orch.harness_pane(session["name"], orch.seat_socket(session))
+        if pane == "":
+            return {key: value for key, value in session.items() if key != "pid"}
+        if pane:
+            session = dict(session, pane=pane)
     rc, out = orch.tmux_out("display-message", "-p", "-t", _pane(session),
                             "#{pane_id}\t#{pane_pid}", socket=orch.seat_socket(session))
     pane, _, pid = out.partition("\t")
@@ -6707,6 +6720,9 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
     `ak notify needs` holds none of this back: the seat works on what does not wait on the
     answer, which only the owner's own prompt gives (`notify.progress`).  A line `too_long`
     refuses is never typed, only logged; one typed before that still gets its Enter.
+    With `typed` and no `receipt`, only that mark is finished: a seat reopened, a pane running
+    another process or an editor pane that closed leaves nothing to finish, and the line is
+    never typed again.
     With a `receipt`, a seat whose harness's server takes lines gets no key but a move's (`_offer_main`).
     A line typed may ask for a refused turn too (`refused_too`): its mark holds it as typed, and
     `text` is taken either way.
@@ -6717,19 +6733,37 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         arrived = offer_arrived(session["name"], typed, cfg)
         if arrived is None:
             return False
-        if arrived and typed["line"] == text or not arrived and receipt is None:
+        if receipt is None or arrived and typed["line"] == text:
             return True     # an earlier line's arrival tells nothing of this one
     if isinstance(typed, dict) and typed.get("line") == line + REFUSED_TOO:
         text = typed["line"]
+    finish = isinstance(typed, dict) and receipt is None
     if isinstance(typed, dict) and typed.get("pane"):
         # ak's editor's line is in the pane its mark names, whichever the owner selects since:
         # it is that pane's process the mark names
         there = pinned(dict(session, pane=typed["pane"]))
+        if finish and (typed.get("seat") != session.get("created") or typed.get("line") != text):
+            return True
+        if finish and "pid" not in there and _pane_gone(session, typed["pane"]):
+            return True
         if typed == dict(_mark(there, text), pane=typed["pane"]):
             return _line_left(there, text, log, cfg, _respawned(there, stale), answered)
+        if finish:
+            if "pid" in there:
+                if "pid" in typed and there["pid"] != typed["pid"]:
+                    return True     # that pane runs another process now
+                return _line_left(there, text, log, cfg, _respawned(there, stale), answered)
+            return False            # tmux could not confirm the pane's process yet
+    if finish and not session.get("pane") and not any(session.get(key) for key in orch.CLOSED):
+        pane = orch.harness_pane(session["name"], orch.seat_socket(session))
+        if pane == "":
+            return False            # tmux did not answer which pane is the harness's: retry
+        if pane:
+            session = dict(session, pane=pane)
     session = pinned(session)
     stale = _respawned(session, stale)
-    if typed == _mark(session, text):
+    if (typed == _mark(session, text)
+            or finish and typed == {"line": text, "seat": session.get("created")}):
         with notify.session_lock(session["name"]) as held:
             # another pass's Enter, sent outside this lock, can be drawn late: as that pass's own
             # retry (`type_checked`), one more goes only to a line still there SENT_WAIT on
@@ -6754,6 +6788,12 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
         # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
+    if finish:
+        # Finish-only never types a line again: another seat birth, line or pane process means
+        # the harness it went into ended; a missing PID means tmux could not confirm it yet.
+        return (typed.get("seat") != session.get("created")
+                or typed.get("line") != text
+                or "pid" in session and session["pid"] != typed.get("pid"))
     text, overtaken = line, stale
     # a move's line begins no turn, so it waits for no relaunch's and for no pause's end
     source = "move" if switch else source
@@ -11942,9 +11982,10 @@ def after_merge_checks(state, dry_run, log, now=None):
                 mark = pending.get("typed")
                 if not dry_run and isinstance(mark, dict) and mark.get("line"):
                     # Finish text already typed before discarding the receipt that owns it.
-                    seat = next((s for s in orch.sessions() if after_merge_live(s)
-                                 and s.get("created") == mark.get("seat")), None)
-                    if seat and not handback.finish_typed(seat["name"], mark, log):
+                    seats = [s for s in orch.sessions() if after_merge_live(s)
+                             and s.get("created") == mark.get("seat")]
+                    if not all([type_at_prompt(seat, mark["line"], log, typed=mark)
+                                for seat in seats]):
                         continue
                 episode.pop("pending", None)
                 if not episode and episodes.get(key) is episode:
