@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_capacity_shared_demand import SharedDemandFixture
+from test_capacity_shared_reserve import age_turns
 from agentkit import config, gate, host
 
 
@@ -19,6 +20,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
             with patch.object(host, "cpu_room", side_effect=AssertionError("first piece")):
                 first = held.take(lambda: False)
             self.assertIsNotNone(first)
+            age_turns(held)    # granted long enough ago that each piece looks again
             yield held, first
 
     def take(self, held, waits, during=lambda: None, recover=None):
