@@ -401,9 +401,9 @@ class ElsewhereToo(Groups):
 
     def test_a_remote_timeout_leaves_the_local_run_its_limit(self):
         self.machine()
-        clock = SimpleNamespace(monotonic=lambda: 0, time=time.time)
+        clock = SimpleNamespace(now=0, monotonic=lambda: clock.now, time=time.time)
         def timeout(*_args, **_kw):
-            clock.monotonic = lambda: 60
+            clock.now = 60
             return worker.TIMEOUT, "", True
         with patch.object(roundloop, "time", clock), patch.object(worker, "limited", timeout), \
                 patch.object(gate, "run_done_when", return_value=(True, "local")) as here:
