@@ -116,6 +116,12 @@ class SideChat(MainResult):
         for caller in (self.run_ending, self.interruption, self.job_result, self.wait_end):
             self.told_once(*caller())
 
+    def test_told_once_in_a_reopened_main_not_prompted_yet(self):
+        self.reopened("main", self.root)
+        self.pane = "Side chat\n\n› Ask Codex\n  Astra high · /acme"     # no draft holds a key back
+        self.told_once(*self.wait_end())
+        self.test_told_once_main_is_idle()
+
     def test_what_arrives_after_the_idle_read_holds_the_line(self):
         pause = lambda on: lambda: config.set_seat_paused("acme", on)
         card = lambda: looker.record("acme", "PermissionRequest", "Bash", "")
@@ -397,6 +403,22 @@ class SideChat(MainResult):
             self.assertIn(expected_method, wire())
             self.assertEqual(self.queued, ["main"] if self.goal is None else [])
             self.assertIsNotNone(watch.seat_read("acme").get("safety_pause"))
+
+    def test_a_safety_retry_waits_for_the_line_a_relaunch_marked(self):
+        with self.path.open("a") as out:
+            out.writelines(json.dumps(entry) + "\n" for entry in failed("codex", "cyber_policy", None, "Declined."))
+        self.reopened("main", self.root)
+        cfg = self.cfg | {"continue_safety_pause": True}
+        watch.seat_write("acme", midturn={"boot": watch.boot_id(), "at": 9990, "line": watch.ASKED_LINE})
+        with patch.object(config, "load", return_value=cfg):
+            for self.goal, heard in (None, False), ("blocked", False), (None, True):
+                if heard:
+                    config.stop_path("acme").write_text(json.dumps({"turn": 10000}))    # its prompt hook's stamp
+                self.assertTrue(watch.safety_continued(cfg, self.seats[0], "codex", False, QUIET))
+                self.assertEqual(self.queued, ["main"] * heard)
+                self.assertNotIn("thread/goal/set", [unframe(sent).get("method") for sent in self.sent
+                                                     if not sent.startswith(b"GET ")])
+                self.assertEqual(watch.seat_read("acme").get("safety_pause") is not None, heard)
 
     def test_beside_a_goal_paused_before_the_refused_turn_the_line_is_queued(self):
         cfg, answer, asked = self.cfg.copy(), self.answer, []

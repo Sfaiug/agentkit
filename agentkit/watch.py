@@ -8605,6 +8605,7 @@ def safety_continued(cfg, session, harness, dry_run, log):
                                     # the seat and switch as they stand now: this pass read them earlier,
                                     # and the switch last, as the refusal can wait on the seat's server
                                     lambda: refusal(held) == found
+                                    and not relaunch_first(held, safety_line(held))
                                     and config.continue_safety_pause(config.load()),
                                     deadline=time.monotonic() + SENT_WAIT, refused=True, beside=found[2])
         if sent == "unsent":
