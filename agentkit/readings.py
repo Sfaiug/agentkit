@@ -188,7 +188,8 @@ def simulated_reserve(until, floor_mb):
             window.append((at, free))
     if len(falls) < 2:
         return None
-    return math.ceil(max(floor_mb, 2 * sorted(falls.values())[-2])), len(falls)
+    peak = Fraction(sorted(falls.values())[-2])  # Doubling even a finite float can overflow.
+    return max(floor_mb, math.ceil(2 * peak)), len(falls)
 
 
 def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):

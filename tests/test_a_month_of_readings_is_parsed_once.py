@@ -40,6 +40,10 @@ class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
             self.assertEqual(readings.simulated_reserve(until, 0), (9001, 3))
             self.assertEqual(readings.simulated_reserve(until, 10000), (10000, 3))
             self.assertIsNone(readings.simulated_reserve(start + DAY, 0))
+            for dt in (-H, DAY - H):
+                lines.append(_row(start + dt, ("acme",), 1, dfree=1e308))
+            path.write_text("\n".join(lines))
+            self.assertEqual(readings.simulated_reserve(until, 0), (2 * int(1e308), 3))
 
     def test_each_disk_has_its_own_gaps_and_last_valid_value_raw_and_packed(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
