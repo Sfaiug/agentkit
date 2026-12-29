@@ -14,6 +14,7 @@ stage (`test_handback.HandBack`), the composer stage (`test_run_notice_fits_a_co
 and the after-merge probe stage (`test_health_after_merge.HealthAfterMerge`).
 """
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -294,35 +295,29 @@ class InTheComposer(RunNotice):
                         self.assertTrue(record.read_state(directory).get("decision_typed"))
                         state = {"own": {PR: {"session": "fix-api", "decision": None, "done": False}}}
                         view = {"state": status, "number": 7, "reviewDecision": decision}
+                        recorded = []
+                        real_record = handback.record_decision
+
+                        def counting(*args, **kwargs):
+                            recorded.append(kwargs.get("merged", False))
+                            return real_record(*args, **kwargs)
+
                         with patch.object(watch, "pages", return_value=([], "")), \
                                 patch.object(watch, "gh_json", return_value=(view, "")), \
-                                patch.object(handback, "record_decision",
-                                             side_effect=AssertionError("re-recorded")):
+                                patch.object(handback, "start_followups") as starts, \
+                                patch.object(handback, "record_decision", side_effect=counting):
                             watch.outgoing(state, "me", False, self.logs.append)
                             if how == "lost_enter":
                                 self.assertEqual(self.composer, "")
                                 watch.outgoing(state, "me", False, self.logs.append)
+                        starts.assert_not_called()
+                        self.assertEqual(recorded, [False])
                     self.assertEqual([line.split(" -- ")[0] for line in self.sent], [old])
-                    self.assertNotIn("decision_typed", record.read_state(directory))
+                    saved = record.read_state(directory)
+                    self.assertEqual(saved["merge_note"], f"PR #7: {reason}")
+                    self.assertNotIn("decision_typed", saved)
                     self.assertEqual(state["own"][PR]["decision"] if status == "OPEN" else state["own"][PR]["done"],
                                      "CHANGES_REQUESTED" if status == "OPEN" else True)
-
-        # A compacted old receipt (huge title) for the same decision confirms without retyping.
-        self.sent.clear()
-        self.composer = ""
-        directory, _ = self.result("run-compact-same", pr=PR, foreign=True, merged=False,
-                                   no_merge=False, reported=True, handed_back=9991)
-        huge = "PR #7 " + "title " * 200 + ": the maintainer requested changes"
-        with patch.object(transitions, "run_for_pr",
-                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
-            reads = iter([False, True])
-            with patch.object(watch, "pane_unread", side_effect=lambda *_a: next(reads, False)):
-                self.assertFalse(watch.say(False, self.logs.append, huge, PR, "fix-api"))
-            self.assertIn("the maintainer decided on its PR.", self.sent[0])
-            self.assertTrue(watch.say(False, self.logs.append,
-                                      "PR #7: the maintainer requested changes", PR, "fix-api"))
-        self.assertEqual(len(self.sent), 1)
-        self.assertNotIn("decision_typed", record.read_state(directory))
 
         # A restarted seat does not match the prior titled receipt and gets the new title-less line.
         self.sent.clear()
@@ -396,23 +391,96 @@ class InTheComposer(RunNotice):
                                      [old, f"PR #7: {reason}"])
                     self.assertNotIn("decision_typed", record.read_state(directory))
 
-        # A compacted old receipt for changes requested does not suppress a later close.
-        self.sent.clear()
-        self.composer = ""
-        directory, _ = self.result("run-compact-diff", pr=PR, foreign=True, merged=False,
+        # A generic compact receipt from an earlier decision never swallows a later close or
+        # merge, even when the old watcher already overwrote merge_note with the shorter title.
+        adapters = self.root / "adapters"
+        adapters.mkdir()
+        (adapters / "short.toml").write_text("[screen]\nfolds_over = 256\n")
+        old_long = ("PR #7 Improve parser diagnostics for malformed input in configuration files "
+                    "and command line flags: the maintainer requested changes")
+        with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}):
+            for status, reason in (("CLOSED", "closed by the maintainer without a merge"),
+                                   ("MERGED", "merged by the maintainer")):
+                with self.subTest(compact_status=status):
+                    self.sent.clear()
+                    self.composer = ""
+                    directory, _ = self.result(f"run-compact-{status}", pr=PR, foreign=True,
+                                               merged=False, no_merge=False, reported=True,
+                                               handed_back=9991)
+                    with patch.object(transitions, "run_for_pr",
+                                      side_effect=lambda _u, d=directory: (d, record.read_state(d))):
+                        reads = iter([False, True])
+                        with patch.object(watch, "pane_unread",
+                                          side_effect=lambda *_a, r=reads: next(r, True)):
+                            self.assertFalse(watch.say(False, self.logs.append, old_long, PR, "fix-api"))
+                            self.assertFalse(watch.say(False, self.logs.append, f"PR #7 Fix api: {reason}",
+                                                       PR, "fix-api", merged=status == "MERGED"))
+                        state = {"own": {PR: {"session": "fix-api", "decision": None, "done": False}}}
+                        view = {"state": status, "number": 7, "reviewDecision": None}
+                        with patch.object(watch, "pages", return_value=([], "")), \
+                                patch.object(watch, "gh_json", return_value=(view, "")):
+                            watch.outgoing(state, "me", False, self.logs.append)
+                            watch.outgoing(state, "me", False, self.logs.append)
+                    self.assertTrue(state["own"][PR]["done"])
+                    self.assertEqual(len(self.sent), 2)
+                    self.assertIn("the maintainer decided on its PR.", self.sent[0])
+                    self.assertTrue(self.sent[1].startswith(f"PR #7: {reason} -- "))
+                    self.assertNotIn("decision_typed", record.read_state(directory))
+
+    def test_a_fresh_poll_replaces_a_titled_merge_note_before_handback_formats_it(self):
+        for number, status, reason in (
+                (7, "OPEN", "the maintainer requested changes"),
+                (8, "CLOSED", "closed by the maintainer without a merge")):
+            with self.subTest(number=number, status=status):
+                self.sent.clear()
+                self.keys.clear()
+                url = PR[:-1] + str(number)
+                directory = self.ended(f"run-{number}", owner="fix-api", pr=url, foreign=True,
+                                       merged=False, handback_pending=True)
+                with patch.object(watch, "at_prompt", return_value=False):
+                    self.assertFalse(watch.say(False, self.logs.append,
+                                               f"PR #{number} Edited by maintainers: {reason}",
+                                               url, "fix-api"))
+                    state = {"own": {}}
+                    view = {"state": status, "number": number,
+                            "reviewDecision": "CHANGES_REQUESTED" if status == "OPEN" else None}
+                    with patch.object(watch, "pages", return_value=([], "")), \
+                            patch.object(watch, "gh_json", return_value=(view, "")):
+                        watch.outgoing(state, "me", False, self.logs.append)
+                self.assertFalse(record.read_state(directory).get("decision_typed"))
+                if status == "OPEN":
+                    watch.offer_endings(self.logs.append)
+                    line = self.sent[0]
+                else:
+                    line = handback.riding("fix-api")
+                self.assertIn(f"PR #{number}: {reason}", line)
+                self.assertNotIn("Edited by maintainers", line)
+
+    def test_a_pending_receipt_retires_when_review_returns_to_its_last_status(self):
+        directory, _ = self.result("run-retire", pr=PR, foreign=True, merged=False,
                                    no_merge=False, reported=True, handed_back=9991)
-        huge = "PR #7 " + "title " * 200 + ": the maintainer requested changes"
-        with patch.object(transitions, "run_for_pr",
-                          side_effect=lambda _u, d=directory: (d, record.read_state(d))):
-            with patch.object(orch, "tmux_out", side_effect=self.enter_lost):
-                self.assertFalse(watch.say(False, self.logs.append, huge, PR, "fix-api"))
+        state = {"own": {}}
+
+        def tick(decision):
+            view = {"state": "OPEN", "number": 7, "reviewDecision": decision}
+            with patch.object(watch, "pages", return_value=([], "")), \
+                    patch.object(watch, "gh_json", return_value=(view, "")):
+                watch.outgoing(state, "me", False, self.logs.append)
+
+        tick("APPROVED")
+        reads = iter([False, True])
+        with patch.object(watch, "pane_unread", side_effect=lambda *_a: next(reads, False)):
             self.assertFalse(watch.say(False, self.logs.append,
-                                       "PR #7: closed by the maintainer without a merge", PR, "fix-api"))
-            self.assertTrue(watch.say(False, self.logs.append,
-                                      "PR #7: closed by the maintainer without a merge", PR, "fix-api"))
+                                       "PR #7 Fix API validation: the maintainer requested changes",
+                                       PR, "fix-api"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(record.read_state(directory).get("decision_typed"))
+        tick("APPROVED")
+        self.assertNotIn("decision_typed", record.read_state(directory))
+        tick("CHANGES_REQUESTED")
         self.assertEqual(len(self.sent), 2)
-        self.assertIn("the maintainer decided on its PR.", self.sent[0])
-        self.assertTrue(self.sent[1].startswith("PR #7: closed by the maintainer without a merge -- "))
+        self.assertTrue(self.sent[1].startswith("PR #7: the maintainer requested changes -- "))
+        self.assertEqual(state["own"][PR]["decision"], "CHANGES_REQUESTED")
 
     def test_a_merged_line_left_in_the_composer_is_sent_and_holds_no_later_ending_back(self):
         directory, state = self.result("run-m", merged=True, pr=PR, no_merge=False)

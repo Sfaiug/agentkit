@@ -10860,13 +10860,14 @@ def outgoing(state, me, dry_run, log):
               and own.get("decision") != "CHANGES_REQUESTED"):
             if say(dry_run, log, f"{label}: the maintainer requested changes", url, session):
                 own["decision"] = "CHANGES_REQUESTED"
-        elif view.get("reviewDecision") and own.get("decision") != view.get("reviewDecision"):
+        elif view.get("reviewDecision") != "CHANGES_REQUESTED":
             # the line an earlier decision left unsent in the seat's composer gets its Enter
-            # first, or the next tick comes back here (`sent_pending`)
-            run_dir, run_state = transitions.run_for_pr(url)
-            if dry_run or sent_pending(run_dir, run_state, log):
-                own["decision"] = view.get("reviewDecision")
-                own["decision_at"] = time.time()
+            # first, or the next tick comes back here (`sent_pending`), even when the review
+            # returns to the last acknowledged status
+            if dry_run or sent_pending(*transitions.run_for_pr(url), log):
+                if view.get("reviewDecision") and own.get("decision") != view.get("reviewDecision"):
+                    own["decision"] = view.get("reviewDecision")
+                    own["decision_at"] = time.time()
 
 
 def sent_pending(run_dir, run_state, log):
@@ -10886,7 +10887,8 @@ def sent_pending(run_dir, run_state, log):
 
 def _same_decision(saved, current):
     """Whether `saved` is `current`, or an older ak's title-bearing form (`PR #<n> <title>: ...`)
-    of the same PR and decision, so a retry across the update neither re-records nor retypes it."""
+    of the same PR and decision, so a retry across the update confirms its typed receipt without
+    retyping it."""
     if saved == current:
         return True
     if not isinstance(saved, str):
@@ -10918,10 +10920,10 @@ def say(dry_run, log, text, url, session, merged=False):
         return False
     run_dir, run_state = transitions.run_for_pr(url)
     note = " ".join(text.split())
-    prior_note = run_state.get("merge_note") if run_dir else None
-    if run_dir and not (_same_decision(prior_note, note)
+    if run_dir and not (run_state.get("merge_note") == note
                         and (not merged or run_state.get("merged"))):
-        handback.record_decision(run_dir, run_state, text, merged=merged)
+        handback.record_decision(run_dir, run_state, text,
+                                 merged=merged and not run_state.get("merged"))
         log(f"recorded on run {run_dir.name}: {text}")
     def kept(mark):
         # a line typed and never seen sent gets only its Enter from the next tick
@@ -10965,11 +10967,7 @@ def say(dry_run, log, text, url, session, merged=False):
         line = notice()
         held_line = held.get("line", "").removesuffix(REFUSED_TOO) if isinstance(held, dict) else ""
         keyed_line = terminal_mod.keyed(line).removesuffix(REFUSED_TOO)
-        same_held = bool(held_line) and (
-            _same_decision(held_line, keyed_line)
-            or (bool(run_dir) and prior_note != note and _same_decision(prior_note, note)
-                and held_line.startswith(
-                    f"run {run_dir.name}: the maintainer decided on its PR. Result: ")))
+        same_held = bool(held_line) and _same_decision(held_line, keyed_line)
         if held and not same_held:
             if not finished():
                 return False
