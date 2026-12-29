@@ -11,7 +11,6 @@ launch.
 
 import os
 from pathlib import Path
-import re
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -104,14 +103,13 @@ class RoundsPerPr(Sandbox):
                     "evidence": {"run": proof, "commit": "abc"}}
         self.earlier("20260101-0100-a", 1, review_records=[found("missing", 1), found("mended", 2, "true"), {"kind": "done"}])
         self.earlier("20260101-0200-b", 1, change="20260101-0100-a", review_records=[found("missing still", 3)])
-        self.earlier("20260101-0300-c", 1, review_pr=URL, review_records=[],
-                     review_pending={"round": 2, "earlier": [found("of its last review", 4)]})
+        self.earlier("20260101-0300-c", 1, review_pr=URL, review_pending={"earlier": [found("of its last", 4)]})
         self.enterContext(patch.object(prompts, "replay_findings", lambda _lp, rows, _head: [
             (row, {}, row["evidence"]["run"] == "false") for row in rows]))
         for state, said in (({"change": "20260101-0100-a"}, "missing still (stood at a.py:3 on abc)"),
-                            ({"review_pr": URL}, "of its last review (stood at a.py:4 on abc)"), ({}, None)):
+                            ({"review_pr": URL}, "of its last (stood at a.py:4 on abc)"), ({}, None)):
             text = prompts.left_broken(SimpleNamespace(state=state, run_dir=config.RUNS / "new"), "head")
-            self.assertEqual(re.findall("\n- (.+)", text), [said] if said else [])
+            self.assertEqual([line[2:] for line in text.splitlines() if line[:2] == "- "], [said] if said else [])
 
     def test_a_run_in_the_repository_itself_is_its_own_change(self):
         repo = self.root / "acme"

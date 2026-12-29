@@ -640,7 +640,7 @@ def reviewed_before(lp, before, head):
 
 
 def earlier_findings(state):
-    """The blocking findings the last review handed in, as weighed then: the copy the next review
+    """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
     pending = state.get("review_pending")
     if isinstance(pending, dict) and isinstance(pending.get("earlier"), list):
@@ -650,10 +650,9 @@ def earlier_findings(state):
 
 
 def left_broken(lp, head):
-    """What the first review of a run hears of the others on its change or pull request: each finding
-    their last reviews blocked on whose proof fails on `head` as it did.  Nobody else says it: of 31
-    that relaunched tasks inherited 9 still failed in what merged (Dec 2026).  None blocks by itself,
-    as a task may drop one on purpose."""
+    """What a run's first review hears of the others on its change or pull request: each finding their
+    last reviews blocked on whose proof fails on `head` as it did.  Of 31 that relaunched tasks inherited
+    9 still failed in what merged (Dec 2026).  None blocks by itself: a task may drop one on purpose."""
     rows = {(row["path"], row["evidence"]["run"]): row for state in transitions.runs_on(
         pr=lp.state.get("review_pr"), change=lp.state.get("change"), exclude=lp.run_dir)
         for row in earlier_findings(state) if "run" in (row.get("evidence") or {})}
