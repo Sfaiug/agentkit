@@ -73,6 +73,9 @@ class ModelRowsFold(unittest.TestCase):
         shown, label = opus(self.term.screen())
         column = shown[3].index("medium") + 1
         row = label + 3
+        # The resize put this cell under the click that opened models. Leave it before returning.
+        self.term.type(f"\x1b[<35;{column};{row - 1}M")
+        self.term.wait("⏎ efforts")
         self.term.type(f"\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m")
         self.term.wait("│[■]medium")       # its list dropped open
         self.term.keys("Escape")
