@@ -613,8 +613,13 @@ def drop_remote_branch(state, report):
         return keep(f"{repo} is not a safe git repository")
     ref = f"refs/heads/{branch}"
     try:
+        env = gitcall.project_env(repo)
+        # Let pre-push hooks change checkouts without letting the push find a parent repo.
+        parent = str(Path(repo).parent)
+        if os.pathsep not in parent:
+            env.update(GIT_DIR=None, GIT_CEILING_DIRECTORIES=parent)
         code, out = gitcall.git_out(repo, "push", f"--force-with-lease={ref}:{sha}",
-                                    "origin", "--delete", ref, env=gitcall.project_env(repo))
+                                    "origin", "--delete", ref, env=env)
     except (gitcall.Stopped, config.Error, OSError, subprocess.SubprocessError) as exc:
         code, out = 1, exc
     if code != 0:
