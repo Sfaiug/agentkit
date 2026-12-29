@@ -386,6 +386,63 @@ class Parked(unittest.TestCase):
         self.assertIn(admission, table)
         self.assertIn("exhausted · resumes when a reviewer is eligible", table)
 
+    def test_status_keeps_the_retry_word_and_reason_together_for_one_draw(self):
+        from agentkit import terminal
+        at = self.now + 300
+        self.receipt("acme", error_retry_at=at, error_since=self.now - 7200, error="transport failed")
+        self.receipt("widget", state="waiting", waiting_on={"ref": "origin/stable"},
+                     finished_at=self.now - 180, error="merge conflict")
+        seat = config.session_path("seat")
+        saved = seat.read_bytes()
+        rows = status.status_rows
+
+        def close_after_rows(*args, **kwargs):
+            result = rows(*args, **kwargs)
+            seat.unlink()
+            return result
+
+        def draw(args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.cmd_status(args), 0)
+            return [terminal.plain(line) for line in out.getvalue().splitlines()]
+
+        with patch.object(time, "time", return_value=self.now), \
+                patch.object(terminal, "content_width", return_value=100):
+            for args in ([], ["--why"], ["--plain"]):
+                with self.subTest(args=args):
+                    seat.write_bytes(saved)
+                    with patch.object(status, "status_rows", close_after_rows):
+                        lines = draw(args)
+                    for name, note, age in (
+                            ("acme", f"error · retry {time.strftime('%H:%M', time.localtime(at))}", "1m"),
+                            ("widget", "waiting · retry after the next merge to origin/stable", "3m")):
+                        row = next(line for line in lines if line.startswith(name + " "))
+                        self.assertIn("waiting", row.split()[:2] if args == ["--plain"] else row)
+                        explanation, = [line for line in lines if note in line]
+                        self.assertIn("session seat exists", explanation)
+                        self.assertIn(f"waiting {age}", explanation)
+                    seat.unlink(missing_ok=True)
+                    lines = draw(args)
+                    self.assertIn("needs you", next(line for line in lines if line.startswith("acme ")))
+                    self.assertIn("done", next(line for line in lines if line.startswith("widget ")))
+                    self.assertTrue(any("run acme parked: transport failed" in line for line in lines))
+                    self.assertTrue(any("run widget parked: merge conflict" in line for line in lines))
+
+    def test_status_by_id_shows_the_retry_as_reaped_after_the_look(self):
+        directory = self.receipt("acme", error_retry_at=self.now + 300, error="transport failed")
+        reap = handback.reap
+
+        def tick_then_reap(run_dir, state):
+            with record.record(run_dir) as current:
+                transitions.drop_error_retry(current)
+            return reap(run_dir, state)
+
+        with patch.object(handback, "reap", tick_then_reap), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status([directory.name]), 0)
+        self.assertIn("needs you", out.getvalue())
+        self.assertIn("run acme parked: transport failed", out.getvalue())
+        self.assertNotIn("recovery_acknowledged_at", record.read_state(directory))
+
     def test_parked_run_without_schedule_reads_needs_you(self):
         run_dir = self.receipt("20260922-1213-parked", worktree=False,
                                error="task.md: no `## Done when` section")
