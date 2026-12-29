@@ -26,7 +26,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
-from . import suite_times, terminal, transitions, turns
+from . import machine_setup, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
 from . import waiter
@@ -723,6 +723,8 @@ def _gates_admit(state, readings, is_first, holders):
             load = host._reading(readings, "load", "load1", "load_1m")
             state["slot_wait_reason"] += f", load {_load(load)}"
         return False
+    if machine_setup.pending(state.get("repo")):
+        return _held(state, f"waiting for {Path(state['repo']).name}'s setup on this machine", "setup")
     return True
 
 

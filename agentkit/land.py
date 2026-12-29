@@ -1317,7 +1317,10 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     clears the exits and `absent`.  `attempt` gets these as its evidence unless the red may be
     the host's or excuses some tests.  `over`, the target's own red tests, is `red_part`'s and
     `run_suite`'s `known`; `before_replay` is `gate._run_suite`'s."""
-    from . import gate, run
+    from . import gate, machine_setup, run
+    # Every stack fails alike on a machine that still lacks what the project needs of it.
+    while machine_setup.pending(state["repo"]):
+        time.sleep(gate.GATE_POLL)
     identity = attempt.identity if attempt else gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
     # The checker takes a heavy turn without marking any member's record.
