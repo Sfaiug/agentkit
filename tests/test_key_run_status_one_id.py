@@ -9,6 +9,7 @@ nothing, and an id with no run is refused before anything is shown.  Black-box: 
 HOME.
 """
 
+import fcntl
 import json
 import sys
 import time
@@ -44,8 +45,8 @@ class OneRun(unittest.TestCase):
             "rounds": 3, "started_at": finished - 1800, "finished_at": finished, **fields})
         return run_id
 
-    def status(self, *args):
-        done = self.home.ak("run", "status", *args)
+    def status(self, *args, env=None):
+        done = self.home.ak("run", "status", *args, env=env)
         self.assertEqual(done.code, 0, done.err)
         return done.out
 
@@ -67,6 +68,27 @@ class OneRun(unittest.TestCase):
             self.assertIn(line, out.splitlines())
         self.assertIsInstance(self.record(self.failed)[LOOKED], (int, float))
         self.assertIn("✓ done", self.row(self.status(), self.failed))
+
+    def test_a_busy_run_is_shown_without_acknowledging_or_reaping_it(self):
+        run_id = self.ended("busy-api", state="fail", verdict="FAIL",
+                            launched_session="acme", handback_pending=True)
+        self.home.write(".agentkit/jobs/acme/job.json", {
+            "job_id": "acme", "seat": "acme",
+            "tasks": [{"name": "api.md", "state": "running", "run_id": run_id}]})
+        before = self.record(run_id)
+        seat = {"AGENTKIT_SESSION": "acme"}
+        with (self.runs / run_id / "recovery.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            listed = self.status(env=seat)
+            self.assertIn("job acme: 1 failed", listed)
+            self.assertIn("! needs you", self.row(listed, run_id))
+            self.assertIn("! needs you", self.row(self.status(run_id, env=seat), run_id))
+            self.assertEqual(self.record(run_id), before)
+        self.assertIn("! needs you", self.row(self.status(run_id, env=seat), run_id))
+        after = self.record(run_id)
+        self.assertIn(LOOKED, after)
+        self.assertIn("tree_stopped", after)
+        self.assertIn("handed_back", after)
 
     def test_a_review_cap_too_long_for_decimal_still_shows_paths_and_the_next_round(self):
         worktree = self.home.path / ".agentkit/wt/fix-cap"

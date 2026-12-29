@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
@@ -683,6 +684,21 @@ def size_summary_line(repo):
     return line
 
 
+def _if_free(directory, operation, *args):
+    # A Git filter can ask for status while the save holding this lock waits for Git.
+    with ExitStack() as held:
+        try:
+            held.enter_context(run_record.recovery_lock(directory, wait=False))
+        except (BlockingIOError, FileNotFoundError):  # busy, or a run already swept from a job
+            return None
+        return operation(directory, *args)
+
+
+def _reap(directory, state):
+    current = _if_free(directory, handback.reap, state)
+    return current if current is not None else run_record.read_state(directory) or state
+
+
 @look.one_look()     # one look at the runs: its rows and the history under them read each record once
 def cmd_status(argv):
     if "--tests" in argv:
@@ -732,7 +748,7 @@ def cmd_status(argv):
                     return 0
                 print(gate.host_status_line())
                 alive = jobs.reap_job(directory, job)
-                shown = jobs.job_now(job, alive, transitions.report_config(), index)
+                shown = jobs.job_now(job, alive, transitions.report_config(), index, reap=_reap)
                 print(jobs.job_block_line(shown))
                 if not alive:
                     print(jobs.job_gone_line(directory, job))
@@ -751,15 +767,8 @@ def cmd_status(argv):
             raise config.Error(f"no such run: {wanted} (looked in {config.RUNS})")
         # Showing an ending by id marks it looked at. A scheduled error is still
         # working: inspecting its retry does not acknowledge the ending.
-        looked = set()
-        for single in dirs:
-            try:
-                if transitions.mark_looked_at(single):
-                    looked.add(single)
-            except (OSError, ValueError):
-                pass
-        failed_review = not machine and all(
-            _completed_failed_review(run_record.saved(d)) for d in dirs)
+        looked = _if_free(dirs[0], transitions.mark_looked_at)
+        failed_review = not machine and _completed_failed_review(run_record.saved(dirs[0]))
     if not machine:
         # The header reads the live host, so it prints only once the target
         # resolved: an unknown id errors without any host inspection.
@@ -783,9 +792,8 @@ def cmd_status(argv):
         # naming one by id still shows it
         if state and not wanted and menu.smoke_run(state, resolved):
             continue
-        state = handback.reap(directory, state) if state else {"run_id": directory.name,
-                                                     "state": "unreadable"}
-        if wanted and not machine and directory in looked:
+        state = _reap(directory, state) if state else {"run_id": directory.name, "state": "unreadable"}
+        if wanted and not machine and looked:
             # the look that just acknowledged an ending still shows it as it found it
             state = {**state, "recovery_acknowledged_at": None}
         # An admitted error or merge wait still belongs to the tick. Once admission
@@ -820,7 +828,7 @@ def cmd_status(argv):
             if not show_history and isinstance(finished, (int, float)) and now - finished > gc.GC_AGE:
                 continue
             alive = jobs.reap_job(directory, job)
-            shown = jobs.job_now(job, alive, job_cfg, index)
+            shown = jobs.job_now(job, alive, job_cfg, index, reap=_reap)
             print(jobs.job_block_line(shown))
             if not alive:
                 print(jobs.job_gone_line(directory, job))
@@ -979,7 +987,7 @@ def cmd_status(argv):
         sys.stdout.flush()
         for directory, state in found:
             if directory in owed:
-                handback.printed_at_look(directory, state)
+                _if_free(directory, handback.printed_at_look, state)
     return 0
 
 
