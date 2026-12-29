@@ -152,61 +152,101 @@ refused() {
   rec=$(cat -- "$REFUSED" 2>/dev/null || true)
   [ -n "$rec" ] && [ "$rec" = "$(printf '%s' "$1" | digest)" ]
 }
+# Serialize only the final check and rename of a renewal with changing or removing the login.
+# The shell keeps the lock on the home until it exits, even when auth.json is replaced.
+lock_login() {
+  [ -d "$LOGIN" ] || return 0
+  exec 9<"$LOGIN" && python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+}
 # Has codex renew the login and prints the access token it then holds: a new one, none where its
 # sign-in server refused, the old one where that server could not be asked.  Only codex's app
 # server tells these apart (`codex debug models` exits 0 without a word, 0.179.0, 26 Dec 2026),
-# and it answers only while its input is open.  Exits 124 after ten seconds without an answer,
-# distinct from an error or exit without one.  Only our wait ends then: a sign-in server retires
+# and it answers only while its input is open.  Exits 124 if another poll is renewing the login,
+# it changed, or ten seconds passed without an answer.  Only our wait ends: a sign-in server retires
 # the login it is asked with before its answer is here, so codex ended in between leaves one that
 # nothing renews.  codex asks on in a session of its own, which `config._end` spares, until it
-# gives up itself (after 35 to 50 seconds, 0.180.0), at most 48: `usage` asks again a minute after
-# it began, up to ten seconds of which went into the question refused before this.
+# gives up itself (after 35 to 50 seconds, 0.180.0), with a minute for a stuck app server.
 renew() {
-  [ -z "$ACCOUNT" ] || set -- -c "$STORE"
-  python3 -I -c 'import json, os, select, subprocess, sys, time
+  python3 -I -c 'import fcntl, json, os, select, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+path, access, *command = sys.argv[1:]
+
+def ask():
+    end = time.monotonic() + 60
+    codex = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        codex.stdin.write(b"""{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"agentkit","version":"1"}}}
+{"method":"initialized"}
+{"id":"renewed","method":"getAuthStatus","params":{"includeToken":true,"refreshToken":true}}
+""")
+        codex.stdin.flush()
+        buf = b""
+        while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
+            chunk = os.read(codex.stdout.fileno(), 65536)
+            if not chunk:
+                raise SystemExit(1)
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                said = json.loads(line)
+                if said.get("id") == "renewed":
+                    return said["result"]["authToken"] or ""
+        raise SystemExit(1)
+    finally:
+        for pipe in (codex.stdin, codex.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        try:
+            codex.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            codex.kill()
+            codex.wait()
+
+# A later poll can reach the same login while this renewal is still out.
+auth = Path(path)
+login = auth.open("rb")
+try:
+    fcntl.flock(login, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit(124)
+original = login.read()
+current = subprocess.check_output(["jq", "-r", access], input=original)
+if current != sys.stdin.buffer.read() or not os.path.samefile(auth, login.fileno()):
+    raise SystemExit(124)
+
 answer, told = os.pipe()
 if asking := os.fork():
     os.close(told)
     if not select.select([answer], [], [], 10)[0]:
         raise SystemExit(124)
-    said = os.read(answer, 65536)
+    said = os.fdopen(answer, "rb").read()
     os.waitpid(asking, 0)
-    print(said.decode(), end="")
+    sys.stdout.buffer.write(said)
     raise SystemExit(not said)
 os.setsid()
-os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-end = time.monotonic() + 48
-codex = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-try:
-    codex.stdin.write(b"""{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"agentkit","version":"1"}}}
-{"method":"initialized"}
-{"id":"renewed","method":"getAuthStatus","params":{"includeToken":true,"refreshToken":true}}
-""")
-    codex.stdin.flush()
-    buf = b""
-    while (left := end - time.monotonic()) > 0 and select.select([codex.stdout], [], [], left)[0]:
-        chunk = os.read(codex.stdout.fileno(), 65536)
-        if not chunk:
-            raise SystemExit(1)
-        buf += chunk
-        while b"\n" in buf:
-            line, buf = buf.split(b"\n", 1)
-            said = json.loads(line)
-            if said.get("id") == "renewed":
-                os.write(told, (said["result"]["authToken"] or "").encode() + b"\n")
-                raise SystemExit(0)
-finally:
-    for pipe in (codex.stdin, codex.stdout):
-        try:
-            pipe.close()
-        except OSError:
-            pass
-    try:
-        codex.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        codex.kill()
-        codex.wait()
-' codex "$@" app-server 2>/dev/null
+os.close(answer)
+os.dup2(told, 1)
+os.umask(0o077)
+
+# Let Codex write only its own copy. A logout or a new sign-in wins even after our caller left.
+with tempfile.TemporaryDirectory(dir=auth.parent, prefix=".renew.") as stage:
+    fresh = Path(stage) / "auth.json"
+    fresh.write_bytes(original)
+    config = auth.with_name("config.toml")
+    if config.is_file():
+        shutil.copyfile(config, Path(stage) / config.name)
+    os.environ["CODEX_HOME"] = stage
+    token = ask()
+    if fresh.read_bytes() != original:
+        fresh.chmod(0o600)
+        fcntl.flock(os.open(auth.parent, os.O_RDONLY), fcntl.LOCK_EX)
+        if auth.exists() and os.path.samefile(auth, login.fileno()) and auth.read_bytes() == original:
+            fresh.replace(auth.resolve())
+print(token)
+' "$AUTH" "$ACCESS_TOKEN" codex -c "$STORE" app-server <<<"$old" 2>/dev/null
 }
 
 # jq is the tool most likely to be missing, so build the error object with printf
@@ -412,7 +452,7 @@ usage)
   }
   ask
   # A 401/403 may be a lapsed access token codex has not refreshed yet.  Let codex renew once
-  # (never write auth.json here) and ask once more.  When ChatGPT refuses that token too, record
+  # (only over the login it read) and ask once more.  When ChatGPT refuses that token too, record
   # its digest in $REFUSED so `auth` answers no and `login` signs in afresh; a token already on
   # record is not renewed again.  Two refusals end no login: one whose renewal codex could not ask
   # for, and one signed in meanwhile, which has had none.  `token_revoked` always does.
@@ -550,6 +590,7 @@ login)
     [ -s "$stage/auth.json" ] || exit 1
     python3 -I "$stage_py" check-jwt codex "$stage/auth.json" tokens.id_token email || exit 1
     if [ -n "$ACCOUNT" ]; then home || exit 2; fi
+    lock_login || exit 1
     python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" --jwt tokens.id_token email && rm -f -- "$REFUSED"
     exit $?
   fi
@@ -577,6 +618,7 @@ login)
         jq -e 'all(.last_refresh, .tokens.access_token; type == "string" and test("[^[:space:]]"))' "$fresh" &&
         AUTH="$fresh" auth
     } >/dev/null 2>&1 || { echo "codex: sign-in did not save a usable login" >&2; exit 1; }
+    lock_login || exit 1
     [ -f "$AUTH" ] && chmod 600 "$fresh" && mv -f -- "$fresh" "$AUTH" || exit 1
     rm -f -- "$REFUSED"
     exit 0
@@ -590,10 +632,12 @@ logout)
     [ -e "$AUTH" ] || { rm -f -- "$REFUSED"; exit 0; }
     set -- -c "$STORE"
   fi
+  lock_login || exit 1
   codex "$@" logout || exit $?
   rm -f -- "$REFUSED" ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "codex.sh forget: the usual login is never forgotten" >&2; exit 2; }
+  lock_login || exit 1
   rm -rf -- "$CODEX_HOME" "$REFUSED" "$LASTED" ;;
 login-end)
   # Codex writes down no day its login ends, so `usage` records in $LASTED how many seconds

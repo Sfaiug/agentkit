@@ -4,7 +4,7 @@ import json, sys, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_codex_refused_login import CodexAdapterCase, OK, auth_doc, sha256
+from test_codex_refused_login import CodexAdapterCase, OK, RENEW, auth_doc, sha256
 
 
 class CodexLoginLasted(CodexAdapterCase):
@@ -35,7 +35,7 @@ class CodexLoginLasted(CodexAdapterCase):
                 data = json.loads(proc.stdout)
                 self.assertEqual((proc.returncode, data["meters"], bool(data["error"])), (0, [], True))
                 self.assertEqual(([c["token"] for c in curls], [c["args"] for c in codex]),
-                                 (["tok-aged", "tok-aged"], [["app-server"]]))
+                                 (["tok-aged", "tok-aged"], [RENEW]))
                 self.assertEqual(refused.read_text().strip(), sha256("tok-aged"))
                 recorded = int(lasted.read_text().strip())
                 self.assertGreaterEqual(recorded, before - auth_time)
