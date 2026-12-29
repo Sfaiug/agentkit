@@ -226,7 +226,7 @@ class ClaimOnce(Sandbox):
                               d.state["state"], d.state["slot_waiting"], d.peak, d.starting, d.free_mb, d.min_free_mb),
                              ("me", now, now, False, 1024, "queued", True, 1024, (1792, 2), 2048, 1024))
             self.assertEqual({st["run_id"]: (ns, m, r) for st, ns, m, r in d.starters},
-                             {"new": (new_ns, 256, 768), "zero": (None, 1200, 0), "stale": (None, 0, 1024)})
+                             {"new": (new_ns, 256, 768), "zero": (None, 1200, 0), "stale": (None, None, 1024)})
             live_readings["free_mb"] = 1
             with ExitStack() as guards:
                 guards.enter_context(patch.dict(os.environ, {"AK_MIN_FREE_MB": "99999", "AK_MAX_LOAD": "0.1"}))
