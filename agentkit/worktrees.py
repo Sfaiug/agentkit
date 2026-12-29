@@ -533,18 +533,14 @@ def _selected_tree(wt, parent, paths, staged, index):
 @contextmanager
 def _reserve(path, token):
     lock = path.with_suffix(".lock")
-    # A stop waits for the release. Git inherits this, so its update finishes too.
-    stops = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
-    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    os.link(token, lock)
     try:
-        os.link(token, lock)
         yield lock
     finally:
         # After the rename, another writer's lock may be here.
         with suppress(FileNotFoundError):
             if os.path.samestat(lock.lstat(), token.lstat()):
                 lock.unlink()
-        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
 def _save_work(state, wt, current, held):
@@ -609,6 +605,9 @@ def _save_work(state, wt, current, held):
     # Only the conditional ref update and index rename need to exclude writers and switches.
     token = tmp / "head"
     token.touch()
+    # Git inherits the mask. Deliver a stop only after both lock releases, even if one fails.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGINT, signal.SIGTERM})
+    held.callback(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
     with _reserve(source, prepared) as lock, _reserve(head, token):
         if (_read_regular(source) != original or _read_regular(head) != original_head
                 or checkout() != before):

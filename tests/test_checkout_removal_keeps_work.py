@@ -251,6 +251,16 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assert_saved(wt, state)
 
     def test_a_busy_ref_leaves_the_workers_staging_intact(self):
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, previous)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        unlink = Path.unlink
+
+        def refuse_release(path, **kw):
+            if path == index_lock:
+                raise PermissionError("cannot release index.lock")
+            unlink(path, **kw)
+
         for name in ("ordinary", "split"):
             with self.subTest(name):
                 directory, wt, state = self.checkout(name)
@@ -261,14 +271,24 @@ class CheckoutRemoval(unittest.TestCase):
                     self.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
                 index = gitcall.git_dir(wt) / "index"
                 before = index.read_bytes(), index.stat().st_mtime_ns
-                lock = self.repo / ".git/refs/heads" / (state["branch"] + ".lock")
-                lock.touch()
-                self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+                index_lock = index.with_suffix(".lock")
+                ref_lock = self.repo / ".git/refs/heads" / (state["branch"] + ".lock")
+                for lock in (index_lock, index.parent / "HEAD.lock", ref_lock):
+                    lock.write_text("held\n")
+                    self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+                    if lock == ref_lock:
+                        warnings = []
+                        with patch.object(Path, "unlink", refuse_release):
+                            self.assertFalse(worktrees.preserve_checkout(state, wt, warnings.append))
+                        self.assertEqual(signal.pthread_sigmask(signal.SIG_SETMASK, mask), mask)
+                        self.assertIn("cannot release index.lock", warnings[0])
+                        index_lock.unlink()
+                    self.assertEqual(lock.read_text(), "held\n")
+                    self.assertEqual(self.git(wt, "rev-parse", "HEAD"), state["base_sha"])
+                    self.assertEqual(self.git(wt, "show", ":tracked.txt"), "base")
+                    self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+                    lock.unlink()
                 self.assertTrue(record.read_state(directory)["checkout_kept"])
-                self.assertEqual(self.git(wt, "rev-parse", "HEAD"), state["base_sha"])
-                self.assertEqual(self.git(wt, "show", ":tracked.txt"), "base")
-                self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
-                lock.unlink()
                 self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
                 self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "fixed")
                 self.assertEqual(self.git(wt, "show", ":tracked.txt"), "fixed")
@@ -379,20 +399,6 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertEqual(locks, [[]])
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), tip)
         self.assertEqual(index.read_bytes(), before)
-
-    def test_a_busy_index_or_head_lock_stays_with_its_writer(self):
-        _, wt, state = self.checkout()
-        self.edit(wt)
-        for name in ("index.lock", "HEAD.lock"):
-            with self.subTest(name):
-                lock = gitcall.git_dir(wt) / name
-                lock.write_text("held\n")
-                self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
-                self.assertEqual(lock.read_text(), "held\n")
-                self.assertEqual(self.git(wt, "rev-parse", "HEAD"), state["base_sha"])
-                self.assertEqual(self.git(wt, "show", ":tracked.txt"), "base")
-                lock.unlink()
-        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
 
     def test_commit_refusal_keeps_checkout_and_collector_respects_the_clock(self):
         directory, wt, state = self.checkout()

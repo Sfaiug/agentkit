@@ -4,7 +4,6 @@ Real Git repositories, with one inventory read failing as a broken Git would: ex
 no output, a diagnostic.  The checkout stays under its hold until a later attempt reads it.
 """
 
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -15,17 +14,11 @@ import test_checkout_removal_keeps_work as removal
 from agentkit import gitcall, record, worktrees
 
 DIAGNOSTIC = "fatal: index file corrupt"
-
-
-def revisions(cmd):
-    return sum(arg == "HEAD" or re.fullmatch("[0-9a-f]{40}", arg) is not None for arg in cmd)
-
-
-STAGES = {"tracked": lambda cmd: "diff" in cmd and "--cached" not in cmd and revisions(cmd) == 1,
+STAGES = {"tracked": lambda cmd: "diff" in cmd and "--ignore-submodules=dirty" in cmd,
           "untracked": lambda cmd: "--others" in cmd,
           "ignore rules": lambda cmd: "check-ignore" in cmd,
-          "staged diff": lambda cmd: "diff" in cmd and "--cached" in cmd and revisions(cmd) == 1,
-          "index diff": lambda cmd: "diff" in cmd and "--cached" not in cmd and not revisions(cmd)}
+          "staged diff": lambda cmd: "diff" in cmd and "--cached" in cmd,
+          "index diff": lambda cmd: "diff" in cmd and cmd[-2:] == ["-z", "--"]}
 
 
 class InventoryFailure(unittest.TestCase):
