@@ -11,7 +11,6 @@ import codecs
 import errno
 import fcntl
 import hashlib
-import io
 import json
 import os
 import posixpath
@@ -2011,34 +2010,17 @@ def shown(text):
     return re.sub("[\udc80-\udcff]", lambda byte: f"\\x{ord(byte[0]) - 0xDC00:02x}", text)
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def tell(line, flush=False):
     """Print `line`, spelling out what a strict stream refuses: neither a file's name nor a reader
     that left ends the work told of.  It waits in the buffer unless `flush`, as `print`'s does."""
     try:
-        stream = sys.stdout
-        buf = getattr(stream, "buffer", None) if flush else None
-        if (type(stream) is io.TextIOWrapper and type(buf) is io.BufferedWriter
-                and type(getattr(buf, "raw", None)) is io.FileIO):
-            # Bypass BufferedWriter on flushed writes so a failed ENOSPC write leaves nothing
-            # buffered for Python shutdown to retry and turn a clean exit into 120.
-            encoding, errors = stream.encoding or "utf-8", stream.errors or "strict"
-            try:
-                data = f"{line}\n".encode(encoding, errors)
-            except UnicodeEncodeError:
-                data = f"{shown(str(line))}\n".encode(encoding, "backslashreplace")
-            stream.flush()
-            fd = stream.fileno()
-            view = memoryview(data)
-            while view:
-                written = os.write(fd, view)
-                if written <= 0:
-                    raise OSError(errno.EIO, "short write")
-                view = view[written:]
-            return
         try:
             print(line, flush=flush)
         except UnicodeEncodeError:
-            encoding = stream.encoding
+            encoding = sys.stdout.encoding
             print(shown(line).encode(encoding, "backslashreplace").decode(encoding), flush=flush)
     except BrokenPipeError:
         # whoever read the launch stopped reading (`| head`): that ends the reading, never
@@ -2057,10 +2039,23 @@ def say(message):
 
 def logger(run_dir):
     def log(message):
+        if log_is_stdout(run_dir):
+            # Where stdout is the log, write through an unshared wrapper on stdout's fd so a
+            # suppressed ENOSPC never leaves bytes in sys.stdout's buffer for shutdown (exit 120).
+            line = f"[{datetime.now():%H:%M:%S}] {message}"
+            try:
+                with _LOG_LOCK:
+                    sys.stdout.flush()
+                    with open(sys.stdout.fileno(), "a", closefd=False,
+                              encoding="utf-8", errors="backslashreplace") as fh:
+                        fh.write(line + "\n")
+            except BrokenPipeError:
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                discarded(sys.stdout)
+            return
         line = say(message)
-        if not log_is_stdout(run_dir):
-            with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
-                fh.write(line + "\n")
+        with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
+            fh.write(line + "\n")
     return log
 
 
