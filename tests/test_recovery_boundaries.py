@@ -144,6 +144,42 @@ class Recovery(unittest.TestCase):
                     "tools/acme.py:4: calls agentkit.run.worktrees checkouts",
                     "tools/acme.py:5: calls agentkit.view._watch observe")])
 
+    def test_recovery_modules_passed_on_by_tools(self):
+        common = "from agentkit import watch, job as jobs, worktrees\n"
+        modules = ("tools.acme_common", "tools.api", "tools.lazy", "tools.exports")
+        aliases = {"watch": "watcher", "jobs": "scheduler", "worktrees": "checkouts"}
+        names = ", ".join(f"{name} as {alias}" for name, alias in aliases.items())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {
+                "tools/acme_common.py": common,
+                "tools/api.py": "from .acme_common import *\n",
+                "tools/lazy.py": f"def load():\n    global watch, jobs, worktrees\n    {common}load()\n",
+                "tools/exports.py": "import agentkit.watch, agentkit.job, agentkit.worktrees\n"
+                                    "watch = agentkit.watch\njobs = agentkit.job\n"
+                                    "worktrees = agentkit.worktrees\n",
+                "tools/acme.py": "".join(f"from {module} import {names}\n"
+                                         for module in ("acme_common", *modules[1:])),
+                "agentkit/__init__.py": "",
+            })
+            self.assertCountEqual(import_errors(root), [
+                f"tools/acme.py:{line}: calls {module}.{name} {alias}, "
+                "a name no boundary counts its helpers by"
+                for line, module in enumerate(modules, 1) for name, alias in aliases.items()])
+
+    def test_importers_see_the_exported_function(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {
+                "agentkit/__init__.py": "",
+                "tools/report.py": 'def job(name): return {"name": name}\n'
+                                   'if __name__ == "__main__":\n    from agentkit import job\n',
+                "tools/read.py": "from agentkit import job\njob = job.read_job\n",
+                "tools/acme.py": "from tools.report import job as build\n"
+                                 "from tools.read import job as read\n",
+            })
+            self.assertEqual(import_errors(root), [])
+
     def test_qualified_references(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

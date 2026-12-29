@@ -75,6 +75,7 @@ RECOVERY = {"agentkit.worktrees": {"run_repo_cleanup", "_run_cleanup_line", "pre
 # under any other, or through another of agentkit's own, a use would go uncounted.
 CALLED = {"agentkit.worktrees": ("worktrees",), "agentkit.job": ("jobs", "job"),
           "agentkit.watch": ("watch", "_watch"), "agentkit": ("agentkit",)}
+STAR_NAMES = {name for names in CALLED.values() for name in names if not name.startswith("_")}
 PRODUCT = ("agentkit", "tools", "bin")   # the folders of ak's own code: tests/ only tests it
 
 
@@ -100,24 +101,75 @@ def python_files(folder):
         yield path
 
 
-def _import_nodes(tree, exporter):
+def _import_nodes(tree):
     # An expression cannot contain an import statement; traverse statement containers
     # generically in breadth-first order without descending into expressions.
-    todo = deque([(tree, exporter)])
+    todo = deque([tree])
     iter_child_nodes = ast.iter_child_nodes
     expr = ast.expr
     imports = (ast.Import, ast.ImportFrom)
-    scopes = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     while todo:
-        node, exporter = todo.popleft()
+        node = todo.popleft()
         if isinstance(node, imports):
-            yield node, exporter
+            yield node
             continue
-        if isinstance(node, scopes):
-            exporter = None   # a local import is not a name of the module
         for child in iter_child_nodes(node):
             if not isinstance(child, expr):
-                todo.append((child, exporter))
+                todo.append(child)
+
+
+def _exports(tree, imported):
+    # Check every import, but pass on only names another module can import. In source
+    # order an unconditional binding replaces earlier ones, a conditional one may add
+    # a source. A local binding can reach the module only through a global declaration.
+    direct = set(tree.body)
+    sources = {}
+
+    def visit(node, scope=None):
+        def bind(name, value=None):
+            if scope is not None and name not in scope:
+                return
+            if isinstance(value, ast.Name):
+                values = sources.get(value.id, ())
+            elif isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                values = [f"{module}.{value.attr}" for module in sources.get(value.value.id, ())]
+            else:
+                values = [value] if isinstance(value, str) else ()
+            if node in direct:
+                sources[name] = set(values)
+            else:
+                sources.setdefault(name, set()).update(values)
+
+        if node in imported:
+            for called, name in imported[node]:
+                if called == "*":
+                    for receiver in STAR_NAMES:
+                        sources.setdefault(receiver, set()).add(name[:-1] + receiver)
+                else:
+                    bind(called, name)
+            return
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            bind(node.name)
+            scope = set()
+        elif isinstance(node, ast.Global) and scope is not None:
+            scope.update(node.names)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bind(target.id, node.value)
+            return
+        elif (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+              and ast.unparse(node.test) in ("__name__ == '__main__'", "'__main__' == __name__")):
+            for child in node.orelse:
+                visit(child, scope)
+            return
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, ast.expr):
+                visit(child, scope)
+
+    visit(tree)
+    return sources
 
 
 def import_errors(root):
@@ -130,6 +182,7 @@ def import_errors(root):
     allowed = sys.stdlib_module_names | local
     errors = []
     imports = {}
+    exports = {}
     for folder in (*PRODUCT, "tests"):
         owners = RECOVERY if folder in PRODUCT else {}
         for path in python_files(root / folder):
@@ -145,7 +198,8 @@ def import_errors(root):
             if path.name == "__init__.py":
                 own = package
             recovery = {}   # line: owners of the helpers it from-imports
-            for node, exporter in _import_nodes(tree, own):
+            imported = {}
+            for node in _import_nodes(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
                     module = None
@@ -157,6 +211,9 @@ def import_errors(root):
                     except ImportError:   # past the top-level package: it names no module
                         continue
                 if owners:
+                    # A script can import a sibling without the package prefix.
+                    if module and not node.level and (path.parent / f"{module}.py").is_file():
+                        module = f"{package}.{module}"
                     helpers = owners.get(module, ()) if module != own else ()
                     for alias in node.names:
                         if alias.name in helpers:
@@ -168,11 +225,16 @@ def import_errors(root):
                             name = alias.name if alias.asname else alias.name.partition(".")[0]
                         called = alias.asname or name.rpartition(".")[2]
                         where = f"{path.relative_to(root)}:{alias.lineno}"
-                        imports.setdefault(name, []).append((where, called, exporter))
+                        imports.setdefault(name, []).append((where, called))
+                        imported.setdefault(node, []).append((called, name))
                 for name in names:
                     if name.split(".")[0] not in allowed:
                         errors.append(f"{path.relative_to(root)}:{node.lineno}: import {name} "
                                       "is outside the standard library and repository")
+            if own and imported:
+                for called, sources in _exports(tree, imported).items():
+                    for source in sources:
+                        exports.setdefault(source, []).append(f"{own}.{called}")
             errors += [f"{path.relative_to(root)}:{line}: from-imports a recovery helper owned by "
                        f"{' and '.join(sorted(modules))}"
                        for line, modules in sorted(recovery.items())]
@@ -181,12 +243,11 @@ def import_errors(root):
     pending = deque(CALLED.items())
     while pending:
         name, receivers = pending.popleft()
-        for where, called, exporter in imports.pop(name, ()):
+        pending.extend((target, receivers) for target in exports.pop(name, ()))
+        for where, called in imports.pop(name, ()):
             if called not in receivers:
                 errors.append(f"{where}: calls {name} {called}, "
                               "a name no boundary counts its helpers by")
-            elif exporter:
-                pending.append((f"{exporter}.{called}", receivers))
     return errors
 
 
