@@ -583,7 +583,6 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
     try:
         repo = Path(state["repo"])
         gitcall.no_auto_gc(repo)
-        os.environ.update(config.repo_env(repo))
         if _upstream(state) != upstream:
             return None
         branch = upstream.removeprefix("origin/")
@@ -597,9 +596,10 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
         if (newer == tip or new_tree == tree
                 or run.git_out(repo, "merge-base", "--is-ancestor", tip, newer)[0] != 0):
             return None
-        code, rules = run.git_out(repo, "show", f"{newer}:AGENTS.md")
-        if code != 0 or gitcall.front_value(rules, "tests") != suite:
-            return None
+        for commit in (tip, newer):
+            code, rules = run.git_out(repo, "show", f"{commit}:AGENTS.md")
+            if code != 0 or gitcall.front_value(rules, "tests") != suite:
+                return None
         expected = {"head_sha": newer, "tree_sha": new_tree}
         with ExitStack() as opened:
             fresh, _ = _scratch(repo, newer, opened)
@@ -622,7 +622,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
             return newer
     except (gitcall.Stopped, record.StopRequested):
         raise
-    except (config.Error, OSError):
+    except (config.Error, OSError, ValueError):
         return None
     return None
 
