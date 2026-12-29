@@ -1770,12 +1770,21 @@ def _onbranch_inputs(wt, env):
             _path_pointer(own / "commondir", optional=True), head)
 
 
+def _origin_git(wt, env, *args):
+    # Git config errors can quote included paths or values; drop raw stderr.
+    try:
+        return gitcall.git(wt, *args, env=env, decode=bytes)
+    except gitcall.Stopped:
+        raise gitcall.Stopped(f"git {args[0]} stopped in {wt}") from None
+    except config.Error:
+        raise config.Error(f"cannot read origin config in {wt}") from None
+
+
 def _origin_settings(wt, env):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
-    url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-    raw = gitcall.git(wt, "config", "--null", "--show-origin", "--list",
-                      env=env, decode=bytes)
+    url = _origin_git(wt, env, "remote", "get-url", "origin")
+    raw = _origin_git(wt, env, "config", "--null", "--show-origin", "--list")
     if (raw and not raw.endswith(b"\0")) or len(entries := raw.split(b"\0")[:-1]) % 2:
         raise config.Error(f"incomplete git config listing in {wt}")
     configured = [entry.partition(b"\n")[2] for entry in entries[1::2]
@@ -1788,7 +1797,10 @@ def _origin_settings(wt, env):
     for source in set(entries[::2]):
         if source.startswith(b"file:"):
             path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
-            files[path] = gitcall._stat_id(path.stat())
+            try:
+                files[path] = gitcall._stat_id(path.stat())
+            except OSError:
+                raise config.Error(f"cannot read Git config file in {wt}") from None
     onbranch = (
         _onbranch_inputs(wt, env)
         if any((key := entry.partition(b"\n")[0]).startswith(b"includeif.onbranch:")
@@ -1816,8 +1828,11 @@ def origin_branch_sha(wt, ref):
         if _origin_settings(wt, env) != origin:
             raise config.Error("origin changed")
 
-    rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
-                                    env=env, before_retry=same_origin)
+    try:
+        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
+                                        env=env, before_retry=same_origin)
+    except gitcall.Stopped:
+        raise gitcall.Stopped(f"git ls-remote stopped in {wt}") from None
     same_origin()
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         raise config.Error(f"cannot read a commit for {ref} from origin")

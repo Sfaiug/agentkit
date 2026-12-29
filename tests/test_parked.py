@@ -533,6 +533,16 @@ class Parked(unittest.TestCase):
                     with self.assertRaises(config.Error) as err:
                         transitions.origin_branch_sha("/nowhere", "origin/main")
                     self.assertNotIn(secret, str(err.exception))
+            for err_kind in (config.Error, gitcall.Stopped):
+                with patch.object(gitcall, "git", side_effect=err_kind(f"bad config /tmp/{secret}.cfg")):
+                    with self.assertRaises(err_kind) as err:
+                        transitions.origin_branch_sha("/nowhere", "origin/main")
+                    self.assertNotIn(secret, str(err.exception))
+            with patch.object(gitcall, "git", side_effect=origin_url), \
+                    patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped(f"denied https://{secret}@example.invalid")):
+                with self.assertRaises(gitcall.Stopped) as err:
+                    transitions.origin_branch_sha("/nowhere", "origin/main")
+                self.assertNotIn(secret, str(err.exception))
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,

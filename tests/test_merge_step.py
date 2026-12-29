@@ -1183,6 +1183,34 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(wt, "symbolic-ref", "HEAD", "refs/heads/loop_a")
         self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
 
+        # A partially written or removed includeIf file never leaks its path in errors.
+        secret = "tok_cfg_secret_789"
+        for name in (f"{secret}.cfg", f"askpass_{secret}.cfg"):
+            priv = self.root / "priv"
+            if priv.exists():
+                shutil.rmtree(priv)
+            run.git(self.root, "init", "-b", "main", str(priv))
+            run.git(priv, "commit", "--allow-empty", "-m", "priv", env=gitcall.STAMP)
+            secret_rules = self.root / name
+            run.git(priv, "config", "includeIf.onbranch:main.path", str(secret_rules))
+            for step in ("get-url", "config", "stat", "ls-remote"):
+                secret_rules.write_text('[remote "origin"]\n url = .\n')
+
+                def corrupt(cmd, *args, _step=step, _rules=secret_rules, **kwargs):
+                    if _step in cmd:
+                        _rules.write_text("[remote\n")
+                    result = real_run(cmd, *args, **kwargs)
+                    if _step == "stat" and "--show-origin" in cmd:
+                        _rules.unlink()
+                    return result
+
+                with patch.object(gitcall, "run_capped", side_effect=corrupt):
+                    with self.assertRaises(gitcall.Stopped if name.startswith("askpass_") and step != "stat"
+                                           else config.Error) as err:
+                        transitions.origin_branch_sha(priv, "origin/main")
+                self.assertNotIn(secret, str(err.exception))
+                self.assertIsNone(err.exception.__cause__)
+
         # Reftable repositories (main and linked worktree) watch their reftable stacks.
         rt, rt_wt = self.root / "reftable-work", self.root / "reftable-wt"
         run.git(self.root, "init", "--ref-format=reftable", "-b", "main", str(rt))
