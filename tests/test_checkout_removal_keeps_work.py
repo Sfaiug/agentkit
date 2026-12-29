@@ -500,6 +500,37 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertIn(str(wt), gc.gc(lambda _: None))
         self.assert_saved(wt, state)
 
+    def test_expiry_spares_a_run_resumed_and_finished_after_planning(self):
+        when = time.time() - 32 * DAY
+        directory, wt, state = self.checkout(state="error", verdict="ERROR", handed_back=False,
+                                             started_at=when, finished_at=when, launched_session=None)
+        plan = [item for item in gc.gc_plan() if item["path"] == str(directory)]
+        self.assertEqual([item["kind"] for item in plan], ["old-run"])
+        with record.recovery_lock(directory):
+            state.update(state="running", finished_at=None, verdict=None)
+            record.save_state(directory, state)
+            (wt / "draft").write_text("new work")
+            state.update(state="fail", verdict="FAIL", finished_at=time.time())
+            record.save_state(directory, state)
+
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual(record.read_state(directory)["finished_at"], state["finished_at"])
+        self.assertEqual((wt / "draft").read_text(), "new work")
+        self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+
+    def test_undated_run_expiry_counts_new_files_but_not_the_collectors_lock(self):
+        old, changed = (self.checkout(name, started_at=None, finished_at=None, launched_session=None)[0]
+                        for name in ("old", "changed"))
+        for directory in (old, changed):
+            self._age_dir(directory, 32 * DAY)
+        plan = [item for item in gc.gc_plan() if item["kind"] == "old-run"]
+        self.assertCountEqual([item["path"] for item in plan], [str(old), str(changed)])
+        (changed / "result.md").write_text("new result")
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)):
+            self.assertEqual(gc.gc(lambda _: None), [str(old)])
+        self.assertEqual((changed / "result.md").read_text(), "new result")
+
     def refuse_save(self, wt, state):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")

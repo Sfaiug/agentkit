@@ -1050,7 +1050,7 @@ def gc_candidates(now=None, *, automatic=False):
         # hand-backs and cards are not consulted: with the session gone there is
         # no seat left to tell, and the directory goes with them untold.
         interrupted = idle_interrupted(state, now)
-        if ((interrupted or worktrees.provably_final(state) and run_aged_out(directory, state, now))
+        if ((interrupted or run_aged_out(directory, state, now))
                 and not retention.writer_active(state) and not retention.busy(directory, paths)
                 and not record.writing(directory) and not scratch_lives(directory)
                 and retention.safe(directory)):
@@ -1600,21 +1600,20 @@ def gc(report, automatic=False):
                                 or (recovery.exists() and not retention.safe(recovery))):
                             continue
                         paths = retention.process_paths()
+                        # Creating the lock file changes the directory mtime used for undated runs.
+                        mtime = None if recovery.exists() else directory.stat().st_mtime
                         with record.recovery_lock(directory):
                             state = retention.read_json(directory / "run.json")
-                            # A provably final run does not wait for a second look at
-                            # its fingerprint. A run that has since resumed still does.
-                            same = (item.get("final") and worktrees.provably_final(state or {})) or (
-                                retention.fingerprint(directory / "run.json") == item["state_identity"])
-                            if (not same or retention.writer_active(state or {})
+                            if (retention.fingerprint(directory / "run.json") != item["state_identity"]
+                                    or retention.writer_active(state or {})
                                     or retention.busy(directory, paths)
                                     or scratch_lives(directory)):
                                 continue
                             if item.get("whole"):
                                 if not state or uncertain_checkout(state):
                                     continue
-                                # a run resumed since says so, or is interrupted at another time
-                                if not (worktrees.provably_final(state)
+                                # A resume can finish between reading the record and fingerprinting it.
+                                if not (run_aged_out(directory, state, time.time(), mtime)
                                         if item["final"] else item["interrupted_at"]
                                         == idle_interrupted(state, time.time())):
                                     continue
@@ -1865,19 +1864,21 @@ def cmd_gc(argv):
     return 0
 
 
-def run_aged_out(directory, state, now):
-    """Whether this run directory is past the one age the collector uses for it.
+def run_aged_out(directory, state, now, mtime=None):
+    """Whether this run is final and its directory old enough to collect.
 
     The clock is the run's own, newest of when it started and when it finished.
     A directory with neither falls back to its mtime, which is the only age a
     record that never wrote one still has.
     """
+    if not worktrees.provably_final(state):
+        return False
     stamps = []
     for key in ("finished_at", "started_at"):
-        value = (state or {}).get(key)
+        value = state.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             stamps.append(value)
-    when = max(stamps) if stamps else None
+    when = max(stamps, default=mtime)
     if when is None:
         try:
             when = directory.stat().st_mtime
