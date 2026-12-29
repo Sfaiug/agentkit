@@ -1,7 +1,9 @@
 """The project's own tests a round runs beside its review (`roundloop.chosen_tests`):
 those its change edits, then those most likely to catch what it breaks in the time allowed,
 then on a landing repair, alerts from the failed batch. The remaining time goes to the
-other timed tests, quickest first.
+other timed tests, quickest first. A sharded review then requires a sole extra reader of a
+lost identifier if its positive time fits both LONGEST and the shortest positive time of
+the edits compared.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -23,6 +25,7 @@ declared. Landing still runs the suite even when every timed test fit in the rou
 from collections import Counter
 import contextlib
 from decimal import Decimal, localcontext
+from functools import cache
 import hashlib
 import json
 import math
@@ -39,7 +42,7 @@ from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, his
                verification_patterns, verification_repair)
 
 WINDOW = batch_replay.WINDOW
-# The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
+# The most recorded seconds for ranking, repair alerts and fill together.  A piece
 # takes longer the busier the host is, so sets as long as one made a busy host busier: on 25 Dec
 # 2026 a piece took half an hour, and 9 of 14 working runs stood in their sets.  Of the 145 sets
 # that met a red in the 21 days before, 78% had within 5 recorded minutes, 91% within 10; what a
@@ -84,6 +87,11 @@ def _regular(checkout, name):
         return False
 
 
+def _whole_file(name):
+    return (len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
+            and not re.search(r"[\s:\\]", name))
+
+
 def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, allow=None):
     """A shared label ties the repair to the batch. Any other alert is only a reason to rerun."""
     from . import prompts
@@ -118,8 +126,7 @@ def _repair_alerts(lp, line, now, times, excluded, remaining, *, fixed=True, all
                 skip.add(os.path.relpath((root / name).resolve(strict=True), root))
     ranked = sorted((cost, name) for name, cost in times.items()
                     if name not in skip and record.finite_number(cost) and cost > 0
-                    and len(name) <= landing_history._TEST_BYTES and landing_history._label(name)
-                    and not re.search(r"[\s:\\]", name) and (allow is None or allow(name))
+                    and _whole_file(name) and (allow is None or allow(name))
                     and hashlib.sha256(name.encode()).hexdigest() in labels)
     files = (name for _, name in ranked if _regular(lp.wt, name))
     cap = Decimal(str(min(delivery_latency.TARGETS)))
@@ -233,18 +240,25 @@ def _observed(read, *args):
         return None
 
 
-def _publish(context, decided_at, repository_id, line, proposals, observe):
-    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
-    `observe` reads the optional observations, only for a receipt about to be written."""
-    round_dir, run_id, rnd, pending_rnd, head_sha = context
-    at = _finite(decided_at)
-    if (at is None
-            or not isinstance(head_sha, str) or not _HEX_SHA.fullmatch(head_sha)
+def _review(lp):
+    """Capture the pending review before selection, if this round has one."""
+    pending = lp.state["review_pending"]
+    head_sha = pending["reviewed_commit"]["head_sha"]
+    run_id, rnd, pending_rnd = lp.state["run_id"], lp.rnd, pending["round"]
+    round_dir = os.fspath(lp.round_dir)
+    if (not isinstance(head_sha, str) or not _HEX_SHA.fullmatch(head_sha)
             or not isinstance(run_id, str) or not run_id
             or type(rnd) is not int or rnd < 1
             or type(pending_rnd) is not int or pending_rnd != rnd
             or not isinstance(round_dir, str) or not round_dir):
         return
+    return round_dir, run_id, rnd, head_sha
+
+
+def _publish(context, at, repository_id, line, proposals, observe):
+    """Keep the first proposal unless a retry adds repair alerts missing from its receipt.
+    Defer observations used only for reporting until a receipt is about to be written."""
+    round_dir, run_id, rnd, head_sha = context
     dest, tmp, seen, items = Path(round_dir) / f"selection-{head_sha}.json", None, set(), []
     for name, reason, cost in proposals:
         if name not in seen:
@@ -333,17 +347,7 @@ def chosen(lp):
     `./tests/a.py` is git's `tests/a.py`; for a renamed file, the record's name and git's old
     path are compared as text."""
     from . import deliver, gate, land, worktrees    # here, not at the top: they reach roundloop
-    try:
-        pending = lp.state.get("review_pending") if isinstance(lp.state, dict) else None
-        commit = pending.get("reviewed_commit") if isinstance(pending, dict) else None
-        raw_dir = getattr(lp, "round_dir", None)
-        context = (os.fspath(raw_dir) if isinstance(raw_dir, (str, os.PathLike)) else None,
-                   lp.state.get("run_id") if isinstance(lp.state, dict) else None,
-                   getattr(lp, "rnd", None),
-                   pending.get("round") if isinstance(pending, dict) else None,
-                   commit.get("head_sha") if isinstance(commit, dict) else None)
-    except Exception:
-        context = None
+    context = _observed(_review, lp)
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
         return None
@@ -437,21 +441,23 @@ def chosen(lp):
         if "::" not in name or name.partition("::")[0] not in taken:
             tests.append(name)
             proposals.append((name, "fill" if name in fill else reason, times[name]))
-    if context is not None:
-        def observe():
-            excluded = (held | moved | origins.keys() | set(tests)
-                        | _files(name for name, why, _ in proposals if why != "edited"))
+    if context and (at := _finite(decided_at)) is not None:
+        excluded = held | moved | origins.keys() | set(tests) | _files(taken)
+        edited = [name for name in edited_in_place if origins.get(name) == name
+                  and record.finite_number(times.get(name)) and landing_history._label(name)]
+
+        # A retry needs fresh evidence even when the first proposal is already on disk.
+        @cache
+        def patterns():
             found = _observed(verification_patterns.matches,
                               lp.wt, tree, times, origins.keys(), held | moved) or {}
             references = found.get("references")
 
             def removed():
-                if not references or not edited_in_place:
+                if not references or not edited:
                     return
                 readers = [name for name in references if name not in excluded and landing_history._label(name)]
-                edited = [name for name in edited_in_place if origins.get(name) == name
-                          and record.finite_number(times.get(name)) and landing_history._label(name)]
-                if not readers or not edited:
+                if not readers:
                     return
                 # The target supplied the candidates. Only the round's own commits can show a loss.
                 before = verification_history.root(lp.wt, lp.base_sha)
@@ -459,12 +465,46 @@ def chosen(lp):
                 if after:
                     return verification_patterns.removed_references(lp.wt, before, after, edited, readers)
 
+            return {"pattern_matches": found.get("patterns"), "reference_matches": references,
+                    "removed_reference_matches": _observed(removed),
+                    "basename_matches": found.get("basenames")}
+
+        def additional():
+            shortest = min((times[name] for name in edited if times[name] > 0), default=0)
+            cap = min(LONGEST, shortest)
+
+            def affordable(name):
+                return name not in excluded and 0 < times[name] <= cap and _whole_file(name)
+
+            if not cap or not any(map(affordable, times)):
+                return
+            matches = patterns()["removed_reference_matches"]
+            if not matches or len(matches) != 1:
+                return
+            name, = matches
+            if not affordable(name) or not _regular(lp.wt, name):
+                return
+            wait = lp.state.get("waiting_on") or {}
+            excused = (wait.get("fix") or {}).get("excused", [])
+            root = Path(lp.wt).resolve(strict=True)
+            # Each # might start a smoke block or belong to a path linking to the reader.
+            for other in _files((*tests, *red, *excused)):
+                while other:
+                    if (root / other).resolve() == root / name:
+                        return
+                    other = other.rpartition("#")[0]
+            return name
+
+        if gate.names_shard(line) and (name := _observed(additional)):
+            tests.append(name)
+            proposals.append((name, "removed_reference", times[name]))
+            excluded.add(name)
+
+        def observe():
             return {
+                **patterns(),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
-                "pattern_matches": found.get("patterns"), "reference_matches": references,
-                "removed_reference_matches": _observed(removed),
-                "basename_matches": found.get("basenames"),
                 "coedit_matches": _observed(verification_coedit.matches,
                                             lp.wt, lp.base_sha, times, files, excluded)}
-        _publish(context, decided_at, repository_id, line, proposals, observe)
+        _publish(context, at, repository_id, line, proposals, observe)
     return (line, _Chosen(tests, fill)) if tests else None
