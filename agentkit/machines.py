@@ -9,6 +9,7 @@ checks.
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+import fcntl
 import json
 import os
 import posixpath
@@ -31,7 +32,6 @@ BACKING_PROBE = (sys.executable, "-ISB", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1])\n"
                  "from agentkit.host import backing_free_mb\n"
                  "if (room := backing_free_mb()) is not None: print(int(room))", str(config.REPO))
-_stalled_backing = None
 TIMEOUT = 10        # the seconds a machine that does not answer holds the tick, all of them
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
@@ -524,10 +524,10 @@ def ask(commands):
         return list(replies)
 
 
-def _start(command):
+def _start(command, *, pass_fds=()):
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, errors="replace",
-                            start_new_session=True)
+                            start_new_session=True, pass_fds=pass_fds)
 
 
 @contextmanager
@@ -544,22 +544,23 @@ def _asking(commands):
 
 
 def _backing(deadline):
-    global _stalled_backing
-    # A share in kernel I/O can outlast SIGKILL. Never wait for it in Popen.__exit__
-    # or start another scan until a later tick can reap it.
+    # Kernel I/O can outlast SIGKILL and the tick itself. The probe inherits the lock
+    # so even a new watch process skips the scan until that probe exits.
     with suppress(OSError, subprocess.TimeoutExpired):
-        if _stalled_backing is not None:
-            _stalled_backing.wait(timeout=0)
-            _stalled_backing = None
-        proc = _start(BACKING_PROBE)
+        path = config.STATE / "machine-backing.lock"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags, 0o600), "wb") as lock:
+            config._check_lock(path, os.fstat(lock.fileno()))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = _start(BACKING_PROBE, pass_fds=(lock.fileno(),))
+        # Leave time to reap a killed probe. Popen.__exit__ would wait without a limit.
         try:
-            return _answer(proc, deadline)[0]
+            return _answer(proc, deadline - 0.1)[0]
         finally:
             for pipe in (proc.stdout, proc.stderr):
                 if pipe:
                     pipe.close()
-            if proc.returncode is None:
-                _stalled_backing = proc
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
     return None
 
 
