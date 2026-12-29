@@ -676,6 +676,31 @@ class OpencodeLiveQuestions(Sandbox):
                     "retry" in does and notify.retry_pending()
                 self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (sent, min(sent, 1)), (n, at))
 
+    def test_retry_after_an_answer_with_another_tool_running(self):
+        opencode.launched(SEAT, self.root, SESSION)
+        self.write_hook("UserPromptSubmit")
+        other = {"type": "tool", "id": "call_sh", "name": "bash", "state": {"status": "running", "input": {}}}
+
+        def update(part):
+            self.write_db([OPEN[0], (SESSION, "assistant", 10_001_000, {"content": []}, (other, part))])
+
+        update(tool_part())
+        self.look(CLIPPED, advance=10)
+        self.status = "pending"
+        self.assertEqual(self.card_pass(), [CARD])
+        card = notify._card_read(SEAT)
+        self.enterContext(patch.object(notify, "installed_at", return_value=self.now + 10))
+        self.status = "delivered"
+        self.assertEqual(self.look(CLIPPED, advance=180)["word"], "needs you")
+        update(tool_part("completed", metadata={"answers": [["Red"]]}))
+        with patch.object(watch.time, "time", return_value=self.now), \
+                patch.object(orch, "listing", return_value=[{"name": SEAT, "attached": False}]):
+            notify.retry_pending()
+        self.assertEqual(self.posts, [CARD])
+        # An enqueue interrupted before marking the card sent retries in the card pass too.
+        notify._card_write(SEAT, {**card, "sent": False})
+        self.assertEqual(self.card_pass(), [CARD])
+
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
         while the card decision names that same question: not for another drawn in its place, nor while
@@ -791,6 +816,7 @@ class OpencodeLiveQuestions(Sandbox):
                          ("Which cmd_old?", [CARD] * had, [CARD] * (had + 1)))
         old_card = notify._card_read(SEAT)
         old_key = notify._card_key(old_card["episode"])
+        installed.return_value = self.now     # the next call begins strictly after installation
         self.assertEqual(ask("cmd_new"), "Which cmd_new?")
         self.status = "delivered"
         with patch.object(watch.time, "time", return_value=self.now), \

@@ -99,6 +99,33 @@ class InboxQuestionPages(unittest.TestCase):
         self.prompt(self.typed[0], notify.last(SEAT)["time"] + 1)
         self.assert_open_and_paged_until_the_owner_answers()
 
+    def test_repeating_an_interrupted_ping_waits_for_the_owners_last_key(self):
+        def ping():
+            return watch.ask_inbox({}, QUESTION, PR, SHA, print, asked=True)
+
+        write = notify._card_write
+
+        def interrupted(name, card):
+            if card.get("sent"):
+                raise OSError("interrupted after queueing")
+            write(name, card)
+
+        with patch.object(notify, "_card_write", side_effect=interrupted):
+            self.assertEqual(ping(), 1)
+        event, = self.pages()
+        key = int(event["created_at"]) + 180
+        with (patch.object(notify, "installed_at", return_value=key - 60),
+              patch.object(notify, "_last_input", return_value=key),
+              patch.object(time, "time", return_value=key + 5) as now):
+            notify.transition(SEAT, seat=orch.find(SEAT))
+            notify.retry_pending()
+            self.assertEqual(ping(), 0)
+            self.assertEqual(self.posts, [])
+            now.return_value = key + notify.CARD_WAIT
+            notify.retry_pending()
+        self.assertEqual([page["id"] for page in self.pages()], [event["id"]])
+        self.assertEqual(len(self.posts), 1)
+
     def test_its_own_line_asking_again_in_other_spelling_answers_nothing(self):
         """The notice keeps a question's first words; the PR retitled at its new head asks
         the same one."""

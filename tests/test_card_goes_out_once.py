@@ -152,6 +152,8 @@ class CardGoesOutOnce(Sandbox):
     def test_explicit_notify_sends_an_interrupted_card_whatever_was_installed_since(self):
         self.interrupted_card()
         key = notify._card_key(notify._card_read(SEAT)["episode"])
+        # A rollback can put a sender that uses the saved payload back in charge.
+        self.assertEqual(notify._read_event(key)["payload"]["content"], notify.title("needs", SEAT))
         with patch.object(notify, "installed_at", return_value=self.now - 1), \
                 patch.dict(os.environ, {"AGENTKIT_DISCORD_USER_ID": "73"}):
             self.assertEqual(notify.main(["needs", "Which branch?", "--session", SEAT]), 0)

@@ -1157,11 +1157,12 @@ def retry_pending(dry_run=False, log=print):
             session = config.resolve_session(event["session"]) if event["session"] else None
             with (session_lock(session) if session else nullcontext(session) as session,
                   ExitStack() as after):
-                # A sole SQLite question's card decision reads the database: off outbox_lock.
+                # The card decision can read the database: off outbox_lock.
                 # Whatever it raises is no decision: only this card waits, and only once the
                 # rules dropping a late card have kept it.
+                needs = session and event.get("episode") and event["kind"] == "needs"
                 try:
-                    answer = watch.session_state(session, card=True) if _sole_question(event) else None
+                    answer = watch.session_state(session, card=True) if needs else None
                 except Exception:
                     answer = None
                 with outbox_lock():
@@ -1171,11 +1172,9 @@ def retry_pending(dry_run=False, log=print):
                     asked = _asked(session, event, answer)
                     if asked is False:
                         continue
-                    if session and event.get("episode") and event["kind"] == "needs":
-                        if asked is None:
-                            answer = watch.session_state(session)
-                            if answer["word"] != "needs you":
-                                continue
+                    if needs:
+                        if asked is None and (not answer or answer["word"] != "needs you"):
+                            continue
                         if _owner_active(session, _card_read(session), asked or answer.get("question"), time.time()):
                             continue
                     _attempt(event, session=session, after=after.callback)
@@ -1364,6 +1363,8 @@ def _asked(session, event, answer):
     Native forms (`form_ids`) a minute after a look last found one in any of the seat's lists:
     not while none is published, and OSError where unreadable, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
+    if answer and answer.get("unconfirmed"):
+        return False
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
@@ -1645,7 +1646,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
     from . import watch
     key = _card_key(card["episode"])
     asking = kind == "needs" and _read_event(key) is None
-    # A crash can leave an event queued before the card is marked sent. Never delay its retry.
+    # A crash can leave an event queued before the card is marked sent. It already waited.
     if asking and hold:
         return 0
     previous = last(session, include_seen=True)
@@ -1675,6 +1676,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             event = {"id": key, "source": "card:" + card["episode"], "episode": card["episode"],
                      "session": session, "kind": kind, "text": text, "files": [],
+                     "payload": channels.card_payload(title(kind, session)),  # older senders after ak back
                      "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
                      "status": "pending", "attempts": 0, "next_attempt": 0}
@@ -1847,7 +1849,8 @@ def _owner_active(session, card, question, now, seat=None, wait=None):
     if bool(card.get("present")) != present:
         card.update(present=present, left=now)
         _card_write(session, card)
-    if wait is None:     # a retry has already waited to be queued
+    # Even an immediate command retries if an interrupted enqueue left the event on disk.
+    if wait is None or wait == 0 and _read_event(_card_key(card["episode"])):
         wait = CARD_WAIT if activity > card["since"] else 0
     return present or now - card.get("left", 0) < CARD_WAIT or quiet < wait
 
