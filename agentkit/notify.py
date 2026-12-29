@@ -1363,12 +1363,13 @@ def _asked(session, event, answer):
     Native forms (`form_ids`) a minute after a look last found one in any of the seat's lists:
     not while none is published, and OSError where unreadable, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
-    if answer and answer.get("unconfirmed"):
-        return False
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
-        return _queue_asked(session, event)
+        queued = _queue_asked(session, event)
+        if queued is None and answer and answer.get("unconfirmed"):
+            return False
+        return queued
     from . import watch
     seat, shown, now = conversation_of(session), watch.seat_read(session), time.time()
     found = watch._stamp(shown.get("word_since")) or 0 if shown.get("word") == "needs you" else now
