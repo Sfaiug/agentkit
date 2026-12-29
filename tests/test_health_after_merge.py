@@ -301,6 +301,26 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertTrue(record.read_state(newer)["deployed_passed"])
         self.launch.assert_not_called()
 
+    def test_a_silent_site_is_asked_about_no_release_past_its_window(self):
+        """With its site out of reach, one tick asked all 1,950 merges on record, for 4.4 hours."""
+        passed = {"live_at": NOW - 9000, "live_notified": NOW - 9000, "health": {"command": "exit 1"}}
+        broken = {"health_failures": watch.REVERT_FAILURES}
+        for project, health, records in (("never failed", "exit 1", (passed, passed)),
+                                         ("one failed before a later one passed", "exit 1", (broken, passed)),
+                                         ("declares no health", None, ({}, {}))):
+            with self.subTest(project=project):
+                self.setUp()
+                self.declare(None)
+                for n, recorded in enumerate(records, 1):
+                    sha = self.declare(health, f"exit {n}")
+                    with record.record(self.merged(sha, f"run-{n}", watch.AFTER_MERGE_WINDOW + 90 - n)) as current:
+                        current.update(recorded, deployed=f"exit {n}")
+                newest = self.declare("exit 1", "exit 3")
+                self.merged(newest, "run-3")
+                self.tick()
+                self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
+                                 [(newest, "exit 1"), (newest, "exit 3")])
+
     def test_slow_probes_cannot_shorten_the_five_minutes_after_deployment_passes(self):
         self.declare(None)
         directory = self.merged(self.declare("exit 1", "exit 0"))
