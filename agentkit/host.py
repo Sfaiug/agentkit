@@ -23,6 +23,7 @@ PROC = Path("/proc")
 OWN_CGROUP = PROC / "self/cgroup"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_DRIVE = Path("/etc/ak-host-drive")     # WSL2's mount of the Windows drive holding its disk
+_MIB = 1 << 20
 _PINNED_CGROUP = contextvars.ContextVar("ak_pinned_cgroup", default=...)
 
 
@@ -308,7 +309,7 @@ def _number(value):
 
 
 def _usable_mb(value):
-    """Whether `value` is a finite non-negative memory reading in MiB."""
+    """Whether `value` is a finite non-negative reading in MiB."""
     return (value := _number(value)) is not None and value >= 0
 
 
@@ -1768,27 +1769,34 @@ def disk_use(path):
     """
     readings = _injected()
     if readings is None:
-        readings = _disk_readings(path)
-    used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("used", "free"))
-    if None in (used, free):
-        return None
-    hosts = [room for room in readings.get("virtiofs_free_mb") or () if _number(room) is not None]
+        try:
+            disk = shutil.disk_usage(path)
+        except OSError:
+            return None
+        used, free = disk.used / _MIB, disk.free / _MIB
+    else:
+        used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("used", "free"))
+        if None in (used, free):
+            return None
+    hosts = (room for room in _backing_readings(readings) if _number(room) is not None)
     return used, used + min((free, *hosts))
 
 
-def _disk_readings(path):
-    """The disk holding `path` and each host mount's free space, as `disk_use` reads them from
-    AK_HOST_READINGS."""
-    mib = 1 << 20
-    try:
-        disk = shutil.disk_usage(path)
-    except OSError:
-        return {}
+def backing_free_mb():
+    """Free MiB on the tightest backing volume alone, or None without a reading."""
+    return min(filter(_usable_mb, _backing_readings(_injected())), default=None)
+
+
+def _backing_readings(readings):
+    if readings is not None:
+        rooms = readings.get("virtiofs_free_mb")
+        if isinstance(rooms, list):
+            yield from rooms
+        return
     try:
         mounts = (PROC / "self/mounts").read_bytes().split(b"\n")
     except OSError:
-        mounts = []             # a host without /proc, a Mac, is no guest
-    hosts = []
+        return                  # a host without /proc, a Mac, is no guest
     # The kernel parts a row's fields with a space and writes a path as its bytes, each space,
     # tab, newline or backslash in it as `\NNN`: any other byte, whatever it decodes to, is
     # the path's, and fsdecode keeps one no codec reads for statvfs to hand back.
@@ -1804,11 +1812,9 @@ def _disk_readings(path):
             if windows and share != host_drive():
                 continue
             try:
-                hosts.append(shutil.disk_usage(share).free / mib)
+                yield shutil.disk_usage(share).free / _MIB
             except OSError:
                 continue
-    return {"disk_used_mb": disk.used / mib, "disk_free_mb": disk.free / mib,
-            "virtiofs_free_mb": hosts}
 
 
 def _wsl_host_drive():

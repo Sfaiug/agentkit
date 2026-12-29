@@ -1,5 +1,6 @@
 """A missed check holds new offers until the next answer or the next check is overdue."""
 
+from contextlib import nullcontext
 import json
 import subprocess
 import unittest
@@ -20,11 +21,12 @@ class MissedMachine(Sandbox):
         self.clock = self.enterContext(patch.object(machines.time, "time", return_value=100))
 
     def tick(self, answer):
-        def ask(names):
-            self.assertEqual(names, [machines.HERE, "peer", "acme"])
-            return [(ANSWER, ""), (ANSWER, ""), (answer, None)]
+        def asking(commands):
+            self.assertEqual(commands, [machines.HERE, "peer", "acme"])
+            return nullcontext(([(ANSWER, ""), (ANSWER, ""), (answer, None)], 0))
 
-        with patch.object(machines, "_probe", lambda name: name), patch.object(machines, "ask", ask):
+        with patch.object(machines, "_probe", lambda name: name), patch.object(machines, "_asking", asking), \
+                patch.object(machines, "_backing", return_value=None):
             machines.check()
 
     def places(self, names):

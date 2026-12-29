@@ -8,7 +8,8 @@ checks.
 
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+import fcntl
 import json
 import os
 import posixpath
@@ -17,6 +18,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.parse
 
@@ -26,6 +28,10 @@ from . import record as run_record
 HERE = "this one"
 NAMES, MAX_NAME = "machine_names", 24
 PROBE = config.REPO / "tools" / "machine.sh"
+BACKING_PROBE = (sys.executable, "-ISB", "-c",
+                 "import sys; sys.path.insert(0, sys.argv[1])\n"
+                 "from agentkit.host import backing_free_mb\n"
+                 "if (room := backing_free_mb()) is not None: print(int(room))", str(config.REPO))
 TIMEOUT = 10        # the seconds a machine that does not answer holds the tick, all of them
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
@@ -299,8 +305,15 @@ def check():
     one `add` asked meanwhile.  Each answer is kept over time first (readings), so a record
     that cannot be written loses none of them."""
     now, names = time.time(), [machine.name for machine in known()]
-    answers = {name: _said(answer)
-               for name, (answer, _) in zip(names, ask([_probe(name) for name in names]))}
+    commands = [_probe(name) for name in names]
+    # A stalled share gets the same deadline as the machines, without costing the home its answer.
+    with _asking(commands) as (replies, deadline):
+        room = _backing(deadline)
+        answers = {name: _said(answer) for name, (answer, _) in zip(names, replies)}
+    if room and (home := answers.get(HERE)):
+        with suppress(ValueError):
+            if (free := int(room)) >= 0:
+                home["host_free_mb"] = free
     readings.keep(now, {name: said for name, said in answers.items() if said})
 
     def change(record):
@@ -506,24 +519,58 @@ def _path():
 
 def ask(commands):
     """Of each of `commands`, run side by side: what it printed, None if it failed or still ran
-    TIMEOUT on, and what it said on stderr, None if it still ran.  It ends with all it started.
-    Each is read while it runs, so no pipe it fills, as with a long ssh banner, holds it."""
+    TIMEOUT on, and what it said on stderr, None if it still ran.  It ends with all it started."""
+    with _asking(commands) as (replies, _):
+        return list(replies)
+
+
+def _start(command, *, pass_fds=()):
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace",
+                            start_new_session=True, pass_fds=pass_fds)
+
+
+@contextmanager
+def _asking(commands):
+    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer.
+    def read(proc):
+        with proc:
+            return _answer(proc, deadline)
+
     deadline = time.monotonic() + TIMEOUT
-    procs = [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, errors="replace",
-                              start_new_session=True) for command in commands]
+    procs = [_start(command) for command in commands]
     with ThreadPoolExecutor(max(1, len(procs))) as pool:
-        return list(pool.map(lambda proc: _answer(proc, deadline), procs))
+        yield pool.map(read, procs), deadline
+
+
+def _backing(deadline):
+    # Kernel I/O can outlast SIGKILL and the tick itself. The probe inherits the lock
+    # so even a new watch process skips the scan until that probe exits.
+    with suppress(OSError, subprocess.TimeoutExpired):
+        path = config.STATE / "machine-backing.lock"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags, 0o600), "wb") as lock:
+            config._check_lock(path, os.fstat(lock.fileno()))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = _start(BACKING_PROBE, pass_fds=(lock.fileno(),))
+        # Leave time to reap a killed probe. Popen.__exit__ would wait without a limit.
+        try:
+            return _answer(proc, deadline - 0.1)[0]
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe:
+                    pipe.close()
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+    return None
 
 
 def _answer(proc, deadline):
-    with proc:
-        try:
-            out, errors = proc.communicate(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)     # unreaped, it still names its group
-            return None, None
-        return None if proc.returncode else out, errors
+    try:
+        out, errors = proc.communicate(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)     # unreaped, it still names its group
+        return None, None
+    return None if proc.returncode else out, errors
 
 
 def _said(answer):
