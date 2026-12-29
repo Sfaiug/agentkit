@@ -2,8 +2,10 @@
 
 Black-box: AK_BIN checks a Line whose four helper pieces name different failed tests. Named
 reruns and the tip probe leave their test names in Git storage, and history records their outcomes.
+A piece whose named test passed alone starts no whole go once another piece's red is confirmed.
 """
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -36,21 +38,35 @@ RUNNER = ('if [ -n "${AK_ONLY:-}" ]; then\n'
 
 
 class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
-    def land(self, reds, whole_red=False):
+    def land(self, reds, whole_red=False, alone="", price=None):
+        """`alone` is what a.sh runs too where it runs alone, `price` b.sh's seconds on record."""
         tests = {f't/{name}': ('test ! -f api.txt\n' if name in reds else 'true\n')
                  for name in NAMES}
         if whole_red:
-            tests['t/a.sh'] = 'test -n "${AK_ONLY:-}" || test ! -f api.txt\n'
-        line = Line({**tests, 'suite.sh': RUNNER,
+            tests['t/a.sh'] = ('if [ -n "${AK_ONLY:-}" ]; then\n' + alone + ':\n'
+                               'else test ! -f api.txt; fi\n')
+        line = Line({**tests, 'suite.sh': RUNNER, 'b.sh': '',
                      'tools/helper/Containerfile': 'FROM acme/base\n'})
         self.addCleanup(line.close)
         akconfig.write(line.home, ['opus', 'astra'], settings={'suite_helper': 'acme-mac'})
         line.home.fake('ssh', SSH)
         started(line.home, 'fix-1')
+        if price is not None:
+            line.rig.git('config', 'ak.repository', '0123456789ab')
+            line.home.write('.agentkit/state/test-times-0123456789ab.json', {'b.sh': price})
         line.member({'api.txt': 'x\n'})
         done = line.land()
         self.assertEqual(done.code, 0, done.out + done.err)
         return line, (line.rig.path / '.git/alone.log').read_text().splitlines()
+
+    def pieces(self, line):
+        return [run[1] for run in line.runs() if run[0] == 'piece']
+
+    def parts(self, line):
+        """How many confirmed tests the whole check kept to narrow by."""
+        row, = read(line.home, "SELECT verification_alert FROM landing_decisions "
+                               "WHERE decision='check'")
+        return len(json.loads(row['verification_alert'])['labels'])
 
     def outcomes(self, line):
         rows = read(line.home, "SELECT test, flaky FROM test_reds WHERE kind='landing'")
@@ -72,6 +88,29 @@ class OneRedConfirmedSettlesTheSuite(unittest.TestCase):
         red = line.verdict(1)['fix']
         self.assertEqual((red['piece'], red['tests']), ('2/4', ['b.sh']))
         self.assertEqual(self.outcomes(line), [('a.sh', 1), ('b.sh', 0)])
+        self.assertEqual((self.pieces(line), self.parts(line)), ([], 1))
+        self.assertIn('FAIL b.sh', red['line'])
+        text = Path(red['log']).read_text()
+        self.assertIn('--- AK_SHARD=1/4 ---\n[exit 1]\nits failed tests passed run alone; its whole '
+                      'replay was omitted: AK_SHARD=2/4 already fails the check, b.sh having failed '
+                      'again alone\nHELPER RED 1/4', text)
+        self.assertIn('(AK_SHARD=1/4) failed on the suite helper', text)
+        rows = read(line.home, "SELECT exit, narrow FROM checks WHERE kind='landing' "
+                               "AND command LIKE 'AK_SHARD=1/4 %' ORDER BY rowid")
+        self.assertEqual([(row['exit'], row['narrow']) for row in rows], [(1, 0), (0, 1)])
+
+    def test_a_red_dearer_than_the_check_so_far_keeps_the_whole_go(self):
+        line, _ = self.land(NAMES[1:], whole_red=True, price=99999)
+        self.assertEqual((self.pieces(line), self.parts(line)), (['1/4'], 0))
+
+    def test_a_price_published_after_the_decision_loses_no_part(self):
+        # The check's own printed times join the record as it ends, as another check's may.
+        line, _ = self.land(NAMES[1:], whole_red=True, alone='echo "PASS  b.sh (99999s)"\n')
+        self.assertEqual((self.pieces(line), self.parts(line)), ([], 1))
+
+    def test_a_named_go_that_reports_another_test_keeps_the_whole_go(self):
+        line, _ = self.land(NAMES[1:], whole_red=True, alone='echo z.sh >>"$AK_RAN"\n')
+        self.assertEqual(self.pieces(line), ['1/4'])
 
     def test_all_named_flakes_still_run_their_whole_pieces_and_can_land(self):
         line, alone = self.land([])

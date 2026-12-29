@@ -7,6 +7,7 @@ box shows the two files the contract passes.
 from collections import Counter
 from contextlib import ExitStack
 from io import BytesIO
+from itertools import chain, repeat
 import json
 import os
 from pathlib import Path
@@ -208,6 +209,76 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     self.assertEqual(confirmed, {"1/2": [total]})
                 self.assertEqual(calls, {"1/2": 2, other: 1, total: 1 if known else 2,
                                          "2/2": goes, tax: min(goes, 3)})
+
+    def test_only_plain_evidence_spares_a_whole_go_beside_a_confirmed_red(self):
+        total, tax = NAMED
+        plain = {total: [0], tax: [1, 1]}
+        cases = [    # each named test's exits alone, what else holds, whether 1/2 stays unrun
+            ("plain", plain, {}, True),
+            ("no landing", plain, {"blamed": False}, False),
+            ("known red", plain, {"known": ["tests/test_old.py"]}, False),
+            ("too dear", plain, {"spare_replay": lambda tests: None}, False),
+            ("no price asked", plain, {"spare_replay": None}, False),
+            ("out of memory", plain, {"short": True}, False),
+            ("interrupted", {total: [0], tax: [1, 143]}, {}, False),
+            ("failed, then passed", {total: [1, 0], tax: [1, 1]}, {}, False),
+            ("both confirmed", {total: [1, 1], tax: [1, 1]}, {}, None),
+        ]
+        for name, alone, how, spared in cases:
+            with self.subTest(name):
+                goes = {test: chain(codes, repeat(codes[-1])) for test, codes in alone.items()}
+                kept, asked = [], []
+
+                def piece(shard, only, failed):
+                    code = next(goes[only[0]]) if only else 1
+                    if code:
+                        failed.extend(only or [total if shard == "1/2" else tax])
+                    return code
+
+                def spare(tests):
+                    asked.append(tests)
+                    return lambda: kept.append(True)
+
+                how = {"blamed": True, "spare_replay": spare, **how}
+                raw, confirmed = {}, {}
+                with patch.object(gate._SuiteMeasure, "short", return_value=how.pop("short", False)):
+                    code, text, killed, retries = self.suite(piece, raw=raw, confirmed=confirmed, **how)
+                self.assertFalse(killed)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(("1/2", None) in retries, spared is False)
+                self.assertEqual("whole replay was omitted" in text, bool(spared))
+                self.assertEqual(kept, [True] if spared else [])
+                if spared:
+                    self.assertEqual((asked, confirmed), ([[tax]], {"2/2": [tax]}))
+                    self.assertEqual(raw, {"1/2": [1, 0], "2/2": [1, 1, 1]})
+                    self.assertTrue(text.index("AK_SHARD=2/2") < text.index("AK_SHARD=1/2 ---"))
+
+    def test_a_limit_or_stop_met_while_the_records_are_read_omits_nothing(self):
+        def piece(shard, only, failed):
+            if only != NAMED[:1]:
+                failed.extend(only or [NAMED[shard == "2/2"]])
+            return int(bool(failed))
+
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                kept, late = [], [0]
+                real = gate.time.monotonic
+
+                def read():
+                    late[0] = 100
+                    if stopped:
+                        raise record.StopRequested("stopped")
+
+                def landed():
+                    return self.suite(piece, blamed=True, before_replay=read,
+                                      spare_replay=lambda tests: lambda: kept.append(True))
+
+                with patch.object(gate.time, "monotonic", lambda: real() + late[0]):
+                    if stopped:
+                        self.assertRaises(record.StopRequested, landed)
+                    else:
+                        self.assertNotIn("whole replay was omitted", landed()[1])
+                self.assertEqual(kept, [])
 
     def test_interrupted_whole_retry_keeps_passed_alone_note(self):
         needs_before = ("its failed tests passed run alone: "
