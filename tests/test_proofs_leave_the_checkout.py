@@ -68,6 +68,13 @@ class ProofsLeaveTheCheckout(unittest.TestCase):
         self.assertEqual((everything(self.main), everything(self.wt)), self.before)
         self.assertNotIn("probe_checkout", record.read_state(self.directory))
 
+    def test_a_worker_on_ak_itself_leaves_git_storage_free_for_a_proof_overlay(self):
+        # A mount inside the common Git directory would prevent the proof's copy.
+        with patch.object(config, "REPO", self.main), \
+                box.command(["true"], os.environ, cwd=self.wt) as (cmd, _, _):
+            self.assertIn(str(self.main / ".git"), cmd)
+            self.assertNotIn(run.git(self.wt, "rev-parse", "--absolute-git-dir"), cmd)
+
     def test_whatever_a_proof_does_goes_with_its_copy(self):
         log = self.directory / "proof.log"
         for revision, tests_from in ((self.head, None), (self.base, self.head)):

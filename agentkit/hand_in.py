@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import time
@@ -590,9 +589,6 @@ def failed_checks(turn, commands, *, thrown=False):
     """Those of the named `commands` that fail in the turn's checkout, each with its last lines.  With
     `thrown` each runs in a copy of it as it stands, which goes with whatever the command did there."""
     from . import box, record, worker
-    timeout = shutil.which("timeout")
-    if not timeout:
-        return []
     checks = turn.get("checks", {})
     deadline = time.monotonic() + checks.get("limit", record.CEILING_HOURS * 3600)
     env = dict(os.environ)
@@ -625,7 +621,7 @@ def failed_checks(turn, commands, *, thrown=False):
                     # Its bound holds off the turn's silence, not this check's.
                     spawn["declared"] = lambda pid: False
                     code, _, killed = worker.limited(
-                        [*prefix, timeout, "-s", "KILL", str(left), "bash", "-c", command], left,
+                        [*prefix, "timeout", "-s", "KILL", str(left), "bash", "-c", command], left,
                         silence=checks.get("silence", record.SILENCE_MINUTES * 60),
                         activity=output.name, output=output, on_spawn=started,
                         cwd=cwd, env=child, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, **spawn)

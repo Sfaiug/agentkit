@@ -1,11 +1,12 @@
 """A fixer hears a failing earlier proof before it can close its turn."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import py_compile
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,15 +18,16 @@ sys.path.insert(0, str(REPO))
 from agentkit import box, config, hand_in, record, worker
 
 
-@contextmanager
 def unboxed():
-    """Run the commands directly where only their launch, output or status matters."""
+    """Run the commands directly where only their launch or output matters."""
     def local(argv, env, out_dir, **_kw):
+        # A supervisor touches its report before launch. Even if it never finishes
+        # writing it, the command's exit 1 must still count.
+        Path(out_dir, box.PROCESSES).touch()
         # A box sees the check's own timeout and would let it stay silent.
         return nullcontext((argv, env, {"declared": lambda pid: True}))
 
-    with patch.object(box, "command", local), patch.object(worker, "check_returncode", lambda out, code: code):
-        yield
+    return patch.object(box, "command", local)
 
 
 class FixerDoneWaitsForItsProofs(unittest.TestCase):
@@ -103,7 +105,6 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
             self.assertEqual(run.call_count, 0)
         self.assertEqual(len(hand_in.read(self.file).disputes), 1)
 
-    @unboxed()
     def test_every_undisputed_proof_runs_and_reports_its_last_lines(self):
         self.findings = [self.finding("printf 'start\\n'; seq 1 30; exit 1"),
                          self.finding("echo last failure; exit 7", line=2)]
@@ -112,6 +113,12 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         for message in ("api.py:1", "api.py:2", "exit 1", "exit 7", "29\n30", "last failure"):
             self.assertIn(message, failure)
         self.assertNotIn("\nstart\n", failure)
+
+    def test_a_proof_finds_timeout_inside_its_copy(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as bindir:
+            Path(bindir, "timeout").symlink_to(shutil.which("timeout"))
+            self.env["PATH"] = bindir + os.pathsep + self.env["PATH"]
+            self.done("answer is still wrong")
 
     def test_a_proof_runs_in_a_copy_that_goes_with_it(self):
         def git(*args):
@@ -160,18 +167,18 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.start()
         self.done()
 
-    def test_quotes_and_other_roles_do_not_replay_proofs(self):
+    @patch.object(worker, "limited", return_value=(0, "", False))
+    def test_quotes_and_other_roles_do_not_replay_proofs(self, run):
         for role in ("executor", "executor-scratch", "reviewer", "reviewer-pr", "reviewer-scratch"):
             with self.subTest(role=role):
-                self.findings = [self.finding("touch wrong-role; exit 1")]
                 self.start(role)
                 self.done()
-                self.assertFalse((self.workspace / "wrong-role").exists())
+                run.assert_not_called()
         self.findings[0]["evidence"] = {"quote": "answer = 0"}
         self.start()
         self.done()
+        run.assert_not_called()
 
-    @unboxed()
     def test_unrunnable_proofs_allow_done_but_plain_exit_124_does_not(self):
         for command in ("exit 126", "exit 127", "exit 124"):
             with self.subTest(command=command):

@@ -691,9 +691,11 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
 
 def check_returncode(out_dir, code):
-    # Bubblewrap exits 1 when it cannot build the box. Without the supervisor's
-    # report that is no exit of the command: it never started, the shell's 126.
-    return box.returncode(out_dir, 126 if code == 1 else code)
+    # Bubblewrap exits 1 when it cannot build the box. The supervisor touches its
+    # report before launch, so even an unfinished report rules that out.
+    if code == 1 and not (Path(out_dir) / box.PROCESSES).exists():
+        return 126
+    return box.returncode(out_dir, code)
 
 
 def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, frozen_times=None, only=None,

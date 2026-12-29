@@ -392,6 +392,7 @@ def _bind(own, writable, homes=(), thrown=()):
         readonly.update((retention.git_directory(config.REPO), retention.common_directory(config.REPO)))
     except (OSError, ValueError):
         pass
+    readonly -= writable
     thrown = set(thrown)
     clash = sorted(own.keys() & (writable | thrown))
     if clash:
@@ -425,7 +426,7 @@ def _bind(own, writable, homes=(), thrown=()):
         elif (parent is None or parent in overlays or (parent in readonly and path in writable)
               or binds[parent] is None
               or binds[parent] / path.relative_to(parent) != binds[path]):
-            args.extend(["--ro-bind" if path in readonly - writable else "--bind",
+            args.extend(["--ro-bind" if path in readonly else "--bind",
                          str(binds[path]), str(path)])
 
     def overlaid(path):
