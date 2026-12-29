@@ -4,7 +4,7 @@ Retention supplies the ownership proofs and deletion primitives; harness plugins
 supply their temporary-folder rules.
 """
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from datetime import datetime
 import errno
 import fcntl
@@ -1649,6 +1649,10 @@ def gc(report, automatic=False):
                         pack_due = due
                 finally:
                     report(f"gc: automatic sweep finished · {before} before, {after} after")
+                    with suppress(Exception):  # Neither the simulation nor its log may prevent packing.
+                        if simulated := readings.simulated_reserve(now, DISK_FLOOR_MB):
+                            reserve, days = simulated
+                            report(f"gc: simulated reserve {reserve} MiB · comparable samples on {days} of 7 days")
     except (OSError, BlockingIOError):
         pass                           # another tick owns collection, or ownership is uncertain
     if pack_due:

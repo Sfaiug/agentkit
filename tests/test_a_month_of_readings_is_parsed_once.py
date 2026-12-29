@@ -11,13 +11,63 @@ from agentkit import config, history, readings  # noqa: E402
 H, DAY, TENTH, BASE = 3600, 86400, 360_000_000, calendar.timegm((2026, 11, 1, 0, 0, 0, 0, 0, 0))
 
 
-def _row(at, who, load, cores=4, free=500, stall=None, disk=1000, dfree=400):
+def _row(at, who, load, cores=4, free=500, stall=None, disk=1000, dfree=400, host=None):
     return json.dumps({k: v for k, v in {"at": at, **({"home": who[0]} if isinstance(who, tuple) else {"machine": who}),
                                          "load": load, "cores": cores, "memory_mb": 1000, "free_mb": free,
-                                         "memory_stall_us": stall, "disk_mb": disk, "disk_free_mb": dfree}.items() if v is not None})
+                                         "memory_stall_us": stall, "disk_mb": disk, "disk_free_mb": dfree,
+                                         "host_free_mb": host}.items() if v is not None})
 
 
 class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
+    def test_short_peaks_use_the_later_samples_day_and_at_most_an_hour(self):
+        start = BASE + 0.25
+        until = start + 7 * DAY
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
+                patch.object(socket, "gethostname", return_value="acme"):
+            folder = Path(tmp) / "readings"
+            folder.mkdir()
+            # Placement follows the timestamps, even in a file named for an earlier day.
+            path = folder / "2026-10-31.jsonl"
+            rows = [(0, 0), (-H, 4500.25), (DAY - H, 6000), (DAY, 0),
+                    (2 * DAY, 30000), (2 * DAY + H + 0.25, 0),
+                    (3 * DAY, 30000), (3 * DAY, 0), (4 * DAY, 0), (4 * DAY + H, 0),
+                    (7 * DAY - 1, 30000), (7 * DAY, 0)]
+            lines = [_row(start + dt, ("acme",), 1, dfree=free) for dt, free in rows]
+            lines.extend([_row(start + 4 * DAY, "acme", 1, dfree=30000),
+                          _row(start + 4 * DAY, ("other",), 1, dfree=30000),
+                          _row(start + 4 * DAY, ("acme",), -1, dfree=30000)])
+            path.write_text("\n".join(lines))
+            self.assertEqual(readings.simulated_reserve(until, 0), (9001, 3))
+            self.assertEqual(readings.simulated_reserve(until, 10000), (10000, 3))
+            self.assertIsNone(readings.simulated_reserve(start + DAY, 0))
+            for dt in (-H, DAY - H):
+                lines.append(_row(start + dt, ("acme",), 1, dfree=1e308))
+            path.write_text("\n".join(lines))
+            self.assertEqual(readings.simulated_reserve(until, 0), (2 * int(1e308), 3))
+
+    def test_each_disk_has_its_own_gaps_and_last_valid_value_raw_and_packed(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
+                patch.object(socket, "gethostname", return_value="acme"):
+            folder = Path(tmp) / "readings"
+            folder.mkdir()
+            # Checks every two minutes, even when neither disk reported. A six-minute
+            # gap is still comparable. Guest continuity cannot bridge a longer host gap.
+            for d, samples in enumerate((
+                    [(0, 5000, 30000), (360, 0, None), (480, 5000, 0)],
+                    [(0, None, 7000), (360, None, 0)],
+                    [(0, 30000, 30000), (0, 4000, False), (0, -1, 3000),
+                     (360, 0, None), (360, None, 0), (360, float("inf"), -1)],
+                    [(0, 30000, None), (361, 0, None)])):
+                rows = [(i * 120, None, None) for i in range(1, 9)] + samples
+                (folder / f"2026-11-{d + 1:02d}.jsonl").write_text("\n".join(
+                    _row(BASE + d * DAY + dt, ("acme",), 1, dfree=g, host=h) for dt, g, h in rows))
+            until = BASE + 7 * DAY
+            self.assertEqual(readings.simulated_reserve(until, 0), (10000, 3))
+            self.assertEqual(list(folder.glob("*.sum")), [])
+            readings.hours("acme", until, 169, home=True)
+            with patch.object(readings, "_usable", side_effect=AssertionError("reparsed packed day")):
+                self.assertEqual(readings.simulated_reserve(until, 0), (10000, 3))
+
     def test_guest_room_tracks_the_host_without_a_false_drop_for_admission(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)):
             folder = Path(tmp) / "readings"

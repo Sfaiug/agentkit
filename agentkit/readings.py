@@ -21,16 +21,18 @@ file or unusable line is left out.
 """
 
 import bisect
-from collections import namedtuple
+from collections import deque, namedtuple
 from contextlib import suppress
 import datetime
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from itertools import pairwise
 import json
 import math
 import os
 import socket
 import stat
+from statistics import median
 import struct
 import time
 import zlib
@@ -95,29 +97,14 @@ def hours(name, until, count, *, home, include_host=True):
     if count <= 0:
         return []
     edges = [until - (count - i) * HOUR for i in range(count + 1)]
-    folder = config.STATE / "readings"
-    try:
-        files = sorted((d, e) for e in os.listdir(folder) if (d := _day(e)) is not None)
-    except OSError:
-        files = []
-
-    slot = ("h:" if home else "m:") + name
     seen, storage_n = [0] * count, [0] * count
     processors, memory, storage = [0.0] * count, [0.0] * count, [0.0] * count
     free_at, free_last, raw_proc, packed_bufs, before, ordered = [None] * count, [None] * count, {}, [], None, []
-    for day, entry in files:
-        over = until >= (day - _EPOCH).days * _DAY + _DAY
-        if (hit := _day_rows(folder / entry, folder / f"{day.isoformat()}{_SUM}", slot, over, edges[0], edges[-1])) is None:
-            continue
-        if hit[0] == "before":
-            before = hit[1] if before is None or hit[1][0] >= before[0] else before
-            continue
-        packed = hit[0] == "packed"
+    for rows, packed, prior in _days(name, home, edges[0], edges[-1], pack=True):
+        if prior and (before is None or prior[0] >= before[0]):
+            before = prior
         if packed:
-            packed_bufs.append(hit[1])
-        rows = (((at, pn / pd, mem, None if st < 0 else st, None if sr < 0.0 else sr,
-                  None if df < 0.0 else df, None if hf < 0.0 else hf)
-                 for at, pn, pd, mem, sr, st, df, hf in _REC.iter_unpack(hit[1][2])) if packed else hit[1])
+            packed_bufs.append(packed)
         for at, proc, mem, stall, stor, dfree, host_free in rows:
             # against the very edges the hours start at, so no rounding moves a line
             index = bisect.bisect_right(edges, at) - 1
@@ -167,6 +154,44 @@ def disk_hour(until):
     return sorted(max(falls[day:day + 24]) for day in range(0, 168, 24))[-2]
 
 
+def simulated_reserve(until, floor_mb):
+    """Whole MiB for two bad hours of short-lived writes, and days with comparable samples."""
+    edges = [until - days * _DAY for days in range(7, 0, -1)]
+    start = edges[0] - HOUR
+    samples = {}
+    for rows, _, _ in _days(socket.gethostname(), True, start, until, pack=False):
+        for at, *_, guest, host in rows:
+            if start <= at < until:
+                # Even a check without disk data tells us the cadence. Last valid value per disk wins.
+                g, h = samples.get(at, (None, None))
+                samples[at] = (g if guest is None else guest, h if host is None else host)
+    if len(samples) < 2:
+        return None
+    times = sorted(samples)
+    gap = 3 * median(b - a for a, b in pairwise(times))
+    windows = deque(), deque()
+    falls = {}
+    for at in times:
+        day = bisect.bisect_right(edges, at) - 1
+        for window, free in zip(windows, samples[at]):
+            if free is None:
+                continue
+            # The newest sample is last, the largest still in reach first.
+            if window and at - window[-1][0] > gap:
+                window.clear()
+            while window and at - window[0][0] > HOUR:
+                window.popleft()
+            if window and day >= 0:
+                falls[day] = max(falls.get(day, 0), window[0][1] - free)
+            while window and window[-1][1] <= free:
+                window.pop()
+            window.append((at, free))
+    if len(falls) < 2:
+        return None
+    peak = Fraction(sorted(falls.values())[-2])  # Doubling even a finite float can overflow.
+    return max(floor_mb, math.ceil(2 * peak)), len(falls)
+
+
 def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):
     if not count:
         return Hour(start, None, None, None, (), None, None)
@@ -176,6 +201,31 @@ def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):
              *(("memory",) if wait is not None and wait >= MEMORY_WAIT_SHORT else ()))
     free_mb = int(free_mb) if isinstance(free_mb, float) and free_mb.is_integer() else free_mb
     return Hour(start, float(proc), float(mem_sum / count), None if wait is None else float(wait), short, storage, free_mb)
+
+
+def _days(name, home, start, until, *, pack):
+    """Yield decoded rows, any packed buffer for exact sums, and any earlier stall counter."""
+    folder = config.STATE / "readings"
+    try:
+        files = sorted((d, e) for e in os.listdir(folder) if (d := _day(e)) is not None)
+    except OSError:
+        return
+    slot = ("h:" if home else "m:") + name
+    for day, entry in files:
+        over = pack and until >= (day - _EPOCH).days * _DAY + _DAY
+        hit = _day_rows(folder / entry, folder / f"{day.isoformat()}{_SUM}", slot, over, start, until)
+        if hit is None:
+            continue
+        kind, data = hit
+        if kind == "before":
+            yield (), None, data
+        elif kind == "packed":
+            rows = ((at, pn / pd, mem, None if st < 0 else st, None if sr < 0 else sr,
+                     None if df < 0 else df, None if hf < 0 else hf)
+                    for at, pn, pd, mem, sr, st, df, hf in _REC.iter_unpack(data[2]))
+            yield rows, data, None
+        else:
+            yield data, None, None
 
 
 def _day_rows(path, sum_path, slot, over, e0, e_end):
