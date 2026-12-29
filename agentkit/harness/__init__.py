@@ -1436,8 +1436,9 @@ class Harness:
     def tmp_rule(self, table):
         """A temp rule for this process inventory, or None when the harness owns no folder.
 
-        The rule takes (path, now, paths, top): None means unowned; otherwise it
-        returns (removal reason, nested candidates). A missing reason keeps the path.
+        The rule takes (path, now, paths) and returns (removal reason, nested candidates)
+        or None if unowned. Given the kind of a nested candidate, it returns a removal function
+        only if the candidate still qualifies.
         """
         hook = self._hook("tmp_rule")
         return hook(table) if hook else None

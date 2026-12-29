@@ -252,7 +252,7 @@ def tmp_changed(info):
     return info.st_mtime if stat.S_ISDIR(info.st_mode) else max(info.st_mtime, info.st_ctime)
 
 
-def tmp_tree_newest(path):
+def tmp_tree_newest(path, *, observe=None):
     """The newest change of any entry, or None when it is not ours alone to take.
 
     Ours alone is every entry owned by this user, no link at the top, and no
@@ -263,7 +263,10 @@ def tmp_tree_newest(path):
     if not retention.safe(path):
         return None
     try:
-        newest = tmp_changed(path.lstat())
+        info = path.lstat()
+        newest = tmp_changed(info)
+        if observe:
+            observe(path, info)
     except OSError:
         return None
     if not path.is_dir():
@@ -283,6 +286,8 @@ def tmp_tree_newest(path):
                 return None
             if info.st_uid != os.getuid():
                 return None
+            if observe:
+                observe(child, info)
             newest = max(newest, tmp_changed(info))
             if child.is_symlink():
                 continue
@@ -322,7 +327,7 @@ def tmp_harness_rules(table):
 def tmp_top_stale(path, now, paths, rules, *, automatic=False):
     """Only a harness can claim shared /tmp entries for automatic collection."""
     for rule in rules:
-        answer = rule(path, now, paths, top=True)
+        answer = rule(path, now, paths)
         if answer is not None:
             return answer
     if automatic and path.parent == TMP_BASE:
@@ -1626,6 +1631,7 @@ def gc(report, automatic=False):
                             paths, table = tmp_processes()
                             tmp_inventory = paths, tmp_harness_rules(table)
                         paths, rules = tmp_inventory
+                        remove = None
                         if item["kind"] == "tmp-entry":
                             why, _ = tmp_top_stale(path, time.time(), paths, rules,
                                                    automatic=automatic)
@@ -1634,11 +1640,13 @@ def gc(report, automatic=False):
                             ok = paths is not None and untouched(path, time.time(),
                                 paths | job_task_files(), item["age"]) is not None
                         else:
-                            ok = any((answer := rule(path, time.time(), paths, top=False))
-                                     is not None and answer[0] is not None for rule in rules)
+                            ok = any((remove := rule(path, time.time(), paths, kind=item["kind"]))
+                                     for rule in rules)
                         if not ok or path.is_symlink():
                             continue
-                        if path.is_dir():
+                        if remove:
+                            remove()
+                        elif path.is_dir():
                             retention.remove(path, directory=True)
                         else:
                             retention.remove(path)

@@ -262,7 +262,7 @@ class GcSweep(Sandbox):
             self.assertIn(expected, self.estimate(tree, lost))
         self.assertEqual(unsafe.lstat().st_atime, 1000)
         (bad / "other").write_bytes(b"x" * 8192)
-        scan, mount = os.scandir, file_blocks._mount
+        scan, mount = os.scandir, retention.mount_id
 
         @contextmanager
         def faulty_listing(fd):
@@ -284,9 +284,9 @@ class GcSweep(Sandbox):
             return -1 if os.path.samestat(os.fstat(fd), entry.stat()) else mount(fd)
 
         for entry in (bad, bad / "other"):
-            with patch.object(file_blocks, "_mount", bound):
+            with patch.object(retention, "mount_id", bound):
                 self.assertIn(expected, self.estimate(tree))
-        with patch.object(file_blocks, "_mount", return_value=None):
+        with patch.object(retention, "mount_id", return_value=None):
             self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(tree))
 
     def test_swapping_a_parent_for_a_symlink_cannot_redirect_a_directory_read(self):

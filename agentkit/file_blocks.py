@@ -21,15 +21,6 @@ _FILE_CHANGED = _MOVED | 0x006  # IN_ATTRIB | IN_MODIFY
 _TREE_CHANGED = _MOVED | 0x3c4  # IN_ATTRIB and child moves, creation or deletion
 
 
-def _mount(fd):
-    # A bind mount can have the same device and inode as the original.
-    with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
-        for line in info:
-            if line.startswith(b"mnt_id:"):
-                return int(line.partition(b":")[2])
-    raise OSError("unknown mount")
-
-
 def _verify(info, other):
     if not os.path.samestat(info, other) or info.st_mode != other.st_mode:
         raise OSError("entry moved")
@@ -131,7 +122,7 @@ def estimate(plan):
             try:
                 with _opened(fd, ".", retention.read_flags(directory=True)) as (read, opened):
                     _verify(info, opened)
-                    if _mount(read) != mount:
+                    if retention.mount_id(read) != mount:
                         raise OSError("directory mount changed")
                     with os.scandir(read) as listing:
                         for entry in listing:
@@ -169,8 +160,8 @@ def estimate(plan):
                     raise OSError("link count changed")
                 _verify(info, before)
                 if take or mount is not None:
-                    mount = mount or _mount(parent)
-                    if mount is None or _mount(fd) != mount:
+                    mount = mount or retention.mount_id(parent)
+                    if mount is None or retention.mount_id(fd) != mount:
                         raise OSError("unknown or nested mount")
                 multiple = not directory and info.st_nlink > 1
                 if key in shared:
@@ -218,7 +209,8 @@ def estimate(plan):
             try:
                 with _opened(parent, name, os.O_PATH) as (fd, info):
                     _verify(expected, info)
-                    if mount is not None and (_mount(parent) != mount or _mount(fd) != mount):
+                    if mount is not None and (retention.mount_id(parent) != mount
+                                              or retention.mount_id(fd) != mount):
                         raise OSError("mount changed")
                     key = info.st_dev, info.st_ino
                     children = None

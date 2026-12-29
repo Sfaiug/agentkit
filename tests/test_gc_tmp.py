@@ -5,12 +5,14 @@ Move the clock forward to age files; utime cannot backdate inode change times.
 """
 
 from contextlib import contextmanager, redirect_stdout
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -322,6 +324,86 @@ class GcTmp(Sandbox):
         gc.gc(lambda _: None)
         self.assertFalse(gone.exists())
         self.assertTrue(running.is_dir())
+
+    def test_only_removal_opens_read_only_session_folders_to_writing(self):
+        gone = self.scratch()
+        outer = gone / "outer"
+        nested = outer / "nested"
+        (nested / "empty").mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "work").write_bytes(b"keep")
+        (nested / "pointer").symlink_to(outside, target_is_directory=True)
+        for folder in (nested, outer, outside):
+            folder.chmod(0o555)
+        self.now += DAY + 3600
+        with patch.object(os, "fchmod", wraps=os.fchmod) as change:
+            preview = self.gc_out("--dry-run", "--automatic")
+            self.assertIn(f"gc: would remove claude-session {gone}:", preview)
+            change.assert_not_called()
+        for folder in (nested, outer):
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o555)
+        with patch.object(gc, "pack_repositories"):
+            self.assertIn(str(gone), gc.gc(lambda _: None, automatic=True))
+        self.assertFalse(gone.exists())
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o555)
+        self.assertEqual((outside / "work").read_bytes(), b"keep")
+
+    def test_failed_child_removal_retries_once_and_restores_the_parent(self):
+        gone = self.scratch()
+        locked = gone / "locked"
+        (locked / "leaf").mkdir(parents=True)
+        locked.chmod(0o1550)
+        self.now += DAY + 3600
+        modes, log = [], []
+        rmdir = os.rmdir
+
+        def denied(name, *, dir_fd=None):
+            if name == "leaf":
+                modes.append(stat.S_IMODE(os.fstat(dir_fd).st_mode))
+                raise PermissionError(errno.EACCES, "still denied", name)
+            return rmdir(name, dir_fd=dir_fd)
+
+        with patch.object(os, "rmdir", denied):
+            self.assertNotIn(str(gone), gc.gc(log.append))
+        self.assertEqual(modes, [0o1550, 0o1750])
+        self.assertEqual(stat.S_IMODE(locked.stat().st_mode), 0o1550)
+        self.assertTrue(any(f"gc: kept {gone}:" in line and "still denied" in line for line in log))
+
+    def test_no_repair_across_mounts_or_a_swapped_directory(self):
+        gone = self.scratch()
+        locked = gone / "locked"
+        locked.mkdir()
+        (locked / "work").write_bytes(b"keep")
+        locked.chmod(0o555)
+        self.now += DAY + 3600
+        mount, unlink = retention.mount_id, os.unlink
+
+        def bound(fd):
+            return -1 if os.path.samestat(os.fstat(fd), gone.stat()) else mount(fd)
+
+        def swap(name, *, dir_fd=None):
+            if name == "work":
+                locked.symlink_to(locked.rename(gone / "saved"))
+                raise PermissionError(errno.EACCES, "denied", name)
+            return unlink(name, dir_fd=dir_fd)
+
+        for fault in (patch.object(retention, "mount_id", bound), patch.object(os, "unlink", swap)):
+            with fault, patch.object(os, "fchmod", wraps=os.fchmod) as change:
+                self.assertNotIn(str(gone), gc.gc(lambda _: None))
+                change.assert_not_called()
+            self.assertEqual((locked / "work").read_bytes(), b"keep")
+        self.assertTrue(locked.is_symlink())
+
+    def test_no_repair_for_a_whole_scratch_tree(self):
+        session = self.scratch()
+        session.chmod(0o555)
+        self.now += 3 * DAY
+        self.assertEqual(set(self.planned()), {str(session.parents[1])})
+        with patch.object(os, "fchmod", wraps=os.fchmod) as change:
+            gc.gc(lambda _: None)
+            change.assert_not_called()
+        self.assertTrue((session / "scratch").is_file())
 
     def test_nested_metadata_changes_reset_the_age(self):
         tree = self.entry("old-tree")

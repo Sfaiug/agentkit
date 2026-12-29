@@ -16,6 +16,7 @@ import sys
 
 SOURCE = "claude-hook"
 TMP_CLAUDE_AGE = 86400          # a gone session's scratch folder goes after a day
+TMP_SESSION = "claude-session"
 PROJECT_CUT = 200               # Claude Code ends a project name past this with a hash of the path
 # a conversation a seat left here opens again by its id alone, `--resume <id>` (`Harness.reopens`)
 REOPENS = True
@@ -767,7 +768,7 @@ def is_scratch_root(path):
             and os.path.isdir(path))
 
 
-def tmp_claude_session_stale(path, now, paths, live):
+def tmp_claude_session_stale(path, now, paths, live, *, observe=None):
     """Why that Claude session folder goes, or None when it stays.
 
     Its session is gone, untouched for a day, and held by nobody.
@@ -775,7 +776,7 @@ def tmp_claude_session_stale(path, now, paths, live):
     from .. import gc, retention
     if retention.busy(path, paths) or path.name in live[0] or path.parent.name in live[1]:
         return None
-    newest = gc.tmp_tree_newest(path)
+    newest = gc.tmp_tree_newest(path, observe=observe)
     if newest is None or not retention.expired(newest, now, TMP_CLAUDE_AGE):
         return None
     days = int((now - newest) // 86400)
@@ -829,7 +830,7 @@ def tmp_session_entries(path, now, paths, live):
                 continue
             why = tmp_claude_session_stale(session_path, now, paths, live)
             if why:
-                yield {"action": "remove", "kind": "claude-session",
+                yield {"action": "remove", "kind": TMP_SESSION,
                        "path": str(session_path), "why": why}
                 if not is_scratch_root(path):
                     return
@@ -839,16 +840,23 @@ def tmp_rule(table):
     """Protect live clients in scratch trees and collect gone sessions within our own."""
     live = tmp_claude_live(table)
 
-    def rule(path, now, paths, *, top):
-        root = path if top else path.parents[1]
+    def rule(path, now, paths, *, kind=None):
+        root = path if kind is None else path.parents[1]
         if not (root.name.startswith("claude-") and root.name[7:].isdigit()):
             return None
         if live is None or not is_scratch_root(root):
-            return None, ()     # Unclaimed names fall through to generic manual removal.
-        if top:
+            return (None, ()) if kind is None else None
+        if kind is None:
             return (tmp_top_stale(path, now, paths, live),
                     tmp_session_entries(path, now, paths, live))
-        return tmp_claude_session_stale(path, now, paths, live), ()
+        if kind != TMP_SESSION or not path.is_dir():
+            return None
+        from .. import gc, session_scratch
+        base = gc.TMP_BASE if root.parent == gc.TMP_BASE else gc.VAR_TMP_BASE
+        scratch = session_scratch.Removal(base, path)
+        if tmp_claude_session_stale(path, now, paths, live, observe=scratch.observe):
+            return scratch.remove
+        return None
 
     return rule
 
