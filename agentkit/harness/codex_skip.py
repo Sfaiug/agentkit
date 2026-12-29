@@ -24,7 +24,8 @@ def _blue(line):
 
 
 def _visible_title(pane):
-    if not isinstance(pane, str) or not pane:
+    # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
+    if not isinstance(pane, str) or not pane or watch.side_chat("codex", pane):
         return None, False, None
     lines = pane.splitlines()
     if len(lines) == 4:
