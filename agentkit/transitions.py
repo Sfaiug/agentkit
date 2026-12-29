@@ -1089,13 +1089,38 @@ def tick_resumes(state):
     return bool(wt) and Path(wt).is_dir()
 
 
-def _in_repo(state, key):
-    """(the repository, the title or branch under `key`): both name work only in their own."""
-    # Two receipts can both omit the repo. A malformed repo must not match an omitted one.
-    repo = state.get("repo")
-    if repo is None or isinstance(repo, str):
-        return repo, run_record.text(state, key)
-    return None, None
+_BAD_REPO = object()
+
+
+def _repo_key(state, seen=None):
+    """The repository `state` names: its recorded project when set, else its repo, resolved
+    to its common git directory while that checkout exists on disk.
+
+    None when both are omitted; `_BAD_REPO` when either is malformed, so a malformed
+    receipt never matches an omitted one.
+    """
+    repo = None
+    for field in ("project", "repo"):
+        value = state.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return _BAD_REPO
+        if repo is None and value.strip():
+            repo = value
+    if repo is None:
+        return None
+    if seen is not None and repo in seen:
+        return seen[repo]
+    from . import orch  # here, not at the top: orch imports transitions
+    try:
+        dirs = orch.git_dirs(repo)
+    except (OSError, ValueError):
+        dirs = None
+    key = str(dirs[0]) if dirs else repo
+    if seen is not None:
+        seen[repo] = key
+    return key
 
 
 def supersession_index(states):
@@ -1109,7 +1134,7 @@ def supersession_index(states):
     A merged relaunch is also answered under `{("merged-from", repo, branch): [...]}`,
     for the settled question, which only a merged replacement ends.
     """
-    index = {}
+    index, seen = {}, {}
     for item in states:
         other = item[1] if isinstance(item, (tuple, list)) and len(item) == 2 else item
         if not isinstance(other, dict):
@@ -1117,11 +1142,16 @@ def supersession_index(states):
         when = other.get("finished_at") or other.get("started_at") or 0
         if not isinstance(when, (int, float)) or isinstance(when, bool):
             continue
-        repo, title = _in_repo(other, "title")
-        if other.get("merged") and title:
+        title = run_record.text(other, "title") if other.get("merged") else None
+        branch = run_record.text(other, "from")
+        if not (title or branch):
+            continue
+        repo = _repo_key(other, seen)
+        if repo is _BAD_REPO:
+            continue
+        if title:
             index.setdefault(("merged", repo, title), []).append(
                 (when, other.get("run_id"), other.get("run_id") or title))
-        repo, branch = _in_repo(other, "from")
         if branch:
             entry = (when, other.get("run_id"), other.get("run_id") or branch)
             index.setdefault(("from", repo, branch), []).append(entry)
@@ -1146,9 +1176,12 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     draw scans the records once instead of once per run per seat. With `merged_only`
     only a replacement that merged counts: a relaunch still running settles nothing.
     """
-    repo, title = _in_repo(state, "title")
-    repo, branch = _in_repo(state, "branch")
+    title, branch = run_record.text(state, "title"), run_record.text(state, "branch")
     if not (title or branch) or state.get("merged"):
+        return None
+    seen = {}
+    repo = _repo_key(state, seen)
+    if repo is _BAD_REPO:
         return None
     mine = state.get("finished_at") or state.get("started_at") or 0
     if not isinstance(mine, (int, float)) or isinstance(mine, bool):
@@ -1175,9 +1208,10 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     for other in found:
         if merged_only and not other.get("merged"):
             continue
-        if other.get("repo") != repo or not (
-                (title and other.get("merged") and other.get("title") == title) or
+        if not ((title and other.get("merged") and other.get("title") == title) or
                 (branch and other.get("from") == branch)):
+            continue
+        if _repo_key(other, seen) != repo:
             continue
         if other.get("run_id") == state.get("run_id"):
             continue

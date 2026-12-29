@@ -12,6 +12,8 @@ and a fake hook on run.spawn_bg. No real adapter, model call or resume runs.
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -106,6 +108,59 @@ class SupersededPark(unittest.TestCase):
         records = self.records()
         for index in (None, transitions.supersession_index(records)):
             self.assertIsNone(transitions.superseded_by(state, records, index))
+
+    def test_a_retry_merged_from_the_main_checkout_clears_its_linked_worktree(self):
+        main, other = config.CODE / "acme", config.CODE / "other"
+        linked = self.root / "linked"
+        for repo in (main, other):
+            subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+            subprocess.run(["git", "-C", repo, "-c", "user.name=Test",
+                            "-c", "user.email=t@example.org", "commit", "-qm", "init",
+                            "--allow-empty"], check=True)
+        subprocess.run(["git", "-C", main, "worktree", "add", "-q", "--detach", linked],
+                       check=True)
+
+        def settled(name, path, **extra):
+            directory = config.RUNS / name
+            directory.mkdir(parents=True)
+            _, state = run.settle_checkout(directory, {}, meta={"repo": str(path)})
+            return dict(state, run_id=name, title="Fix parser", base="main", **extra)
+
+        old = settled("old", linked, state="fail", recovery_pending=True, finished_at=10)
+        unrelated = settled("unrelated", other, state="pass", merged=True, finished_at=20)
+        self.assertEqual((old["project"], unrelated["project"]), (str(main), str(other)))
+        for index in (None, transitions.supersession_index([old, unrelated])):
+            self.assertTrue(transitions.unfinished(old, [old, unrelated], index=index))
+
+        retry = settled("retry", main, state="pass", merged=True, finished_at=20)
+        self.assertEqual(retry["project"], str(main))
+        # Also without a recorded project (legacy receipts or checkouts outside ~/code).
+        legacy = {**old, "project": None}
+        for target in (old, legacy):
+            rows = [target, retry]
+            index = transitions.supersession_index(rows)
+            peer = transitions.supersession_index([target, record.seat_summary(retry)])
+            self.assertFalse(transitions.unfinished(target, rows))
+            self.assertFalse(transitions.unfinished(target, index=index))
+            self.assertEqual(status.status_state_word(target, index), "done")
+            self.assertEqual(status.status_state_word(target, peer), "done")
+
+        # Once the linked worktree is gone, the recorded project still settles the run.
+        shutil.rmtree(linked)
+        rows = [old, retry]
+        index = transitions.supersession_index(rows)
+        peer = transitions.supersession_index([old, record.seat_summary(retry)])
+        self.assertFalse(transitions.unfinished(old, rows))
+        self.assertFalse(transitions.unfinished(old, index=index))
+        self.assertEqual(status.status_state_word(old, index), "done")
+        self.assertEqual(status.status_state_word(old, peer), "done")
+
+        # A malformed project never crashes or matches an omitted repo.
+        omitted = {"run_id": "omitted", "title": "Fix parser", "state": "fail", "finished_at": 10}
+        corrupt = {"run_id": "corrupt", "title": "Fix parser", "project": ["acme"],
+                   "state": "pass", "merged": True, "finished_at": 20}
+        for index in (None, transitions.supersession_index([omitted, corrupt])):
+            self.assertIsNone(transitions.superseded_by(omitted, [omitted, corrupt], index))
 
     def test_exhausted_run_with_an_unmerged_replacement_still_needs_you(self):
         parked = self.receipt("20260925-1257-parked", title="Fix the parser")
