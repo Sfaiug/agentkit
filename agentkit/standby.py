@@ -110,6 +110,7 @@ VANISHED = 24   # rsync's exit for a file gone between its listing and its sendi
 # The ask's exit for a home where each of these is a link, which rsync would put here in place
 # of the folder: the runs' folder, which a pass writes into, and ~/code.
 LINKED = {3: config.RUNS, 4: config.CODE}
+NO_AK_FOLDER = 5
 # How many folders below ~/code or ak's `wt` or `work` a folder crosses at most.  rsync 3.5.0's
 # sender opens no folder 1024 or more below a transfer's root, whatever its names' length
 # (measured: 1000 crosses, 1024 does not), and exits 23; the deepest of a home in use lay 14
@@ -124,7 +125,9 @@ DEEP = 512
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import json, os, sys
-runs, code, wt, work = map(os.fsencode, sys.argv[1:])
+runs, code, wt, work, ak = map(os.fsencode, sys.argv[1:])
+if not os.path.isdir(ak):
+    sys.exit({NO_AK_FOLDER})
 for status, top in zip({tuple(LINKED)}, (runs, code)):
     if os.path.islink(top):
         sys.exit(status)
@@ -372,17 +375,19 @@ def _copy(alias, home, copied, stamp, began):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
     machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
     failed, or None."""
-    # The home's runs and what it cannot read first, so one whose runs' folder or ~/code is a link
-    # fails the pass before it copies anything.
+    # Without this check the first transfer can delete code and conversations here before
+    # rsync sees that the home lacks ak's folder.
     try:
         asked = subprocess.run(
             ["ssh", alias, shlex.join(["python3", "-I", "-", *map(str, LINKED.values()),
-                                       str(config.WT), str(config.WORK)])],
+                                       str(config.WT), str(config.WORK), str(config.HOME)])],
             input=ASK, stdout=subprocess.PIPE, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return f"what to copy was not read within {TIMEOUT} seconds"
     if asked.returncode in LINKED:
         return f"{config.tilde(LINKED[asked.returncode])} is a link there"
+    if asked.returncode == NO_AK_FOLDER:
+        return f"{config.HOME} is not a directory there"
     if asked.returncode:
         return f"reading what to copy exited {asked.returncode}"
     try:
@@ -398,9 +403,8 @@ def _copy(alias, home, copied, stamp, began):
     # Each harness path a source of its own, and ~/code: one the home lacks is never read as a
     # deletion.  The home's rsync expands each `*` (-s), not its login shell, which as zsh fails on
     # one matching nothing.  What this machine keeps stays out, as a harness's folder may hold it.
-    # Then ak's folder, last, so no seat's record here names a conversation the copy lacks.  A
-    # home without the folder fails rsync's sender, 23, and rsync then deletes nothing here: as a
-    # deletion it would empty the copy.  Times are compared to the nanosecond, as rsync's whole
+    # Then ak's folder, last, so no seat's record here names a conversation the copy lacks.
+    # Times are compared to the nanosecond, as rsync's whole
     # seconds take a same-size write within one for no change, on every pass after.  No `.git`
     # folder crosses, the git data a clone carries in itself, nor scratch, which goes when its turn
     # ends: in one three-minute window on 9 Nov the owner's home wrote 1.8 GB in it against 26 MB

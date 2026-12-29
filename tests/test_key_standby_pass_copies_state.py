@@ -81,6 +81,9 @@ class APassCopiesAksFolder(unittest.TestCase):
     def test_a_pass_whose_home_does_not_answer_or_has_no_ak_folder_leaves_the_copy(self):
         home, here = self.home, self.here
         self.addCleanup(home.answer)
+        for folder in ("code", ".codex/sessions"):
+            home.write(f"{folder}/fresh", "new")
+            here.write(f"{folder}/local/draft", "only copy")
         before = here.copy()
         home.silence()
         done = here.ak("standby", home.name)
