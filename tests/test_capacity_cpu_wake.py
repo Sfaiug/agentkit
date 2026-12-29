@@ -1,10 +1,10 @@
 """A CPU-starved ordinary launch at the front rechecks at most once per SLOT_POLL when
 `host.idle_reading` averages at least a tenth of nominal CPU idle across one probe step, and one
 refused for load above a pinned maximum when `os.getloadavg` reads at or below that maximum.
-One refused for memory rechecks once the launches whose growth is in its way have aged out.
+One refused for memory rechecks when reservations expire or available memory recovers.
 Offline: fake clocks, temporary Sandbox home, real gate admission and history accounting."""
 
-import json, os, sqlite3, sys, unittest
+import fcntl, json, os, sqlite3, sys, unittest
 from contextlib import closing
 from unittest.mock import patch
 
@@ -61,6 +61,14 @@ class CapacityCpuWake(Sandbox):
         self.enterContext(patch.object(gate, "STARTING", 180.0))
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=200.0))
         self.enterContext(patch.object(gate.orch, "run_slice_cgroup", lambda: self.root / "no-runs"))
+        self.meminfo = self.root / "meminfo"
+
+        def unlocked(name, read=host.memory_mb):
+            with (config.RUNS / ".slots.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return read(name, self.meminfo)
+
+        self.memory = self.enterContext(patch.object(host, "memory_mb", side_effect=unlocked))
 
     def queued(self, name, clock, **extra):
         directory = config.RUNS / name
@@ -83,6 +91,7 @@ class CapacityCpuWake(Sandbox):
     def run_wait(self, directory, clock, readings, *, idle=None, between=..., validate=None, done=True,
                  load=lambda _: 0.0):
         polls, pickups, idles = [], [], []
+        self.memory.reset_mock()
         self.looks = []     # when the cheap load was read; it reads calm unless a test says otherwise
         cb = (lambda b: pickups.append((clock.mono - START, b))) if between is ... else between
         with patch.object(gate, "time", clock), patch.object(history, "time", clock), \
@@ -150,8 +159,8 @@ class CapacityCpuWake(Sandbox):
         run_dir = self.queued("mem-fall", clock)
         _, polls, _, idles = self.run_wait(run_dir, clock, lambda c: {**SMALL, "building_cpu_used": 1, "building_cpu_waited": 3}
             if c.mono == START else ({**SMALL, "free_mb": 256.0} if c.mono < START + 60.0 else SMALL))
-        self.assertEqual((clock.sleeps, polls, idles, history.get("mem-fall")["slot_wait_seconds"], self.wait_kinds("mem-fall")),
-                         ([6.0, 24.0, 30.0], [0.0, 6.0, 30.0, 60.0], [0.0, 6.0], 60.0, [(START, START + 6.0, "cpu"), (START + 6.0, START + 60.0, "memory")]))
+        self.assertEqual((clock.sleeps[:2], polls, idles, history.get("mem-fall")["slot_wait_seconds"], self.wait_kinds("mem-fall")),
+                         ([6.0, 24.0], [0.0, 6.0, 30.0, 60.0], [0.0, 6.0], 60.0, [(START, START + 6.0, "cpu"), (START + 6.0, START + 60.0, "memory")]))
         self.assertTrue((run_dir / "log.txt").read_text().startswith("waited 1 min for a slot (memory)\n"))
         clock = FakeClock(lambda c, s: c.advance(s, idle_ticks=int(s * TICKS * 0.4)))
         _, polls, pickups, idles = self.run_wait(self.queued("cont-cpu", clock), clock, lambda c: STARVED if c.mono < START + 30.0 else HOST)
@@ -185,6 +194,7 @@ class CapacityCpuWake(Sandbox):
             ("load-and-memory", {"AK_MAX_LOAD": "4"}, {**LOADED, "free_mb": 256.0}, {}, ..., None, False, False),
             ("stale-load", {"AK_MAX_LOAD": "4"}, HOST, {"slot_wait_kind": "load", "slot_wait_reason": "waiting for the host to calm"}, ..., None, False, True),
             ("memory", {}, {**SMALL, "free_mb": 256.0}, {}, ..., None, False, False),
+            ("memory-injected", {"AK_HOST_READINGS": "{}"}, {**SMALL, "free_mb": 256.0}, {}, ..., None, False, False),
             ("unit-mem", {}, {**HOST, "unit_memory_current_mb": 950.0, "unit_memory_high_mb": 1000.0}, {}, ..., None, False, False),
             ("stale-cpu", {}, HOST, {"slot_wait_kind": "cpu", "slot_wait_reason": "waiting for the runs' CPU"}, ..., None, False, True),
             ("no-between", {}, STARVED, {}, None, None, False, False),
@@ -200,9 +210,12 @@ class CapacityCpuWake(Sandbox):
                     (config.RUNS / ".slots.queue").write_text(json.dumps({"at": clock.wall, "running": 0, "queue": [], "since": 0, "took": [], "last_in": clock.wall, "turns": []}))
                 with patch.object(history, "recent_peak_rss_mb", return_value=None if steady else 200.0), \
                         patch.object(host, "frozen_cgroup", return_value=name == "load-frozen"):
-                    _, _, _, idles = self.run_wait(self.queued(f"ord-{name}", clock, **extra), clock,
-                                                   lambda c, h=hold: h if c.mono == START else HOST, between=between, validate=validate)
-                self.assertEqual((clock.sleeps, idles, self.looks), ([30.0], [], []))
+                    _, polls, _, idles = self.run_wait(self.queued(f"ord-{name}", clock, **extra), clock,
+                                                       lambda c, h=hold: h if c.mono == START else HOST, between=between, validate=validate)
+                self.assertEqual((polls, idles, self.looks), ([0.0, 30.0], [], []))
+                if name not in ("memory", "load-and-memory"):
+                    self.assertEqual(clock.sleeps, [30.0])
+                    self.memory.assert_not_called()
         for name, reader, expected in (
             ("missing-before", lambda c, n: None, [30.0]),
             ("missing-after", lambda c, n: c.reading() if n == 1 else None, [6.0, 24.0]),
@@ -290,7 +303,7 @@ class CapacityCpuWake(Sandbox):
         scarce = lambda c: (LOADED if c.mono == START else
                             {**HOST, "free_mb": 256.0} if c.mono < START + 60.0 else HOST)
         clock, polls, _ = self.load_wait("scarce", 6.0, readings=scarce)
-        self.assertEqual((clock.sleeps, polls), ([6.0, 24.0, 30.0], [0.0, 6.0, 30.0, 60.0]))
+        self.assertEqual((clock.sleeps[:2], polls), ([6.0, 24.0], [0.0, 6.0, 30.0, 60.0]))
         self.assertEqual(self.wait_kinds("scarce"), [(START, START + 6.0, "load"),
                                                      (START + 6.0, START + 60.0, "memory")])
 
@@ -373,7 +386,8 @@ class CapacityCpuWake(Sandbox):
         return polls
 
     def test_a_wake_keeps_its_deadline_through_the_waiter(self):
-        for kind, busy in (("load", LOADED), ("cpu", STARVED)):
+        self.meminfo.write_text("MemAvailable: 1024000 kB\n")
+        for kind, busy in (("load", LOADED), ("cpu", STARVED), ("free", {**AMPLE, "free_mb": 990})):
             for seen in ("before", "during"):
                 with self.subTest(kind=kind, seen=seen):
                     self.assertEqual(self.waiter_trip(f"{kind}-{seen}", busy, seen), [0.0, 12.0, 30.0])
@@ -412,6 +426,52 @@ class CapacityCpuWake(Sandbox):
         self.assertEqual(history.get(name)["slot_wait_seconds"], polls[-1])
         return clock.sleeps, polls
 
+    def test_recovered_free_memory_rechecks_a_waiting_launch(self):
+        for cpus, scale in ((2, 1), (32, 16)):
+            for tag, price, ends, levels in (
+                    ("reserve", 200, (), (990, 1000)),
+                    ("peak", 1200, (), (1050, 1199, 1200)),
+                    ("overlap", 200, (60, 90), (1250, 1599, 1600)),
+                    ("above-reserve", 200, (60, 90), (1500, 1600))):
+                name = f"free-{tag}-{cpus}"
+                with self.subTest(case=name), patch.object(
+                        history, "recent_peak_rss_mb", return_value=price * scale) as peak:
+                    def available(clock):
+                        return levels[min(len(clock.sleeps), len(levels) - 1)] * scale
+
+                    def step(clock, seconds):
+                        FAST(clock, seconds)
+                        self.meminfo.write_text(f"MemAvailable: {available(clock) * 1024} kB\n")
+
+                    def readings(clock):
+                        return {**AMPLE, "cpus": cpus, "mem_total_mb": 5000 * scale, "free_mb": available(clock)}
+
+                    _, polls = self.memory_wait(name, readings, ends, on_sleep=step)
+                    at = 6 * (len(levels) - 1)
+                    self.assertEqual(polls, [0, at])
+                    self.assertEqual(peak.call_count, 2)
+                    self.assertEqual(self.memory.call_count, len(levels) - 1)
+                    self.assertEqual(self.pickups, [(at, None)])
+                    self.assertEqual(self.wait_kinds(name), [(START, START + at, "memory")])
+
+    def test_free_memory_is_only_a_hint(self):
+        low = {**AMPLE, "free_mb": 990}
+        self.meminfo.write_text("MemAvailable: 1024000 kB\n")
+        with patch.object(history, "recent_peak_rss_mb", return_value=None):
+            self.assertEqual(self.memory_wait("free-unmeasured", low, (), until=6)[1], [0, 6])
+        for tag, kb in (("missing", None), ("low", 1023999), ("negative", -1), ("bad", "bad"),
+                        ("nan", "nan"), ("infinite", "inf")):
+            with self.subTest(case=tag):
+                self.meminfo.write_text("" if kb is None else f"MemAvailable: {kb} kB\n")
+                _, polls = self.memory_wait(f"free-{tag}", low, ())
+                self.assertEqual(polls, [0, 30])
+        self.meminfo.write_text("MemAvailable: 1024000 kB\n")
+        _, polls = self.memory_wait("free-cpu", lambda c: low if c.mono == START else STARVED, ())
+        self.assertEqual(polls, [0, 6, 30])
+        self.memory.assert_called_once_with("MemAvailable")
+        self.assertEqual(self.wait_kinds("free-cpu"), [
+            (START, START + 6, "memory"), (START + 6, START + 30, "cpu")])
+
     def test_expiring_reservations_recheck_the_whole_start(self):
         for cpus, scale in ((2, 1), (32, 16)):
             sized = lambda r: {key: value * scale if key.endswith("_mb") else value for key, value in r.items()}
@@ -440,10 +500,12 @@ class CapacityCpuWake(Sandbox):
                         (START, START + 14.0, kind), (START + 14.0, START + 30.0, "cpu")])
 
     def test_memory_no_expiry_clears_waits_the_full_poll(self):
+        self.meminfo.write_text("MemAvailable: 921600 kB\n")
         # With no peak measured nothing is reserved, so nothing expires; the first poll admits where
         # there is room and only spaces the next start from it.
         with patch.object(history, "recent_peak_rss_mb", return_value=None):
             self.assertEqual(self.memory_wait("unmeasured-short", {**UNIT, "free_mb": 1250}), ([30.0], [0.0, 30.0]))
+            self.memory.assert_not_called()
             self.assertEqual(self.memory_wait("unmeasured", ROOMY), ([], [0.0]))
             self.assertEqual(self.memory_wait("spaced", ROOMY), ([30.0], [0.0, 30.0]))
         for name, readings, ends, kw in (
@@ -460,7 +522,11 @@ class CapacityCpuWake(Sandbox):
                 ("no-between", SHORT, (6, 14), {"between": None}),
                 ("validate", SHORT, (6, 14), {"validate": lambda _: None})):
             with self.subTest(case=name):
-                self.assertEqual(self.memory_wait(name, readings, ends, **kw), ([30.0], [0.0, 30.0]))
+                sleeps, polls = self.memory_wait(name, readings, ends, **kw)
+                self.assertEqual(polls, [0.0, 30.0])
+                if name in ("measured", "no-between", "validate"):
+                    self.assertEqual(sleeps, [30.0])
+                    self.memory.assert_not_called()
 
     def test_a_memory_wake_keeps_its_clocks_its_deadline_and_its_owner(self):
         # A launch ages by the wall clock, which may lag the sleep or be set back during it.
@@ -471,7 +537,7 @@ class CapacityCpuWake(Sandbox):
         # Past the poll's end it is that poll, so a refusal then waits a whole one.
         late = lambda c, s: FAST(c, 35.0 if len(c.sleeps) == 1 else s)
         self.assertEqual(self.memory_wait("overslept", lambda c: SHORT if c.mono == START else {
-            **SHORT, "free_mb": 900}, on_sleep=late, until=60.0), ([14.0, 30.0], [0.0, 35.0, 65.0]))
+            **SHORT, "free_mb": 900}, on_sleep=late, until=60.0)[1], [0.0, 35.0, 65.0])
 
         # A pickup's exec carries the deadline, though the growth it meets ages out before that.
         clock, holders = FakeClock(), self.growing("picked", (6, 14))
