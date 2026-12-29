@@ -2840,18 +2840,22 @@ def suite_env():
     return env
 
 
-def pinned(command, times, only=None):
+def pinned(command, times, only=None, *, here=False):
     """`command` as a piece runs it on the suite helper, which hands it no environment, and as a
     red stack's probe runs it there or here (land._probe): (its line, the files its parcel takes
     there, each by the variable piece.sh names it in). AK_TIMES names the record `times`, and
     AK_ONLY one listing the tests `only` names, for a piece that runs just those. Neither is in
-    the line, which one argument must hold (helper.start).
+    the line, which one argument must hold (helper.start). The check of a night's fix run names
+    its own tests whatever `only` does, as its line does `here` (`nightly.selection`).
 
     No land._check looks at the checkout the piece runs in, a clone there or a probed stack's
     here: it checks that checkout itself and fails, as land._check does, if it changed, however
     the command exited, dropping the tests it named as not there, which say nothing of the tree
     it was given.
     """
+    from . import nightly
+    if night := None if here else nightly.selection(command):
+        command, only = night
     files = {"AK_TIMES": times}
     if only is not None:
         files["AK_ONLY"] = "".join(f"{test}\n" for test in only)
@@ -2867,7 +2871,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     """Prepare one pinned piece. Yield its machine, why none took it and its one run.
     `asked` goes to `helper.start`.
     A local probe uses the same script and reports. The caller decides what they prove."""
-    script, files = pinned(command, times, only=tests)
+    script, files = pinned(command, times, only=tests, here=here)
     away, why = (None, "") if here else helper.start(
         *cost, cwd, lambda _: None, script, one=True, files=files, **asked)
 
@@ -5195,10 +5199,14 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     say, there, asked = log or (lambda line: None), "", time.time()
     if cmds and not any(map(names_shard, cmds)):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
+        from . import nightly
+        # A night's check is its list's one command: beside it, another would read its names.
+        night = nightly.selection(cmds[0]) if len(cmds) == 1 else None
+        lines, only = ([night[0]], night[1]) if night else (cmds, None)
         # Each command's header is no record (`$ cmd`, then its exit): those are counted.
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
-                           f"bash -c {shlex.quote(cmd)} || exit" for cmd in cmds)
-        there_command, files = pinned(script, suite_times.handed(cwd))
+                           f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
+        there_command, files = pinned(script, suite_times.handed(cwd), only=only)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
             who = machines.label(away.alias)

@@ -6,10 +6,10 @@ prints the newest night as JSON and exits 0, other fields ignored:
 `{"started": "<names the night>", "passed": false, "failed": ["tests/a.py::b"]}`.
 
 Hidden here: reading that, every EVERY at most, in each checkout declaring it on its default
-branch; what makes a night usable; the fix run's task and the file of names its done-when hands
-the project's suite; and state/nightly.json, holding by checkout when its night was last read
-(`asked`) and the last night a run started for.  Whatever starts no run leaves no mark, so the next
-read tries again.
+branch; what makes a night usable; the fix run's task, the file of names its done-when hands
+the project's suite, and what hands them to it on a suite helper (`selection`); and
+state/nightly.json, holding by checkout when its night was last read (`asked`) and the last night
+a run started for.  Whatever starts no run leaves no mark, so the next read tries again.
 """
 
 import hashlib
@@ -106,8 +106,8 @@ def _start(checkout, started, names, tests):
     (directory / "log.txt").touch()
     run.launch_for_seat(directory, {**defaults, "workers": workers,
                                     "reviewers": defaults.get("reviewers", workers)},
-                        {"night": started, "repo": str(checkout)}, cfg, task_file=task,
-                        pick_first=True)
+                        {"night": started, "night_names": names[:FIRST], "repo": str(checkout)},
+                        cfg, task_file=task, pick_first=True)
     return directory.name
 
 
@@ -135,6 +135,25 @@ def _seed_cost(checkout, commands, tests):
     gate.inherit_suite_cost(command, tests, target, exact=True)
 
 
+def _names_file(task):
+    return Path(task).with_suffix(".names")
+
+
+def selection(command):
+    """(the line, the tests) a suite helper's piece runs for `command`, the check of a night's fix
+    run that has not ended; None for any other command. The file the check exports is on this
+    machine alone: there the line reads the one its parcel brings (`gate.pinned`), and runs nothing
+    without one, as the suite would then run whole. The tests are those the run's record was
+    launched with, never what a line or a file says. It asks every run, as a landing checks the
+    commands of several under the name of one."""
+    for _, state in record.unended() if command.startswith(gate.EXPORTS) else ():
+        names = state.get("night_names")
+        if names and command.startswith(
+                export := gate.exporting(_names_file(state["task_file"]), "")):
+            return f': "${{AK_ONLY:?}}"; {command.removeprefix(export)}', names
+    return None
+
+
 def _write_task(checkout, started, names, tests):
     """The fix run's task and the file of names its done-when exports as `AK_ONLY`, the contract
     a red piece's retry uses (`worker.boxed`); the task's path. Their names hash what the night
@@ -142,13 +161,12 @@ def _write_task(checkout, started, names, tests):
     held = hashlib.sha256(json.dumps([started, names]).encode()).hexdigest()[:16]
     task = config.HOME / "tasks" / checkout.name / f"night-{held}.md"
     task.parent.mkdir(parents=True, exist_ok=True)
-    only = task.with_suffix(".names")
-    orch.replace_file(only, "".join(f"{name}\n" for name in names[:FIRST]).encode())
+    orch.replace_file(_names_file(task), "".join(f"{name}\n" for name in names[:FIRST]).encode())
     listed = "".join(f"- {name}\n" for name in names)
     task.write_text(f"---\nrepo: {checkout}\n---\n"
                     f"# Fix the tests {checkout.name}'s last night failed\n\n"
                     f"The night {started} failed these tests:\n\n{listed}\n"
                     f"The command below runs the first {FIRST} at most; the next night names what "
                     f"is left.\n\n{taskfile.FIX_THE_COMMAND}\n\n## Done when\n```bash\n"
-                    f"{gate.exporting(only, tests)}\n```\n")
+                    f"{gate.exporting(_names_file(task), tests)}\n```\n")
     return task
