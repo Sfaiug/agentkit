@@ -471,8 +471,11 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, session=None, text=ticked("max", "high", "high"))
         number, line = row(screen.frame(), "opus")
         screen.press(DOWN + RIGHT + SPACE, lambda lines: effort(lines, "opus") == "low")
-        for keys in (b"", RIGHT * 2, UP, DOWN + RIGHT * 2, DOWN):  # each alone: a step drops the next
-            lines = screen.through(keys + SPACE)
+        # A save can discard a probe queued behind Space. Wait for the new effort itself.
+        for keys, word in ((b"", "medium"), (RIGHT * 2, "xhigh"), (UP, "max"), (DOWN + RIGHT * 2, "xhigh")):
+            screen.through(keys)
+            screen.press(SPACE, lambda lines: lines.lit and lines.lit[1] == word)
+        lines = screen.through(DOWN + SPACE)
         self.assertEqual((lit(lines, "haiku"), "step" in lines[-1]), ("none", False))
         screen.click(line.index("max") + 1, number + 1)   # nor a click: that is its one effort
         screen.leave()
