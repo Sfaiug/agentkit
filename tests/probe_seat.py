@@ -163,24 +163,31 @@ def probe(name, wait):
 
     def second_line():
         def settled(pane):
-            nonlocal draft
-            draft = watch.composer_draft(harness, pane) if working(pane) else None
+            nonlocal draft, still_working
+            still_working = working(pane)
+            draft = watch.composer_draft(harness, pane) if still_working else None
             return not draft
 
         try:
+            still_working = True
             draft = watch.composer_draft(harness, seen[0])
+            ok = not draft
             if draft and wait:
                 # Even one missed capture breaks the evidence that this turn is still running.
                 ok, _ = wait_for(wait, settled, lambda timeout: read_pane(timeout) or "")
-                if not ok:
-                    draft = None
         except ERRORS as exc:
             return fail(4, str(exc), seen[0])
-        if draft != "":
-            fail(4, "type_checked returned None", seen[0])
-            return os.EX_TEMPFAIL
-        # Try once. The turn may end before Enter, but a retry could start a new turn.
-        return send_step(4, WORD)
+        if not still_working:
+            reason = "lost working state while waiting for the draft to clear"
+        elif draft is None:
+            reason = "could not read the composer"
+        elif not ok:
+            reason = "draft did not clear"
+        else:
+            # Try once. The turn may end before Enter, but a retry could start a new turn.
+            return send_step(4, WORD)
+        fail(4, reason, seen[0])
+        return os.EX_TEMPFAIL
 
     def asking(pane, found):
         # A hook can precede the card, and a permission dialog also reads asking.

@@ -8,6 +8,7 @@ shorter adapter cutoffs.
 
 import json
 from pathlib import Path
+import shlex
 import sys
 import threading
 import time
@@ -17,10 +18,15 @@ import unittest
 TESTS = Path(__file__).resolve().parent
 REPO, PROBE = TESTS.parent, TESTS / "probe_seat.py"
 PROMPT, WORKING = "claude-prompt-pane.txt", "claude-working-pane.txt"
+BAR = "─" * 150
+EMPTY = f"{BAR}\n> \n{BAR}"
+SPINNER = "⠦ Generating...\n"
+LOST = "lost working state while waiting for the draft to clear"
+MISSING = "could not read the composer"
 
 # Replay one frame per capture and report every offer, even one the seat would put off.
 REPLAY = """
-import json, sys
+import json, os, sys
 from types import SimpleNamespace
 import probe_seat as probe
 
@@ -34,6 +40,8 @@ def sleep(seconds):
 def capture(seat, **_kw):
     global pane
     pane = next(frames)
+    if pane and os.environ.get("NO_COLOR"):
+        pane = probe.watch.strip_sgr(pane)
     return pane
 
 def offer(seat, line, log, **_kw):
@@ -86,35 +94,50 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
         self.assertIn("OK and nothing else", line)
         self.assertFalse("sleep" in line or "\n" in line or "\r" in line, repr(line))
 
+    def assertReplay(self, done, ready, reason=None):
+        self.assertEqual(done.code, 75 if reason else 0, done.err)
+        offers = [json.loads(row) for row in done.out.splitlines()]
+        self.assertEqual([pane for pane, line in offers], [EMPTY] if reason else [EMPTY, ready])
+        self.assertProbeLine(offers[0][1], longest())
+        if reason:
+            self.assertEqual(done.err.splitlines()[0], f"step 4: {reason}")
+            self.assertNotIn("type_checked", done.err)
+        else:
+            self.assertSecondLine(offers[1][1], longest())
+
     def test_only_a_composer_that_clears_while_working_gets_the_second_line(self):
-        bar = "─" * 150
-        prompt = f"{bar}\n> \n{bar}"
-        spinner = "⠦ Generating...\n"
-        ready = spinner + prompt
-        bare = spinner + "esc to cancel"
-        busy = ready.replace("> ", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")
+        ready = SPINNER + EMPTY
+        bare = SPINNER + "esc to cancel"
+        busy = ready.replace("> ", "> unsent text")
         with Home() as home:
             Seat(home, model="gemini")
-            for name, frames, wait, code in (
-                    ("empty", [ready], 0, 0),
-                    ("clears", [busy, busy, ready], 1, 0),
-                    ("turn ended", [busy, prompt, ready], 1, 75),
-                    ("composer lost", [busy, bare, ready], 1, 75),
-                    ("capture lost", [busy, None, ready], 1, 75),
-                    ("no composer", [bare, ready], 1, 75),
-                    ("no wait", [busy, ready], 0, 75),
-                    ("expired", [busy] * 8 + [ready], 1, 75)):
+            for name, frames, wait, reason in (
+                    ("empty", [ready], 0, None),
+                    ("clears", [busy, busy, ready], 1, None),
+                    ("turn ended", [busy, EMPTY, ready], 1, LOST),
+                    ("composer lost", [busy, bare, ready], 1, MISSING),
+                    ("capture lost", [busy, None, ready], 1, LOST),
+                    ("no composer", [bare, ready], 1, MISSING),
+                    ("no wait", [busy, ready], 0, "draft did not clear"),
+                    ("expired", [busy] * 8 + [ready], 1, "draft did not clear")):
                 with self.subTest(name):
                     done = home.run(sys.executable, "-c", REPLAY, "acme", "--wait", str(wait),
-                                    cwd=TESTS, input=json.dumps([prompt, *frames, prompt]))
-                    offers = [json.loads(row) for row in done.out.splitlines()]
-                    self.assertEqual(done.code, code, done.err)
-                    self.assertEqual([pane for pane, line in offers], [prompt] if code else [prompt, ready])
-                    self.assertProbeLine(offers[0][1], longest())
-                    if code:
-                        self.assertIn("step 4:", done.err)
-                    else:
-                        self.assertSecondLine(offers[1][1], longest())
+                                    cwd=TESTS, input=json.dumps([EMPTY, *frames, EMPTY]))
+                    self.assertReplay(done, ready, reason)
+
+    def test_live_antigravity_mode_hint_during_the_first_turn(self):
+        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+        working = SPINNER + EMPTY.replace("> ", f"\x1b[94m>\x1b[39m \x1b[90m{hint}\x1b[39m")
+        running = EMPTY.replace("> ", "> " + hint) + f"\n  ● [12:00:00] sleep 20 running\n{BAR}"
+        frames = json.dumps([EMPTY, working, running, EMPTY])
+        with Home() as home:
+            Seat(home, model="gemini")
+            live = home.write("live.sh", (TESTS / "live.sh").read_text())
+            smoke = home.write("smoke.sh", shlex.join([sys.executable, "-c", REPLAY, "acme", "--wait", "1"]))
+            for script, reason in ((live, None), (smoke, LOST)):
+                with self.subTest(script.name):
+                    done = home.run("bash", script, cwd=TESTS, input=frames, env={"NO_COLOR": "1"})
+                    self.assertReplay(done, working, reason)
 
     def test_a_second_line_is_typed_while_the_turn_runs(self):
         with self.subTest("seat takes both lines"), Home() as home:
@@ -160,7 +183,7 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             done, _ = self.drive_probe(home, "acme", 120,
                                        lambda _t: (seat.wait_lines(1), seat.show(bare)))
             self.assertEqual((done.code, len(seat.lines())), (75, 1), done.out + done.err)
-            self.assertIn("step 4: type_checked returned None", done.err)
+            self.assertIn(f"step 4: {MISSING}", done.err)
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:
