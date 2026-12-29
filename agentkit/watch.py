@@ -10847,6 +10847,7 @@ HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of th
 LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
+SEARCH_SECONDS = 5  # all projects' searches for their live release start no question later in a tick
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
 # The spaces str.strip strips beyond ASCII, in UTF-8: those of three bytes, and all of them.
 WIDE_SPACE_3 = rb"\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
@@ -11515,31 +11516,41 @@ def broke_after_merge(run_id, log):
     history.update_run(run_id, broke_after_merge="health", log=log)
 
 
-def after_merge_revert(statuses, probes, key, now, dry_run, log):
+def after_merge_revert(statuses, probes, searches, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
-    deployment check tell which release is live.  The search ends once it has taken
-    HEALTH_TIMEOUT: with their site out of reach, every merge on record waits out its own
-    timeout, which held a tick for 4.4 hours."""
+    deployment check tell which release is live.
+
+    Past SEARCH_SECONDS the next tick goes on from the merge `searches` keeps, as a silent site's
+    1,950 merges held one tick for 4.4 hours; one asked in this tick anyway always answers."""
     if dry_run:
         return None
-    until = time.monotonic() + HEALTH_TIMEOUT
+    resume, asked = (searches.get(key) or {}).get("next"), False
     for release in reversed(statuses):
-        if time.monotonic() >= until:
-            return None
-        _, _, directory, st, sha, pr_url, verdict, _, _ = release
+        finished, name, directory, st, sha, pr_url, verdict, _, _ = release
         if verdict == "unknown":
             return None
         if not sha or not st.get("deployed"):
             continue
+        if (key, sha, "deployed") not in probes:
+            if resume and [finished, name] > resume:
+                continue    # asked by an earlier tick of this search
+            if probes.get("searched", 0) >= SEARCH_SECONDS:
+                if asked:
+                    searches[key]["next"] = [finished, name]
+                return None
+            asked, searches[key] = True, {"at": now}
+        began = time.monotonic()
         deployed = after_merge_deployed(directory, st, key, sha, now, probes)
+        probes["searched"] = probes.get("searched", 0) + time.monotonic() - began
         if deployed is None:
             return None
         if deployed:
             break
     else:
-        return None
-    if st.get("health_failures", 0) < REVERT_FAILURES or now - st["deployed_at"] < REVERT_GRACE:
+        release = None
+    searches.get(key, {}).pop("next", None)     # this search is over: the next starts at the newest
+    if not release or st.get("health_failures", 0) < REVERT_FAILURES or now - st["deployed_at"] < REVERT_GRACE:
         return None
     if gitcall.git_out(st["repo"], "cat-file", "-e", f"{sha}^")[0]:
         depth = ("--deepen=1",) if gitcall.git(st["repo"], "rev-parse", "--is-shallow-repository") == "true" else ()
@@ -11655,6 +11666,7 @@ def after_merge_checks(state, dry_run, log, now=None):
 
     directories = run_record.run_dirs()
     grouped = {}
+    searches = state.setdefault("live_search", {})
     probes = {"clock": (started, now)}  # retain an injected tick time while its probes advance
     # Every run's, one read for every merged run's question about its seat (`handback.rides`):
     # one read each was 5167 files read 200 times a tick (30 Oct 2026).
@@ -11687,7 +11699,9 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
-    for key in sorted(set(grouped) | set(episodes)):
+    # The project searched longest ago first: a silent one that spent SEARCH_SECONDS now waits its turn.
+    for key in sorted(set(grouped) | set(episodes),
+                      key=lambda key: (searches.get(key, {}).get("at", 0), key)):
         found = sorted(grouped.get(key, []))
         statuses = []
         expired_health = []
@@ -11731,7 +11745,8 @@ def after_merge_checks(state, dry_run, log, now=None):
             verdict, check, url = health or ("ignored", None, None)
             statuses.append((finished, name, run_dir, st, sha, pr_url, verdict, check, url))
         try:
-            reverting = after_merge_revert(statuses, probes, key, now + (time.time() - started), dry_run, log)
+            reverting = after_merge_revert(statuses, probes, searches, key, now + (time.time() - started),
+                                           dry_run, log)
         except PASS_ERRORS as exc:
             log(f"WARN {key}'s release could not be reverted: {exc}")
             reverting = None

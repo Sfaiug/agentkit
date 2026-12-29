@@ -301,22 +301,51 @@ class HealthAfterMerge(unittest.TestCase):
         self.assertTrue(record.read_state(newer)["deployed_passed"])
         self.launch.assert_not_called()
 
-    def test_a_silent_site_ends_the_search_for_the_live_release(self):
-        """With its site out of reach, one tick asked all 1,950 merges on record, for 4.4 hours."""
-        self.declare(None)
-        shas = [self.declare(None, f"exit {n}") for n in range(1, 10)]
-        for n, sha in enumerate(shas):
-            with record.record(self.merged(sha, f"run-{n}", watch.AFTER_MERGE_WINDOW + 90 - n)) as current:
-                current.update(deployed="exit 1", health={})
-        watch.time.monotonic = lambda: self.now
-
-        def probe(*_args, **_kw):
+    def slow(self, answer):
+        """Each probe takes 8 seconds and passes as `answer(sha, command)` says."""
+        def probe(_repo, sha, command, **_kw):
             self.now += 8
-            return False, ""
+            return answer(sha, command), ""
 
+        watch.time.monotonic = lambda: self.now
         self.probes.side_effect = probe
+
+    def test_a_silent_site_is_asked_about_no_release_past_its_window_once_the_search_is_out_of_time(self):
+        """With its site out of reach, one tick asked all 1,950 merges on record, for 4.4 hours. Now
+        a tick asks one so slow, whatever the projects, and they take turns through their merges."""
+        self.declare(None)
+        shas = {}
+        for project in ("gadget", "widget"):
+            for n in range(3):
+                sha = self.declare(None, f"{project} {n}")
+                shas[sha] = f"{project} {n}"
+                with record.record(self.merged(sha, f"{project}-{n}", watch.AFTER_MERGE_WINDOW + 90 - n)) as current:
+                    current.update(pr=PR.replace("widget", project), deployed=shas[sha], health={})
+        self.slow(lambda *_: False)
+        asked = []
+        for minute in range(8):
+            self.probes.reset_mock()
+            self.tick(NOW + 60 * minute)
+            asked.append([shas[call.args[1]] for call in self.probes.call_args_list])
+        self.assertEqual(asked, [["gadget 2"], ["widget 2"], ["gadget 1"], ["widget 1"],
+                                 ["gadget 0"], ["widget 0"], ["gadget 2"], ["widget 2"]])
+
+    def test_a_slow_live_release_below_waiting_merges_is_reached_and_reverted(self):
+        self.declare(None)
+        sha = self.declare("health", "deployed")
+        directory = self.merged(sha)
+        for n in range(5):
+            self.merged(self.declare(f"health {n}", f"deployed {n}"), f"run-b{n}", 500 - n)
+        self.probes.side_effect = lambda _repo, at, command, **_kw: ("health" in command or live and at == sha, "")
+        live = False
         self.tick()
-        self.assertEqual([call.args[1] for call in self.probes.call_args_list], shas[:-5:-1])
+        live = True
+        self.tick(NOW + 7200)
+        self.slow(lambda at, command: "deployed" in command and at == sha)
+        for minute in range(8):
+            self.tick(NOW + watch.AFTER_MERGE_WINDOW + 60 + 60 * minute)
+        self.assertEqual(record.read_state(directory)["health_failures"], 3)
+        self.assertEqual(self.launch.call_args_list[0].kwargs["repair"]["sha"], sha)
 
     def test_a_release_deployed_after_its_window_is_followed_and_reverted(self):
         up, released = self.root / "up", self.root / "released"
