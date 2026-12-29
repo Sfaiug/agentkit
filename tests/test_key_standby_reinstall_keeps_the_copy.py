@@ -8,7 +8,10 @@ Black-box: install.sh of the checkout `AK_BIN` names runs from outside in a Home
 tests/fixtures/akbin.py, the host's tools the refusing fakes of tests/fixtures/installer.py.
 """
 
+import contextlib
+import os
 from pathlib import Path
+import shutil
 import sys
 import unittest
 
@@ -18,8 +21,9 @@ from fixtures.akbin import Home
 
 HOME = "acme-mini"
 LOOP = ("runs", "wt", "work")
-AT_REST = {".agentkit/runs/20261116-0900-fix-api/run.json":
-           {"run_id": "fix-api", "state": "pass", "finished_at": 1789000000},
+RUN_AT_REST = {".agentkit/runs/20261116-0900-fix-api/run.json":
+               {"run_id": "fix-api", "state": "pass", "finished_at": 1789000000}}
+AT_REST = {**RUN_AT_REST,
            ".agentkit/wt/20261116-0900-fix-api/main.py": "print('acme')\n",
            ".agentkit/work/acme/notes.md": "the home's work\n"}
 OPEN = {".agentkit/runs/20261116-0910-add-docs/run.json":
@@ -45,6 +49,14 @@ class AReinstall(unittest.TestCase):
             self.home.write(name, data)
         return self.loop()
 
+    def clear_loop(self):
+        for top in LOOP:
+            path = self.home.path / ".agentkit" / top
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+
     def loop(self):
         """Each folder and file under ak's runs, checkouts and work, with each file's text."""
         ak = self.home.path / ".agentkit"
@@ -68,16 +80,38 @@ class AReinstall(unittest.TestCase):
         self.kept_by_a_standby(AT_REST)
 
     def test_a_client_that_is_no_standby_loses_runs_at_rest(self):
-        self.holding({name: data for name, data in AT_REST.items() if "/runs/" in name})
-        self.summary("--client", HOME)
+        for top in ("wt", "work"):
+            (self.home.path / ".agentkit" / top).mkdir(exist_ok=True)
+        self.holding(RUN_AT_REST)
+        self.assertRegex(self.summary("--client", HOME),
+                         rf"^summary: client of {HOME}; nothing left to do")
         self.assertEqual(self.loop(), {})
 
     def test_a_client_that_is_no_standby_keeps_work_and_runs_not_at_rest_and_says_so(self):
-        for files, word in (AT_REST, "work"), (OPEN, "runs"):
-            with self.subTest(word):
+        for name, files, word in (
+            ("work", AT_REST, "work"),
+            ("newline", {**RUN_AT_REST, ".agentkit/work/\n/notes.md": "only copy\n"}, "work"),
+            ("runs", OPEN, "runs"),
+        ):
+            with self.subTest(name):
+                self.clear_loop()
+                if name == "newline":
+                    (self.home.path / ".agentkit/wt").mkdir()
                 kept = self.holding(files)
                 self.assertRegex(self.summary("--client", HOME), rf"could not do:\n.*\bkept\b.*\b{word}\b")
                 self.assertEqual(self.loop(), kept)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder whatever its mode")
+    def test_a_client_that_is_no_standby_keeps_work_it_cannot_read_and_says_so(self):
+        kept = self.holding({**RUN_AT_REST, ".agentkit/wt/acme/main.py": "only copy\n"})
+        wt = self.home.path / ".agentkit/wt"
+        wt.chmod(0o000)
+        try:
+            self.assertRegex(self.summary("--client", HOME), r"could not do:\n.*\bkept\b.*\bwork\b")
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                wt.chmod(0o700)
+        self.assertEqual(self.loop(), kept)
 
 
 if __name__ == "__main__":

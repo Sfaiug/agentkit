@@ -292,10 +292,41 @@ PYPRUNE
   then
     CLIENT_PRUNE_PENDING="local loop state kept: unfinished or unreadable runs; inspect them on the server before removing them"
   # What is still there, a session's own checkout or an ended run's, may be the only copy of its work.
-  elif [ -n "$(ls -A "$AK/wt" 2>/dev/null; ls -A "$AK/work" 2>/dev/null)" ]; then
-    CLIENT_PRUNE_PENDING="local loop state kept: there is work in $AK/wt or $AK/work; save what you need of it, then empty both and install again"
+  # Check both before removing either, and remove them only with rmdir so work that arrives meanwhile stays.
+  elif { [ -e "$AK/wt" ] || [ -L "$AK/wt" ] || [ -e "$AK/work" ] || [ -L "$AK/work" ]; } &&
+       ! python3 - "$AK/wt" "$AK/work" <<'PYEMPTY'
+import os, sys
+
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+existing = []
+for path in sys.argv[1:]:
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        continue
+    except OSError as exc:
+        sys.exit(f"client prune: cannot inspect {path}: {exc}")
+    try:
+        with os.scandir(fd) as entries:
+            if next(entries, None) is not None:
+                sys.exit(f"client prune: work remains in {path}")
+    except OSError as exc:
+        sys.exit(f"client prune: cannot inspect {path}: {exc}")
+    finally:
+        os.close(fd)
+    existing.append(path)
+for path in existing:
+    try:
+        os.rmdir(path)
+    except FileNotFoundError:
+        continue
+    except OSError as exc:
+        sys.exit(f"client prune: could not remove {path}: {exc}")
+PYEMPTY
+  then
+    CLIENT_PRUNE_PENDING="local loop state kept: $AK/wt or $AK/work still has work or could not be checked; save what you need of it, then empty both and install again"
   else
-    rm -rf -- "$AK/runs" "$AK/wt" "$AK/work"
+    rm -rf -- "$AK/runs"
   fi
 fi
 for d in "${dirs[@]}"; do
