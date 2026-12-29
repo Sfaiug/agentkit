@@ -8,6 +8,7 @@ from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
@@ -129,8 +130,10 @@ class GateTurns(unittest.TestCase):
                    "the gate log's waiting line")
         state = run_record.read_state(second.run_dir)
         self.assertEqual(suite_gate.gate_turn_note(state), "waiting for a heavy suite turn")
-        self.assertIn("  waiting for a heavy suite turn",
-                      status.status_details(second.run_dir, state))
+        details = status.status_details(second.run_dir, state)
+        self.assertTrue(any(
+            re.fullmatch(r"  waiting for a heavy suite turn(?: (<1m|\d+[mhd]))?", line)
+            for line in details), details)
         time.sleep(0.5)     # a wait its history row must keep
         self.release()
         first.join(20)

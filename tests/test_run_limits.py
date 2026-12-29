@@ -496,6 +496,7 @@ class Limits(unittest.TestCase):
 
     # --- 5: status shows the step and its age --------------------------------
 
+    @patch.dict(os.environ, COLUMNS="100")
     def test_v5f_status_shows_the_current_step_and_its_age(self):
         now = 1_000_000.0
         for name, step, age in (("20260914-1000-a", "executor", 41 * 60),
@@ -517,17 +518,17 @@ class Limits(unittest.TestCase):
         for name in ("20260914-1000-a", "20260914-1001-b", "20260914-1002-c", "20260914-1003-d"):
             self.assertRegex(printed, rf"(?m)^{name} +{name} +.* working +opus/astra  "
                                       rf"round 1/1 +1h$")
-        # --plain keeps today's words: each live run names its step and its age
+        # --plain agrees with the projected activity, reason and age
         plain_out = io.StringIO()
         with patch.object(time, "time", return_value=now), redirect_stdout(plain_out):
             self.assertEqual(status.cmd_status(["--plain"]), 0)
         plain = plain_out.getvalue()
-        for name, step, age in (("20260914-1000-a", "executor", "41m"),
-                                ("20260914-1001-b", "done-when", "12m"),
-                                ("20260914-1002-c", "reviewer", "3m"),
-                                ("20260914-1003-d", "merge", "1m")):
-            self.assertRegex(plain, rf"(?m)^{name} +running +None +opus/astra +ak/limit "
-                                    rf"+{step} {age}$")
+        for name, reason, age in (("20260914-1000-a", "building", "41m"),
+                                  ("20260914-1001-b", "running tests", "12m"),
+                                  ("20260914-1002-c", "reviewing", "3m"),
+                                  ("20260914-1003-d", "merging", "1m")):
+            self.assertRegex(plain, rf"(?m)^{name} +working +None +opus/astra +ak/limit "
+                                    rf"+{reason} {age}$")
         # a finished run's step is over, and still is: step_word says nothing
         done = config.RUNS / "20260914-1003-d"
         state = run_record.read_state(done)

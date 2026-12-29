@@ -1,7 +1,9 @@
 """Delivery lock contention is waiting, not silence. Offline, with this process as the worker."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import fcntl
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,7 +17,7 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import activity, config, deliver as delivery, gitcall, record, run, watch
+from agentkit import activity, config, deliver as delivery, gitcall, menu, record, run, status, terminal, watch
 
 
 class DeliveryWait(unittest.TestCase):
@@ -203,6 +205,144 @@ class DeliveryWait(unittest.TestCase):
                 with delivery.merge_lock(self.lp, "origin/main"):
                     self.fail("an interrupted waiter cannot deliver")
         self.assertNotIn("delivery_wait", record.read_state(self.lp.run_dir))
+
+    def _run_block(self, args):
+        with patch.dict(os.environ, COLUMNS="100"), redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(status.cmd_status(args), 0)
+        lines = [terminal.plain(line, spaced=True) for line in buf.getvalue().splitlines()]
+        run_id = self.lp.run_dir.name
+        start = next(i for i, line in enumerate(lines) if line.startswith(run_id))
+        block = [lines[start]]
+        for line in lines[start + 1:]:
+            if not line.startswith(" "):
+                break
+            block.append(line)
+        return block
+
+    def _status_notes(self, block):
+        return [line.strip() for line in block[1:]
+                if not line.strip().startswith(("result:", "record:", "workspace:"))]
+
+    def test_status_views_agree_on_delivery_retry_check_gate_and_resume(self):
+        d, pid = self.lp.run_dir, self.lp.state["pid"]
+        env = {"AK_HOST_READINGS": json.dumps({"cpus": 8, "free_mb": 7168}),
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+        with patch.dict(os.environ, env), patch("time.time", return_value=1000):
+            # 1. Sleeping delivery retry: waiting + GitHub retry 2m, total age 15m kept, no stale merge 11m.
+            self.lp.state.update(
+                started_at=100, step="merge", step_at=300,
+                transient_wait={"pid": pid, "since": 870, "until": 1100, "reason": "GitHub retry"})
+            self.lp.write()
+            for args in ([], ["--why"], [d.name]):
+                block = self._run_block(args)
+                self.assertIn(terminal.state_text("waiting"), block[0])
+                self.assertNotIn(terminal.state_text("working"), block[0])
+                self.assertTrue(block[0].endswith(" 15m"), block[0])
+                notes = self._status_notes(block)
+                self.assertIn("GitHub retry 2m", notes)
+                self.assertFalse(any("merge" in n or "11m" in n for n in notes), notes)
+            plain_row = self._run_block(["--plain"])[0]
+            self.assertIn(" waiting ", plain_row)
+            self.assertIn("GitHub retry 2m", plain_row)
+            self.assertNotIn("merge", plain_row)
+            self.assertNotIn("11m", plain_row)
+            with patch.object(menu, "task_projection") as proj, redirect_stdout(io.StringIO()) as buf:
+                self.assertEqual(status.cmd_status(["--json"]), 0)
+            proj.assert_not_called()
+            self.assertEqual(json.loads(buf.getvalue())[0]["state"], "running")
+
+            # 2. Executing check with a specific projected test reason, even with a stale gate_turn.
+            self.lp.state.update(step="done-when", step_at=300, transient_wait=None,
+                                 gate_turn={"pid": pid, "since": 400})
+            self.lp.write()
+            check_task = menu.Task(0, "moving", d.name, "running test_api", 880, 1000)
+            with patch.object(menu, "task_projection", return_value=check_task) as proj:
+                for args in ([], ["--why"], ["--plain"]):
+                    block = self._run_block(args)
+                    text = " ".join([block[0], *self._status_notes(block)])
+                    self.assertIn("running test_api 2m", text)
+                    self.assertNotIn("heavy suite turn", text)
+                    if args != ["--plain"]:
+                        self.assertIn(terminal.state_text("working"), block[0])
+                        self.assertTrue(block[0].endswith(" 15m"), block[0])
+                    else:
+                        self.assertIn(" working ", block[0])
+                self.assertTrue(all(call.kwargs.get("run_dir") == d for call in proj.call_args_list))
+
+            # 3. Heavy suite gate turn: specific note + age only when actually waiting; never duplicated or stale.
+            self.lp.state["process_identity"] = {**self.lp.state["process_identity"], "started_at": 500}
+            self.lp.state["gate_turn"] = {"pid": pid, "since": 870}
+            self.lp.write()
+            for args in ([], ["--why"], ["--plain"]):
+                block = self._run_block(args)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertEqual(text.count("waiting for a heavy suite turn 2m"), 1, text)
+                self.assertNotIn("waiting for tests", text)
+                self.assertNotIn("11m", text)
+            self.lp.state["gate_turn"] = {"pid": pid, "since": 400}
+            self.lp.write()
+            for args in ([], ["--why"], ["--plain"]):
+                block = self._run_block(args)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertNotIn("heavy suite turn", text)
+                self.assertNotIn("10m", text)
+                self.assertEqual(text.count("waiting"), 1, text)
+
+            # 4. Resumed run with stale step_at shows preparing, never the stale phase age.
+            self.lp.state.update(step="reviewer", step_at=300, gate_turn=None, slot_started_at=950)
+            self.lp.state["process_identity"] = {**self.lp.state["process_identity"], "started_at": 940}
+            self.lp.write()
+            for args in ([], ["--why"], ["--plain"]):
+                block = self._run_block(args)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertIn("preparing <1m", text)
+                self.assertNotIn("review", text)
+                self.assertNotIn("11m", text)
+
+    def test_status_reads_projection_once_while_transitioning_and_handles_missing_reading(self):
+        d, pid = self.lp.run_dir, self.lp.state["pid"]
+        self.lp.state.update(
+            started_at=100, step="merge", step_at=300, gate_turn={"pid": pid, "since": 870},
+            transient_wait={"pid": pid, "since": 870, "until": 1100, "reason": "GitHub retry"})
+        self.lp.write()
+        env = {"AK_HOST_READINGS": json.dumps({"cpus": 8, "free_mb": 7168}),
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+        waiting = menu.Task(2, "waiting", d.name, "GitHub retry", 870, 1000)
+        moving = menu.Task(2, "moving", d.name, "merging", 990, 1000)
+        with patch.dict(os.environ, env), patch("time.time", return_value=1000):
+            for args in ([], ["--why"], [d.name], ["--plain"]):
+                with patch.object(menu, "task_projection", side_effect=[waiting, moving]) as proj:
+                    block = self._run_block(args)
+                self.assertEqual(proj.call_count, 1, args)
+                self.assertEqual(proj.call_args.kwargs.get("run_dir"), d)
+                text = " ".join([block[0], *self._status_notes(block)])
+                self.assertIn("waiting", text)
+                self.assertIn("GitHub retry 2m", text)
+                self.assertNotIn("merging", text)
+            for failure in (RuntimeError("reading unavailable"), None):
+                effect = failure if isinstance(failure, Exception) else [failure]
+                for args in ([], ["--why"], [d.name], ["--plain"]):
+                    with patch.object(menu, "task_projection", side_effect=effect):
+                        block = self._run_block(args)
+                    text = " ".join([block[0], *self._status_notes(block)])
+                    self.assertIn("unknown", block[0])
+                    self.assertIn("activity unavailable", text)
+                    self.assertNotIn("heavy suite turn", text)
+                    self.assertNotIn("11m", text)
+            with patch.object(menu, "task_projection", side_effect=RuntimeError("down")):
+                self.assertEqual(status.status_state_word(self.lp.state), "unknown")
+                self.assertIn("unknown", terminal.plain(status.status_rows([(d, self.lp.state)], 100)[1][0][0]))
+                self.assertIn("  activity unavailable", status.status_details(d, self.lp.state))
+            with patch.object(menu, "task_projection", side_effect=record.StopRequested):
+                for args in ([], ["--why"], [d.name], ["--plain"]):
+                    with self.assertRaises(record.StopRequested), redirect_stdout(io.StringIO()):
+                        status.cmd_status(args)
+                with self.assertRaises(record.StopRequested):
+                    status.status_rows([(d, self.lp.state)], 100)
+                with self.assertRaises(record.StopRequested):
+                    status.status_details(d, self.lp.state)
+                with self.assertRaises(record.StopRequested):
+                    status.status_state_word(self.lp.state)
 
 
 if __name__ == "__main__":

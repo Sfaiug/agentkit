@@ -367,7 +367,33 @@ def death_lines(state):
 STATUS_HEADERS = ["id", "title", "state", "worker", "round", "age"]
 
 
-def status_state_word(state, index=None, owed=False):
+def _running_activity(directory, state, now=None):
+    """(state word, activity note) for one running record, projected once with its directory."""
+    from . import menu, terminal
+    run_dir = directory if isinstance(directory, (str, os.PathLike)) else None
+    try:
+        projected = menu.task_projection(state, now=now, run_dir=run_dir)
+        if (not isinstance(projected, tuple) or len(projected) < 2
+                or projected[1] not in ("moving", "waiting", "spent")):
+            return "unknown", "activity unavailable"
+        word = "waiting" if projected[1] == "waiting" else "working"
+        reason = getattr(projected, "reason", None)
+        age = getattr(projected, "age", None)
+        reason = terminal.plain(reason) if isinstance(reason, str) else ""
+        age = terminal.plain(age) if isinstance(age, str) else ""
+        if projected[1] == "waiting" and reason == "waiting for tests":
+            gate_note = gate.gate_turn_note(state)
+            if gate_note:
+                reason = gate_note
+    except run_record.StopRequested:
+        raise
+    except Exception:
+        return "unknown", "activity unavailable"
+    note = " ".join(part for part in (reason, age) if part)
+    return word, "" if note == word else note
+
+
+def status_state_word(state, index=None, owed=False, *, activity=None):
     """`ak run status`'s word for a run: `menu.run_state_word`'s, except that a `needs you`
     ending already `settled` reads `done`, and one `owed`, waiting for the seat reading,
     reads `needs you`.
@@ -380,6 +406,8 @@ def status_state_word(state, index=None, owed=False):
     from . import menu
     if owed:
         return "needs you"
+    if isinstance(state, dict) and state.get("state") == "running":
+        return (_running_activity(None, state) if activity is None else activity)[0]
     word = menu.run_state_word(state)
     return "done" if word == "needs you" and transitions.settled(state, index) else word
 
@@ -417,7 +445,7 @@ def status_id_cell(name, room):
     return head + current + "…"
 
 
-def status_rows(found, width, index=None, cfg=None, owed=()):
+def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None):
     """The status table's header and one line group per row.
 
     Fixed columns with two-space gutters, sized once from the rows on screen:
@@ -451,8 +479,12 @@ def status_rows(found, width, index=None, cfg=None, owed=()):
         worker = f"{state.get('executor', '?')}/{state.get('reviewer', '?')}"
         if staffing.self_reviewed(state, cfg):
             worker += " self-reviewed"
+        activity = (None if not (isinstance(state, dict) and state.get("state") == "running")
+                    else activities[directory] if activities is not None and directory in activities
+                    else _running_activity(directory, state))
         rows.append([directory.name, state.get("title") or directory.name,
-                     status_state_word(state, index, directory in owed), worker, rounds,
+                     status_state_word(state, index, directory in owed, activity=activity),
+                     worker, rounds,
                      resume_age(state) or terminal.format_age(menu.run_age_secs(state))])
     fixed = [2, 3, 4, 5]
     natural = [max([terminal.cells(row[i]) for row in rows] + [terminal.cells(STATUS_HEADERS[i])])
@@ -575,7 +607,7 @@ def _recovery_line(state, run_id):
 
 
 def status_details(directory, state, providers=None, cfg=None, index=None, owed="",
-                   *, tolerate_config_error=False):
+                   *, tolerate_config_error=False, activity=None):
     """The lines indented under one status row: result, record, workspace,
     and -- where the run waits -- why it stopped and what reopens it.
 
@@ -605,8 +637,10 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     lines.extend(death_lines(state))
     if state.get("state") == "queued":
         lines.append(f"  {gate.slot_note(state)}")
-    elif gate.gate_turn_note(state):
-        lines.append(f"  {gate.gate_turn_note(state)}")
+    elif state.get("state") == "running":
+        _, activity_note = _running_activity(directory, state) if activity is None else activity
+        if activity_note:
+            lines.append(f"  {activity_note}")
     if state.get("slot_stall"):
         lines.append(f"  {state['slot_stall']}")
     if transitions.needs_recovery(state):
@@ -615,7 +649,8 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
         # what it waits for, never that the owner should reach for its number
         lines.append(f"  {transitions.recovery_reason(state)}; {wait}" if wait else
                      f"  {_recovery_line(state, directory.name)}")
-    note = blocked_note(state, status_state_word(state, index, bool(owed)))
+    note = (blocked_note(state, status_state_word(state, index, bool(owed)))
+            if state.get("state") == "blocked" else "")
     if note:
         from . import terminal
         lines.append("  " + terminal.styled(note, "dim"))
@@ -841,6 +876,9 @@ def cmd_status(argv):
             shown_jobs += 1
     if not found and not shown_jobs:
         print(f"no current runs in {config.RUNS}")
+    now = time.time()
+    activities = {d: _running_activity(d, s, now) for d, s in found
+                  if isinstance(s, dict) and s.get("state") == "running"}
     if plain:
         # Read one config for the delivery and waiting words; only waiting needs usage.
         plain_cfg = transitions.report_config()
@@ -848,19 +886,23 @@ def cmd_status(argv):
             state.get("state") == "exhausted" for _, state in found) else {})
         # a `waiting_login` row names its harness out of run.json and reads no meters
         for d, state in found:
-            word = state.get("state", "?")
-            if word == "queued":
-                word = "waiting"
-            if word in ("exhausted", "waiting_login"):
-                # the run waits for a provider window or a login; both lift by themselves,
-                # and the drill-down keeps the state word
-                word = staffing.waiting_word(state, providers=plain_providers, cfg=plain_cfg)
+            outcome = status_word(state, plain_cfg)
+            if state.get("state") == "running":
+                word, step = activities[d]
+            else:
+                word = state.get("state", "?")
+                if word == "queued":
+                    word = "waiting"
+                if word in ("exhausted", "waiting_login"):
+                    # the run waits for a provider window or a login; both lift by themselves,
+                    # and the drill-down keeps the state word
+                    word = staffing.waiting_word(state, providers=plain_providers, cfg=plain_cfg)
+                step = step_word(state)
             line = (f"{d.name:<40} {word:<11} {str(state.get('verdict')):<5} "
                     f"{executor_line(state)}/{state.get('reviewer', '?')}  "
                     f"{state.get('branch') or 'scratch'}")
             if run_record.no_review(state):
                 line += "  no review"
-            outcome, step = status_word(state, plain_cfg), step_word(state)
             if state.get("extended"):
                 line += (f"  round {run_record.round_shown(state)}/{state['rounds']} "
                          f"(+{state['extended']})")
@@ -893,8 +935,6 @@ def cmd_status(argv):
                 print(f"  {parked_line(state, d.name)}")
             elif state.get("state") == "queued":
                 print(f"  {gate.slot_note(state)}")
-            elif gate.gate_turn_note(state):
-                print(f"  {gate.gate_turn_note(state)}")
             if state.get("first"):
                 print("  first")
             living, ended = alive_line(state), stop_note(state)
@@ -927,7 +967,8 @@ def cmd_status(argv):
             table_cfg = config.load()
         except config.Error:
             table_cfg = None
-        header, groups = status_rows(found, terminal.content_width(), index, table_cfg, owed)
+        header, groups = status_rows(found, terminal.content_width(), index, table_cfg, owed,
+                                     activities=activities)
         if wanted or why:
             # one id, or every run with --why: each run's lines indented under
             # its own row, never in one block after the table. The usage cache
@@ -948,7 +989,8 @@ def cmd_status(argv):
                 print("\n".join(group))
                 for line in status_details(directory, state, scope_providers, scope_cfg,
                                            index, owed.get(directory, ""),
-                                           tolerate_config_error=failed_review):
+                                           tolerate_config_error=failed_review,
+                                           activity=activities.get(directory)):
                     print(line)
         elif found:
             print(header)
@@ -959,8 +1001,10 @@ def cmd_status(argv):
                     print(f"  {owed[directory]}")
                 elif state.get("state") == "queued":
                     print(f"  {gate.slot_note(state)}")
-                elif gate.gate_turn_note(state):
-                    print(f"  {gate.gate_turn_note(state)}")
+                elif state.get("state") == "running":
+                    _, activity_note = activities[directory]
+                    if activity_note:
+                        print(f"  {activity_note}")
                 elif blocked_note(state):
                     word = status_state_word(state, index)
                     print("  " + terminal.styled(blocked_note(state, word), "dim"))
