@@ -11,14 +11,16 @@ Offline: a temporary HOME, fake run records, no tmux.
 """
 
 from pathlib import Path
+import fcntl
 import os
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, record, terminal  # noqa: E402
+from agentkit import activity, config, menu, record, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -67,6 +69,82 @@ class CrewAndSquares(Sandbox):
         with patch.object(record, "process_active", return_value=True):
             self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
                              [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+
+    def test_landing_moves_only_during_its_own_health_and_deployment_commands(self):
+        sha = "a" * 40
+        with patch.object(watch, "start_live_probe"):
+            directory = self.ended("merge", SEAT, merged=True, merge_sha=sha, pid=42,
+                                   repo=str(self.root), health={"command": "read <go && false"},
+                                   deployed="read <go")
+        state = record.read_state(directory)
+        os.mkfifo(self.root / "go")
+        go = os.open(self.root / "go", os.O_RDWR)
+        self.addCleanup(os.close, go)
+
+        def tasks(**changes):
+            return menu.own_tasks([(directory, {**state, **changes})])
+
+        seen, reaped = [], watch.box.reaped
+
+        def running(*args):
+            seen.append((activity.current(directory)[0].kind, tasks()))
+            for other in ({"pid": 43}, {"finished_at": 9995}, {"interrupted_at": 9991},
+                          {"merge_sha": "b" * 40}):
+                self.assertEqual(tasks(**other), [(2, "waiting")])
+            for gone in ({"live_at": 9999}, {"state": "stopped"}, {"merged": False},
+                         {"finished_at": 9999 - watch.AFTER_MERGE_WINDOW}):
+                self.assertEqual(tasks(**gone), [])
+            os.write(go, b"done\n")
+            return reaped(*args)
+
+        def history(*_args):
+            seen.append(("history", tasks()))
+
+        self.assertEqual(tasks(), [(2, "waiting")])
+        with patch.object(watch.box, "reaped", running), patch.object(watch.history, "update_run"), \
+                patch.object(watch.history, "_write", history):
+            watch.after_merge_health(directory, state, "acme", sha, None, 10000, False, print, {})
+        self.assertEqual(seen, [("health", [(2, "moving")]), ("history", [(2, "waiting")]),
+                                ("deployed", [(2, "moving")]), ("history", [(2, "waiting")])])
+        self.assertEqual(tasks(), [(2, "waiting")])
+
+    def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
+        directory = self.ended("checks")
+        with activity.scope(directory, "test", piece="first"):
+            subprocess.run([sys.executable, "-c", """
+import os, sys
+from agentkit import activity
+with activity.scope(sys.argv[1], "test", piece="second"):
+    pieces = sorted(work.identity["piece"] for work in activity.current(sys.argv[1]))
+    os._exit(0 if pieces == ["first", "second"] else 1)
+""", str(directory)], check=True, cwd=Path(__file__).resolve().parents[1], timeout=30)
+            self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
+        self.assertEqual(activity.current(directory), [])
+
+    def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
+        self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
+        directory = config.RUNS / "gone"
+        sha = "a" * 40
+        checked = directory, None, "health", sha
+        self.assertEqual(watch.health_command(self.root, sha, "true", checked), (True, ""))
+        self.assertFalse(directory.exists())
+        directory.mkdir()
+        with patch.object(activity.os, "rename", side_effect=PermissionError):
+            self.assertEqual(watch.health_command(self.root, sha, "echo down; exit 1", checked),
+                             (False, "down"))
+        with self.assertRaises(record.StopRequested):
+            with activity.scope(directory, "test", piece=1):
+                raise record.StopRequested
+        folder = directory / ".activity"
+        os.mkfifo(folder / "pipe.json")
+        with (folder / "partial.json").open("w") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            for data in ('["health",', '[]', '["health",true,{}]', '["health",1,[]]'):
+                file.seek(0)
+                file.truncate()
+                file.write(data)
+                file.flush()
+                self.assertEqual(activity.current(directory), [])
 
     def test_squares_fill_the_stages_reached_and_count_what_does_not_fit(self):
         tasks = [(0, "moving"), (1, "waiting"), (2, "moving")]
