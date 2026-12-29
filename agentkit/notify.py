@@ -1302,12 +1302,14 @@ class _PendingIds(list):
         return seen if {item[0] for item in seen} == wanted else []
 
 
-def _pending_question_ids(session):
-    """Native ids of the questions the seat's record keeps, in the order asked."""
-    from . import watch
+def _pending_question_ids(session, *, skipped=True):
+    """Native ids of the questions the seat's record keeps, in the order asked.  Those its owner
+    `skipped` stay there for Stop, though they are drawn no more."""
+    from . import questions, watch
     record = watch.seat_read(session)
+    kept = watch.questions_kept(record.get("unasked"))
     return _PendingIds(dict.fromkeys(
-        qid for q in watch.questions_kept(record.get("unasked"))
+        qid for q in (kept if skipped else questions.unskipped(session, kept))
         if isinstance(qid := q.get("id"), str) and qid), record)
 
 
@@ -1320,7 +1322,7 @@ def _skipped(record, unasked):
 
 def _queue_asked(session, event, *, retry=True):
     """Does the seat or its unresolved Stop notice still ask one of the queue's ids?
-    Skipped ids stay kept for Stop, so only retries consult the launch receipt.
+    Skipped ids stay kept for Stop: `retry` insists on reading which they are.
     Return None for other events. An unreadable file raises config.Error so a later read decides."""
     if (event["status"] not in ("pending", "blocked") or event.get("question_rule") != QUEUED_RULE
             or not event.get("question_ids")):
@@ -1332,9 +1334,11 @@ def _queue_asked(session, event, *, retry=True):
     ids = set(event["question_ids"])
     if ids.intersection(notice_question_ids(notice)):
         return True
+    if not retry:
+        return not ids.isdisjoint(_pending_question_ids(session, skipped=False))
     kept = watch.questions_kept(unasked)
     ids.intersection_update(q["id"] for q in kept if isinstance(q["id"], str))
-    if retry and ids and (record := config.session_record(session)):
+    if ids and (record := config.session_record(session)):
         try:
             ids.difference_update(_skipped(record, unasked))
         except (OSError, ValueError, RecursionError) as exc:
@@ -1376,9 +1380,9 @@ def _queue_event_ids(card, statuses):
 
 
 def _queue_card_open(session, card, *, notice=None):
-    """Whether `card` holds a confirmed queue event with an id still in `unasked` or `notice`."""
+    """Whether `card` holds a confirmed queue event with an id still open in `unasked` or `notice`."""
     ids = _queue_event_ids(card, ("pending", "blocked", "delivered"))
-    return bool(ids) and not set(ids).isdisjoint([*_pending_question_ids(session), *notice_question_ids(notice)])
+    return bool(ids) and not set(ids).isdisjoint([*_pending_question_ids(session, skipped=False), *notice_question_ids(notice)])
 
 
 def _queue_notice_open(session, card):
@@ -1496,7 +1500,7 @@ def _confirmed_question_ids(session, answer, *, recheck=False):
             answer["terminal_queue"] = identity
         return ids, ids
     queue = _launch_queue(session, answer, recheck=recheck)
-    return queue and queue[:2]
+    return queue and (queue[0], queue[0] or queue[1])
 
 
 def _launch_queue(session, answer, *, before_capture=None, recheck=False):
@@ -1523,7 +1527,7 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     pane = orch.launch_pane(session, orch.seat_socket(decided_seat)) if before or recheck else None
     target = ({**decided_seat, "name": session, "pane": pane} if pane
               else {**decided_seat, "name": session} if recheck and not prior else None)
-    single = before.single_from(session) if recheck and len(before) > 1 else None
+    single = before.single_from(session) if len(before) > 1 else None
     captured = watch.pane_text(target) if target else ""
     if not watch.strip_sgr(captured or "").strip():
         return unconfirmed
@@ -1543,16 +1547,20 @@ def _launch_queue(session, answer, *, before_capture=None, recheck=False):
     visible = _visible_queued(captured, evidence)
     if not visible or visible > len(before):
         return [], [], 0
-    if recheck and visible < len(before):
+    ids = list(before)
+    if visible < len(before):
         # A skip during capture could put the next question's receipt on the old draw.
         if not single or single != after.single_from(session):
-            return None
-        answer["single_from"] = single
-    elif recheck and visible == len(before) and (identity := before.identity()) and identity == after.identity():
+            return None if recheck else ([], ids, visible)
+        if recheck:
+            answer["single_from"] = single
+        # One skipped is drawn no more, so as many as are left are those left. Any other smaller
+        # queue could be any subset. Never bind its delivery to a particular id.
+        left = [qid for qid in before if qid not in (single["skipped"] or ())]
+        ids = left if visible == len(left) else []
+    if recheck and (identity := before.identity(ids)) and identity == after.identity(ids):
         answer["terminal_queue"] = identity
-    # A smaller queue could be any subset. Never bind its delivery to a particular id.
-    before = list(before)
-    return (before if visible == len(before) else []), before, visible
+    return ids, list(before), visible
 
 
 def _form_ids(answer):
@@ -1630,7 +1638,7 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
         return False
     delivered = set(event["question_ids"])
     ids = (_confirmed_question_ids(session, answer)[0]
-           if delivered.isdisjoint(_pending_question_ids(session)) else [])
+           if delivered.isdisjoint(_pending_question_ids(session, skipped=False)) else [])
     return bool(ids) and delivered.isdisjoint(ids)
 
 
@@ -1813,7 +1821,7 @@ def observe_displayed(session, ids):
         with _session_lock(session, wait=False, drain=False) as name:
             if not name:
                 return
-            pending = _pending_question_ids(name)
+            pending = _pending_question_ids(name, skipped=False)
             live, card = pending.record, _card_read(name)
             if (live.get("closed_by_owner") or live.get("word") != "needs you"
                     or watch._lone_queue(live) != ids or pending != ids
