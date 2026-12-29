@@ -21,15 +21,15 @@ def forecast(lifetime_mb, k, starts, growth):
         if len(valid) < k:
             return None
 
-        floor = sorted(valid[-k:])[(3 * k - 1) // 4]  # nearest-rank upper quartile
         estimate_mb = lifetime_mb
         for i, mb in enumerate(valid, 1):
             if mb > estimate_mb:
                 estimate_mb = mb
-            elif estimate_mb > floor:
-                # Step size follows this reading's index so growing k never undoes earlier release.
-                estimate_mb -= (estimate_mb - max(mb, floor)) / max(4, math.ceil(math.sqrt(i)))
-        return estimate_mb
+            else:
+                # Replay uses only evidence seen so far; later readings never reprice earlier steps.
+                estimate_mb -= (estimate_mb - mb) / max(4, math.ceil(math.sqrt(i)))
+        floor = sorted(valid[-k:])[(3 * k - 1) // 4]  # nearest-rank upper quartile
+        return max(estimate_mb, floor)
 
     return estimate(starts), estimate(growth, allow_zero=True)
 

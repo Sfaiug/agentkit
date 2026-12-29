@@ -324,6 +324,14 @@ class CapacityMeasuredPeaks(unittest.TestCase):
         self.assertAlmostEqual(start_39, 350.0 - (350.0 - 180.0) / 7)
         self.assertEqual(growth_39, 140.0)
 
+        # A reading still below the estimate keeps reducing it even when the newest quartile rises.
+        add_measured(40, 250, 110)
+        prices, _, (start_40, growth_40) = read_trial()
+        self.assertGreaterEqual(start_40, 250.0)
+        self.assertLess(start_40, start_39)
+        self.assertGreaterEqual(growth_40, 110.0)
+        self.assertLess(growth_40, growth_39)
+
         # Another checkout stays unknown until k launches per stream; missing table falls back cleanly.
         for i in range(1, 4):
             add_measured(i, 180, 0, checkout=sparse, with_growth=False)

@@ -66,16 +66,22 @@ class CapacityCheckoutPeaks(unittest.TestCase):
         growth = [20] * 3
         self.assertEqual(forecast(500, 4, [], []), (None, None))
         self.assertEqual(forecast(500, 4, starts, growth), (281.25, None))
-        self.assertEqual(forecast(500, 4, starts + [700], growth + [0]), (700, 171.875))
+        self.assertEqual(forecast(500, 4, starts + [700], growth + [0]), (700, 166.875))
 
         early = [700, 180, 180, 180]
         late = early[::-1]
         self.assertEqual(forecast(500, 4, early, late), (399.375, 700))
         self.assertEqual(forecast(500, 4, late, early), (700, 399.375))
 
-        # At k=5 the fourth value by rank (300) limits the release after the first sample.
-        self.assertEqual(forecast(1000, 5, [625, 100, 200, 250, 300], starts),
-                         (491.8212890625, None))
+        # At k=5 the fourth value by rank (300) acts as a lower bound without repricing earlier steps.
+        self.assertEqual(forecast(400, 5, [350, 300, 200, 250, 100], starts), (300, None))
+        for seq_s, seq_g, next_k in (([180] * 14 + [185, 180, 183], [20] * 14 + [28, 20, 25], 5),
+                                     ([180] * 4 + [260, 250], [20] * 4 + [140, 130], 4)):
+            prev = forecast(500, 4, seq_s[:-1], seq_g[:-1])
+            curr = forecast(500, next_k, seq_s, seq_g)
+            for reading, now, old in zip((seq_s[-1], seq_g[-1]), curr, prev):
+                self.assertLessEqual(reading, now)
+                self.assertLess(now, old)
 
         invalid = [None, True, False, "700", -1, float("nan"), float("inf"), float("-inf")]
         for lifetime in [0, *invalid]:
