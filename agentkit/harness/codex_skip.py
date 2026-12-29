@@ -43,15 +43,21 @@ def _card(pane):
         state, rule, keys = watch.screen_state("codex", pane or "")
     except config.Error:
         return None
-    if (state, rule) != ("asking", "asking.queued") or not keys.startswith("enter"):
+    plain = "\n" + watch.strip_sgr(pane or "")
+    # one taller than its window is all that is drawn there, less its keys and its place
+    tall = (state, rule) != ("asking", "asking.queued") or not keys.startswith("enter")
+    if tall and re.search(r"\n\S", plain):
         return None
-    above, _, keys = ("\n" + watch.strip_sgr(pane)).rpartition("\n  enter")
+    above, _, keys = (plain, "", "question") if tall else plain.rpartition("\n  enter")
     rows = "\n".join(row.rstrip() for row in above.split("\n"))
     card = re.split(r"(?m)^(?=\S)", rows)[-1] + "\n"
     head, alone = ABOVE.match(card), "question" not in keys
     place, card = (int(head[1] or alone), int(head[2] or alone)), card[head.end():].rstrip("\n")
     first = " ".join(card.partition("\n")[0].split())
     title, _, answer = card.rpartition("\n")
+    if tall:        # as much of its question as there is room for, over one row of an answer begun, if any
+        return place, first, lambda question: next((len(rows) for rows in (card, title) if _said(question).startswith(
+            _reads(rows, question) or "\n")), 0)
     # faint, and as much of it as the window is wide
     if "  Type your answer".startswith(answer) and f"\x1b[2m{answer.strip()}" in pane:
         return place, first, lambda question: _reads(title, question) == _said(question)
@@ -172,7 +178,9 @@ def observer(seat, capture, receipt=None):
         except (OSError, config.Error):
             return None
         unasked = (state := watch.seat_read(name)).get("unasked")
-        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
+        asked = watch.questions_kept(unasked)
+        # of those from before their seat was reopened to ask again, none is drawn
+        kept = [q for q in asked if isinstance(q.get("id"), str) and q["id"] and q.get("asked_again") == asked[-1].get("asked_again")]
         if not kept:
             return None
         kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
@@ -184,11 +192,14 @@ def observer(seat, capture, receipt=None):
                         data[KEY] = list(dict.fromkeys([*seen, qid]))
         done = skipped(record, unasked, blocking=False)
         drawn = [q for q in kept if q["id"] not in done]
+        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
+                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
+                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
         if watch.side_chat("codex", (pane := capture()) or ""):
             return None
         (at, of), first, asks = _card(pane) or ((0, 0), None, None)
-        if asks and of:
+        if asks:
             fits = [asks(q["text"]) for q in kept]
             # the most rows, as the title of one can begin with the whole of another
             same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
@@ -202,17 +213,15 @@ def observer(seat, capture, receipt=None):
             before = [q for q in kept if q in drawn or q["id"] in done[-1:]]
             if of > len(drawn) and any(q in same and q not in found for q in place(before)):
                 one = []
-            if len(one) == 1:
+            # with no place drawn, it alone has to be the one a look has seen waiting
+            if len(one) == 1 and (of or one == [q for q in same if q["id"] in allowed or (state.get("queue_cards") or {}).get(q["id"])]):
                 return functools.partial(save, one[0]["id"])
-            if same and len(found) < 2:
+            if of and same and len(found) < 2:
                 return None
         title, clipped, option = _visible_title(pane)
         # the row above its choices is the title only where the title is one row
         if not title or asks and title != first:
             return None
-        allowed = {x for key in ("queued_questions", "clipped_questions", "queued_group")
-                   for ids in (state.get(key).get("question_ids") if isinstance(state.get(key), dict) else state.get(key),)
-                   if isinstance(ids, list) for x in ids if isinstance(x, str) and x}
         # one skipped is drawn no more once a look names it no more
         matched = [q for q in kept if (q in drawn or q["id"] in allowed) and _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}

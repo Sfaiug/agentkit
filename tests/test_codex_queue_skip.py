@@ -174,15 +174,15 @@ class CodexQueueSkip(Sandbox):
             watch.keep_questions(SEAT, list(zip(texts, ids)))
             return ids
 
-        def skip(pane):
+        def skip(pane, **seen):
             """Which were skipped once Ctrl+] was pressed on that card, and what is still asked."""
-            watch.seat_write(SEAT, queued_questions=[q["id"] for q in watch.questions_kept(watch.seat_read(SEAT)["unasked"])])
+            watch.seat_write(SEAT, **seen or {"queued_questions": notify._pending_question_ids(SEAT, skipped=False)})
             self.observe(pane)
             return codex.read(config.session_record(SEAT)).get("skipped_questions"), questions.pending(SEAT)
 
         for turn, card in enumerate(json.loads(CARDS.read_text(encoding="utf-8")), 1):
             asked, *near = (line(*question) for question in [card["asked"], *card["near"]])
-            pane = [f"• {card['near'][0][0]}", "", *card["pane"].splitlines()]    # said in the chat too
+            pane = [*(() if card.get("tall") else (f"• {card['near'][0][0]}", "")), *card["pane"].splitlines()]    # said in the chat too
             placed = lambda at, of: [re.sub(r"\d+ of \d+", f"{at} of {of}", row) for row in pane]
             config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "blocks": 0})
             self.receipt = codex.prepare(SEAT, self.root, None)
@@ -195,6 +195,11 @@ class CodexQueueSkip(Sandbox):
                 self.assertEqual(skip(last), ([first], near))
                 self.assertEqual(([first, *keep(asked)], near), skip(last))      # asked again, it is a card of its own
                 if last == pane:
+                    if card.get("tall"):        # a look took its card for a dialog, which names none
+                        watch.seat_write(SEAT, unasked=None)
+                        (qid,) = keep(asked)
+                        for waits in (False, True):
+                            self.assertEqual(skip(pane, queued_questions=[], queue_cards={qid: waits})[1], [asked] * (not waits))
                     continue
                 # those taken back stay drawn, ahead of the same one asked since
                 watch.seat_write(SEAT, unasked=None)
@@ -212,6 +217,11 @@ class CodexQueueSkip(Sandbox):
             watch.seat_write(SEAT, unasked=None)
             ids = keep(*texts)
             self.assertEqual(skip(pane), (ids[:gone] or None, texts[gone:]))
+        # asked again as its seat was reopened, one goes with the copy from before, and no other
+        watch.seat_write(SEAT, unasked=None)
+        keep(shape, color), watch.asking_again(SEAT, watch.ASKED_LINE)
+        self.receipt, (new,) = codex.prepare(SEAT, self.root, None), keep(shape)
+        self.assertEqual(skip(alone), ([new], [color]))
         watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
         self.assertEqual(skip(alone)[1], [])
 

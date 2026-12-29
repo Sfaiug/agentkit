@@ -57,9 +57,13 @@ def dismissed(name, kept):
 
 
 def unskipped(name, kept, skipped=None):
-    """Those of `kept` the owner has not dismissed: `skipped`, or as the launch says now."""
+    """Those of `kept` the owner has not dismissed: `skipped`, or as the launch says now.  With one asked
+    again since its seat was reopened goes what it was asked again for, in the same words."""
+    from . import notify
     skipped = dismissed(name, kept) if skipped is None else skipped
-    return [q for q in kept if not (isinstance(q.get("id"), str) and q["id"] in skipped)]
+    gone = [q for q in kept if isinstance(q.get("id"), str) and q["id"] in skipped]
+    again = {notify.question_key(q["text"]): q.get("asked_again", 0) for q in gone}
+    return [q for q in kept if q not in gone and q.get("asked_again", 0) >= again.get(notify.question_key(q["text"]), 0)]
 
 
 def moved(name, skipped, kept):
