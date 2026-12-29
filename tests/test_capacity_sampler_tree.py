@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -145,6 +146,205 @@ class SamplerTree(unittest.TestCase):
         self.proc.rename(self.proc.with_name("gone"))
         self.assertIsNone(history.sample_rss("run", 10))
         self.assertIsNone(history.get("run")["peak_rss_mb"])
+
+
+class SamplerDiskWrites(unittest.TestCase):
+    def _env(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).absolute()
+        proc, cg = root / "proc", root / "cgroup"
+        proc.mkdir()
+        cg.mkdir()
+        self.enterContext(patch.object(host, "PROC", proc))
+        self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(cg)))
+        return root, proc, cg
+
+    def _place(self, proc, cg, pid, relative, io_stat=None):
+        p = proc / str(pid)
+        p.mkdir(parents=True, exist_ok=True)
+        (p / "cgroup").write_text(f"0::{relative}\n")
+        if io_stat is not None:
+            group = cg / relative.lstrip("/")
+            group.mkdir(parents=True, exist_ok=True)
+            (group / "io.stat").write_text(io_stat)
+            return group
+        return None
+
+    def _finish(self, run_id, *, pid=12345, log=None, interval=30, stops=1):
+        sampler = history.Sampler(run_id, pid=pid, log=log, interval=interval)
+        sampler.start()
+        for _ in range(stops):
+            sampler.stop()
+        sampler.join(timeout=3)
+        self.assertFalse(sampler.is_alive())
+        return sampler
+
+    def test_logs_once_at_stop_for_matching_units_and_default_pid(self):
+        _, proc, cg = self._env()
+        sample = "8:0 rbytes=99 wbytes=4096 rios=1\n259:1 wios=3 wbytes=8192 rbytes=8\n"
+        for run_id, unit in (("acme", "agentkit-run-acme.scope"),
+                             ("acme", "agentkit-run-acme-2.service"),
+                             ("fix.api+1", "agentkit-run-fix.api+1-12.scope")):
+            with self.subTest(run_id=run_id, unit=unit):
+                self._place(proc, cg, 12345, f"/runs.slice/{unit}", sample)
+                messages = []
+                self._finish(run_id, pid=12345, log=messages.append, stops=2)
+                self.assertEqual(len(messages), 1)
+                for token in (unit, "cumulative", "bytes written", "8:0=4096", "259:1=8192"):
+                    self.assertIn(token, messages[0])
+                self.assertNotIn("12288", messages[0])     # never sums devices
+
+        # Default pid reads the current process; periodic memory sampling stays intact.
+        self._place(proc, cg, os.getpid(), "/runs.slice/agentkit-run-selfrun.scope", "8:0 wbytes=0\n")
+        messages, ticked, event = [], [], history.threading.Event()
+        with patch.object(history, "sample_rss", side_effect=lambda *a, **kw: (ticked.append(a), event.set())), \
+                patch.object(history, "close_step") as close_step:
+            sampler = history.Sampler("selfrun", log=messages.append, interval=0.005)
+            sampler.start()
+            self.assertTrue(event.wait(timeout=3))
+            self.assertEqual(messages, [])     # no periodic write lines before stop
+            sampler.stop()
+            sampler.stop()
+            sampler.join(timeout=3)
+            self.assertFalse(sampler.is_alive())
+            self.assertTrue(ticked and close_step.called)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("agentkit-run-selfrun.scope", messages[0])
+        self.assertIn("8:0=0", messages[0])
+
+    def test_skips_foreign_unusable_and_absent_membership_shared_with_unit_mb(self):
+        _, proc, cg = self._env()
+        for rel in ("/runs.slice/agentkit-run-other.scope",
+                    "/runs.slice/agentkit-run-fixXapi+1.scope",
+                    "/runs.slice/agentkit-run-fix.api+1-extra.scope",
+                    "/runs.slice/agentkit-run-fix.api+1.slice",
+                    "/runs.slice/agentkit-run-fix.api+1.scope/child",
+                    "/runs.slice/../agentkit-run-fix.api+1.scope",
+                    "runs.slice/agentkit-run-fix.api+1.scope"):
+            with self.subTest(rel=rel):
+                self._place(proc, cg, 12345, rel)
+                if rel.startswith("/") and ".." not in rel:
+                    group = cg / rel.lstrip("/")
+                    group.mkdir(parents=True, exist_ok=True)
+                    (group / "io.stat").write_text("8:0 wbytes=4096\n")
+                    (group / "memory.current").write_text(str(50 << 20))
+                    (group / "memory.stat").write_text("active_file 0\ninactive_file 0\n")
+                messages = []
+                self._finish("fix.api+1", pid=12345, log=messages.append)
+                self.assertEqual(messages, [])
+                self.assertIsNone(history._unit_mb("fix.api+1", 12345))
+
+        (proc / "12345/cgroup").unlink()
+        messages = []
+        self._finish("fix.api+1", pid=12345, log=messages.append)
+        with patch.object(host, "process_cgroup", return_value="/runs.slice/agentkit-run-acme.scope\0"):
+            self._finish("acme", pid=12345, log=messages.append)
+            self.assertIsNone(history._unit_mb("acme", 12345))
+        self.assertEqual(messages, [])
+
+    def test_parses_only_unambiguous_decimal_wbytes_and_skips_uncertain_rows(self):
+        _, proc, cg = self._env()
+        mixed = "\n".join((
+            "", "8:0 rbytes=100 rios=2", "8:1 wbytes=-1", "8:2 wbytes=+4096",
+            "8:3 wbytes=4096.0", "8:4 wbytes=4_096", "8:5 wbytes=04096", "8:6 wbytes=0x10",
+            "8:7 wbytes=", "8:8 wbytes", "8:9 wbytes=10 wbytes=20", "8:10 wbytes=\u0664\u0660",
+            "8:11 wbytes=4096\r", "sda wbytes=4096", "08:12 wbytes=4096", "8:13:1 wbytes=4096",
+            "8:14 wbytes=100", "8:14 wbytes=200", "8:15 wbytes=500", "8:15 rbytes=9",
+            "0:0 dbytes=bad wbytes_extra=9 wbytes=0",
+            "259:1 rbytes=77 wbytes=8192 cost.usage=3")) + "\n"
+        group = self._place(proc, cg, 12345, "/runs.slice/agentkit-run-acme.scope", mixed)
+        messages = []
+        self._finish("acme", pid=12345, log=messages.append)
+        self.assertEqual(messages, [
+            "disk writes (agentkit-run-acme.scope, cumulative bytes written): 0:0=0 259:1=8192"])
+        for bad in ("", "8:0 rbytes=10\n", "8:0 wbytes=-5\n"):
+            (group / "io.stat").write_text(bad)
+            messages = []
+            self._finish("acme", pid=12345, log=messages.append)
+            self.assertEqual(messages, [])
+
+    def test_ignores_symlinks_nonregular_control_files_and_exceptions(self):
+        root, proc, cg = self._env()
+        real = root / "outside.stat"
+        real.write_text("8:0 wbytes=4096\n")
+        group = self._place(proc, cg, 12345, "/runs.slice/agentkit-run-acme.scope", "8:0 wbytes=1\n")
+        io_stat, messages = group / "io.stat", []
+
+        for setup in (
+                lambda: (io_stat.unlink(), io_stat.symlink_to(real)),
+                lambda: (io_stat.unlink(), os.mkfifo(io_stat)),
+                lambda: (io_stat.unlink(), io_stat.mkdir()),
+                lambda: (io_stat.rmdir(), io_stat.write_bytes(b"\xff\xfe8:0 wbytes=4096\n")),
+                lambda: io_stat.unlink()):
+            setup()
+            self._finish("acme", pid=12345, log=messages.append)
+            self.assertEqual(messages, [])
+
+        target = root / "real-unit"
+        target.mkdir()
+        (target / "io.stat").write_text("8:0 wbytes=4096\n")
+        group.rmdir()
+        group.symlink_to(target)
+        self._finish("acme", pid=12345, log=messages.append)
+        self.assertEqual(messages, [])
+
+        group.unlink()
+        group.mkdir()
+        io_stat.write_text("8:0 wbytes=4096\n")
+        self._finish("acme", pid=12345, log=lambda _line: (_ for _ in ()).throw(OSError(28, "full")))
+        with patch.object(host, "process_cgroup", side_effect=RuntimeError("boom")):
+            self._finish("acme", pid=12345, log=messages.append)
+        self.assertEqual(messages, [])
+
+        # Named pipe at log.txt (reader gone, or stdout is that full FIFO) never blocks stopping.
+        from contextlib import nullcontext, redirect_stdout
+        from agentkit import gitcall
+        fifo = root / "log.txt"
+        os.mkfifo(fifo)
+        log = gitcall.logger(root)
+        for same in (False, True):
+            reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                with (fifo.open("a") if same else nullcontext()) as out, \
+                        (redirect_stdout(out) if same else nullcontext()):
+                    if not same:
+                        os.close(reader)
+                        reader = -1
+                    self._finish("acme", pid=12345, log=log)
+            finally:
+                if reader >= 0:
+                    os.close(reader)
+
+    def test_full_detached_stdout_log_keeps_clean_process_exit(self):
+        if not os.path.exists("/dev/full"):
+            self.skipTest("/dev/full unavailable")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).absolute()
+        unit = root / "agentkit-run-acme.scope"
+        unit.mkdir()
+        (unit / "io.stat").write_text("8:0 wbytes=4096\n")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        env["AK_CGROUP_ROOT"] = str(root)
+        script = (
+            "import os, sys; from pathlib import Path; from agentkit import gitcall, history, host\n"
+            "run = Path(sys.argv[1]); gitcall.run_streams(run)\n"
+            "assert gitcall.log_is_stdout(run) == (sys.argv[2] == '1')\n"
+            "host.PROC = run / 'proc'; proc = host.PROC / str(os.getpid()); proc.mkdir(parents=True)\n"
+            "(proc / 'cgroup').write_text('0::/agentkit-run-acme.scope\\n')\n"
+            "s = history.Sampler('acme', log=gitcall.logger(run)); s.start(); s.stop(); s.join(3)\n"
+            "assert not s.is_alive()\n")
+        expected = "disk writes (agentkit-run-acme.scope, cumulative bytes written): 8:0=4096"
+        log_file = root / "log.txt"
+        for flag, setup, stdout_path, check_file in (
+                ("1", lambda: None, log_file, True),
+                ("1", lambda: (log_file.unlink(), log_file.symlink_to("/dev/full")), "/dev/full", False),
+                ("0", lambda: (log_file.unlink(), log_file.touch()), "/dev/full", True)):
+            setup()
+            with open(stdout_path, "wb") as out:
+                done = subprocess.run([sys.executable, "-B", "-c", script, str(root), flag],
+                                      cwd=Path(__file__).resolve().parents[1], env=env,
+                                      stdout=out, stderr=subprocess.PIPE, text=True, timeout=30)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            if check_file:
+                self.assertIn(expected, log_file.read_text())
 
 
 if __name__ == "__main__":

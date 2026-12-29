@@ -2212,6 +2212,27 @@ def _start_reading(run_id, pid):
     return reading, None
 
 
+_IO_DEVICE = re.compile(r"(?:0|[1-9][0-9]*):(?:0|[1-9][0-9]*)").fullmatch
+_IO_DECIMAL = re.compile(r"0|[1-9][0-9]*").fullmatch
+
+
+def _run_unit(run_id, pid=None):
+    """Usable unified cgroup path of `run_id`'s own unit for `pid`, or None."""
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    pid = os.getpid() if pid is None else pid
+    if isinstance(pid, str) and re.fullmatch(r"[1-9][0-9]*", pid):
+        pid = int(pid)
+    if type(pid) is not int or pid <= 0:
+        return None
+    relative = host._usable_cgroup(host.process_cgroup(pid))
+    unit = Path(relative) if relative else None
+    if unit is None or not re.fullmatch(
+            rf"agentkit-run-{re.escape(run_id)}(?:-[0-9]+)?\.(?:scope|service)", unit.name):
+        return None
+    return unit
+
+
 def _unit_mb(run_id, pid):
     """MiB held by the unit of `run_id`'s own that its loop `pid` runs in, None without such a unit.
 
@@ -2219,10 +2240,60 @@ def _unit_mb(run_id, pid):
     out: chosen tests wait for room of their own (`gate._piece_fits`), all but what an approved
     change starts with, once its reviewer has ended.  Counted here, they were most of what a run
     waited for: 1.7 and 6.3 GB in two projects, 0.4 and 2.9 without them (29 Dec 2026)."""
-    unit = Path(host.process_cgroup(pid) or "/")
-    if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
-        return None
-    return host.held_mb(host.cgroup_path(str(unit)), swap=True)
+    unit = _run_unit(run_id, pid)
+    return None if unit is None else host.held_mb(host.cgroup_path(str(unit)), swap=True)
+
+
+def _parse_io_wbytes(text):
+    """Per-device cumulative wbytes from cgroup v2 io.stat, skipping uncertain rows."""
+    if not text:
+        return {}
+    devices, seen = {}, set()
+    for line in text.split("\n"):
+        parts = re.split(r"[ \t]+", line.strip(" \t"))
+        device = parts[0]
+        if not _IO_DEVICE(device):
+            continue
+        if device in seen:
+            devices.pop(device, None)
+            continue
+        seen.add(device)
+        wbytes = None
+        for field in parts[1:]:
+            key, sep, value = field.partition("=")
+            if key != "wbytes":
+                continue
+            if not sep or wbytes is not None or not _IO_DECIMAL(value):
+                wbytes = None
+                break
+            wbytes = value
+        if wbytes is not None:
+            devices[device] = wbytes
+    return devices
+
+
+def _log_disk_writes(run_id, pid, log):
+    """Log the run unit's cumulative per-device io.stat bytes written once, best-effort.
+
+    Write counters measure traffic (including overwrites) as of this sample without waiting for
+    later writeback; they do not measure free space consumed and never feed admission or cleanup.
+    """
+    if log is None:
+        return
+    with contextlib.suppress(Exception):
+        unit = _run_unit(run_id, pid)
+        if unit is None:
+            return
+        root = host.cgroup_path()
+        group = host.cgroup_path(str(unit), root)
+        text = None
+        for fd in host._direct_group(group, root):
+            text = host._read_cgroup_file(fd, "io.stat")
+        writes = _parse_io_wbytes(text)
+        if writes:
+            pairs = " ".join(f"{device}={value}" for device, value in writes.items())
+            getattr(log, "file_only", log)(
+                f"disk writes ({unit.name}, cumulative bytes written): {pairs}")
 
 
 def sample_rss(run_id, pid=None, *, log=None):
@@ -3001,9 +3072,12 @@ class Sampler(threading.Thread):
         self.stop_event = threading.Event()
 
     def run(self):
-        while not self.stop_event.wait(self.interval):
-            sample_rss(self.run_id, self.pid, log=self.log)
-            close_step(self.run_id, keep=True, log=self.log)
+        try:
+            while not self.stop_event.wait(self.interval):
+                sample_rss(self.run_id, self.pid, log=self.log)
+                close_step(self.run_id, keep=True, log=self.log)
+        finally:
+            _log_disk_writes(self.run_id, self.pid, self.log)
 
     def stop(self):
         self.stop_event.set()

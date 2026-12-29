@@ -2040,6 +2040,26 @@ def logger(run_dir):
         if not log_is_stdout(run_dir):
             with (run_dir / "log.txt").open("a", errors="backslashreplace") as fh:
                 fh.write(line + "\n")
+
+    def file_only(message):
+        # Write directly to a regular run log without buffering into sys.stdout or blocking on a
+        # FIFO, so a suppressed ENOSPC or stalled pipe never leaves exit 120 or a hung sampler.
+        line = f"[{datetime.now():%H:%M:%S}] {message}\n"
+        if log_is_stdout(run_dir):
+            fd = sys.stdout.fileno()
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return
+            sys.stdout.flush()
+            with open(fd, "a", closefd=False, encoding="utf-8", errors="backslashreplace") as fh:
+                fh.write(line)
+            return
+        flags = os.O_NONBLOCK | os.O_NOFOLLOW
+        with open(Path(run_dir) / "log.txt", "a", encoding="utf-8", errors="backslashreplace",
+                  opener=lambda path, mode: os.open(path, mode | flags)) as fh:
+            if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                fh.write(line)
+
+    log.file_only = file_only
     return log
 
 
