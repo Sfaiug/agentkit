@@ -115,7 +115,8 @@ class QuestionToolAnswers(Sandbox):
             stands = lambda rows: notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
             keeps = lambda rows: [notify.keep_back(SEAT, row) for row in rows]
             for asks, choices in ((lambda rows: turn_end.judge(SEAT, gate), ""), (stands, ""),
-                                  (stands, " Options: Red, Blue."), (keeps, " Options: Red, Blue.")):
+                                  *((asks, listed) for asks in (stands, keeps) for listed in (
+                                      " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue"))):
                 with self.subTest(asked=asked, answers=answers, choices=choices):
                     notify.clear(SEAT)
                     rows = [title + choices for title in dict.fromkeys(asked)]

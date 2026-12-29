@@ -556,9 +556,10 @@ def replied(replies, question, card):
 
 def unanswered(left, question):
     """Is that question one its card got no answer to (`left`, as `replied` reads a reply), its
-    title in exactly the card's words: a change of case or markup can name another."""
+    title in exactly the card's words: a change of case or markup can name another.  What
+    follows the title is then its choices, however listed, or more markup: another title."""
     return any(replied([card], question, None)
-               and f"{question_key(question)} Options: ".startswith(f"{question_key(card[0])} Options: ")
+               and re.match(re.escape(question_key(card[0])) + "(?![*`])", question_key(question))
                for card in left)
 
 
