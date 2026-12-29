@@ -12,7 +12,6 @@ failure code.
 """
 
 from collections import Counter, namedtuple
-from contextlib import nullcontext
 import fcntl
 import hashlib
 import io
@@ -210,25 +209,28 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             turn(tar)
         if warm:
             return
-        # `git bundle` refuses bare commits and empty bundles: point a bare view at `commit` so
-        # `cwd` stays untouched, and skip the bundle when the helper already has every commit.
-        with tempfile.TemporaryDirectory() if commit else nullcontext(str(cwd)) as source:
-            if commit:
-                fmt, _, common = subprocess.run(
-                    ["git", "-C", str(cwd), "rev-parse", "--show-object-format", "--git-common-dir"],
-                    capture_output=True, check=True, env=child).stdout.removesuffix(b"\n").partition(b"\n")
-                child = clean
-                subprocess.run(["git", "init", "--bare", "-q", "--template=",
-                                f"--object-format={fmt.decode()}", source], check=True, env=child)
-                objects = (Path(cwd) / os.fsdecode(common) / "objects").resolve()
-                (Path(source) / "objects/info/alternates").write_bytes(
-                    b'"' + b"".join(b"\\%03o" % b for b in os.fsencode(objects)) + b'"\n')
-                (Path(source) / "HEAD").write_text(f"{heads[0]}\n")
-                if default:
-                    subprocess.run(["git", "-C", source, "update-ref", revs[1], heads[1]],
-                                   check=True, env=child)
-            if not subprocess.run(["git", "-C", source, "bundle", "create", "-", *revs, "--not",
-                                   *have], stdout=bundle, stderr=subprocess.DEVNULL, env=child).returncode:
+        # Fetch missing objects in the checkout, walking the original history the bundle packs.
+        partial = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+        if not gitcall.git_out(cwd, "config", "--get-regexp", partial, env=env)[0]:
+            subprocess.run(["git", "-C", str(cwd), "--no-replace-objects", "rev-list",
+                            "--objects", "--quiet", *heads, "--not", *have, "--"],
+                           check=True, env=child)
+        # Git bundles named refs. Give the recorded commits their own names while ours can move.
+        with tempfile.TemporaryDirectory() as source:
+            fmt, _, objects = subprocess.run(
+                ["git", "-C", str(cwd), "rev-parse", "--show-object-format", "--path-format=absolute",
+                 "--git-path", "objects"], capture_output=True, check=True, env=child
+            ).stdout.removesuffix(b"\n").partition(b"\n")
+            subprocess.run(["git", "init", "--bare", "-q", "--template=",
+                            f"--object-format={fmt.decode()}", source], check=True, env=clean)
+            # Another alternate can exceed Git's depth limit on a chain of shared clones.
+            clean["GIT_OBJECT_DIRECTORY"] = os.fsdecode(objects)
+            git = ["git", f"--git-dir={source}"]
+            for ref, sha in zip(revs, heads):
+                subprocess.run([*git, "update-ref", "--no-deref", ref, sha], check=True, env=clean)
+            # Git refuses an empty bundle when the helper already has every commit.
+            if not subprocess.run([*git, "bundle", "create", "-", *revs, "--not", *have],
+                                  stdout=bundle, stderr=subprocess.DEVNULL, env=clean).returncode:
                 bundle.seek(0)
                 tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
 
