@@ -2162,11 +2162,17 @@ def _start_reading(run_id, pid):
 
 
 def _unit_mb(run_id, pid):
-    """MiB the unit of `run_id`'s own holds that its loop `pid` runs in, None without one."""
+    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in and by the groups that loop
+    runs checks in beside the runs' slice (`roundloop._QuickTests`), None without such a unit."""
     unit = Path(host.process_cgroup(pid) or "/")
     if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
         return None
-    return host.held_mb(host.cgroup_path(str(unit)), swap=True)
+    unit = host.cgroup_path(str(unit))
+    if (mb := host.held_mb(unit, swap=True)) is None:
+        return None
+    # A group can end between its listing and its reading: it holds nothing then.
+    return mb + sum(host.held_mb(group, swap=True) or 0
+                    for group in unit.parent.parent.glob(f"chosen-{pid}-*"))
 
 
 def sample_rss(run_id, pid=None, *, log=None):
@@ -2174,7 +2180,7 @@ def sample_rss(run_id, pid=None, *, log=None):
     starting.
 
     Admission sets that peak against the memory a unit or the host has left, so it is counted as
-    that is, by the run's unit.  Where it has none, the RSS of its loop's process tree stands in.
+    that is, by cgroup (`_unit_mb`).  Without a unit, the RSS of its loop's process tree stands in.
     That counts a page once for each process sharing it: on 29 December 2026 the runs at work held
     5.2 GB and their RSS came to 10.1, and runs waited in line for the difference."""
     pid = os.getpid() if pid is None else int(pid)

@@ -55,17 +55,25 @@ class SamplerTree(unittest.TestCase):
         self.children()
         root = self.proc.with_name("cgroup")
         self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(root)))
-        for name, held in (("agentkit-run-run.service", 60), ("agentkit-run-run-2.scope", 60),
+
+        def hold(group):
+            group.mkdir(parents=True)
+            # Of the 90 MiB it holds 50 are file cache, which its reclaim frees; 20 are in swap.
+            (group / "memory.current").write_text(str(90 << 20))
+            (group / "memory.stat").write_text(f"active_file {20 << 20}\ninactive_file {30 << 20}\n")
+            (group / "memory.swap.current").write_text(str(20 << 20))
+
+        # Beside the runs' slice: the loop's quick tests, a group of its own that just ended, another run's.
+        hold(root / "chosen-10-quick")
+        (root / "chosen-10-ended").mkdir()
+        hold(root / "chosen-101-quick")
+        for name, held in (("agentkit-run-run.service", 120), ("agentkit-run-run-2.scope", 120),
                            ("agentkit-run-run-of-another.service", 3.5), ("agentkit-seat-fix-api.scope", 3.5)):
             with self.subTest(name):
-                (unit := root / "runs.slice" / name).mkdir(parents=True)
+                hold(root / "runs.slice" / name)
                 (self.proc / "10/cgroup").write_text(f"0::/runs.slice/{name}\n")
-                # Of the 90 MiB it holds 50 are file cache, which its reclaim frees; 20 are in swap.
-                (unit / "memory.current").write_text(str(90 << 20))
-                (unit / "memory.stat").write_text(f"active_file {20 << 20}\ninactive_file {30 << 20}\n")
-                (unit / "memory.swap.current").write_text(str(20 << 20))
                 self.assertEqual(history.sample_rss("run", 10), held)
-        self.assertEqual(history.get("run")["peak_rss_mb"], 60)
+        self.assertEqual(history.get("run")["peak_rss_mb"], 120)
 
     def test_confirm_children_without_listing_the_host_or_reading_other_processes(self):
         self.children()
