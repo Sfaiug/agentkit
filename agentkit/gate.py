@@ -1092,10 +1092,10 @@ def _heavy_held(since=math.inf):
         return list(_held_prices(_heavy_max_existing() + 1, since=since).values())
 
 
-def _held_prices(count, vouched=False, since=math.inf):
+def _held_prices(count, vouched=False, since=math.inf, mine=()):
     """{index: what one piece of its holder costs (`_held_cost`)} for each of the first `count`
-    turns held now, read inside `_place_costs`; `vouched`, None for one no holder vouches for
-    (`_vouch`).
+    turns held now but `mine`, by file name, read inside `_place_costs`; `vouched`, None for one no
+    holder vouches for (`_vouch`).
 
     Slot files persist after their suites finish; only a lock still held counts.
     Probe existing files without creating any, so status never grows the pool.  One is open at a
@@ -1105,6 +1105,8 @@ def _held_prices(count, vouched=False, since=math.inf):
     """
     held = {}
     for index in range(count):
+        if str(gate_lock(None, index)) in mine:
+            continue
         try:
             with gate_lock(None, index).open("r") as slot:
                 try:
@@ -1651,10 +1653,11 @@ class _GateHold:
         at once to the next holder in rank.  The place in line lasts from one piece to the next
         while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`) and those begun too lately for memory to show them; a free
-        core only until `CORE_WAIT`, which the suite waits once. It waits for room without
-        joining the host's line, since it already holds a turn. The next piece looks once this one
-        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
+        one more piece (`_piece_fits`) and those begun too lately for memory to show them, other
+        suites' too, read as it claims: two that looked at once started into the same memory. It
+        asks for a free core only until `CORE_WAIT`, which the suite waits once. It waits for room
+        without joining the host's line, since it already holds a turn. The next piece looks once this
+        one has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
@@ -1695,16 +1698,21 @@ class _GateHold:
                                     except OSError as exc:    # its fd still stamps, unlocked
                                         if exc.errno not in (errno.EMFILE, errno.ENFILE):
                                             raise
-                                if not busy:
+                                if looked and running and self.stamp and not busy:
+                                    looked = looked(_held_prices(
+                                        _heavy_max_existing() + 1, since=since,
+                                        mine={s.name for s in self.slots}).values())
+                                if not busy and looked is not False:
                                     if claim():
                                         slot = self.idle.pop()
                                         if self.stamp:
                                             with suppress(OSError):
                                                 os.utime(slot.fileno())    # its piece starts now
                                     return slot
-                            self.queue.close()    # with a turn it waits out of line
-                            self.shown = False
-                            continue
+                            if busy:
+                                self.queue.close()    # with a turn it waits out of line
+                                self.shown = False
+                                continue
                         if looked is False:
                             self.uneven = True
                             self.queue.close()
@@ -1718,7 +1726,7 @@ class _GateHold:
                                 self.queue.enter_context(self.queued())
                                 self.shown = True
                     if idle:
-                        running_at_check = running
+                        running_at_check, since = running, time.time()
                         now = time.monotonic()
                         if self.asked is None:
                             self.asked = now
@@ -2049,7 +2057,8 @@ def _memory_candidates(memory, cost, others=(), starting_mb=0):
 def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     """An idle turn is already reserved. Only live room can have gone away: memory, the line's
     share of the CPU beside a waiting run, and a free core, unless it has `waited` for one. A piece
-    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too."""
+    that runs in a cgroup `group`, not its caller's own, needs room under that one's cap too.
+    Where it fits, returns what says whether it does beside what `others`' turns are starting."""
     if landing_since is None:
         room, shared = (None if waited else host.cpu_room()), None
     else:
@@ -2064,8 +2073,13 @@ def _piece_fits(cpus, mem_mb, landing_since, waited=False, group=None):
     used, cap, _ = host._slice_memory(group) or (None, None, None)
     if used is not None and _fits(cap - used, mem_mb) < 1:
         return False
-    memory = _shared_memory(readings, True, ())
-    return all(places > 0 for places in _memory_candidates(memory, mem_mb))
+
+    reserve = _reserve(_total_mb(readings))    # once: `beside` is asked again under locks
+
+    def beside(others):
+        memory = _shared_memory(readings, True, others, reserve)
+        return all(places > 0 for places in _memory_candidates(memory, mem_mb, others))
+    return beside(()) and beside
 
 
 def _first_waiting_queued_at(now):

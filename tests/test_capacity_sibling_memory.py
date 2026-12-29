@@ -72,6 +72,25 @@ class SiblingMemory(unittest.TestCase):
                     self.assertIsNotNone(hold.take(lambda: wait.call_count > 1))
                 self.assertEqual(wait.call_count, waits)
 
+    def test_a_piece_counts_another_suite_s_begun_as_it_looked(self):
+        for free, waits in ((1999, 1), (2000, 0)):
+            with self.subTest(free=free), self.running() as (hold, _):
+                self.sample(free=1500, cpu_wanted=0)
+                with self.request() as rival:
+                    reserve.age_turns(rival)    # its grant is no start
+                    self.sample(free=free, cpu_wanted=0)
+                    read = host.host_readings
+
+                    def look(**kw):
+                        if rival.idle:
+                            self.assertIsNotNone(rival.take(lambda: False))
+                        return read(**kw)
+
+                    with patch.object(host, "host_readings", look), patch.object(
+                            hold.lock, "wait", side_effect=lambda _: reserve.age_turns(rival)) as wait:
+                        self.assertIsNotNone(hold.take(lambda: wait.call_count > 1))
+                    self.assertEqual(wait.call_count, waits)
+
     def test_recheck_without_waiting_when_one_of_two_siblings_finishes(self):
         with self.running() as (hold, first):
             self.sample(free=3500, cpu_wanted=0)
