@@ -365,7 +365,7 @@ class Bar(Sandbox):
         key = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]"
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(statusbar.lines("herdr", "working", "tasks x 2/5"),
-                             (" #[fg=#000000,bg=#4da3ff] ● working #[default]   #[bold]herdr#[nobold]   tasks x 2/5",
+                             (" #[fg=#000000,bg=#4da3ff] ● working #[default]        #[bold]herdr#[nobold]   tasks x 2/5",
                               "", key, "herdr · working"))
             self.assertEqual(statusbar.lines("herdr"),
                              (" #[bold]herdr#[nobold]", "", key, "herdr"))
@@ -777,14 +777,14 @@ class Phone(Sandbox):
             screen = phone.until(STAND_IN, "↓  menu",
                                  f"! needs you    {LONG_NAME[:7]}… ! 11 need you")
         else:
-            screen = phone.until(STAND_IN, "↓  menu", f"! needs you    {LONG_NAME}")
+            screen = phone.until(STAND_IN, "↓  menu", f"! needs you       {LONG_NAME}")
         top, bar = screen[-2:]
         self.fits(screen, width, height)
         if narrow:
             self.assertTrue(top.endswith(f"    {LONG_NAME[:7]}… ! 11 need you"), top)
         else:
             # the word the row shows opens the bar, then the name
-            self.assertIn(f"! needs you    {LONG_NAME}", top)
+            self.assertIn(f"! needs you       {LONG_NAME}", top)
         self.assertTrue(bar.endswith("↓  menu"), bar)
         phone.keys("C-b", "d")
         screen = phone.until("esc leave", prompt="esc leave")
