@@ -38,6 +38,7 @@ class MeterRefreshDuringClick(unittest.TestCase):
         self.enterContext(patch.multiple(
             terminal, CLICK=0, _KEYED=b"", _HELD=None, _NEXT=None, _MOVED=0.0,
             _POINTER=None, _POINTED=terminal.Spot(), _SPOTS={}, _SPOT_WIDTH=0, _AWAY=False,
+            _RESTS=None,
             _UNSEEN=False, _SHOWN=[], _PAINTED=[], time=SimpleNamespace(monotonic=lambda: 100.0)))
         self.draw(ACME, EXAMPLE, DEMO)
 
@@ -81,6 +82,7 @@ class MeterRefreshDuringClick(unittest.TestCase):
                 (True, 4, 32, 6, [], "click"), (True, COL, COL, 3, [ACME, DEMO], "point"),
                 (True, COL, COL, 3, [ACME, EXAMPLE, DEMO], "click")):
             with self.subTest(lit=lit, to=to, col=col, after=after):
+                terminal._RESTS = None      # the pointer comes to what is there already
                 self.draw(ACME, EXAMPLE, DEMO, lit=lit)
                 move, click = f"\x1b[<35;{to};{row}M", f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"
                 self.assertEqual(self.read((move + click).encode()), terminal.Key("point", "", to, row))

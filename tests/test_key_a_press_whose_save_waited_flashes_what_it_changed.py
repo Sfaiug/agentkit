@@ -1,12 +1,12 @@
 """A press whose save waited flashes what it changed, as one saved at once does: Space on the
 second model's worker mark on `c`, and → on Limits' `Review rounds` while its page still comes up,
-each with the config lock (the directory config.toml is in) held, `saving config` standing over
-the page; the lock let go, what changed, the arrow on Limits, is on the accent, every other row
-as before the press, and past motion.FADE the page as opened afresh shows the new value, which
-config.toml holds.  A wait resized away and back flashes nothing, nor does a save refused after
-its wait, config.toml changed meanwhile by another process, nor a seat's reviewer mark another
-window put on while `saving <seat>'s roles` stood (the owner, 28 Nov 2026: "A press that changes
-nothing blinks nothing").
+each with the config lock (the directory config.toml is in) held, `saving config` standing in the
+page's key line's place; the lock let go, what changed, the arrow on Limits, is on the accent,
+every other row as before the press, and past motion.FADE the page as opened afresh shows the new
+value, which config.toml holds. A wait resized away and back flashes nothing, nor does a save
+refused after its wait, config.toml changed meanwhile by another process, nor a seat's reviewer
+mark another window put on while `saving <seat>'s roles` stood (the owner, 28 Nov 2026: "A press
+that changes nothing blinks nothing").
 
 Black-box: `AK_BIN` in colour on a held `AK_MOTION_CLOCK`, judged by
 tests/test_key_a_press_that_changes_a_value_flashes.py's `blinks` and `past`, the lock held
@@ -58,7 +58,9 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
     held = saving.SavingTheConfigWaitsWithTheRule.held
 
     def terminal(self):
-        """`c`, or Limits opened from it, in a terminal of its own."""
+        """`c`, a login's meter over it, or Limits opened from it, in a terminal of its own."""
+        self.fakes["claude"].answer("usage", '{"meters": [{"name": "weekly", "used": 20}]}')
+        self.home.ak("usage")       # read before it opens: a first reading moves the page down
         if not self.page:
             return grid.APressOnTheModelGridBlinksItsCell.terminal(self)
         term = Terminal(self.home, size=(100, 30), env={
@@ -111,6 +113,13 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
         self.blinks(before, opus, mark)
         self.assertIn("■", grid.cell_text(self.past(opus)[opus]))
         self.assertIn("opus", akconfig.read(self.home)["defaults"]["workers"])
+
+    def test_the_page_stands_while_its_save_waits(self):
+        before, *_ = self.on_opus()
+        keys = row_of(before, "  ↑↓")
+        with self.saving("Space"):      # its key line alone gives way
+            self.shows(lambda rows: rows[2:keys] == before[2:keys] and SAVING.fullmatch(
+                plain(rows[keys])))
 
     def test_a_step_whose_save_waited_flashes_its_arrow_over_the_page_coming_up(self):
         before, rounds = self.on_limits()
