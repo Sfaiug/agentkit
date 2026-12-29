@@ -1,6 +1,6 @@
 """Work in progress for displays. A scope hides publication, overlap and cleanup from its
 caller. Each has its own file under the run, visible whole and current only while its writer
-holds the lock, so even a killed process leaves no work showing."""
+holds the lock or its live mapping, so even a killed process leaves no work showing."""
 
 from contextlib import ExitStack, contextmanager, suppress
 import ctypes
@@ -34,12 +34,13 @@ def _lock(fd, held):
     libc, size = ctypes.CDLL(None), ctypes.c_size_t(1)
     libc.mmap.restype = ctypes.c_void_p
     address = libc.mmap(None, size, 0, mmap.MAP_PRIVATE, fd, ctypes.c_long(0))
-    if address == ctypes.c_void_p(-1).value:
+    if not address or address == ctypes.c_void_p(-1).value:
         raise OSError("cannot map activity")
     pointer = ctypes.c_void_p(address)
     held.callback(libc.munmap, pointer, size)
     if libc.madvise(pointer, size, mmap.MADV_DONTFORK):
         raise OSError("cannot keep activity local to its writer")
+    return address
 
 
 @contextmanager
@@ -57,16 +58,20 @@ def scope(run_dir, kind, **identity):
     owner, held = os.getpid(), ExitStack()
     try:
         try:
-            data = json.dumps(Work(kind, time.time(), identity), allow_nan=False).encode()
+            work = Work(kind, time.time(), identity)
+            base = json.dumps(work, allow_nan=False).encode()
             folder = Path(run_dir) / _FOLDER
-            if len(data) <= _LIMIT and not folder.is_symlink():
+            if len(base) < _LIMIT and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
                     path = report.name
                     held.callback(remove)
+                    address = _lock(report.fileno(), held)
+                    data = json.dumps((*work, owner, address), allow_nan=False).encode()
+                    if len(data) > _LIMIT:
+                        raise ValueError("activity too large")
                     report.write(data)
                     report.flush()
-                    _lock(report.fileno(), held)
                 os.rename(path, path + ".json")
                 path += ".json"
         except (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError):
@@ -83,23 +88,52 @@ def _finite(text):
     return value
 
 
+def _mapping(row):
+    if len(row) != 5:
+        return None
+    pid, address = row[3], row[4]
+    if type(pid) is int and pid > 0 and type(address) is int and 0 < address < (1 << 64):
+        return pid, address
+    return None
+
+
+def _mapped(path, pid, address):
+    """On overlayfs the mapping holds the backing file, so flock drops when the descriptor
+    closes. Confirm the writer's exact page still maps this file without scanning processes."""
+    if not path or not path.endswith(".json"):
+        return False
+    try:
+        target = os.readlink(f"/proc/{pid}/map_files/{address:x}-{address + mmap.PAGESIZE:x}")
+    except OSError:
+        return False
+    return target == path
+
+
 def _read(path):
     # Shared locks keep two readers of a stale file from mistaking one another for the writer.
     with config.open_regular(path, nofollow=True) as file:
         try:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            return
+            locked = False
         except BlockingIOError:
-            data = file.read(_LIMIT + 1)
-    if len(data) > _LIMIT:
-        return
+            locked = True
+        data = file.read(_LIMIT + 1)
+        if not data or len(data) > _LIMIT:
+            return
+        resolved = None if locked else os.readlink(f"/proc/self/fd/{file.fileno()}")
     row = json.loads(data, parse_float=_finite, parse_constant=_finite, object_pairs_hook=waiter._strict)
-    if not isinstance(row, list):
+    if not isinstance(row, list) or len(row) not in (3, 5):
         return
-    work = Work(*row)
-    if (isinstance(work.kind, str) and work.kind.strip() and isinstance(work.identity, dict)
+    mapping = _mapping(row)
+    if len(row) == 5 and mapping is None:
+        return
+    work = Work(*row[:3])
+    if not (isinstance(work.kind, str) and work.kind.strip() and isinstance(work.identity, dict)
             and record.finite_number(work.started_at) and work.started_at >= 0):
-        return work
+        return
+    if not locked and (mapping is None or not _mapped(resolved, *mapping)):
+        return
+    return work
 
 
 def current(run_dir):

@@ -231,6 +231,143 @@ class CrewAndSquares(Sandbox):
                 file.flush()
                 self.assertEqual(activity.current(directory), [])
 
+    def test_overlay_probe_stays_visible_to_a_fresh_reader_until_end_or_death(self):
+        script = r"""
+from contextlib import ExitStack
+import fcntl, json, os, subprocess, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+from agentkit import activity
+
+def fresh(paths):
+    code = (
+        "import json, sys; from agentkit import activity; "
+        "print(json.dumps([[list(w) for w in activity.current(p)] for p in sys.argv[1:]]))"
+    )
+    out = subprocess.check_output([sys.executable, "-c", code, *map(str, paths)], text=True)
+    return json.loads(out)
+
+with tempfile.TemporaryDirectory(dir="/tmp") as name:
+    root = Path(name)
+    d = root / "storage"
+    d.mkdir()
+    link = root / "runs"
+    link.symlink_to(d, target_is_directory=True)
+    fds_before = len(os.listdir("/proc/self/fd"))
+    with activity.scope(link, "health", merge_sha="a" * 40):
+        assert len(os.listdir("/proc/self/fd")) == fds_before
+        reports = list((d / ".activity").glob("*.json"))
+        assert len(reports) == 1
+        with reports[0].open("rb") as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)  # overlay drops flock on close
+        seen = fresh((d, link))
+        assert len(seen[0]) == 1 and seen[0] == seen[1]
+        assert seen[0][0][0] == "health" and seen[0][0][2] == {"merge_sha": "a" * 40}
+        # Copying a live report or naming a live PID without this exact mapping must not light up.
+        copy = d / ".activity" / "copy.json"
+        copy.write_bytes(reports[0].read_bytes())
+        stale = d / ".activity" / "stale.json"
+        stale.write_text(json.dumps(["health", 1, {}, os.getpid(), 4096]))
+        assert fresh((d, link)) == seen
+        copy.unlink()
+        stale.unlink()
+    assert fresh((d, link)) == [[], []]
+
+    # Failed cleanup leaves the file on disk, yet unmap hides it even across a later scope.
+    with patch.object(activity.os, "unlink", side_effect=PermissionError):
+        with activity.scope(link, "health", merge_sha="b" * 40):
+            assert len(fresh((d, link))[0]) == 1
+    assert list((d / ".activity").glob("*.json"))
+    assert fresh((d, link)) == [[], []]
+    with activity.scope(link, "deployed", merge_sha="c" * 40):
+        seen = fresh((d, link))
+        assert [[w[0] for w in side] for side in seen] == [["deployed"], ["deployed"]]
+    assert fresh((d, link)) == [[], []]
+
+    # Concurrent scopes across a fork survive child death without cleanup, then clear on exit.
+    with ExitStack() as parent:
+        parent.enter_context(activity.scope(link, "health", piece="first"))
+        child = os.fork()
+        if not child:
+            try:
+                with activity.scope(d, "deployed", piece="second"):
+                    parent.close()
+                    seen = [sorted(w.identity["piece"] for w in activity.current(p)) for p in (d, link)]
+                    os._exit(0 if seen == [["first", "second"], ["first", "second"]] else 1)
+            finally:
+                os._exit(1)
+        assert os.waitpid(child, 0) == (child, 0)
+        seen = fresh((d, link))
+        assert [[w[2]["piece"] for w in side] for side in seen] == [["first"], ["first"]]
+    assert fresh((d, link)) == [[], []]
+"""
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
+        result = subprocess.run(
+            ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+             "--overlay-src", "/dev/shm", "--tmp-overlay", "/tmp", "--", sys.executable, "-c", script],
+            env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_unlocked_activity_requires_an_exact_live_mapping_and_ignores_damage(self):
+        storage = self.ended("checks")
+        link = self.root / "runs-link"
+        link.symlink_to(storage, target_is_directory=True)
+        real_readlink = os.readlink
+        reads = []
+
+        def track_readlink(path):
+            reads.append(str(path))
+            return real_readlink(path)
+
+        with patch.object(activity.fcntl, "flock", return_value=None), \
+                patch.object(activity.os, "readlink", side_effect=track_readlink):
+            with activity.scope(link, "health", merge_sha="a" * 40):
+                for target in (storage, link):
+                    self.assertEqual(activity.current(target), [("health", 10000, {"merge_sha": "a" * 40})])
+                self.assertEqual(len(reads), 4)
+                self.assertEqual(sum(p.startswith(f"/proc/{os.getpid()}/map_files/") for p in reads), 2)
+                self.assertEqual(sum(p.startswith("/proc/self/fd/") for p in reads), 2)
+                # Replacing the file on disk invalidates the old mapping (kernel marks it deleted).
+                report = next((storage / ".activity").glob("*.json"))
+                raw = report.read_bytes()
+                report.unlink()
+                report.write_bytes(raw)
+                self.assertEqual(activity.current(storage), [])
+                self.assertEqual(activity.current(link), [])
+            folder = storage / ".activity"
+            unreadable = folder / "unreadable.json"
+            unreadable.write_text('["health",1,{},1,4096]')
+            unreadable.chmod(0o000)
+            self.addCleanup(lambda: unreadable.exists() and unreadable.chmod(0o600))
+            (folder / "sym.json").symlink_to(storage / "run.json")
+            (folder / "huge.json").write_bytes(b" " * (activity._LIMIT + 1))
+            for idx, payload in enumerate((
+                '["health",1,{}]',
+                '["health",1,{},true,4096]',
+                '["health",1,{},123,true]',
+                '["health",1,{},0,4096]',
+                '["health",1,{},-1,4096]',
+                '["health",1,{},123,0]',
+                '["health",1,{},123,-4096]',
+                '["health",1,{},"../self","0-1000"]',
+                '["health",1,{},123,1.5]',
+                '["health",1,{},123]',
+                '["health",1,{},123,4096,8192]',
+                f'["health",1,{{}},{os.getpid()},{1 << 64}]',
+                '{"kind":"health"}',
+            )):
+                (folder / f"bad-{idx}.json").write_text(payload)
+            self.assertEqual(activity.current(storage), [])
+            self.assertEqual(activity.current(link), [])
+        # A locked 3-element report still reads when flock is held, and disappears once unlocked.
+        legacy = storage / ".activity" / "legacy.json"
+        with legacy.open("w") as fh:
+            fh.write('["health",1,{"v":1}]')
+            fh.flush()
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            self.assertEqual(activity.current(storage), [("health", 1, {"v": 1})])
+        self.assertEqual(activity.current(storage), [])
+
     def test_squares_fill_the_stages_reached_and_count_what_does_not_fit(self):
         tasks = [(0, "moving"), (1, "waiting"), (2, "moving")]
         with patch.object(terminal, "colour_depth", return_value=0):
