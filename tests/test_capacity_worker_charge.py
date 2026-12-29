@@ -23,8 +23,8 @@ class WorkerCharge(Sandbox):
         super().setUp()
         self.slice = self.root / "cgroup/runs.slice"
         self.boot = "boot-a"
-        for ctx in (patch.object(os, "getpid", return_value=PID),
-                    patch.object(host, "PROC", self.root / "proc"),
+        self.getpid = self.enterContext(patch.object(os, "getpid", return_value=PID + 1))
+        for ctx in (patch.object(host, "PROC", self.root / "proc"),
                     patch.object(host, "CGROUP_ROOT", self.root / "cgroup"),
                     patch.object(orch, "run_slice_cgroup", lambda: self.slice),
                     patch.object(host, "alive", return_value=True),
@@ -103,6 +103,7 @@ class WorkerCharge(Sandbox):
                 worker.call(self.cfg, "opus", "fix it", self.root, self.root / "out", role)
             return launch_memory.snapshot()
 
+        self.getpid.return_value = PID
         env = {worker.RUN_MARKER: str(self.run_dir)}
         for ctx in (patch.object(worker.gitcall, "run_child_env", return_value=env),
                     patch.object(worker, "auth_ok", return_value=(True, "")),
@@ -193,6 +194,7 @@ class WorkerCharge(Sandbox):
             touch(path)
             os.utime(path, (NOW - age, NOW - age))
 
+        self.getpid.return_value = PID
         self.holds(mb)
         with patch.object(Path, "touch", stamp):
             launch_memory.launch(self.run_dir, role)
