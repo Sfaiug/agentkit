@@ -1321,16 +1321,21 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
     counted = set(json.loads(row[0] or "[]"))
     plugin = harness_plugin(harness)
     values = []
+
+    def held():
+        return connection.execute("SELECT COALESCE(SUM(input + cache_write + cache_read + output), 0) "
+                                  "FROM turn_usage WHERE run_id=?", (run_id,)).fetchone()[0]
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
         if turn not in counted and not _in_a_later_one(connection, plugin, out, counted):
-            value = plugin.tokens(out)
+            before = held()
             usages = _turn_usage(connection, plugin, run_id, out)
-            if value is None and usages:
-                # a turn killed before its stream showed a usage, its session's transcripts
-                # holding its messages, totals its counts
-                value = sum(sum(usage[4:8]) for usage in usages)
+            # its own counts first: a harness's total holds a resumed session's earlier turns
+            # again, or leaves its helpers out, and a killed turn has none.  Counted after the
+            # turn that resumed it, it adds no share that one's row just gave back
+            value = (sum(sum(usage[4:8]) for usage in usages) + held() - before if usages
+                     else plugin.tokens(out))
             if value is not None:
                 values.append(value)
                 counted.add(turn)
@@ -1366,40 +1371,33 @@ def _turn_usage(connection, plugin, run_id, out):
     """(account, model, began, at, input, cache write, cache read, output, machine)
     for each model the turn in `out` reported, as `TURN_USAGE_SCHEMA` keeps them.
 
-    It began when its `harness` receipt was written and ended at `turn_end`.  What a
-    session's total exceeds is measured against the rows kept for the session's turns that began
-    before it, not against what they report now: a transcript coming home later changes a killed
-    turn's report, never its rows.  Turns are counted in whatever order their collectors find
-    them, so the session's next total kept already, which took this turn's share, gives it back.
+    It began when its `harness` receipt was written and ended at `turn_end`.  A killed turn of
+    its session is taken by the rows kept for it, not by what it reports now, which a transcript
+    coming home later changes.  Turns are counted in whatever order their collectors find them,
+    so the session's later totals kept already, which may have taken its share, are counted again.
     """
     reported = plugin.turn_usage(out)
     if reported is None:
         return []
-    session, totals, counts = reported
+    session, own, counts = reported
     began = _moment(out / "harness")
     if session is not None and began is not None:
-        rows = connection.execute(
-            "SELECT turn, began, model, input, cache_write, cache_read, output FROM turn_usage "
-            "WHERE run_id=? AND began IS NOT NULL", (run_id,)).fetchall()
-        # each of the session's turns kept, and whether its counts total the session
-        ours = {turn: found[1] for turn in {row[0] for row in rows}
-                if (found := plugin.turn_usage(Path(turn))) and found[0] == session}
-        if totals:
-            kept = {}
-            for turn, when, model, *numbers in rows:
-                if turn in ours and when < began:
-                    kept[model] = tuple(map(sum, zip(kept.get(model, (0,) * 4), numbers)))
-            counts = _less(counts, kept)
-        later = min(((when, turn) for turn, when, *_ in rows if ours.get(turn) and when > began),
-                    default=None)
-        if later:
-            theirs = {model: tuple(numbers) for turn, _, model, *numbers in rows
-                      if turn == later[1]}
-            connection.executemany(
-                "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
-                "WHERE turn=? AND model IS ?",
-                [(*numbers, later[1], model)
-                 for model, numbers in _less(theirs, counts).items() if numbers != theirs[model]])
+        kept = {}
+        for when, turn, model, *numbers in connection.execute(
+                "SELECT began, turn, model, input, cache_write, cache_read, output FROM turn_usage "
+                "WHERE run_id=? AND began IS NOT NULL", (run_id,)):
+            kept.setdefault((when, turn), {})[model] = tuple(numbers)
+        this = began, str(out.resolve())
+        turns = {this: (own, counts)}
+        for one, rows in kept.items():
+            if (found := plugin.turn_usage(Path(one[1]))) and found[0] == session:
+                turns[one] = found[1], found[2] if found[1] else rows
+        counts = _grown(turns, this)
+        connection.executemany(
+            "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
+            "WHERE turn=? AND model IS ?",
+            [(*numbers, later[1], model) for later in turns if later > this and turns[later][0]
+             for model, numbers in _grown(turns, later).items()])
     try:
         account = (out / "account").read_text()
     except OSError:
@@ -1459,6 +1457,36 @@ def _turn_machine(run_id, out):
                     value = row.get("machine")
                     found = value if isinstance(value, str) and value else None
     return found
+
+
+def _grown(turns, this):
+    """What the turn `this` spent itself, by model, of a session's `turns`: {(began, turn): (its
+    own usage where its counts total the session, else False; its counts)}.
+
+    A total goes less the latest one before it that it holds, and less each turn killed since that
+    it holds.  Claude's leaves out a turn killed after its result but before Claude saved it, and,
+    since late December 2026, one killed without a result: taking off one it leaves out cuts into
+    the turn's own usage, unless the turn's subagents used as much.
+    """
+    own, counts = turns[this]
+    if not own:
+        return counts
+
+    def without(spent):
+        rest = _less(counts, spent)
+        if all(left >= used for left, used in zip(map(sum, zip(*rest.values())), own)):
+            return rest
+    killed = []
+    for one in sorted((one for one in turns if one < this), reverse=True):
+        total, spent = turns[one]
+        if not total:
+            killed.append(spent)
+        elif rest := without(spent):
+            counts = rest
+            break
+    for spent in killed:
+        counts = without(spent) or counts
+    return counts
 
 
 def _less(counts, off):

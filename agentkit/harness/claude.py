@@ -164,9 +164,9 @@ def _is_init(entry):
 def turn_usage(out):
     """The turn's last result's counts, as `Harness.turn_usage` gives them.
 
-    `modelUsage` includes subagents and totals the session.  Without it the result counts
-    this turn's own `usage` under no model.  A killed turn or a refusal with no counts
-    keeps the usage of the turn's own messages.
+    `modelUsage` totals the session, its subagents too, which the turn's own `usage` leaves
+    out.  Without it the result counts that `usage` under no model.  A killed turn or a refusal
+    with no counts keeps the usage of the turn's own messages.
     """
     from . import last_entry, token_counts
     out = Path(out)
@@ -189,7 +189,7 @@ def turn_usage(out):
         by_model = {model: counts for model, usage in models.items()
                     if (counts := token_counts(usage, keys)) is not None}
         if by_model:
-            return result.get("session_id"), True, by_model
+            return result.get("session_id"), own or (0,) * 4, by_model
     if own is not None:
         return result.get("session_id"), False, {None: own}
 
