@@ -80,6 +80,16 @@ CONCEDE = {"final": "Conceded.", "hand_in": [
 LENT = ".fake/login.json"
 
 
+def missing_receipt(ak, request, checked=None):
+    quote = shlex.quote(request)
+    copy = f"cp conversation.md {shlex.quote(str(checked))}; " if checked is not None else ""
+    # Only the original owner messages can support --quote.
+    source = f"$(grep -rlF -- {quote} owner | head -n 1):1"
+    return {"sh": f'{copy}{shlex.quote(ak)} hand-in finding "{source}" '
+                  f"'no receipt email' 'the owner asked for it' --quote {quote}",
+            "final": "Checked.", "hand_in": [["done"]]}
+
+
 def lent(account):
     return {"token": f"fixture-token-for-{account or 'usual'}"}
 
