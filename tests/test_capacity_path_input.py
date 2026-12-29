@@ -80,21 +80,42 @@ class PathInput(unittest.TestCase):
                 if index == "private":
                     self.assertEqual((repo / ".git/index").read_bytes(), before)
 
-    def test_absent_unencodable_name_keeps_selected_files(self):
-        repo = self.repo()
-        for name in (b"ordinary", b"raw-\xff", b"absent-\xc3\xa9"):
+    def assert_c_locale_selection(self, repo, code):
+        for name in (b"ordinary", b"raw-\xff"):
             (repo / os.fsdecode(name)).touch()
 
         env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0",
                    PYTHONPATH=sys.path[0])
-        code = r"""
+        subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, check=True)
+        self.assertEqual(gitcall.git(repo, "ls-files", "-z", decode=bytes), b"ordinary\0raw-\xff\0")
+
+    def test_absent_unencodable_name_keeps_selected_files(self):
+        repo = self.repo()
+        (repo / os.fsdecode(b"absent-\xc3\xa9")).touch()
+        self.assert_c_locale_selection(repo, r"""
 import os
 from agentkit import gitcall
 
 gitcall.add_paths(".", ["absent-\u00e9", "ordinary", os.fsdecode(b"raw-\xff")])
-"""
-        subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, check=True)
-        self.assertEqual(gitcall.git(repo, "ls-files", "-z", decode=bytes), b"ordinary\0raw-\xff\0")
+""")
+
+    def test_unencodable_name_below_unreadable_directory(self):
+        repo = self.repo()
+        (repo / "locked/sub").mkdir(parents=True)
+        self.assert_c_locale_selection(repo, r"""
+import os
+from agentkit import gitcall
+
+lstat = os.lstat
+def denied(path, **kw):
+    if os.fsdecode(path) == "locked/sub":
+        raise PermissionError
+    return lstat(path, **kw)
+
+os.lstat = denied
+assert gitcall._restaged(".", "locked/sub/absent")
+gitcall.add_paths(".", ["locked/sub/absent-\u00e9", "ordinary", os.fsdecode(b"raw-\xff")])
+""")
 
     def test_staged_removal_beside_a_folded_name(self):
         old, removed, plain = "result\n", "gone\ufffd", "plain\n"
