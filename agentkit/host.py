@@ -1366,7 +1366,8 @@ def _idle_peers(group, root, *, chosen=None):
                     if peer != group and peer.is_dir() and (identity := idle(peer))}
     except OSError:
         if chosen is not None:
-            raise    # a partial listing cannot confirm the shared budget
+            chosen.clear()
+            return None    # a partial listing invalidates only the shared budget
     return {}
 
 
@@ -1392,8 +1393,9 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
             if path in weights and identities[path] != weights[path][1]:
                 return lower, None
         chosen = {}
-        idle = _idle_peers(runs, whole, chosen=chosen if _top_weight(caller) == CPU_WEIGHT_MAX else None)
-        return lower, (identities | idle | chosen, idle, chosen, root, parent, home, caller, weights)
+        # The caller names the verified runs slice through whole, even when runs is resolved.
+        idle = _idle_peers(caller.parent, whole, chosen=chosen if _top_weight(caller) == CPU_WEIGHT_MAX else None)
+        return lower, (identities | (idle or {}) | chosen, idle, chosen, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
         return lower, None
 
@@ -1982,7 +1984,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *idle, *chosen))]
+            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *(idle or ()), *chosen))]
         if cpu_peers is not None:
             root = Path(os.path.realpath(whole))
             peers = {Path(os.path.realpath(path)) for path in cpu_peers}
@@ -2006,7 +2008,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         steady = getattr(rates, "steady", set())
         if layout is not None and set(targets).difference(chosen) <= steady:
             _, final = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
-            same_layout = layout == final and chosen.keys() <= steady
+            same_layout = idle is not None and layout == final and chosen.keys() <= steady
             if final is not None and not same_layout:
                 # Only a confirmed promotion cancels a deduction, even across a rename.
                 top = {identity for weight, identity in final[-1].values() if weight >= CPU_WEIGHT_MAX}

@@ -110,11 +110,14 @@ class PrioritySample(unittest.TestCase):
             self.weigh(group, 1000)
             (group / "cpu.idle").write_text("0\n")
         self.rates.update({self.cg: 13, self.slice: 11, chosen: 4, seat: 1})
+        alias = self.root / "alias"
+        alias.symlink_to(self.cg)
         with patch.object(gate.time, "time", return_value=1000), \
                 patch.object(gate, "_first_waiting_queued_at", return_value=900):
-            for wait, free in ((8, 0.1), (1, 4.2)):
+            for root, wait, free in ((self.cg, 8, 0.1), (alias, 8, 0.1),
+                                     (Path(os.path.relpath(self.cg)), 8, 0.1), (self.cg, 1, 4.2)):
                 self.rates[self.stalls] = wait
-                readings = self.sample()
+                readings = self.sample(cgroup_root=root)
                 self.assertEqual(self.older(readings), (4, 2, 2, wait))
                 self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (8, 1))
                 self.assertAlmostEqual(gate._shared_cpu_free(readings, gate._effective_cpu(readings), 900), free)
@@ -176,6 +179,23 @@ class PrioritySample(unittest.TestCase):
             readings = self.sample()
         self.assertEqual(self.older(readings), (6, 2, 2, 1))
         self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+
+    def test_failed_peer_listing_only_loses_the_shared_budget(self):
+        iterdir = Path.iterdir
+
+        def listing(path):
+            if path == self.slice and (late is None or bool(self.clock) == late):
+                raise PermissionError(path)
+            return iterdir(path)
+
+        for late in (False, True, None):
+            with self.subTest(late=late), patch.object(Path, "iterdir", listing):
+                self.weigh(self.run, RUN_CPU_WEIGHT)
+                self.assertEqual(self.facts(), (None, None))
+                with self.after_last_read(lambda: self.weigh(self.run, MAX)):
+                    readings = self.sample()
+                self.assertEqual(self.older(readings), (6, 2, 2, 1))
+                self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
 
     def test_priority_cannot_reclaim_a_sibling_outside_the_measured_slice(self):
         os.environ.update(AK_CGROUP_ROOT=str(self.cg), AK_CGROUP_FILE=str(self.membership))
