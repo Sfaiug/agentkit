@@ -254,6 +254,29 @@ class CodexMainActivity(LocalPeer, FreshStart):
             self.serve_thread("active")
             self.assertEqual(self.observe(works)[1]["word"], "working")
 
+    def test_beside_a_side_chat_a_typed_message_answers_and_a_screen_at_rest_wakes_one_look(self):
+        side = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()
+        self.enterContext(patch.dict(os.environ, AGENTKIT_SESSION="acme"))
+        self.enterContext(patch.object(watch.orch, "launch_pane", return_value="%7"))
+        frame = self.enterContext(patch.object(watch, "_pane_frame", return_value=(4, "x")))
+        config.write_latch(config.stop_path("acme"), {"session": "acme", "turn": 9990.0, "native_turn": ["main", "t1"]})
+        self.hook("UserPromptSubmit")
+        with patch.object(watch.time, "time", return_value=9995.0):
+            watch.keep_questions("acme", [("Which colour?", "q1")], watch.ask_origin("codex", ["main", "t1"]))
+        frame.return_value = (40, side)     # asked in a window too short for the queue, taller since
+        self.serve_thread("active")
+        live, decision = self.observe(side)
+        self.assertEqual(decision["word"], "needs you")
+        reading = watch.word_from(live, watch._first_asks("acme", watch.seat_read("acme")))
+        watch.seat_write("acme", word_from=reading, looked_from=reading)
+        self.serve_thread("active")
+        self.assertFalse(watch.unseen("acme", "codex", side))
+        for said, word in (({"at": 9994.0}, "needs you"), ({"at": 9998.0, "replies": ["q2"]}, "needs you"),
+                           ({"at": 9998.0}, "working")):
+            with patch.object(watch.notify, "owner_messages", return_value=[said]):
+                self.serve_thread("active")
+                self.assertEqual(self.observe(side)[1]["word"], word, said)
+
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")
         seen_deadline = []

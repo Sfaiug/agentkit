@@ -2905,7 +2905,8 @@ def _prompt_turn(name):
 
 def _turn_questions(name, data=None):
     """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
-    not yet replied to or explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
+    not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
+    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
@@ -2923,9 +2924,9 @@ def _turn_questions(name, data=None):
         messages = notify.owner_messages(name)
     except config.Error:
         messages = ()
-    replied = [(m["at"], m["replies"]) for m in messages
-               if isinstance(m.get("replies"), list) and _stamp(m.get("at")) is not None]
-    return [q for q in kept if not any(q.get("at", at) < at and q["id"] in ids for at, ids in replied)]
+    answers = [(m["at"], m.get("replies")) for m in messages if _stamp(m.get("at")) is not None]
+    return [q for q in kept if not any(q.get("at", at) < at and (ids is None or q["id"] in ids)
+                                       for at, ids in answers)]
 
 
 def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
@@ -2935,13 +2936,12 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
-    if side_chat(harness, pane):
-        return [q["id"] for q in _turn_questions(name)]
+    beside = side_chat(harness, pane)
     held = _question_ids(previous.get("clipped_questions"))
     prev = held or _question_ids(previous.get("queued_questions"))
     group = _question_ids(previous.get("queued_group"))
     candidates = []
-    if ((prev or group) and found.get("state") != "asking"
+    if (not beside and (prev or group) and found.get("state") != "asking"
             and found.get("hooked") == "working" and not found.get("interrupted")):
         live = {q["id"] for q in _turn_questions(name)}
         candidates = [qid for qid in prev or group if qid in live]
@@ -2951,6 +2951,8 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
         frame = frame or _launch_frame(name, orch.seat_socket(session))
         if active and frame and frame[0] >= limit:
             origins.retire(active)
+    if beside:
+        return [q["id"] for q in _turn_questions(name)]
     if not check:
         return candidates if held else []
     if not prev:
