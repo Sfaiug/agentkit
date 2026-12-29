@@ -11,15 +11,21 @@ from . import terminal
 BESIDE = ("row", None)
 
 
+class Over(str):
+    """A line that says what a list hangs from, which stays over it (menu.page_said)."""
+
+
 def laid(lines, places, cell, rows, lit):
     """(lines, places) of a page with a list open: over the lines under `cell`, (its row in
     `places`, which of its lines, the box's first column from 1, its width), blank ones added
     past the last as it takes, a box of `rows`, (identity, mark, text, on), a line each, its mark
     in the accent and text as it is where `on`, else both dim, row `lit` as a lit cell
     (terminal.toggle), what is left beside it of a word it covers part of blank.  The places are
-    matrix_key's: each row over its inside, every other place's cells BESIDE."""
+    matrix_key's: each row over its inside, every other place's cells BESIDE, a row it covers
+    still on its line, over no column."""
     row, nth, first, width = cell
-    at = sorted(line for line, (what, _) in places.items() if what == row)[nth] + 1
+    own = sorted(line for line, (what, _) in places.items() if what == row)
+    at = own[nth] + 1
     edge, side, corner = ("─", "│", "┌┐└┘") if terminal.utf8() else ("-", "|", "++++")
     drawn = [corner[0] + edge * (width - 2) + corner[1]]
     for identity, mark, text, on in rows:
@@ -30,6 +36,7 @@ def laid(lines, places, cell, rows, lit):
         drawn.append(side + face + " " * (width - 5 - size) + side)
     drawn.append(corner[2] + edge * (width - 2) + corner[3])
     lines = [*lines, *[""] * (at + len(drawn) - len(lines))]
+    lines[own[0]], lines[own[nth]] = Over(lines[own[0]]), Over(lines[own[nth]])
     beside = [(1, terminal.layout_width(), None, BESIDE)]
     spots = {number: (row, beside) for number, (row, _) in places.items()}
     for number, box in enumerate(drawn, at):
@@ -43,6 +50,7 @@ def laid(lines, places, cell, rows, lit):
         lines[number] = (left + " " * (first - 1 - terminal.cells(left)) + box + " " * (
             end - first - width + 1 - terminal.cells(right)) + right).rstrip()
     for number, (identity, *_) in enumerate(rows, at + 1):
-        spots[number] = (identity, [(1, first, None, BESIDE), (first + 1, first + width - 2, 0),
+        spots[number] = (identity, [(1, 0, None, places.get(number, (None,))[0]),
+                                    (1, first, None, BESIDE), (first + 1, first + width - 2, 0),
                                     (first + width - 1, terminal.layout_width(), None, BESIDE)])
     return lines, spots
