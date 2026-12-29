@@ -11130,7 +11130,9 @@ def awaiting_live(state, now=None):
             or not isinstance(finished, (int, float)) or isinstance(finished, bool)
             or not 0 <= now - finished <= AFTER_MERGE_WINDOW):
         return False
-    return bool(run_record.health(state).get("command"))
+    # A damaged non-dict `health` cannot be awaited for display, though monitoring keeps it unknown.
+    health = state.get("health")
+    return isinstance(health, dict) and bool(health.get("command"))
 
 
 def live_path(repo, kind):
@@ -11411,7 +11413,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             with run_record.record(run_dir) as current:
                 current.update(found)
         st.update(found)
-    health = run_record.health(st)
+    health = st.get("health") or {}
     command = health.get("command")
     if not st.get("live_at") or st.get("deployed") and command and (inside or "output" in health):
         if not command:
@@ -11467,7 +11469,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 if st.get("live_at") and st.get("health") == (
                         {"command": command} if st.get("deployed") else None):
                     return live_passed(run_dir, st, now, log, records)  # what a pass leaves
-                health = run_record.health(st)
+                health = st.get("health") or {}
                 if health.get("command") != command or ("output" in health) != observed:
                     # Gone, another command's, a red gone without a pass, or a first red that the
                     # next tick's own sample tells: none tells for or against this release now.
@@ -11916,7 +11918,7 @@ def after_merge_checks(state, dry_run, log, now=None):
             continue
         # Past the window, retain failed probes and passes that bound their episodes.
         # A declaration no probe ever ran is let go, the merge commit unasked.
-        if (not after_merge_window(st, now) and "output" not in run_record.health(st)
+        if (not after_merge_window(st, now) and "output" not in (st.get("health") or {})
                 and not st.get("live_at") and not st.get("deployed")):
             continue
         pr_url = st.get("pr")
@@ -11950,7 +11952,7 @@ def after_merge_checks(state, dry_run, log, now=None):
 
         for finished, name, run_dir, st, pr_url in found:
             if (not after_merge_window(st, now) and st.get("live_at")
-                    and st.get("live_notified") and "output" not in run_record.health(st)):
+                    and st.get("live_notified") and "output" not in (st.get("health") or {})):
                 # A recorded pass remains a cutoff without rediscovering its commit or health.
                 statuses.append((finished, name, run_dir, st, st.get("merge_sha"), pr_url,
                                  "passed", None, None))
@@ -11965,7 +11967,7 @@ def after_merge_checks(state, dry_run, log, now=None):
                 health = after_merge_health(run_dir, st, key, sha, pr_url, now,
                                             dry_run, log, probes, records)
             except (config.Error, OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
-                health = ("unknown", None, None) if run_record.health(st) or st.get("live_at") else None
+                health = ("unknown", None, None) if st.get("health") or st.get("live_at") else None
                 if health:
                     log(f"WARN run {name}'s health could not be followed: {exc}")
             if not after_merge_window(st, now) and health and health[0] == "failed":

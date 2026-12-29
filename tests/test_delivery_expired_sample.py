@@ -3,6 +3,7 @@
 Offline: `HealthAfterMerge` with temporary HOME, fake seats, and an injected clock.
 """
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -297,6 +298,47 @@ class ExpiredSample(HealthAfterMerge):
         self.assertEqual(len(self.lines), 1)
         self.assertIn(f"{FAILS}stale-502.", self.lines[0][1])
         self.assertEqual(record.read_state(directory)["health"], replacement)
+
+    def test_unreadable_health_stays_unknown_during_monitoring(self):
+        def damage(directory, **fields):
+            path = directory / "run.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "health": "true", **fields}))
+
+        self.declare(None)
+        self.merged(self.declare("exit 1", "exit 0"), age=1200)
+        newer = self.merged(self.declare("test -f ready", "exit 0"), name="run-b")
+        for elapsed in (0, 60, 120):
+            self.tick(NOW + elapsed)
+        self.assertEqual(record.read_state(newer)["health_failures"], 3)
+        self.assertFalse(self.launch.called)
+        (self.repo / "ready").touch()
+        damage(newer)
+        self.tick(NOW + watch.REVERT_GRACE + 1)
+        self.assertFalse(self.launch.called)
+
+        for case in ("unreadable", "lookup failed", "prior pass"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.expired("old red", deployed=None)
+                if case == "prior pass":
+                    self.rows = []
+                    self.tick()
+                    self.assertIn("pending", self.state["after_merge"][KEY])
+                    newer = self.merged(self.declare("test -f ready", "exit 0"), name="run-b", age=0)
+                    damage(newer, deployed="exit 0", deployed_at=NOW + 10,
+                           live_at=NOW + 20, live_notified=NOW + 21, health_failures=2)
+                    self.tick(NOW + 150)
+                    self.assertIn("pending", self.state["after_merge"].get(KEY, {}))
+                else:
+                    newer = self.merged(self.declare("exit 0"), name="run-b")
+                    if case == "lookup failed":
+                        damage(newer)
+                        with patch.object(watch, "merge_record", side_effect=OSError("unavailable")):
+                            self.tick()
+                    else:
+                        damage(newer, deployed=None)
+                        self.tick()
+                    self.assertEqual(self.lines, [])
 
 
 def load_tests(loader, tests, pattern):
