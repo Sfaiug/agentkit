@@ -102,14 +102,15 @@ class MuseNativeQuestionAfterNew(unittest.TestCase):
         musetui.stop(self.home, "acme", session)
         return session
 
-    def logs(self, session, *events):
+    def logs(self, session, *events, at=None):
         log = self.home.path / DAY / session / "session.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.time() if at is None else at
         with log.open("a") as fh:
             for event in events:
                 fh.write(json.dumps({
                     "schema_version": 1, "stream": {"kind": "session", "id": session},
-                    "record_type": "event", "recorded_at": round(time.time() * 1_000_000),
+                    "record_type": "event", "recorded_at": round(stamp * 1_000_000),
                     "payload": {"kind": "run", "run_id": "acme-run", "event": event}}) + "\n")
 
     def reads(self, word):
@@ -169,10 +170,11 @@ class MuseNativeQuestionAfterNew(unittest.TestCase):
         self.reads("idle")          # its settled card stays closed on the reopened session
 
     def test_a_late_answer_on_the_first_turn_after_new_leaves_the_next_question_up(self):
-        ask, _, batch, *_ = map(json.loads, (FIXTURES / "muse-hook-payloads.jsonl").read_text().splitlines())
+        ask, _, batch, _, _, approval = map(
+            json.loads, (FIXTURES / "muse-hook-payloads.jsonl").read_text().splitlines())
         one = batch["tool_calls"][0]
         colour = one["tool_input"]["questions"][0]["question"]
-        border = "Which border colour?"
+        logo, border = "Logo colour?", "Which border colour?"
         def asked(prompt, call, text):
             return {"kind": "user_input_prompt_requested", "prompt_id": prompt, "tool_call_id": call,
                     "tool_name": "request_user_input", "questions": [
@@ -180,42 +182,82 @@ class MuseNativeQuestionAfterNew(unittest.TestCase):
         def answered(prompt, call):
             return {"kind": "user_input_prompt_settled", "prompt_id": prompt, "tool_call_id": call,
                     "outcome": "answered", "answers": [{"id": prompt, "selected_label": "Red"}]}
-
-        old = self.launch("--model", "spark", "--workers", "spark")["session"]
-        self.logs(old, {"kind": "started", "prompt": "Build acme."},
-                  asked("logo", "prev", "Logo colour?"), answered("logo", "prev"),
-                  {"kind": "terminal", "terminal": "completed"})
-        musetui.stop(self.home, "acme", old)
-
-        sid = str(uuid.uuid4())     # `/new`: first turn has no Stop yet while its questions wait
-        self.show("muse-question-asked-pane.txt", old=colour, new=colour)
-        self.logs(sid, {"kind": "started", "prompt": "Ask for two colours."},
-                  asked("colour", one["tool_use_id"], colour))
-        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
-        self.assertIn(f"reason:    {colour}", self.reads("needs you"))
-
-        self.logs(sid, answered("colour", one["tool_use_id"]), asked("border", "two", border))
-        self.show("muse-question-asked-pane.txt", old=colour, new=border)
-        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
-        musetui.fire(self.home, "acme", {**batch, "session_id": sid})   # late answer for the first card
-        self.assertIn(f"reason:    {border}", self.reads("needs you"))
-
-        poll = self.home.run(sys.executable, "-c", """import json, time
+        base = time.time()
+        def poll_at(*offsets):
+            poll = self.home.run(sys.executable, "-c", f"""import json, time
 from unittest.mock import patch
 from agentkit import notify, orch
 posts = []
 with patch.object(notify, "terminal_notice"), patch.object(
         notify, "post", side_effect=lambda p, d, msg, r: posts.append(msg) or r.update(status="delivered")):
-    now = time.time()
-    for at in (now + 1200, now + 1400):
-        with patch.object(time, "time", return_value=at):
+    for offset in {list(offsets)!r}:
+        with patch.object(time, "time", return_value={base!r} + offset):
             assert notify.transition("acme", seat=orch.find("acme")) == 0
-print(json.dumps({"answers": notify.dialog_answers("acme"), "posts": posts}))
+print(json.dumps({{"answers": notify.dialog_answers("acme"), "posts": posts}}))
 """, cwd=REPO)
-        self.assertEqual(poll.code, 0, poll.out + poll.err)
-        seen = json.loads(poll.out)
-        self.assertEqual([[q[0] for q in replies] for _, replies, _ in seen["answers"]], [[colour]])
-        self.assertTrue(any("Needs you" in msg and border in msg for msg in seen["posts"]), seen["posts"])
+            self.assertEqual(poll.code, 0, poll.out + poll.err)
+            return json.loads(poll.out)
+
+        old = self.launch("--model", "spark", "--workers", "spark")["session"]
+        self.show("muse-question-asked-pane.txt", old=colour, new=logo)
+        self.logs(old, {"kind": "started", "prompt": "Build acme."}, asked("logo", "prev", logo), at=base + 1)
+        musetui.fire(self.home, "acme", {**ask, "session_id": old})
+        self.assertIn(f"reason:    {logo}", self.reads("needs you"))
+        # send the first alert before answering in `old`, so `/new`'s first question must replace it
+        first = poll_at(1200, 1400)
+        self.assertTrue(any("Needs you" in msg and logo in msg for msg in first["posts"]), first["posts"])
+
+        self.logs(old, answered("logo", "prev"), {"kind": "terminal", "terminal": "completed"}, at=base + 1500)
+        self.show("muse-prompt-pane.txt")
+        musetui.stop(self.home, "acme", old)
+
+        sid = str(uuid.uuid4())     # `/new`: first turn has no Stop yet while its questions wait
+        self.show("muse-question-asked-pane.txt", old=colour, new=colour)
+        self.logs(sid, {"kind": "started", "prompt": "Ask for two colours."},
+                  asked("colour", one["tool_use_id"], colour), at=base + 1510)
+        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
+        musetui.fire(self.home, "acme", {**batch, "session_id": old})   # delayed answer from `old`
+        self.assertIn(f"reason:    {colour}", self.reads("needs you"))
+        second = poll_at(1600, 2600, 2800)
+        self.assertTrue(any("Needs you" in msg and colour in msg for msg in second["posts"]), second["posts"])
+
+        self.logs(sid, answered("colour", one["tool_use_id"]), asked("border", "two", border), at=base + 2900)
+        self.show("muse-question-asked-pane.txt", old=colour, new=border)
+        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
+        musetui.fire(self.home, "acme", {**batch, "session_id": sid})   # late answer for the first card
+        self.assertIn(f"reason:    {border}", self.reads("needs you"))
+        third = poll_at(3000, 4000, 4200)
+        self.assertEqual([[q[0] for q in replies] for _, replies, _ in third["answers"]],
+                         [[logo], [colour]])
+        self.assertTrue(any("Needs you" in msg and border in msg for msg in third["posts"]), third["posts"])
+
+        # Esc before any Stop in `sid` keeps `old` as the resumable conversation and `sid` once in `left`
+        self.show("muse-prompt-pane.txt")
+        self.logs(sid, {"kind": "user_input_prompt_settled", "prompt_id": "border",
+                        "tool_call_id": "two", "outcome": "interrupted"}, at=base + 4300)
+        musetui.stop(self.home, "acme", sid, "Interrupt")
+        done = self.home.tmux("kill-session", "-t", "=acme")
+        self.assertEqual(done.code, 0, done.err)
+        argv = self.launch()["argv"]
+        self.assertEqual(argv[argv.index("resume") + 1], old, argv)
+        record = json.loads((self.home.path / ".agentkit/state/session-acme.json").read_text())
+        self.assertEqual([was["conversation"] for was in record["left"]], [sid])
+        self.assertIsNone(record.get("muse_card"))
+
+        # Same for an approval after `/new` that ends on Esc before any Stop
+        other = str(uuid.uuid4())
+        self.show("muse-approval-pane.txt")
+        self.logs(other, {"kind": "started", "prompt": "Run a check."})
+        musetui.fire(self.home, "acme", {**approval, "session_id": other})
+        self.reads("needs you")
+        self.show("muse-prompt-pane.txt")
+        musetui.stop(self.home, "acme", other, "Interrupt")
+        done = self.home.tmux("kill-session", "-t", "=acme")
+        self.assertEqual(done.code, 0, done.err)
+        argv = self.launch()["argv"]
+        self.assertEqual(argv[argv.index("resume") + 1], old, argv)
+        record = json.loads((self.home.path / ".agentkit/state/session-acme.json").read_text())
+        self.assertEqual([was["conversation"] for was in record["left"]], [sid, other])
 
 
 if __name__ == "__main__":

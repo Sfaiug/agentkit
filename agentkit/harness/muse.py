@@ -40,7 +40,7 @@ from .. import config
 
 RECEIPT_ENV = "AGENTKIT_MUSE_RECEIPT"
 SESSION = re.compile(r"[\w-]+")     # a session's folder name, never a path
-SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse followed (`follow`)
+SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a turn in (`follow`)
 # The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
 # `muse resume <id>` opens the logged session with the current launch's rulebook.
 REOPENS = True
@@ -416,7 +416,7 @@ def path_for(record):
 
 
 def conversation(record, cwd=None):
-    """The session the seat's own Muse last followed (`follow`), else the one its
+    """The session the seat's own Muse last completed a turn in (`follow`), else the one its
     launch reported (`owned`), or None where neither names one yet: never one the record kept
     from another harness the seat moved here from."""
     session = record.get("conversation")
@@ -471,24 +471,65 @@ def started(receipt, event):
 
 
 def follow(launched, payload, pid):
-    """`/new` fires no hook, but a turn's end or a question/approval dialog names the session it
-    ran in.  A Stop, StopFailure or question/approval Notification the seat's own Muse fires moves
-    the seat there (`claim`): Muse waits on each, so they come in turn order.  An Interrupt keeps
-    the session it names beside the seat's, and moves nothing: Muse runs it only alongside the
-    turn (adapters/muse.sh `interactive`), so it may land after a later turn's Stop.  Only a
-    session with a log in Muse's own store, which its words are read from."""
+    """`/new` fires no hook, but a turn's end or a question dialog names the session it ran in.
+    A Stop or StopFailure the seat's own Muse fires moves the seat there (`claim`) and drops any
+    earlier question-card session: Muse waits on each, so they come in turn order.  A
+    `question_prompt` Notification keeps the session it names beside the seat's (`left`) and
+    marks it for `card` without moving the durable conversation, so an Esc before any Stop still
+    reopens on the last completed session while late answers read the open card's log.  An
+    Interrupt keeps the session it names beside the seat's, and moves nothing: Muse runs it only
+    alongside the turn (adapters/muse.sh `interactive`), so it may land after a later turn's
+    Stop.  Only a session with a log in Muse's own store, which its words are read from."""
     from .. import lifecycle
     from . import claim
     if not isinstance(payload, dict) or lifecycle.subagent(payload):
         return
     event = payload.get("hook_event_name")
-    if (event in ("Stop", "StopFailure", "Interrupt")
-            or event == "Notification"
-            and payload.get("notification_type") in ("question_prompt", "permission_prompt")):
-        log = session_log(payload.get("session_id"))
-        claim(launched, "muse", payload.get("session_id"), log and str(log),
-              lambda record, session: session_log(session), pid, is_process,
-              keep=event == "Interrupt", id_source=SOURCE)
+    question = event == "Notification" and payload.get("notification_type") == "question_prompt"
+    if event not in ("Stop", "StopFailure", "Interrupt") and not question:
+        return
+    sid = payload.get("session_id")
+    log = session_log(sid)
+    claim(launched, "muse", sid, log and str(log),
+          lambda record, session: session_log(session), pid, is_process,
+          keep=event == "Interrupt" or question, id_source=SOURCE,
+          **({"muse_card": None} if event in ("Stop", "StopFailure") else {}))
+    if event != "Interrupt":
+        _note_card(launched, sid, log, pid, sid if question else None)
+
+
+def _note_card(launched, sid, log, pid, mark):
+    """Record or clear the live question-card session (`muse_card`) for this launch without
+    moving `conversation`: set when a question opens in a `/new` session before its first Stop,
+    cleared on a question or Stop back in the durable conversation."""
+    from .. import orch
+    from . import claims, named_elsewhere
+    if (os.environ.get("AK_RUN_ROLE") == "worker" or not isinstance(sid, str)
+            or not SESSION.fullmatch(sid) or sid.startswith("-") or not log):
+        return
+    record = config.session_records().get(config.resolve_session(launched), {})
+    want = sid if mark and conversation(record) != sid else None
+    if not record or record.get("muse_card") == want:
+        return
+    with claims():
+        name = config.resolve_session(launched)
+        records = config.session_records()
+        record = records.get(name, {})
+        if orch.seat_harness(record) != "muse" or not record.get("cwd"):
+            return
+        want = sid if mark and conversation(record) != sid else None
+        if record.get("muse_card") == want:
+            return
+        if want and sid in named_elsewhere(records, name):
+            return
+        if not session_log(sid):
+            return
+        session = orch.find(name)
+        if not session or not orch.owns_hook(session, pid, is_process):
+            return
+        while (config.update_session(name, muse_card=want) is None
+               and config.resolve_session(name) != name):
+            name = config.resolve_session(name)
 
 
 def is_process(words):
@@ -535,7 +576,7 @@ def launched(name, cwd, conversation):
     path.mkdir(mode=0o700)
     if conversation:
         (path / "session").write_text(conversation, encoding="utf-8")
-    config.update_session(name, muse_launch=token,
+    config.update_session(name, muse_launch=token, muse_card=None,
                           **({} if conversation else {"conversation": None}))
     return {RECEIPT_ENV: str(path)}
 
@@ -743,7 +784,8 @@ def card(record, cwd, conversation):
             settled.setdefault(named(done), (entry.get("recorded_at"), done.get("outcome"),
                                              bool(prompted)))
         return bool(run_event(entry, "user_input_prompt_requested"))
-    path = session_log(conversation)
+    session = (record.get("muse_card") if isinstance(record, dict) else None) or conversation
+    path = session_log(session)
     entry = last_entry(path, asked) if path else None
     event = run_event(entry or {}, "user_input_prompt_requested")
     if not isinstance(event.get("prompt_id"), str):

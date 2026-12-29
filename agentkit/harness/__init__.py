@@ -45,7 +45,7 @@ LAUNCHER = "launcher"      # `id_source`: the id in the record is one the launch
 # keeps its own conversation; a typing receipt keeps them where its conversation is not
 # named yet (`Harness.receipt`).
 LAUNCH_KEYS = ("conversation", "transcript", "resumable", "id_source", "before", "codex_launch",
-               "codex_queues", "codex_history", "opencode_launch", "muse_launch",
+               "codex_queues", "codex_history", "opencode_launch", "muse_launch", "muse_card",
                "antigravity_launch", "antigravity_open", "session_title", "title_sync")
 FRESH_WORDS = "no conversation recorded; it starts fresh"   # `[conversation] fresh_words`
 

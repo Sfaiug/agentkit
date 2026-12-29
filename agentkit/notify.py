@@ -2314,21 +2314,26 @@ def owner_messages(name, seat=None):
 
 def dialog_answers(name, seat=None):
     """(when, replies, asked) of each dialog the owner answered in that seat, each question there as
-    [its words, *choices] (`answered`), as its conversation tells and not every hook does.  A reply
+    [its words, *choices] (`answered`), as its conversations tell and not every hook does.  A reply
     to a queued card, dated as its message is, answers that card alone, and a harness that lists
     its open dialogs (`forms`) says itself which are left."""
-    seat, dialogs = seat or conversation_of(name), {}
-    with suppress(OSError, ValueError), harness.one_read():
-        if seat and seat[3] and seat[0].forms(*seat[1:]) is None:
-            queued = {m["at"] for m in (owner_messages(name, seat) if seat[0].names_answered else ())
-                      if "replies" in m}
-            for one in seat[0].answers(*seat[1:], True):
-                if one["at"] not in queued:
-                    replies, asked = dialogs.setdefault(one["at"], ([], []))
-                    asked.append([one["question"], *(choice["label"] for choice in one["choices"])])
-                    if one["answer"].strip():
-                        replies.append(asked[-1])
-    return [(at, replies, asked) for at, (replies, asked) in dialogs.items() if replies]
+    seats, found = ([seat] if seat else conversations_of(name)), []
+    with harness.one_read():
+        for each in seats:
+            dialogs = {}
+            with suppress(OSError, ValueError):
+                if each and each[3] and each[0].forms(*each[1:]) is None:
+                    queued = {m["at"] for m in (owner_messages(name, each) if each[0].names_answered else ())
+                              if "replies" in m}
+                    for one in each[0].answers(*each[1:], True):
+                        if one["at"] not in queued:
+                            replies, asked = dialogs.setdefault(one["at"], ([], []))
+                            asked.append([one["question"], *(choice["label"] for choice in one["choices"])])
+                            if one["answer"].strip():
+                                replies.append(asked[-1])
+            found.extend((at, replies, asked) for at, (replies, asked) in dialogs.items() if replies)
+    found.sort(key=lambda dialog: dialog[0])
+    return found
 
 
 def _intent(name, done_at):

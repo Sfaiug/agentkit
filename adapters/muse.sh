@@ -542,11 +542,11 @@ print(subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", sys.argv[1]],
       /Request user input .* — running / { q = ""; under = 1; next }
       under && NF { q = $0; under = 0 }
       END { gsub(/^ +| +$/, "", q); print q }')
-  # A turn's end -- a Stop, a StopFailure, an Esc's Interrupt -- or a question/approval
-  # Notification names the session it ran in, which the seat goes on in or keeps
-  # (agentkit/harness/muse.py `follow`) before hooks/seat-state.sh's look reads it.  A Stop hands
-  # over the work its session's log has running in the background, as Claude's does
-  # (`background_tasks`); a log it cannot read hands over nothing, as before.
+  # A turn's end -- a Stop, a StopFailure, an Esc's Interrupt -- or a question Notification names
+  # the session it ran in, which the seat goes on in or keeps (agentkit/harness/muse.py `follow`)
+  # before hooks/seat-state.sh's look reads it.  A Stop hands over the work its session's log has
+  # running in the background, as Claude's does (`background_tasks`); a log it cannot read hands
+  # over nothing, as before.
   held=null
   case $event in Stop|StopFailure|Interrupt|Notification)
     held=$(python3 -c 'import contextlib, json, sys
