@@ -2716,10 +2716,13 @@ def screen_rule(harness, pane):
                 # its composer always has one.
                 # A draft a wrap or a newline took past its prompt row goes on in rows indented
                 # under it, a mark at the head of one its text, down to that chrome, as
-                # `_composer_rows` reads it.
+                # `_composer_rows` reads it, or to where the background it is drawn on ends.
+                shades = _shades(raws)
+
                 def under(index):
                     for row in range(index + 1, len(region)):
-                        if chrome_line(chrome, region[row]):
+                        if (chrome_line(chrome, region[row])
+                                or shades[index] is not None and shades[row] != shades[index]):
                             return row
                         if not strip_sgr(raws[row])[:1].isspace():
                             return None
