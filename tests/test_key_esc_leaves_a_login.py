@@ -55,9 +55,10 @@ class EscLeavesALogin(unittest.TestCase):
         now = time.time()
         self.home.write(".agentkit/state/logins.json", {"anthropic": {"default": {
             "email": "owner@acme.test", "ends": now + 86400, "checked_at": now}}})
-        return self.open({"fable": "claude", "astra": "codex"}, "c", "› Fable 5.1", "Down Down Down",
-                         "› Subscriptions", "Enter", lambda s: s.startswith(PAGE) and "[sign in]" in s,
-                         *keys, shown=shown, **more)
+        # past Codex, 6 Astra and `Models`
+        return self.open({"fable": "claude", "astra": "codex"}, "c", "› Fable 5.1",
+                         "Down Down Down Down", "› Subscriptions", "Enter",
+                         lambda s: s.startswith(PAGE) and "[sign in]" in s, *keys, shown=shown, **more)
 
     def checking(self):
         """Hold the checks before and after the login so both waits are drawn."""

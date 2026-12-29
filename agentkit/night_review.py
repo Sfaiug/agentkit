@@ -25,11 +25,12 @@ then fix the defect. Otherwise hand in `ak hand-in not-needed "<why>"` without e
 """
 
 
-def reading():
+def reading(receipts=None):
     """The last two seven-day windows, newest first, and yesterday's merged runs, in UTC."""
     now = time.time()
     midnight = now // DAY * DAY
-    rows = [row for row in history.ended_runs(now - 2 * WEEK, now) if history.merged(row)]
+    rows = [row for row in history.ended_runs(now - 2 * WEEK, now, receipts)
+            if history.merged(row, receipts)]
     weeks = []
     for start, end in ((now - WEEK, now), (now - 2 * WEEK, now - WEEK)):
         known = [row for row in rows if start <= row["finished_at"]
@@ -62,8 +63,8 @@ def targets(rows):
         yield checkout, merged, name
 
 
-def doctor_line():
-    armed, weeks, _, rows = reading()
+def doctor_line(receipts=None):
+    armed, weeks, _, rows = reading(receipts)
     shares = " · ".join(f"{broken}/{merged} ({broken / merged:.1%})" if merged else "no merges"
                         for broken, merged in weeks)
     missing = [f"{checkout.name}: no seat" for checkout, _, seat in targets(rows) if seat is None]

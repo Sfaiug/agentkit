@@ -1119,6 +1119,19 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual((len(self.commands), self.typed), (1, []))
         self.assertFalse(watch.seat_read(NAME).get("usage_wait"))
 
+    def test_a_codex_seat_at_rest_returns_to_its_home_account_once_no_side_chat_shows(self):
+        self.codex_seat("second"), config.update_session(NAME, home_account="default")
+        self.cfg["providers"]["openai"]["accounts"] = ["default", "second"]
+        config.save(self.cfg)
+        self.cached(lambda providers: providers.update(openai={"resets": 0, "accounts": {
+            account: {"resets": 0, "meters": []} for account in ("default", "second")}}))
+        config.record_hook_fact(NAME, {"event": "Stop", "at": self.now - 500})
+        works, alone = ((REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text() for name in ("covered", "prompt"))
+        self.auth.side_effect = lambda *_a, **_kw: setattr(self, "pane", then) or (True, "")
+        for self.pane, then, moves in (works, alone, 0), (alone, works.split("\n")[0] + "\n" + alone, 0), (alone, alone, 1):
+            self.tick()
+            self.assertEqual(len(self.commands), moves)
+
     def test_a_login_move_keeps_the_muse_session_claimed_while_preparing_to_resume(self):
         os.environ["XDG_DATA_HOME"] = str(self.root / ".local/share")
         self.cfg["models"]["opus"]["harness"] = "muse"

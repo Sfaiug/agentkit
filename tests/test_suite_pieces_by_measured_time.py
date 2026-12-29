@@ -13,13 +13,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import every_file
 import suite_shares
-from agentkit import config, gate, history, land, suite_times, turns, worker
+from agentkit import (config, gate, helper, history, land, nightly, suite_times, task as taskfile,
+                      turns, worker)
 
 # name: (bytes, seconds it takes); by size test_big.py would fill a piece alone
 FILES = {"test_slow.py": (300, 60), "test_mid_a.py": (300, 30), "test_mid_b.py": (300, 30),
@@ -164,6 +165,34 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(retried, [case])
         self.assertEqual(suite_times.read(suite_times.handed(self.root)),
                          {"tests/test_big.py": 11.4})
+
+    def test_a_night_fix_cannot_reprice_the_file_of_a_case_it_names(self):
+        slow, big = "tests/test_slow.py", "tests/test_big.py"
+        log = self.sandbox / "gate.log"
+        task = nightly._write_task(self.sandbox / "acme's; app", "night-1",
+                                   [f"{slow}::case", big], "check")
+        night = taskfile.done_when(taskfile.parse_task(task)[1], task)
+
+        def go(route, seconds, cmds):
+            def piece(_cmd, _limit, *, output, **_kw):
+                for name in (slow, big):
+                    output.write((suite_times.passed(name, seconds) + "\n").encode())
+                return 0, "", False
+
+            with patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "limited", side_effect=piece), \
+                    patch.object(worker, "kill_marked"), \
+                    patch.object(helper, "start", return_value=(Mock(alias="acme-mac"), "")), \
+                    patch.object(helper, "piece"), patch.object(helper, "finish"):
+                ok, text = route(cmds, self.root, log, None, 60, None, 60, None)
+            self.assertTrue(ok, text)
+            return suite_times.read(suite_times.handed(self.root))
+
+        for route in (gate.run_done_when, gate.run_round):
+            with self.subTest(route=route.__name__):
+                self.assertEqual(go(route, 18.2, ["check"]), {slow: 18.2, big: 18.2})
+                self.assertEqual(go(route, 0.7, night), {slow: 18.2, big: 0.7})
+        self.assertEqual(gate.exported(["export AK_ONLY='open", "export AK_ONLY=", "check"]), set())
 
     def test_reported_times_need_no_landing_history(self):
         log = self.sandbox / "piece.log"

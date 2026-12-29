@@ -3,7 +3,7 @@
 Hides local line resolution (`deliver.merge_lock_path` on `origin`'s URL and local symbolic
 `refs/remotes/origin/HEAD`, never fetching, writing refs or guessing `main`), the single
 read-only snapshot of decisions, retries and delivery intervals, and width-bounded
-formatting.  Each `decision='check'` counts once; batch coverage uses `batch_size` alone;
+formatting.  Each `check` or `behind` counts once in its own group; coverage uses `batch_size` alone;
 unfinished starts lack an outcome without implying live execution; malformed data stays unknown.
 
 What the producers flagged, never a verdict on whether history is whole:
@@ -90,11 +90,12 @@ def _timing(values, total, stats=("median", "p90")):
     return f"{times} ({_samples(summary['count'], total)})"
 
 
-def _delivery_rows(runs):
+def _delivery_rows(runs, *, mixed):
     total = len(runs)
     missing = sum(run["live_at"] is None for run in runs)
+    check = "check before merge" if mixed else "full check"
     rows = [("covered runs", f"{total} distinct {'run' if total == 1 else 'runs'}, {missing} without a recorded live time"),
-            ("per run", "Final passing full check (pass or over). Intervals overlap.")]
+            ("per run", f"Final passing {check} (pass or over). Intervals overlap.")]
     for label, start, end in (
             ("first timed approval → recorded live", "first_approved_at", "live_at"),
             ("last timed approval → check start", "last_approved_at", "check_started_at"),
@@ -120,6 +121,15 @@ def local_line(repo):
         return None
 
 
+def _group(*outcomes):
+    return {"outcomes": dict.fromkeys(outcomes, 0), "short": 0, "no_outcome": 0,
+            "unknown_end": 0, "elapsed": [], "batches": []}
+
+
+def _observed(group):
+    return any(group[key] for key in ("completed", "short", "no_outcome", "unknown_end"))
+
+
 def snapshot(db, line, since, now):
     """One line's decisions, retries and covered runs in `[since, now]` on
     the caller's snapshot connection, or None where no rows match or the table cannot be read."""
@@ -132,46 +142,64 @@ def snapshot(db, line, since, now):
             "SELECT d.decision, CASE WHEN d.outcome IN ('pass','fail','over','short') THEN d.outcome END, "
             "CASE WHEN typeof(d.started_at) IN ('integer','real') THEN d.started_at END, "
             "CASE WHEN typeof(d.finished_at) IN ('integer','real') THEN d.finished_at END, "
-            "CASE WHEN typeof(d.batch_size)='integer' AND d.batch_size>0 THEN d.batch_size END, "
-            f"CASE WHEN {COMPLETED} THEN 1 ELSE 0 END "
-            "FROM landing_decisions d WHERE d.line=?1 AND d.decision IN ('check','probe','narrow','hold') "
+            "CASE WHEN typeof(d.batch_size)='integer' AND d.batch_size>0 THEN d.batch_size END "
+            "FROM landing_decisions d WHERE d.line=?1 AND d.decision IN ('check','behind','probe','narrow','hold') "
             "AND ((typeof(d.finished_at) IN ('integer','real') AND d.finished_at BETWEEN ?2 AND ?3) "
             "OR (typeof(d.started_at) IN ('integer','real') AND d.started_at BETWEEN ?2 AND ?3))",
             window).fetchall()
     except (UnicodeEncodeError, sqlite3.Error, MemoryError):
         return None
-    outcomes, other = {"pass": 0, "fail": 0, "over": 0}, {"probe": 0, "narrow": 0, "hold": 0}
-    shorts = no_outcome = unknown_end = 0
-    elapsed, batches = [], []
-    for decision, outcome, started, finished, batch_size, is_done in rows:
+    checks, behind = _group("pass", "fail", "over"), _group("pass", "fail")
+    other = {"probe": 0, "narrow": 0, "hold": 0}
+    for decision, outcome, started, finished, batch_size in rows:
         has_start, has_end = _clock_ok(started), _clock_ok(finished)
         start_in, end_in = has_start and since <= started <= now, has_end and since <= finished <= now
-        if decision != "check":
-            other[decision] += bool(end_in or (not has_end and start_in))
-        elif is_done:
+        observed = end_in or (not has_end and start_in)
+        if decision in other:
+            other[decision] += observed
+            continue
+        group = checks if decision == "check" else behind
+        outcomes = group["outcomes"]
+        if outcome in outcomes and end_in:
             outcomes[outcome] += 1
             if has_start and finished >= started:
-                elapsed.append(finished - started)
+                group["elapsed"].append(finished - started)
             if batch_size is not None:
-                batches.append(batch_size)
-        elif outcome in (*outcomes, "short"):
-            shorts, unknown_end = shorts + bool(outcome == "short" and (end_in or (not has_end and start_in))), unknown_end + bool(not has_end and start_in)
+                group["batches"].append(batch_size)
+        elif outcome in outcomes or outcome == "short":
+            group["short"] += outcome == "short" and observed
+            group["unknown_end"] += not has_end and start_in
         elif start_in:
-            no_outcome += 1
-    completed = sum(outcomes.values())
-    if not (completed or shorts or no_outcome or unknown_end or any(other.values())):
+            group["no_outcome"] += 1
+    for group in (checks, behind):
+        group["completed"] = sum(group["outcomes"].values())
+    if not (_observed(checks) or _observed(behind) or any(other.values())):
         return None
-    pairs = retries(db, window) if completed else None
+    pairs = retries(db, window) if checks["completed"] else None
     retry_info = None if pairs is None else (len(pairs), _durations(pairs))
     runs = []
-    if outcomes["pass"] or outcomes["over"]:
+    if checks["outcomes"]["pass"] or checks["outcomes"]["over"]:
         try:
             runs = delivery_intervals.samples(db, *window)
         except (sqlite3.Error, MemoryError):
             pass
-    return {"completed": completed, "outcomes": outcomes, "short": shorts, "no_outcome": no_outcome,
-            "unknown_end": unknown_end, "elapsed": elapsed, "batches": batches, "retries": retry_info,
-            "other": other, "runs": runs}
+    return {**checks, "behind": behind, "retries": retry_info, "other": other, "runs": runs}
+
+
+def _check_rows(title, report):
+    completed, out = report["completed"], report["outcomes"]
+    over = f", {out['over']} over (known target)" if out.get("over") else ""
+    parts = [f"{completed} completed" + (f" ({out['pass']} pass, {out['fail']} fail{over})" if completed else ""),
+             *(f"{c} {label}" for c, label in ((report["short"], "short (out of memory)"),
+               (report["no_outcome"], "lacking outcome"), (report["unknown_end"], "unknown completion time")) if c)]
+    rows = [(title, "; ".join(parts))]
+    if completed:
+        batches = report["batches"]
+        rows += [("elapsed", _timing(report["elapsed"], completed)),
+                 ("batch size", (f"{sum(batches)} {'attempt' if sum(batches) == 1 else 'attempts'} covered, "
+                                 f"median {median(batches):g}, max {max(batches)} ({_samples(len(batches), completed)})"
+                                 if batches else f"unknown (n=0/{completed})"))]
+    return rows
 
 
 def render(repo, room, now=None):
@@ -187,20 +215,16 @@ def render(repo, room, now=None):
         return []
     if not report:
         return []
-    completed, out = report["completed"], report["outcomes"]
-    over = f", {out['over']} over (known target)" if out["over"] else ""
-    parts = [f"{completed} completed" + (f" ({out['pass']} pass, {out['fail']} fail{over})" if completed else ""),
-             *(f"{c} {label}" for c, label in ((report["short"], "short (out of memory)"),
-               (report["no_outcome"], "lacking outcome"), (report["unknown_end"], "unknown completion time")) if c)]
-    rows = [("full checks", "; ".join(parts))]
-    if completed:
-        batches, reruns = report["batches"], report["retries"]
-        rows += [("elapsed", _timing(report["elapsed"], completed)),
-                 ("batch size", (f"{sum(batches)} {'attempt' if sum(batches) == 1 else 'attempts'} covered, "
-                                 f"median {median(batches):g}, max {max(batches)} ({_samples(len(batches), completed)})"
-                                 if batches else f"unknown (n=0/{completed})")),
-                 ("retries", "unavailable" if reruns is None else "0 recorded" if not reruns[0]
-                  else f"{reruns[0]} recorded; wait {_timing(reruns[1], reruns[0])}")]
+    after = _observed(report["behind"])
+    rows = []
+    if not after or _observed(report):
+        rows += _check_rows("before merge" if after else "full checks", report)
+    if report["completed"]:
+        reruns = report["retries"]
+        rows.append(("retries", "unavailable" if reruns is None else "0 recorded" if not reruns[0]
+                     else f"{reruns[0]} recorded; wait {_timing(reruns[1], reruns[0])}"))
+    if after:
+        rows += _check_rows("after merge", report["behind"])
     if other := [f"{c} {s if c == 1 else p}" for k, s, p in (("probe", "probe", "probes"),
                  ("narrow", "narrow", "narrow"), ("hold", "hold", "holds")) if (c := report["other"][k])]:
         rows.append(("other", ", ".join(other)))
@@ -208,7 +232,7 @@ def render(repo, room, now=None):
     lines = [terminal.styled(line, "bold") for line in terminal.wrap(f"Landing (last 24h) {shown}", room)]
     lines += _table(rows, room)
     if report["runs"]:
-        lines += _table(_delivery_rows(report["runs"]), room)
+        lines += _table(_delivery_rows(report["runs"], mixed=after), room)
     return lines
 
 

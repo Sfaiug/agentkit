@@ -441,7 +441,7 @@ def redress(session, answer, records=None, mine=None):
                                   unsent=answer.get("unsent"), back=answer.get("resumes_at"))
                  for cells in BARS]
         info = {"word": word, "sentence": answer.get("reason"), "question": answer.get("question"),
-                "in_turn": answer.get("in_turn"),
+                "in_turn": answer.get("in_turn") or answer.get("aside"),
                 "tasks": (menu.seat_tasks(name, records) if mine is None
                           else menu.own_tasks(mine))}
         _write(name, word, lasts, whys(info))

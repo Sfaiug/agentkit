@@ -65,7 +65,7 @@ class OnlyMark(Sandbox):
             menu.models_page(self.cfg, None)
             rows, _ = page.call_args.args[1]()
             choices, _ = rows[0][2]
-            tick = next(act for parts, act, _ in choices() if parts[1][0] == "Opus 5.5")
+            tick = next(act for parts, act, *_ in choices() if parts[1][0] == "Opus 5.5")
             self.assertEqual(tick(), "Opus 5.5 is the only orchestrator marked for new sessions: "
                                     "mark another first")
         self.assertEqual(self.cfg, before)

@@ -5,7 +5,10 @@ Offline: a temporary HOME, receipts written as runs write them, and the JSON par
 rather than time.  The reader keeps nothing between reads in its process, so every read is cold.
 """
 
+from contextlib import redirect_stdout
 from pathlib import Path
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -17,8 +20,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig  # noqa: E402
 from fixtures.akbin import Home, REPO, owner  # noqa: E402
-from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import closed_runs, config, handback, orch, record  # noqa: E402
+from fixtures.sandbox import Sandbox, parses  # noqa: E402
+from agentkit import closed_runs, config, handback, history, look, night_review  # noqa: E402
+from agentkit import orch, record, watch  # noqa: E402
 
 SINCE, OLD, PAST = 5000, 1000, 200
 SETTLED = [{"handed_back": 9995}, {"reported": True}, {"state": "stopped"}, {"handed_back": True}]
@@ -129,8 +133,8 @@ class ClosedRuns(Sandbox):
                                                                           "1234567890"))
         hint["past-005"] = hint["past-005"][:1]
         hint["past-006"] = {"start": OLD + 6}
-        hint["yes"] = [True, closed_runs._digest(True, data["yes"])]
-        hint["endless"] = [float("-inf"), closed_runs._digest(float("-inf"), data["endless"])]
+        for name, start in (("yes", True), ("endless", float("-inf"))):
+            hint[name] = [start, closed_runs._digest(start, data[name], False, False), False, False]
         self.hint.write_text(json.dumps(hint))
         warm, parses = self.read()
         self.assertEqual(warm, self.cold)
@@ -152,6 +156,103 @@ class ClosedRuns(Sandbox):
         self.hint.unlink()
         self.hint.mkdir()                                           # unreadable and unwritable
         self.assertEqual(self.read(remember=True)[0], self.cold)
+
+
+class NightTotals(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(time, "time", return_value=20 * night_review.DAY))
+        self.stack.enter_context(patch.object(orch, "slice_line", return_value="slice test"))
+        self.stack.enter_context(patch.object(watch, "tick_health", return_value=("ok", False)))
+        self.hint = config.STATE / closed_runs.HINT
+
+    def row(self, name, merged=None, *, checkout="/work/acme", week=0, broken="", reported=True,
+            **fields):
+        at = time.time() - 2 * night_review.DAY - week * night_review.WEEK
+        history.start_run(name, repo="acme", started_at=at - 1)
+        history.update_run(name, finished_at=at, final_state="pass", broke_after_merge=broken,
+                           **fields)
+        if merged is not None:
+            path = config.RUNS / name / "run.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(dict(run_id=name, repo=checkout, merged=merged,
+                                            state="pass", reported=reported, started_at=at - 1,
+                                            finished_at=at)))
+            return path
+
+    def doctor(self, decodes, fallback=()):
+        with patch.object(record, "_parsed", wraps=record._parsed) as read, parses() as reopened, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(watch.doctor([]), 0)
+        self.assertEqual(read.call_count, decodes)
+        self.assertEqual(set(reopened), set(fallback))
+        line, = [line for line in out.getvalue().splitlines() if line.startswith("night review  ")]
+        return line
+
+    def test_cold_and_warm_doctor_match_ordinary_night_totals_without_reopening_receipts(self):
+        path = self.row("live", "yes", broken="health")
+        self.row("unmerged", False, landing_breaks=1, landing_flakes=None)
+        self.row("temporary", True, checkout="/home/me/.agentkit/tmp/acme", changed_lines=1)
+        suite = self.row("suite", True, repo=history.SANDBOX_REPO)
+        self.row("sized", False, changed_lines=0)
+        self.row("break", False, landing_breaks=1, week=1, broken="health")
+        self.row("flake", False, landing_flakes=1, week=1)
+        self.row("gone", week=1, changed_lines=1)
+        self.row("missing")
+        expected = night_review.doctor_line()
+        self.assertIn("1/2 (50.0%) · 1/3 (33.3%)", expected)
+        for count in (7, 0):
+            self.assertEqual(self.doctor(count, ("gone", "missing")), expected)
+
+        hint = json.loads(self.hint.read_text())
+        hint["live"][2] = True
+        hint["unmerged"][3] = True
+        hint["sized"][2] = 0
+        hint["temporary"][3] = 1
+        start = hint["suite"][0]
+        hint["suite"] = [start, hashlib.sha256(b"%r\n%s" % (start, suite.read_bytes())).hexdigest()]
+        self.hint.write_text(json.dumps(hint))
+        for count in (5, 0):
+            self.assertEqual(self.doctor(count, ("gone", "missing")), expected)
+        path.unlink()
+        self.assertEqual(self.doctor(0, ("gone", "missing", "live")), night_review.doctor_line())
+        self.assertNotIn("live", json.loads(self.hint.read_text()))
+
+    def test_pending_runs_share_the_read_even_when_the_hint_cannot_be_written(self):
+        self.row("owed", True, reported=False)
+        self.row("closed", True)
+        self.row("./closed/", broken="health")   # older spelling outside the snapshot
+        expected = night_review.doctor_line()
+        self.assertIn("1/3", expected)
+        with patch.object(orch, "replace_file", side_effect=OSError):
+            self.assertEqual(self.doctor(4, ("closed",)), expected)
+        self.assertFalse(self.hint.exists())
+        for count in (4, 3):    # the older spelling still reads its repo and merge
+            self.assertEqual(self.doctor(count, ("closed",)), expected)
+
+    def test_a_replacement_after_the_scan_reaches_other_readers_and_the_next_doctor(self):
+        path = self.row("fix", 1, broken="health")
+        state = json.loads(path.read_text())
+        state["run_id"] = "elsewhere"
+        path.write_text(json.dumps(state))
+        expected = night_review.doctor_line()
+        self.assertIn("1/1", expected)
+        self.assertEqual(self.doctor(1), expected)
+
+        def replace(runs):
+            info = path.stat()
+            state["merged"] = 0
+            path.write_text(json.dumps(state))
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            self.assertEqual(path.stat().st_size, info.st_size)
+            return "idle"
+
+        with look.one_look(), patch.object(watch, "gates_health", side_effect=replace):
+            self.assertEqual(self.doctor(0), expected)
+            self.assertEqual(record.saved(path.parent), state)
+            self.assertEqual(night_review.reading()[1], [(0, 0), (0, 0)])
+        self.assertEqual(self.doctor(1), night_review.doctor_line())
+        self.assertEqual(self.doctor(0), night_review.doctor_line())
 
 
 class DoctorClosedRuns(unittest.TestCase):
