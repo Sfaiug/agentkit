@@ -1073,6 +1073,7 @@ def gc_candidates(now=None, *, automatic=False):
                 yield {"action": "remove", "kind": "old-run", "path": str(directory),
                        "run": str(directory), "whole": True, "final": not interrupted,
                        "interrupted_at": interrupted,
+                       "undated": not interrupted and run_timestamp(state) is None,
                        "state_identity": retention.fingerprint(directory / "run.json"),
                        **({"remote_branch": pushed[1],
                            "remote_tree": str(tree)} if pushed else {})}
@@ -1609,9 +1610,14 @@ def gc(report, automatic=False):
                                 or (recovery.exists() and not retention.safe(recovery))):
                             continue
                         paths = retention.process_paths()
-                        # Creating the lock file changes the directory mtime used for undated runs.
-                        mtime = None if recovery.exists() else directory.stat().st_mtime
-                        with record.recovery_lock(directory):
+                        # Only our own lock creation can be discounted from the directory mtime.
+                        # A writer can still publish between exclusive creation and flock.
+                        first_lock = item.get("undated", False) and not recovery.exists()
+                        mtime = None
+                        if first_lock:
+                            entries = run_entries(directory)
+                            mtime = directory.stat().st_mtime
+                        with record.recovery_lock(directory, create_only=first_lock):
                             state = retention.read_json(directory / "run.json")
                             if (retention.fingerprint(directory / "run.json") != item["state_identity"]
                                     or retention.writer_active(state or {})
@@ -1620,6 +1626,8 @@ def gc(report, automatic=False):
                                 continue
                             if item.get("whole"):
                                 if not state or uncertain_checkout(state):
+                                    continue
+                                if first_lock and entries != run_entries(directory):
                                     continue
                                 # A resume can finish between reading the record and fingerprinting it.
                                 if not (run_aged_out(directory, state, time.time(), mtime)
@@ -1873,6 +1881,22 @@ def cmd_gc(argv):
     return 0
 
 
+def run_entries(directory):
+    """Direct entries only, including a result replaced or extended under the same name."""
+    with retention.reading(directory, directory=True) as fd:
+        return {name: retention.fingerprint(directory / name)
+                for name in os.listdir(fd) if name != record.RECOVERY_LOCK}
+
+
+def run_timestamp(state):
+    stamps = []
+    for key in ("finished_at", "started_at"):
+        value = state.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            stamps.append(value)
+    return max(stamps, default=None)
+
+
 def run_aged_out(directory, state, now, mtime=None):
     """Whether this run is final and its directory old enough to collect.
 
@@ -1882,12 +1906,7 @@ def run_aged_out(directory, state, now, mtime=None):
     """
     if not worktrees.provably_final(state):
         return False
-    stamps = []
-    for key in ("finished_at", "started_at"):
-        value = state.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-            stamps.append(value)
-    when = max(stamps, default=mtime)
+    when = run_timestamp(state) or mtime
     if when is None:
         try:
             when = directory.stat().st_mtime
