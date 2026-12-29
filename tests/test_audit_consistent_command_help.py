@@ -12,19 +12,46 @@ import re
 import runpy
 import selectors
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import tomllib
+import traceback
 import unittest
 import urllib.request
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-# Keep fixture scripts, sockets and compiled bytecode off the busy checkout disk.
-SHM = "/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None
 MODULE_NAMES = {"attach": "menu", "fetch": "macbridge", "doctor": "watch",
                 "wait": "watch", "hand-in": "hand_in", "models": "matrix"}
+PROBE_TIMEOUT = 15
+
+
+def _writable(path, *, executable=False):
+    if not path or not os.access(path, os.W_OK | os.X_OK):
+        return False
+    if not executable:
+        return True
+    try:
+        return not (os.statvfs(path).f_flag & getattr(os, "ST_NOEXEC", 0))
+    except OSError:
+        return False
+
+
+# Keep fixture data and compiled bytecode off the busy checkout disk.
+SHM = "/dev/shm" if _writable("/dev/shm") else None
+
+
+def _exec_root(candidates=None):
+    """First writable, executable directory for spy binaries and fake adapters."""
+    for candidate in (candidates if candidates is not None
+                      else (SHM, tempfile.gettempdir(), str(REPO))):
+        if _writable(candidate, executable=True):
+            return candidate
+    return str(REPO)
+
+
 sys.path.insert(0, str(REPO))
 
 # Independent expectations: command, first usage line, incomplete/extra arguments,
@@ -87,6 +114,46 @@ MATRIX = [
 ]
 
 
+def _run_forked(fn, timeout=PROBE_TIMEOUT):
+    """Run `fn()` in a fresh child process with a `timeout`-second alarm (None for none)
+    and capture its exit code, stdout and stderr."""
+    (out, out_w), (err, err_w) = os.pipe(), os.pipe()
+    pid = os.fork()
+    if not pid:
+        null = os.open(os.devnull, os.O_RDONLY)
+        for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
+            os.dup2(fd, target)
+        for fd in (null, out, out_w, err, err_w):
+            os.close(fd)
+        if timeout:
+            signal.alarm(timeout)
+        try:
+            code = fn()
+        except SystemExit as exc:
+            code = exc.code
+        except BaseException:
+            traceback.print_exc()
+            code = 1
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0 if code is None else (code if isinstance(code, int) else 1))
+    os.close(out_w)
+    os.close(err_w)
+    output = {out: b"", err: b""}
+    with selectors.DefaultSelector() as pending:
+        for fd in output:
+            pending.register(fd, selectors.EVENT_READ)
+        while pending.get_map():
+            for key, _ in pending.select():
+                chunk = os.read(key.fd, 65536)
+                output[key.fd] += chunk
+                if not chunk:
+                    pending.unregister(key.fd)
+                    os.close(key.fd)
+    return {"returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
+            "stdout": output[out].decode(), "stderr": output[err].decode()}
+
+
 def serve():
     """Forks one probe per request line and answers with its exit and output. This parent
     imports only the standard library, so each probe still imports agentkit fresh and
@@ -95,33 +162,15 @@ def serve():
     gc.freeze()
     for line in sys.stdin:
         request = json.loads(line)
-        (out, out_w), (err, err_w) = os.pipe(), os.pipe()
-        pid = os.fork()
-        if not pid:
-            null = os.open(os.devnull, os.O_RDONLY)
-            for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
-                os.dup2(fd, target)
-            for fd in (null, out, out_w, err, err_w):
-                os.close(fd)
-            os.environ.update(request.pop("env"))
+        env = request.pop("env")
+        timeout = None if "cases" in request else request.get("timeout", PROBE_TIMEOUT)
+
+        def run():
+            os.environ.update(env)
             os.chdir(os.environ["HELP_FIXTURE"])
-            return request
-        os.close(out_w)
-        os.close(err_w)
-        output = {out: b"", err: b""}
-        with selectors.DefaultSelector() as pending:
-            for fd in output:
-                pending.register(fd, selectors.EVENT_READ)
-            while pending.get_map():
-                for key, _ in pending.select():
-                    chunk = os.read(key.fd, 65536)
-                    output[key.fd] += chunk
-                    if not chunk:
-                        pending.unregister(key.fd)
-                        os.close(key.fd)
-        print(json.dumps({"returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
-                          "stdout": output[out].decode(), "stderr": output[err].decode()}),
-              flush=True)
+            return probe(request)
+
+        print(json.dumps(_run_forked(run, timeout=timeout)), flush=True)
     sys.exit()
 
 
@@ -142,11 +191,13 @@ def probe(request):
         module = importlib.import_module(f"agentkit.{name}")
     elif mode == "notify":
         from agentkit import channels, notify
+    elif mode == "worker":
+        from agentkit import worker
 
     calls = []
 
     def blocked(name):
-        def fail(*args, **kwargs):
+        def fail(*_args, **_kwargs):
             calls.append(name)
             raise AssertionError(f"operational work: {name}")
         return fail
@@ -172,85 +223,120 @@ def probe(request):
             if mode in ("help", "module"):
                 blocked(event)()
 
-    sys.addaudithook(audit)
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
+    def install(cm):
+        cm.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
         if mode == "worker":
-            from agentkit import worker
             # Replace only the box boundary: its probe and wrapper belong to the turn.
             def unboxed(argv, env, *_args, **_kw):
                 return nullcontext((argv, env, {}))
-            stack.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
+            cm.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
             # Fake adapters leave no children; keep the process guard on for worker turns too.
-            stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
+            cm.enter_context(patch.object(worker, "marked_pids", return_value=[]))
             if request.get("extra_command"):
                 limited = worker.limited
 
-                def extra_work(*args, **kwargs):
+                def extra_work(*_args, **_kwargs):
                     subprocess.run(request["extra_command"], check=True)
-                    return limited(*args, **kwargs)
-                stack.enter_context(patch.object(worker, "limited", side_effect=extra_work))
+                    return limited(*_args, **_kwargs)
+                cm.enter_context(patch.object(worker, "limited", side_effect=extra_work))
         if mode in ("help", "module"):
             for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
-                stack.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
+                cm.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
         if mode == "notify":
             def parsed(name):
-                def record(*args, **kwargs):
-                    print(json.dumps({"call": name, "args": args, "kwargs": kwargs}))
+                def record(*_args, **_kwargs):
+                    print(json.dumps({"call": name, "args": _args, "kwargs": _kwargs}))
                     return 0
                 return record
             for target, name in ((notify, "shaped"), (channels, "check")):
-                stack.enter_context(patch.object(target, name, side_effect=parsed(name)))
+                cm.enter_context(patch.object(target, name, side_effect=parsed(name)))
         if mode == "check":
             response = io.BytesIO(b'{}')
             response.status = request["status"]
-            stack.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
+            cm.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
 
-        def run_one(args):
-            if mode == "read":
-                Path(request["path"]).read_bytes()
-                code = 0
-            elif module:
-                # the same entry points bin/ak's ENTRY names, under the same names
-                entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
-                                         "wait": "wait_main"}.get(args[0], "main"))
-                try:
-                    code = entry(args[1:])
-                except config.Error as exc:
-                    print(str(exc), file=sys.stderr)
-                    code = 2
-            else:
-                sys.argv = [str(REPO / "bin/ak"), *args]
-                try:
-                    runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
-                except SystemExit as exc:
-                    code = exc.code
-            if mode == "help":
-                # Public help must return before command imports.
-                loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
-                                            "update", "watch", "browser", "macbridge", "plan")
-                          if f"agentkit.{name}" in sys.modules]
-                assert not loaded, f"help imported operational modules: {loaded}"
-            return 0 if code is None else code
-
-        if not batch:
+    def execute(args):
+        if mode == "read":
+            Path(request["path"]).read_bytes()
+            code = 0
+        elif module:
+            # the same entry points bin/ak's ENTRY names, under the same names
+            entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
+                                     "wait": "wait_main"}.get(args[0], "main"))
             try:
-                return run_one(cases[0])
+                code = entry(args[1:])
+            except config.Error as exc:
+                print(str(exc), file=sys.stderr)
+                code = 2
+        else:
+            sys.argv = [str(REPO / "bin/ak"), *args]
+            try:
+                runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
+            except SystemExit as exc:
+                code = exc.code
+        if mode == "help":
+            # Public help must return before command imports.
+            loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
+                                        "update", "watch", "browser", "macbridge", "plan")
+                      if f"agentkit.{name}" in sys.modules]
+            assert not loaded, f"help imported operational modules: {loaded}"
+        return 0 if code is None else code
+
+    def run_isolated(args):
+        sys.addaudithook(audit)
+        with ExitStack() as cm:
+            install(cm)
+            try:
+                return execute(args)
             finally:
                 assert not calls, f"command/network spies fired: {calls}"
+
+    if not batch:
+        return run_isolated(cases[0])
+    if mode == "help":
+        # Reuse the already-imported config module, but evict every module imported by bin/ak
+        # and restore env/path/config attributes before each case so conditional imports on
+        # sys.argv run cold every time.
+        sys.addaudithook(audit)
         results = []
-        base_path = list(sys.path)
-        for args in cases:
-            out_buf, err_buf = io.StringIO(), io.StringIO()
-            sys.path[:] = base_path
-            try:
-                with redirect_stdout(out_buf), redirect_stderr(err_buf):
-                    code = run_one(args)
-            finally:
-                assert not calls, f"command/network spies fired: {calls}"
-            results.append({"returncode": code, "stdout": out_buf.getvalue(),
-                            "stderr": err_buf.getvalue()})
+        with ExitStack() as cm:
+            install(cm)
+            before_mods = set(sys.modules)
+            before_env = dict(os.environ)
+            before_path = list(sys.path)
+            before_config = dict(vars(config))
+            for args in cases:
+                for name in list(sys.modules):
+                    if name not in before_mods:
+                        del sys.modules[name]
+                        parent, _, attr = name.rpartition(".")
+                        if parent in sys.modules:
+                            vars(sys.modules[parent]).pop(attr, None)
+                os.environ.clear()
+                os.environ.update(before_env)
+                sys.path[:] = before_path
+                vars(config).clear()
+                vars(config).update(before_config)
+                calls.clear()
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                signal.alarm(PROBE_TIMEOUT)
+                try:
+                    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                        code = execute(args)
+                    assert not calls, f"command/network spies fired: {calls}"
+                except BaseException:
+                    traceback.print_exc(file=err_buf)
+                    code = 1
+                finally:
+                    signal.alarm(0)
+                results.append({"returncode": code, "stdout": out_buf.getvalue(),
+                                "stderr": err_buf.getvalue()})
         print(json.dumps(results))
+        return 0
+    # Module, worker and error batches keep one pre-imported parent and fork a fresh child per
+    # case so every invocation gets isolated globals, env, audit hook and its own alarm.
+    gc.freeze()
+    print(json.dumps([_run_forked(lambda a=args: run_isolated(a)) for args in cases]))
     return 0
 
 
@@ -260,7 +346,13 @@ class CommandHelp(unittest.TestCase):
         base = cls.enterClassContext(tempfile.TemporaryDirectory(
             prefix=".ak-test-command-help-", dir=SHM))
         cls.base = Path(base).resolve()
-        cls.binaries = cls.base / "bin"
+        exec_root = _exec_root()
+        if exec_root == SHM and SHM is not None:
+            cls.exec_base = cls.base
+        else:
+            cls.exec_base = Path(cls.enterClassContext(tempfile.TemporaryDirectory(
+                prefix=".ak-test-command-help-exec-", dir=exec_root))).resolve()
+        cls.binaries = cls.exec_base / "bin"
         cls.binaries.mkdir()
         # Defense in depth: no tool name can reach a real service, model, or tmux server.
         spy = f'''#!{sys.executable}
@@ -277,7 +369,7 @@ sys.exit(91)
             path = cls.binaries / name
             path.write_text(spy)
             path.chmod(0o755)
-        cls.adapters = cls.base / "adapters"
+        cls.adapters = cls.exec_base / "adapters"
         cls.adapters.mkdir()
         cls.cfg = tomllib.loads((REPO / "config.default.toml").read_text())
         adapter = f'''#!{sys.executable}
@@ -374,6 +466,20 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
         elif not Path(tempfile.gettempdir()).resolve().is_relative_to(REPO):
             self.assertFalse(self.root.is_relative_to(REPO))
             self.assertFalse(self.pycache.is_relative_to(REPO))
+        for path in self.adapters.iterdir():
+            self.assertTrue(os.access(path, os.X_OK), f"{path} must be executable")
+        if hasattr(os, "ST_NOEXEC"):
+            real_statvfs = os.statvfs
+
+            def noexec_shm(path):
+                res = real_statvfs(path)
+                if path == "/dev/shm":
+                    return type("VFS", (), {"f_flag": res.f_flag | os.ST_NOEXEC})()
+                return res
+
+            with patch.object(os, "statvfs", side_effect=noexec_shm):
+                self.assertNotEqual(_exec_root(["/dev/shm", tempfile.gettempdir(), str(REPO)]),
+                                    "/dev/shm")
 
     def test_public_help_matrix_before_any_operational_work(self):
         items = [(command, tail, usage, flags)
@@ -519,16 +625,12 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
         ]
         cases += [(["browser", command, "extra"], "takes no arguments")
                   for command in ("status", "login", "mcp-register", "install")]
-        by_sub = {}
-        for args, message in cases:
-            by_sub.setdefault(args[0], []).append((args, message))
-        for items in by_sub.values():
-            results = self.cli_batch([args for args, _ in items], mode="error")
-            for (args, message), result in zip(items, results, strict=True):
-                with self.subTest(args=args):
-                    self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertIn(message, result.stdout + result.stderr)
-                    self.assertNotIn("Traceback", result.stderr)
+        results = self.cli_batch([args for args, _ in cases], mode="error")
+        for (args, message), result in zip(cases, results, strict=True):
+            with self.subTest(args=args):
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
         for webhook, code in (("", 2), ("bad-url", 1)):
             result = self.cli(["notify", "--check"], mode="error",
                               env={"AGENTKIT_DISCORD_WEBHOOK": webhook})
@@ -558,5 +660,5 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--probe"]:
-        sys.exit(probe(serve()))
+        serve()
     unittest.main()
