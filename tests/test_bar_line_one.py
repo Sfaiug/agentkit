@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -46,7 +47,8 @@ class LineOne(Sandbox):
         """Dress fix-api's bar the way every write does (`statusbar.redress`)."""
         with patch.object(menu, "seat_progress", return_value=(done, total)), \
                 patch.object(menu, "seat_tasks", return_value=tasks):
-            statusbar.redress({"name": "fix-api"}, {"word": word, "reason": ""})
+            statusbar.redress({"name": "fix-api"}, {"word": word, "reason": "",
+                                                       "resumes_at": time.time() + 3 * 86400})
         self.lasts = [orch.tmux_out("show-options", "-v", "-t", "=fix-api:", top)[1]
                       for top in statusbar.TOPS]
 
@@ -93,7 +95,7 @@ class LineOne(Sandbox):
         # the narrowest bar beside who needs you folded, whole, in the cells tmux counts
         least = 2 + sum(int(orch.tmux_out("display-message", "-p", "-t", "=fix-api:",
                                           "#{w:" + option + "}")[1])
-                        for option in (statusbar.CUT, statusbar.FOLD))
+                        for option in (statusbar.TOPS[-1], statusbar.FOLD))
         for width in range(least - 3, 200):
             shown = self.line(width)
             self.assertEqual("…" in shown, width < least, (width, shown))
@@ -105,9 +107,11 @@ class LineOne(Sandbox):
         for word in terminal.STATES:
             self.dress(1, 4, [], word)
             for width in range(40, 121):
-                found.setdefault(width, {})[word] = self.line(width).index("fix-")
+                shown = self.line(width)
+                self.assertLess(len(shown.rstrip()), width, shown)     # a blank at the edge
+                found.setdefault(width, {})[word] = shown.index("fix-")
         for width, columns in found.items():
-            if width < 58:      # too narrow for the longest word beside a progress line: each its own
+            if width < 43:      # the longest word's cells would cut the name: each its own
                 columns = {word: columns[word] for word in ("working", "done", "idle", "paused")}
             self.assertEqual(len(set(columns.values())), 1, (width, columns))
 

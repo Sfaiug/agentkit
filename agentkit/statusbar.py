@@ -70,7 +70,7 @@ _ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
-CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, where none fits
+CUT = f"{TOP}_cut"                 # ... and the last again, its state as its word is, to save the name
 WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state in `TOPS`, so that none moves
                                             # what is beside it
 # Line two: every task's squares and what it needs you for, then those squares alone; again
@@ -115,20 +115,25 @@ def _clicks():
 
 def _line_one():
     """The widest progress line beside who else needs you that fits the client, drawn whole,
-    then beside its short count; else `CUT`, cut a space short of that where it does not fit.
-    What fits is told by the seat's name and the room a progress line has, drawn or not, so every
-    state is drawn from the same one of `TOPS` on a client."""
-    room = "#{e|-:#{client_width},#{e|+:#{w:" + FOLD + "},2}}"
-    short = "#{?#{e|<=:#{w:" + CUT + "}," + room + "},#{" + CUT + "}," + _cut(CUT, room) + "}"
-    found = "#[align=left]" + short + " #[align=right]" + _end(FOLD)
-    # 9: the blanks `lines` and `chip` put around the state, the name and the progress line
-    for left, bar, right in reversed([(left, bar, right) for right in (NEED, FOLD)
-                                      for left, bar in zip(TOPS, BARS)]):
-        fits = ("#{e|<=:#{e|+:#{w:session_name},#{e|+:#{w:" + right + "}," + str(WORD + 9 + bar + 2)
-                + "}},#{client_width}}")
-        whole = "#[align=left]#{" + left + "} #[align=right]" + _end(right)
-        found = "#{?" + fits + "," + whole + "," + found + "}"
-    return found
+    then beside its short count; else the narrowest cut a space short of that.  Where that would
+    cut the name too, `CUT` is drawn, so a phone keeps as much of the name as it can: told by the
+    name's own cells, which no state changes."""
+    def room(right):
+        return "#{e|-:#{client_width},#{e|+:#{w:" + right + "},2}}"
+
+    def fits(left, right):
+        return "#{e|<=:#{w:" + left + "}," + room(right) + "}"
+
+    def beside(right, left):
+        for top in reversed(TOPS):
+            left = "#{?" + fits(top, right) + ",#{" + top + "}," + left + "}"
+        return "#[align=left]" + left + " #[align=right]" + _end(right)
+
+    # 6: the blanks `lines` and `chip` put before the name, around the state
+    named = "#{e|<=:#{e|+:#{w:session_name}," + str(WORD + 6) + "}," + room(FOLD) + "}"
+    short = "#{?" + fits(CUT, FOLD) + ",#{" + CUT + "}," + _cut(CUT, room(FOLD)) + "}"
+    cut = "#{?" + named + "," + _cut(TOPS[-1], room(FOLD)) + "," + short + "}"
+    return "#{?" + fits(TOPS[-1], NEED) + "," + beside(NEED, "") + "," + beside(FOLD, cut) + "}"
 
 
 def _left():
