@@ -291,42 +291,67 @@ except (OSError, ValueError) as exc:
 PYPRUNE
   then
     CLIENT_PRUNE_PENDING="local loop state kept: unfinished or unreadable runs; inspect them on the server before removing them"
-  # What is still there, a session's own checkout or an ended run's, may be the only copy of its work.
-  # Check both before removing either, and remove them only with rmdir so work that arrives meanwhile stays.
-  elif { [ -e "$AK/wt" ] || [ -L "$AK/wt" ] || [ -e "$AK/work" ] || [ -L "$AK/work" ]; } &&
-       ! python3 - "$AK/wt" "$AK/work" <<'PYEMPTY'
-import os, sys
+  else
+    # What is still there, a session's own checkout or an ended run's, may be the only copy of its work.
+    # Check both before removing either, and remove them only with rmdir so work that arrives meanwhile stays.
+    prune_rc=0
+    if [ -e "$AK/wt" ] || [ -L "$AK/wt" ] || [ -e "$AK/work" ] || [ -L "$AK/work" ]; then
+      python3 - "$AK/wt" "$AK/work" <<'PYEMPTY' || prune_rc=$?
+import errno, os, sys
 
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 existing = []
+status = 0
 for path in sys.argv[1:]:
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
         continue
     except OSError as exc:
-        sys.exit(f"client prune: cannot inspect {path}: {exc}")
+        if exc.errno == errno.ELOOP or os.path.islink(path):
+            print(f"client prune: {path} is a symlink; not following", file=sys.stderr)
+            status = max(status, 4)
+        else:
+            print(f"client prune: cannot inspect {path}: {exc}", file=sys.stderr)
+            status = max(status, 3)
+        continue
     try:
         with os.scandir(fd) as entries:
             if next(entries, None) is not None:
-                sys.exit(f"client prune: work remains in {path}")
+                print(f"client prune: work remains in {path}", file=sys.stderr)
+                status = max(status, 2)
+                continue
     except OSError as exc:
-        sys.exit(f"client prune: cannot inspect {path}: {exc}")
+        print(f"client prune: cannot inspect {path}: {exc}", file=sys.stderr)
+        status = max(status, 3)
+        continue
     finally:
         os.close(fd)
     existing.append(path)
+if status:
+    sys.exit(status)
 for path in existing:
     try:
         os.rmdir(path)
     except FileNotFoundError:
         continue
     except OSError as exc:
-        sys.exit(f"client prune: could not remove {path}: {exc}")
+        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            print(f"client prune: work remains in {path}", file=sys.stderr)
+            sys.exit(2)
+        if os.path.islink(path):
+            print(f"client prune: {path} is a symlink; not following", file=sys.stderr)
+            sys.exit(4)
+        print(f"client prune: could not remove {path}: {exc}", file=sys.stderr)
+        sys.exit(3)
 PYEMPTY
-  then
-    CLIENT_PRUNE_PENDING="local loop state kept: $AK/wt or $AK/work still has work or could not be checked; save what you need of it, then empty both and install again"
-  else
-    rm -rf -- "$AK/runs"
+    fi
+    case "$prune_rc" in
+      0) rm -rf -- "$AK/runs" ;;
+      2) CLIENT_PRUNE_PENDING="local loop state kept: there is work in $AK/wt or $AK/work; save what you need of it, then empty both and install again" ;;
+      4) CLIENT_PRUNE_PENDING="local loop state kept: $AK/wt or $AK/work is a symlink and was not followed; inspect or unlink the symlink itself without emptying its target, then install again" ;;
+      *) CLIENT_PRUNE_PENDING="local loop state kept: could not inspect or remove $AK/wt or $AK/work; inspect them and resolve the error before installing again" ;;
+    esac
   fi
 fi
 for d in "${dirs[@]}"; do

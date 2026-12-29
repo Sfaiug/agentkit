@@ -80,18 +80,22 @@ class AReinstall(unittest.TestCase):
         self.kept_by_a_standby(AT_REST)
 
     def test_a_client_that_is_no_standby_loses_runs_at_rest(self):
-        for top in ("wt", "work"):
-            (self.home.path / ".agentkit" / top).mkdir(exist_ok=True)
-        self.holding(RUN_AT_REST)
-        self.assertRegex(self.summary("--client", HOME),
-                         rf"^summary: client of {HOME}; nothing left to do")
-        self.assertEqual(self.loop(), {})
+        for name, empty in (("absent", ()), ("empty", ("wt", "work"))):
+            with self.subTest(name):
+                self.clear_loop()
+                for top in empty:
+                    (self.home.path / ".agentkit" / top).mkdir(exist_ok=True)
+                self.holding(RUN_AT_REST)
+                self.assertRegex(self.summary("--client", HOME),
+                                 rf"^summary: client of {HOME}; nothing left to do")
+                self.assertEqual(self.loop(), {})
 
     def test_a_client_that_is_no_standby_keeps_work_and_runs_not_at_rest_and_says_so(self):
         for name, files, word in (
             ("work", AT_REST, "work"),
             ("newline", {**RUN_AT_REST, ".agentkit/work/\n/notes.md": "only copy\n"}, "work"),
             ("runs", OPEN, "runs"),
+            ("runs+work", {**AT_REST, **OPEN}, "runs"),
         ):
             with self.subTest(name):
                 self.clear_loop()
@@ -107,11 +111,35 @@ class AReinstall(unittest.TestCase):
         wt = self.home.path / ".agentkit/wt"
         wt.chmod(0o000)
         try:
-            self.assertRegex(self.summary("--client", HOME), r"could not do:\n.*\bkept\b.*\bwork\b")
+            summary = self.summary("--client", HOME)
+            self.assertRegex(summary, r"could not do:\n.*\bkept\b.*\bwork\b")
+            self.assertNotIn("empty both and install again", summary)
         finally:
             with contextlib.suppress(FileNotFoundError):
                 wt.chmod(0o700)
         self.assertEqual(self.loop(), kept)
+
+    def test_a_client_that_is_no_standby_refuses_symlinks_without_emptying_their_target(self):
+        ak = self.home.path / ".agentkit"
+        draft = self.home.write("code/acme/notes.md", "only copy\n")
+        for link, other in (("wt", "work"), ("work", "wt")):
+            with self.subTest(link):
+                self.clear_loop()
+                kept_runs = self.holding(RUN_AT_REST)
+                (ak / link).symlink_to(draft.parent, target_is_directory=True)
+                (ak / other).mkdir()
+                summary = self.summary("--client", HOME)
+                self.assertRegex(summary, r"could not do:\n.*\bkept\b.*\bsymlink\b")
+                self.assertNotIn("empty both and install again", summary)
+                self.assertTrue((ak / link).is_symlink())
+                self.assertTrue((ak / other).is_dir())
+                self.assertEqual(draft.read_text(), "only copy\n")
+                self.assertTrue(kept_runs.items() <= self.loop().items())
+                (ak / link).unlink()
+                self.assertRegex(self.summary("--client", HOME),
+                                 rf"^summary: client of {HOME}; nothing left to do")
+                self.assertEqual(self.loop(), {})
+                self.assertEqual(draft.read_text(), "only copy\n")
 
 
 if __name__ == "__main__":
