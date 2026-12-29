@@ -88,8 +88,22 @@ class RoundsTestsSideBySide(Groups):
             (["d", "b", "a", "c"], t, 0, [["d", "b", "a", "c"]]),
             (["x", "y", "z"], {"x": 0.1, "y": 0.1, "z": 0.1}, 10, [["x"], ["y"], ["z"]]),
             (["a", "b"], {"a::1": 4.0, "a::2": 6.0, "b": 10.0}, 4, [["a"], ["b"]]),
+            (list("abc"), {"a": 0.0, "b::1": 0.0}, 3, [list("abc")]),
+            (list("abcd"), {"a": 100.0, "b": 0.1}, 3, [["a"], list("bcd")]),
         ):
             self.assertEqual(roundloop._deal_chosen(tests, times, room), want)
+
+    def test_zero_times_spread_across_nearly_even_groups(self):
+        tests = list("abcdefghijk")
+        zeros = dict.fromkeys(tests[3:], 0.0)
+        for times in ({"a": 1.2, "b": 1.0, "c": 0.1, **zeros},
+                      {"a": 1.2, "b": 1.09, "c": 0.01, **zeros},
+                      {"a": 1.2, "b": 1.0, "c::1": 0.1, "d::1": 0.0}):
+            self.assertEqual(roundloop._deal_chosen(tests, times, 2),
+                             [list("aegik"), list("bcdfhj")])
+        times = dict(a=1.0, b=0.5, c=0.4, d=0.3, e=0.1, f=0.0, g=0.0)
+        self.assertEqual(roundloop._deal_chosen(list(times), times, 2),
+                         [list("aef"), list("bcdg")])
 
     def test_groups_run_side_by_side_and_piece_fits_paces_launches(self):
         self.seed_times({"a": 10.0, "b": 10.0})
