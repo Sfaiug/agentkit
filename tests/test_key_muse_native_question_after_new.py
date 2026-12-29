@@ -21,7 +21,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, musetui
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import REAL_TMUX, REPO, Home, boxable
 from fixtures.akpane import stamp
 from fixtures.akseat import PLAN_LINE
 from fixtures.akterm import Terminal
@@ -58,12 +58,12 @@ class MuseNativeQuestionAfterNew(unittest.TestCase):
         done = self.home.tmux("-f", "/dev/null", "new-session", "-d", "-s", "notes", "sleep 3600")
         self.assertEqual(done.code, 0, done.err)
 
-    def show(self, fixture):
+    def show(self, fixture, *, old="Which colour should the acme banner use?", new=ASKED):
         """Muse draws that screen next: the pane reads the file whole, and the seat is read
         once the frame is up."""
         screen = (FIXTURES / fixture).read_text()
         swap = self.home.root / "screen.swap"
-        swap.write_text(screen.replace("Which colour should the acme banner use?", ASKED))
+        swap.write_text(screen.replace(old, new))
         swap.replace(self.home.root / "screen.txt")
         self.drawn()
 
@@ -167,6 +167,55 @@ class MuseNativeQuestionAfterNew(unittest.TestCase):
         argv = self.launch()["argv"]
         self.assertEqual(argv[argv.index("resume") + 1], session, argv)
         self.reads("idle")          # its settled card stays closed on the reopened session
+
+    def test_a_late_answer_on_the_first_turn_after_new_leaves_the_next_question_up(self):
+        ask, _, batch, *_ = map(json.loads, (FIXTURES / "muse-hook-payloads.jsonl").read_text().splitlines())
+        one = batch["tool_calls"][0]
+        colour = one["tool_input"]["questions"][0]["question"]
+        border = "Which border colour?"
+        def asked(prompt, call, text):
+            return {"kind": "user_input_prompt_requested", "prompt_id": prompt, "tool_call_id": call,
+                    "tool_name": "request_user_input", "questions": [
+                        {"id": prompt, "question": text, "options": [{"label": "Red"}, {"label": "Blue"}]}]}
+        def answered(prompt, call):
+            return {"kind": "user_input_prompt_settled", "prompt_id": prompt, "tool_call_id": call,
+                    "outcome": "answered", "answers": [{"id": prompt, "selected_label": "Red"}]}
+
+        old = self.launch("--model", "spark", "--workers", "spark")["session"]
+        self.logs(old, {"kind": "started", "prompt": "Build acme."},
+                  asked("logo", "prev", "Logo colour?"), answered("logo", "prev"),
+                  {"kind": "terminal", "terminal": "completed"})
+        musetui.stop(self.home, "acme", old)
+
+        sid = str(uuid.uuid4())     # `/new`: first turn has no Stop yet while its questions wait
+        self.show("muse-question-asked-pane.txt", old=colour, new=colour)
+        self.logs(sid, {"kind": "started", "prompt": "Ask for two colours."},
+                  asked("colour", one["tool_use_id"], colour))
+        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
+        self.assertIn(f"reason:    {colour}", self.reads("needs you"))
+
+        self.logs(sid, answered("colour", one["tool_use_id"]), asked("border", "two", border))
+        self.show("muse-question-asked-pane.txt", old=colour, new=border)
+        musetui.fire(self.home, "acme", {**ask, "session_id": sid})
+        musetui.fire(self.home, "acme", {**batch, "session_id": sid})   # late answer for the first card
+        self.assertIn(f"reason:    {border}", self.reads("needs you"))
+
+        poll = self.home.run(sys.executable, "-c", """import json, time
+from unittest.mock import patch
+from agentkit import notify, orch
+posts = []
+with patch.object(notify, "terminal_notice"), patch.object(
+        notify, "post", side_effect=lambda p, d, msg, r: posts.append(msg) or r.update(status="delivered")):
+    now = time.time()
+    for at in (now + 1200, now + 1400):
+        with patch.object(time, "time", return_value=at):
+            assert notify.transition("acme", seat=orch.find("acme")) == 0
+print(json.dumps({"answers": notify.dialog_answers("acme"), "posts": posts}))
+""", cwd=REPO)
+        self.assertEqual(poll.code, 0, poll.out + poll.err)
+        seen = json.loads(poll.out)
+        self.assertEqual([[q[0] for q in replies] for _, replies, _ in seen["answers"]], [[colour]])
+        self.assertTrue(any("Needs you" in msg and border in msg for msg in seen["posts"]), seen["posts"])
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ from .. import config
 
 RECEIPT_ENV = "AGENTKIT_MUSE_RECEIPT"
 SESSION = re.compile(r"[\w-]+")     # a session's folder name, never a path
-SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a turn in (`follow`)
+SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse followed (`follow`)
 # The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
 # `muse resume <id>` opens the logged session with the current launch's rulebook.
 REOPENS = True
@@ -416,7 +416,7 @@ def path_for(record):
 
 
 def conversation(record, cwd=None):
-    """The session the seat's own Muse last completed a turn in (`follow`), else the one its
+    """The session the seat's own Muse last followed (`follow`), else the one its
     launch reported (`owned`), or None where neither names one yet: never one the record kept
     from another harness the seat moved here from."""
     session = record.get("conversation")
@@ -471,14 +471,20 @@ def started(receipt, event):
 
 
 def follow(launched, payload, pid):
-    """`/new` fires no hook, but a turn's end names the session it ran in.  A Stop the seat's own
-    Muse fires moves the seat there (`claim`): Muse waits on each, so they come in turn order.
-    An Interrupt keeps the session it names beside the seat's, and moves nothing: Muse runs it
-    only alongside the turn (adapters/muse.sh `interactive`), so it may land after a later
-    turn's Stop.  Only a session with a log in Muse's own store, which its words are read from."""
+    """`/new` fires no hook, but a turn's end or a question/approval dialog names the session it
+    ran in.  A Stop, StopFailure or question/approval Notification the seat's own Muse fires moves
+    the seat there (`claim`): Muse waits on each, so they come in turn order.  An Interrupt keeps
+    the session it names beside the seat's, and moves nothing: Muse runs it only alongside the
+    turn (adapters/muse.sh `interactive`), so it may land after a later turn's Stop.  Only a
+    session with a log in Muse's own store, which its words are read from."""
+    from .. import lifecycle
     from . import claim
-    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
-    if event in ("Stop", "Interrupt"):
+    if not isinstance(payload, dict) or lifecycle.subagent(payload):
+        return
+    event = payload.get("hook_event_name")
+    if (event in ("Stop", "StopFailure", "Interrupt")
+            or event == "Notification"
+            and payload.get("notification_type") in ("question_prompt", "permission_prompt")):
         log = session_log(payload.get("session_id"))
         claim(launched, "muse", payload.get("session_id"), log and str(log),
               lambda record, session: session_log(session), pid, is_process,

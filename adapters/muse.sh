@@ -542,20 +542,19 @@ print(subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", sys.argv[1]],
       /Request user input .* — running / { q = ""; under = 1; next }
       under && NF { q = $0; under = 0 }
       END { gsub(/^ +| +$/, "", q); print q }')
-  # A turn's end -- a Stop, a StopFailure, an Esc's Interrupt -- names the session it ran in,
-  # which the seat goes on in or keeps (agentkit/harness/muse.py `follow`) before
-  # hooks/seat-state.sh's look reads it.  A Stop hands over the work its session's log has
-  # running in the background, as Claude's does (`background_tasks`); a log it cannot read hands
-  # over nothing, as before.
+  # A turn's end -- a Stop, a StopFailure, an Esc's Interrupt -- or a question/approval
+  # Notification names the session it ran in, which the seat goes on in or keeps
+  # (agentkit/harness/muse.py `follow`) before hooks/seat-state.sh's look reads it.  A Stop hands
+  # over the work its session's log has running in the background, as Claude's does
+  # (`background_tasks`); a log it cannot read hands over nothing, as before.
   held=null
-  case $event in Stop|StopFailure|Interrupt)
+  case $event in Stop|StopFailure|Interrupt|Notification)
     held=$(python3 -c 'import contextlib, json, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit.harness import muse
 event = json.load(sys.stdin)
 with contextlib.suppress(Exception):    # the seat stays where it was, and its state still goes
-    muse.follow(sys.argv[2], {**event, "hook_event_name": "Stop"}
-                if event.get("hook_event_name") == "StopFailure" else event, int(sys.argv[3]))
+    muse.follow(sys.argv[2], event, int(sys.argv[3]))
 print(json.dumps(muse.background(event["session_id"]) if event["hook_event_name"] == "Stop"
                  else None))' "$REPO" "${AGENTKIT_SESSION:-}" "$PPID" <<<"$payload" 2>/dev/null) ||
       held=null ;;

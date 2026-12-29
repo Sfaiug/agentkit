@@ -168,6 +168,20 @@ class TheQuestion(Seat):
                 fact = watch.seat_fact(SEAT, "muse", {"cwd": str(self.home)})
                 self.assertEqual(watch.hook_state("muse", fact)[0], state)
 
+    def test_follow_claims_question_and_approval_notifications_not_subagents_or_other_notices(self):
+        from agentkit import harness
+        from agentkit.harness import muse
+        for payload, claims in ((QUESTION, True), (APPROVAL, True),
+                                ({**QUESTION, "agent_id": "sub-1"}, False),
+                                ({**QUESTION, "notification_type": "idle_prompt"}, False)):
+            with (self.subTest(kind=payload.get("notification_type"), sub="agent_id" in payload),
+                  patch.object(muse, "session_log", return_value=self.home / "session.jsonl"),
+                  patch.object(harness, "claim") as claim):
+                muse.follow(SEAT, payload, 42)
+                self.assertEqual(claim.called, claims)
+                if claims:
+                    self.assertFalse(claim.call_args.kwargs["keep"])
+
     def test_the_batches_its_reminders_run_beside_it_say_nothing(self):
         self.assertIsNone(self.fire(REMINDED))
 
