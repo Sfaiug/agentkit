@@ -456,19 +456,19 @@ class SuitePieces(unittest.TestCase):
         # again alone as its first had ended, started no more pieces: the red stays confirmed
         slots = [self.stack.enter_context((self.root / str(i)).open("a")) for i in range(2)]
         hold, hold_back = gate._GateHold(ExitStack(), slots), gate._Pieces.hold_back
-        sibling, held = threading.Event(), threading.Event()
+        sibling, closed = threading.Event(), threading.Event()
         started, pieces, confirmed = [], {}, {}
 
         def held_back(queue, on):
             hold_back(queue, on)
-            held.set()
+            closed.set()
 
         def boxed(*_args, env, only, ran, failed, on_timeout, **_kw):
             shard = "alone" if only else env["AK_SHARD"]
             started.append(shard)
             if shard == "2/4":
                 sibling.set()
-                self.assertTrue(held.wait(10))
+                self.assertTrue(closed.wait(10))
                 on_timeout("silence" if started.count("2/4") == 1 else "ceiling", 101)
                 return worker.TIMEOUT, "", True
             if shard == "1/4":

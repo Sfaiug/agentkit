@@ -2,8 +2,7 @@
 before any waiting piece: failing there, and again once the pieces started have ended, they end a
 landing check's allocation, passing either time they do not.
 Offline, on test_suite_helper's sandbox: a suite in four pieces starts on a machine's VMs, the
-first piece run there is red, and the others there hold their VM until its repeat here passed or
-holds back the piece waiting.
+first piece run there is red, and the others there hold their VM until its repeat here has decided.
 """
 
 from contextlib import ExitStack
@@ -29,13 +28,13 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.01))
 
     def check(self, repeat=1, *, red=1, names=("a",), held=False, turn=True, home=True, waits=True,
-              blamed=True, known=(), then=0, reds=1, runs=("a",), later=None):
+              blamed=True, known=(), then=0, reds=1, runs=("a",)):
         """The suite's exit and text, `red` the exit of the first `reds` pieces there, the last of
         them ending first and naming `names`, `then` the later ones', and `repeat` the named
         tests' here, where the runner runs `runs`.  It has a turn here from the start (`held`),
         beside one VM, or gets one while a piece waits (`turn`), beside two; `home`, whether this
         host's work marks hold `tests`; `waits`, whether the other pieces there wait for the
-        repeat; `later`, where given, the exit of the named tests' second go here."""
+        repeat."""
         self.calls, self.confirmed, self.flaky = [], {}, []
         lock, decided, ended = threading.Lock(), threading.Event(), threading.Event()
         # The red waits for a second piece to have started, a turn here to come free for a third.
@@ -78,11 +77,9 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                 self.assertTrue(begun[3].wait(10), self.calls)
                 return 0, "", False
             self.assertEqual(only, ["a"])
-            code = repeat if self.calls.count(("here", "alone")) == 1 or later is None else later
+            code = repeat if isinstance(repeat, int) else next(repeat)
             ran.extend(runs)
             failed.extend(runs if code else ())
-            if not (code and blamed):
-                decided.set()
             return code, "", False
 
         def take(_command, until=None, **_kw):
@@ -136,7 +133,7 @@ class AMachinesRedIsConfirmedHereAtOnce(unittest.TestCase):
                     self.assertEqual(self.calls[4][0], "there")
 
     def test_passing_the_second_time_the_piece_held_back_starts_on_the_machine_too(self):
-        code, text = self.check(later=0, home=False)
+        code, text = self.check(iter([1, 0]), home=False)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.calls[3:5], [("here", "alone")] * 2)
         self.assertEqual((self.calls[5][0], self.calls[6:]), ("there", [("here", self.first)]))
