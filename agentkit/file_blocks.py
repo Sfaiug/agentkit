@@ -68,15 +68,21 @@ def estimate(plan):
     for item in plan:
         if item["action"] != "remove" or "id" in item or item.get("kind") in ("branch", "remote-branch"):
             continue
-        path = Path(item["path"])
-        if path.is_absolute():
-            if ".." in path.parts or not path.name:
-                incomplete = True
-                continue
-            node = roots
-            for part in path.parts[1:]:
-                node = node.setdefault(part, {})
-            node["."] = True  # Remove this entry as well as any named descendants.
+        if not os.path.isabs(item["path"]):
+            continue
+        try:
+            # Match scandir's spelling even when the plan escaped valid filename bytes.
+            path = Path(os.fsdecode(os.fsencode(item["path"])))
+        except UnicodeError:
+            incomplete = True
+            continue
+        if ".." in path.parts or not path.name:
+            incomplete = True
+            continue
+        node = roots
+        for part in path.parts[1:]:
+            node = node.setdefault(part, {})
+        node["."] = True  # Remove this entry as well as any named descendants.
     if not roots:
         return 0, incomplete
 
@@ -223,7 +229,7 @@ def estimate(plan):
             folder, branch = pending.pop()
             for name, (key, children) in branch.items():
                 if children is None:
-                    shared[key].names.add((folder, os.fsencode(name)))
+                    shared[key].names.add((folder, name))
                 elif key in stable:
                     pending.append((key, children))
         for info, watch, names in shared.values():

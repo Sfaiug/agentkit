@@ -176,13 +176,16 @@ class GcSweep(Sandbox):
         b.mkdir()
         data = a / "café"
         data.write_bytes(b"x" * 16384)
+        size = data.stat().st_blocks * 512
+        self.assertGreater(size, 0)
+        alias = a / os.fsencode(data.name).decode("ascii", "surrogateescape")
+        line = self.estimate(a, alias)
+        self.assertIn(f"estimate of {size} bytes of file data", line)
+        self.assertNotIn("incomplete", line)
         os.link(data, b / data.name)
         for path in (a, b, data):
             os.utime(path, (1000, 1000))
-        size = data.stat().st_blocks * 512
-        self.assertGreater(size, 0)
         self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(a, data, a))
-        alias = a / os.fsencode(data.name).decode("ascii", "surrogateescape")
         self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(a, alias))
         with patch.object(os, "scandir", wraps=os.scandir) as scan:
             line = self.estimate(a, b, a, data)
