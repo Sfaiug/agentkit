@@ -1052,9 +1052,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     for future in done:
                         index = running.pop(future)
                         asks.pop(index, None)
-                        if future in here:
-                            del here[future]
-                            next_fit = 0.0
+                        here.pop(future, None)
                         results[index] = future.result()
                         # A lost piece can spend its whole limit. Only the local run and
                         # its wait for room count against the budget for checking it here.
@@ -1064,6 +1062,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             pending.remove(index)
                         if results[index] is None:
                             insort(pending, index)
+                        else:
+                            # A finished local or clean helper group freed a place; recheck now.
+                            next_fit = 0.0
                 stop_check()
             except BaseException:
                 for future in running:
