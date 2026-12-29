@@ -831,9 +831,13 @@ def _cpu_identity(group, fd=None):
     return info.st_dev, info.st_ino
 
 
-def _direct_group(path, root=None):
+def _direct_group(path, root=None, identities=None):
     root = root or cgroup_path()
     for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+        if identities is not None:
+            expected = identities.get(group)
+            if expected is None or _cpu_identity(group, fd) != expected:
+                return
         if group == path:
             yield fd
 
@@ -991,8 +995,10 @@ def _cpu_usec(path, stalled="full"):
 
 def _group_text(file, verify=False, *, identities=None, within=None, root=None, stamped=None):
     """Linked files still supply legacy readings. Only a direct file verifies its group."""
+    if isinstance(within, Path):    # a direct walk without a sibling weight comparison
+        root = within
     if root is not None:
-        for fd in _direct_group(file.parent, root):
+        for fd in _direct_group(file.parent, root, identities):
             return _stamp(_read_cgroup_file(fd, file.name), stamped), _cpu_identity(file.parent, fd)
         return None, None
     if not verify and identities is None:
@@ -1343,19 +1349,29 @@ def _yielding(cgroup_file=None, cgroup_root=None, weights=None, *, within=None, 
             if (weight := read(sibling)) is not None and weight < top}
 
 
-def _idle_peers(group, root):
-    """Idle groups beside the runs slice yield even to its lowest-weight runs."""
+def _idle_peers(group, root, *, chosen=None):
+    """Idle peers yield even to the lowest-weight runs. Only the shared budget also
+    measures the tests promoted by roundloop._QuickTests.promote."""
     if root not in group.parents:
         return {}
     def idle(path):
-        text, identity = _group_text(path / "cpu.idle", root=root)
-        return identity if text and text.strip() == "1" else None
+        for fd in _direct_group(path, root):
+            text = _read_cgroup_file(fd, "cpu.idle")
+            identity = _cpu_identity(path, fd)
+            if text and text.strip() == "1":
+                return identity
+            if (chosen is not None and identity and text in ("0", "0\n")
+                    and re.fullmatch(r"chosen-[1-9][0-9]*-[0-9a-f]{24}", path.name)
+                    and _dir_cpu_weight(fd) == 1000):
+                chosen[path] = identity
     try:
         if not idle(group):
             return {peer: identity for peer in group.parent.iterdir()
                     if peer != group and peer.is_dir() and (identity := idle(peer))}
     except OSError:
-        pass
+        if chosen is not None:
+            chosen.clear()
+            return None    # a partial listing invalidates only the shared budget
     return {}
 
 
@@ -1380,8 +1396,18 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
             identities[path] = info.st_dev, info.st_ino
             if path in weights and identities[path] != weights[path][1]:
                 return lower, None
-        idle = _idle_peers(runs, whole)
-        return lower, (identities | idle, idle, root, parent, home, caller, weights)
+        chosen = {}
+        idle = _idle_peers(caller.parent, whole, chosen=chosen if _top_weight(caller) == CPU_WEIGHT_MAX else None)
+        if idle or chosen:
+            # A peer can keep its inode under a replacement ancestor. Use the same paths
+            # through whole as the counter walk, even when slice_dir is resolved.
+            identities[whole / parent.relative_to(root)] = identities[slice_dir]
+            for ancestor in caller.parent.parents:
+                if ancestor == whole:
+                    break
+                if ancestor not in identities:
+                    identities[ancestor] = _cpu_identity(ancestor)
+        return lower, (identities | (idle or {}) | chosen, idle, chosen, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
         return lower, None
 
@@ -1954,11 +1980,14 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         lower = layout = None
         if priority:
             lower, layout = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
+        paths = lower
         if layout is not None:
-            identities, idle = layout[:2]
+            identities, idle, chosen = layout[:3]
+            siblings = (*(idle or ()), *chosen)
+            paths = lower | dict.fromkeys(siblings, whole)
             scopes = lower
         else:
-            idle = {}
+            siblings = ()
             observed = {} if priority else None
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
@@ -1968,7 +1997,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *idle))]
+            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *siblings))]
         if cpu_peers is not None:
             root = Path(os.path.realpath(whole))
             peers = {Path(os.path.realpath(path)) for path in cpu_peers}
@@ -1976,21 +2005,23 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
             targets.extend(peers - set(targets))
             ticks = _cpu_ticks()
         if during is not None:
-            rates, _ = _sample_cpu(targets, identities=identities, paths=lower, during=during)
+            rates, _ = _sample_cpu(targets, identities=identities, paths=paths, during=during)
         elif pressure_window is not None:
-            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities, lower)
+            rates, cpu_pressure = _sample_cpu(targets, pressure_paths, pressure_window, identities, paths)
         else:
             try:
-                rates = _cpu_rates(targets, delay, identities, lower)
+                rates = _cpu_rates(targets, delay, identities, paths)
             except (OSError, ValueError, OverflowError):
                 rates = {}
         # A sum missing a scope it holds is no sum: the one left out may be the one waiting.
         if scopes and all(path in rates for path in (*scopes, *stalls)):
             building = (_combine_rates(rates, scopes), _combine_rates(rates, stalls))
         same_layout = False
-        if layout is not None and set(targets) <= getattr(rates, "steady", set()):
+        # Peers outside the runs slice affect only the shared budget, never a run's promotion.
+        steady = getattr(rates, "steady", set())
+        if layout is not None and set(targets).difference(siblings) <= steady:
             _, final = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
-            same_layout = layout == final
+            same_layout = idle is not None and layout == final and steady.issuperset(siblings)
             if final is not None and not same_layout:
                 # Only a confirmed promotion cancels a deduction, even across a rename.
                 top = {identity for weight, identity in final[-1].values() if weight >= CPU_WEIGHT_MAX}
@@ -1998,7 +2029,12 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         cpu_used = (_kept_from_rates(rates, cpu_dir, lower)
                     if lower is not None else rates.get(cpu_dir))
         if same_layout:
-            shared = cpu_used, _combine_rates(rates, (slice_dir,), (cpu_dir, *idle), clamp=True)
+            kept = cpu_used
+            if chosen:
+                # The runs' own deduction stops at zero, even when their counters disagree.
+                kept = (_combine_rates(rates, (cpu_dir, *chosen), lower) if cpu_used
+                        else _combine_rates(rates, chosen))
+            shared = kept, _combine_rates(rates, (slice_dir,), (cpu_dir, *siblings), clamp=True)
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):
