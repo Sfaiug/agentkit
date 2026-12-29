@@ -4,12 +4,13 @@ and the folders its conversations start from, the rest of that harness's folders
 own; then ~/code, as rsync copies any folder: every file, a `.git` folder's too, a link as the
 link it is; then ak's folder, but each `.git` folder in it, a clone's own git data, each box's
 scratch, wherever it lies, a run's other scratch, and each name in the runs' folder that is no
-run on either machine, such as each machine's own locks and queues.  Nor does what the home's
-account cannot read under ~/code and ak's checkouts, `wt` and `work`, cross: each folder it
-cannot list or enter, with all in it, and each regular file it cannot read, such as a test
-stopped before it cleaned up leaves, which would fail every pass.  Elsewhere one fails the pass,
-as any error of rsync's does, in a `.git` folder under ~/code too, which the walk enters none of;
-and so do more of them than one command may be given, each an argument of rsync's.
+run on either machine, such as each machine's own locks and queues, though what a landing line
+there knows crosses (`KNOWN`).  Nor does what the home's account cannot read under ~/code and
+ak's checkouts, `wt` and `work`, cross: each folder it cannot list or enter, with all in it, and
+each regular file it cannot read, such as a test stopped before it cleaned up leaves, which would
+fail every pass.  Elsewhere one fails the pass, as any error of rsync's does, in a `.git` folder
+under ~/code too, which the walk enters none of; and so do more of them than one command may be
+given, each an argument of rsync's.
 A pass judges nothing in ~/code: what a path there names outside it, a link's target, a git
 directory kept elsewhere, objects a repository borrows, is neither followed nor looked at, and
 what this machine keeps in its own ~/code goes with what the home lacks there; it refuses an ak
@@ -183,6 +184,10 @@ except Exception:
     pass
 sys.exit(subprocess.call(["rsync", *sys.argv[2:]]))
 """
+# What a landing line keeps beside the runs that a home carrying on needs, by the end of its name:
+# the merges no whole suite has passed yet, which none would without it until the next one, the
+# trees that passed or wait for a repair, and the tests that fail now and then.
+KNOWN = ("behind", "green", "flakes")
 # Seconds of silence from the home, or of a transfer whose `host.work_ticks` reading stays the
 # same, that fail a pass: fewer where a key sets AK_STANDBY_TIMEOUT to 1 to 99, so one can wait
 # out a machine or transfer that stalls.  Any other value leaves 300, as only shortening is of
@@ -409,6 +414,7 @@ def _copy(alias, home, copied):
                           *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"],
                          _left_out(unread, config.CODE, home)),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
+                          *(f"--filter=+ /{at}/.merge-*.{name}" for name in KNOWN),
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
