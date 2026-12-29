@@ -1101,6 +1101,62 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertEqual([call.args[0] for call in slept.call_args_list if call.args[0] >= 60],
                          [60])
 
+    def test_an_own_pr_shows_landing_squares_through_merge_retries(self):
+        from agentkit import menu
+        for path in ("woken", "after_review", "after_conflict"):
+            with self.subTest(path=path):
+                root = Path(tempfile.mkdtemp(dir=self.root))
+                origin, owner, wt = make_repos(root)
+                if path == "after_conflict":
+                    conflict(owner, wt)
+                run.git(wt, "push", "origin", "ak/test")
+                lp, run_dir, _ = make_loop(root, wt)
+                head = lp.state["delivery_sha"]
+                line = delivery.turn_path(lp, "origin/main").name
+                lp.state.update(own_pr=True, review_pr=URL, own_orchestrator="opus",
+                                step="reviewer", pid=os.getpid(), head_sha=head)
+                if path == "woken":
+                    lp.state["waiting_on"] = {"line": line, "land": lp.state["review"]["tree_sha"],
+                                              "joined": 1}
+                lp.write()
+                merges, seen, during_integrate = [], [], []
+
+                def fake_gh(cwd, *args, **kwargs):
+                    if args[:2] == ("pr", "merge"):
+                        merges.append(args)
+                        return (1, GITHUB_504) if len(merges) == 1 else (0, "merged")
+                    if args[:4] == ("api", "--hostname", "github.com", "repos/fixture/repo/pulls/7"):
+                        return 0, on_github(origin, head=lp.state["delivery_sha"])
+                    if "graphql" in args:
+                        return 0, json.dumps("default body")
+                    raise AssertionError(args)
+
+                def pause(seconds):
+                    saved = record.read_state(run_dir)
+                    seen.extend(menu.own_tasks([(run_dir, saved)], now=at) for at in (410, 460))
+
+                real_integrate = roundloop.integrate
+
+                def observe_integrate(*args, **kwargs):
+                    during_integrate.append(record.read_state(run_dir).get("step"))
+                    return real_integrate(*args, **kwargs)
+
+                with patch.object(gitcall, "gh", side_effect=fake_gh), \
+                        patch.object(delivery, "checks", return_value=(True, "")), \
+                        patch.object(delivery, "_merges_ahead", return_value=(True, "")), \
+                        patch.object(roundloop, "integrate", side_effect=observe_integrate), \
+                        patch.object(roundloop, "execute", side_effect=lambda *a: resolve(wt)), \
+                        patch.object(delivery, "time", wraps=delivery.time) as clock, \
+                        patch.object(model_turns, "time", clock):
+                    clock.time.return_value = 400
+                    clock.sleep.side_effect = pause
+                    self.assertTrue(delivery.merge_own_pr(lp, URL))
+                self.assertEqual(seen, [[(2, "waiting")], [(2, "moving")]])
+                self.assertEqual(record.read_state(run_dir)["step"], "merge")
+                self.assertTrue(record.read_state(run_dir)["merged"])
+                if path != "woken":
+                    self.assertEqual(during_integrate, ["merge"])
+
     def test_a_merge_github_made_on_the_last_5xx_counts(self):
         # every attempt answers 504 and GitHub merged on the last one: no re-check followed
         # that attempt inside the loop, so the one before parking finds it merged
