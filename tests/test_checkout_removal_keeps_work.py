@@ -7,6 +7,7 @@ from contextlib import ExitStack, redirect_stdout
 import io
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -361,16 +362,21 @@ class CheckoutRemoval(unittest.TestCase):
         git, index = gitcall.git, gitcall.git_dir(wt) / "index"
         before = index.read_bytes()
         tip = self.git(wt, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Other work")
+        locks = []          # still there when the stop sent under them arrives
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(
+            signal.SIGTERM, lambda *_: locks.append([*index.parent.glob("*.lock")])))
 
         def advance(repo, *args, **kw):
             if args[0] == "update-ref":
                 self.assertTrue(index.with_suffix(".lock").exists())
                 self.assertTrue((index.parent / "HEAD.lock").exists())
+                os.kill(os.getpid(), signal.SIGTERM)
                 self.git(self.repo, "update-ref", f"refs/heads/{state['branch']}", tip)
             return git(repo, *args, **kw)
 
         with patch.object(gitcall, "git", advance):
             self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+        self.assertEqual(locks, [[]])
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), tip)
         self.assertEqual(index.read_bytes(), before)
 

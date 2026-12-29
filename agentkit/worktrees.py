@@ -7,6 +7,7 @@ import fcntl
 from functools import partial
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -532,14 +533,18 @@ def _selected_tree(wt, parent, paths, staged, index):
 @contextmanager
 def _reserve(path, token):
     lock = path.with_suffix(".lock")
+    # A stop waits for the release. Git inherits this, so its update finishes too.
+    stops = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
     try:
         os.link(token, lock)
         yield lock
     finally:
-        # Even an interrupt just after rename may find another writer's lock here.
+        # After the rename, another writer's lock may be here.
         with suppress(FileNotFoundError):
             if os.path.samestat(lock.lstat(), token.lstat()):
                 lock.unlink()
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
 def _save_work(state, wt, current, held):
