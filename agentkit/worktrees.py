@@ -414,15 +414,15 @@ def _run_cleanup_line(wt, run_dir, cmd, fh):
         worker.kill_marked(mark)
 
 
-def _restore_cleaned(wt, run_dir, artifacts, env, parent):
+def _restore_cleaned(wt, run_dir, artifacts, env):
     """Bring back the branch's files the `cleanup:` line deleted, `git rm` included: that is no
     change of the run's. `cleanup.log` says the line ran, even in a removal cut short;
     `cleanup.restored` that they are back, so what a run going on here deletes later is its own."""
     done = run_dir / "cleanup.restored"
     if done.exists() or not (run_dir / "cleanup.log").exists():
         return
-    gitcall._edit_index(wt, "reset", "-q", parent, env=env, paths=gitcall._diff_paths(
-        wt, "--cached", "--diff-filter=D", parent, env=env, check=True))
+    gitcall._edit_index(wt, "reset", "-q", env=env, paths=gitcall._diff_paths(
+        wt, "--cached", "--diff-filter=D", "HEAD", env=env, check=True))
     # Never forced: what the line wrote where a file was stays. It fails for a file that is there
     # too, so what is still missing decides, not its exit code.
     gitcall.git_out(wt, "checkout-index", "--all", "--quiet", env=env)
@@ -431,7 +431,7 @@ def _restore_cleaned(wt, run_dir, artifacts, env, parent):
     if lost:
         raise config.Error(f"git could not bring back {gitcall.shown(', '.join(lost[:3]))}, "
                            "which the cleanup deleted")
-    return done
+    done.touch()
 
 
 def _owner(state, wt, run_dir):
@@ -547,7 +547,8 @@ def _save_work(state, wt, current, held):
     repo, ref = state["repo"], f"refs/heads/{state['branch']}"
     artifacts = state.get("artifacts", ())
     # A private split index could expire the shared file backing the worker's index.
-    params = f"'core.hooksPath={os.devnull}' 'core.splitIndex=false'"
+    params = (f"'core.hooksPath={os.devnull}' 'core.splitIndex=false' "
+              "'advice.sparseIndexExpanded=false'")
     env = {**gitcall.project_env(wt), "GIT_CONFIG_PARAMETERS": params,
            "GIT_WORK_TREE": str(wt.absolute())}
     repo_env = {**gitcall.project_env(repo), "GIT_CONFIG_PARAMETERS": params}
@@ -563,6 +564,9 @@ def _save_work(state, wt, current, held):
         return identity
 
     before = checkout()
+    if current is not None:
+        # Undoing the cleanup's deletions stands whether or not the save then succeeds.
+        _restore_cleaned(wt, current.run_dir, artifacts, env)
     own = gitcall.git_dir(wt, env)
     source, head = own / "index", own / "HEAD"
     original_head = _read_regular(head)
@@ -582,9 +586,6 @@ def _save_work(state, wt, current, held):
         os.utime(prepared, ns=(stamp, stamp))
         if prepared.stat().st_mtime_ns != stamp:
             raise config.Error("could not preserve the index timestamp")
-    restored = None
-    if current is not None:
-        restored = _restore_cleaned(wt, current.run_dir, artifacts, staged, parent)
     paths, junk, displaced = gitcall._sort_dirty(wt, artifacts, staged, check=True, rev=parent)
     gitcall.refuse_mixed_staged(wt, artifacts, staged, rev=parent)
     target = parent
@@ -614,12 +615,9 @@ def _save_work(state, wt, current, held):
                 (tmp / "commondir").write_bytes(os.fsencode(common) + b"\n")
                 repo_env["GIT_DIR"] = str(tmp)
             gitcall.git(repo, "update-ref", ref, target, parent, env=repo_env)
+            lock.replace(source)
         elif gitcall.git(repo, "rev-parse", "--verify", ref, env=repo_env) != parent:
             raise config.Error(f"the branch in {repo} does not hold the checkout's commit")
-        if target != parent or restored:
-            lock.replace(source)
-        if restored:
-            restored.touch()
 
 
 def _save_checkout(state, wt, log, current):

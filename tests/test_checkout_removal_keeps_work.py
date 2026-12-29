@@ -309,6 +309,18 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
         self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "edit")
 
+    def test_a_sparse_index_still_saves_the_edit(self):
+        (self.repo / "outside").mkdir()
+        (self.repo / "outside/file").write_text("base\n")
+        self.git(self.repo, "add", "outside")
+        self.git(self.repo, "commit", "-qm", "Outside")
+        _, wt, state = self.checkout()
+        self.git(wt, "sparse-checkout", "set", "--cone", "--sparse-index")
+        (wt / "tracked.txt").write_text("edit\n")
+        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+        self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "edit")
+        self.assertEqual(self.git(wt, "show", "HEAD:outside/file"), "base")
+
     def test_a_writer_or_same_tip_switch_during_preparation_keeps_its_work(self):
         git = gitcall.git
         for change in ("stage", "mtime", "switch"):
