@@ -208,27 +208,59 @@ def _receipt(run_dir):
     return json.loads(host._read_regular(run_dir / "run.json", None, os.O_NOFOLLOW, "utf-8") or "{}")
 
 
-def identity(run_id, pid, state=None):
+def _scope(run_id, pid, state):
     # Here because these import history, which samples the same unit.
-    from . import gate, orch, turns
+    from . import orch, turns
+    if not (isinstance(run_id, str) and run_id and Path(run_id).name == run_id and run_id not in (".", "..")
+            and isinstance(state, dict) and state.get("run_id") == run_id
+            and type(pid) is int and type(state.get("pid")) is int and state.get("pid") == pid
+            and not state.get("run_depth", 0)):
+        return None
     run_dir = config.RUNS / run_id
-    if state is None:
-        state = _receipt(run_dir)
-    step, slot, since = state.get("step"), state.get("slot_started_at"), state.get("step_at")
-    if (state.get("run_id") != run_id or state.get("pid") != pid
-            or step not in ("executor", "reviewer") or gate.slot_place(state) != "holding"
-            or not record.finite_number(slot) or not record.finite_number(since)):
+    birth, saved = host.process_identity(pid), state.get("process_identity")
+    if not (isinstance(birth, dict) and isinstance(saved, dict)):
         return None
-    birth, saved = host.process_identity(pid), state["process_identity"]
-    if any(saved[key] != birth[key] for key in ("boot", "ticks")):
+    boot, ticks = birth.get("boot"), birth.get("ticks")
+    if (not (isinstance(boot, str) and boot.strip() and type(ticks) is int)
+            or saved.get("boot") != boot or type(saved.get("ticks")) is not int or saved["ticks"] != ticks):
         return None
-    unit = host.cgroup_path(host.process_cgroup(pid))
-    if (unit.parent != orch.run_slice_cgroup() or unit.name not in turns._scope_units(state["scope"])
+    cgroup = host.process_cgroup(pid)
+    if not host._usable_cgroup(cgroup):
+        return None
+    unit = host.cgroup_path(cgroup)
+    if (unit.parent != orch.run_slice_cgroup() or unit.name not in turns._scope_units(state.get("scope"))
             or not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name)):
         return None
     info = unit.lstat()
     if stat.S_ISDIR(info.st_mode):
-        return Identity(run_dir, pid, birth["boot"], birth["ticks"], step, slot, since, unit, info.st_ino)
+        return run_dir, pid, boot, ticks, unit, info.st_ino
+
+
+def identity(run_id, pid, state=None):
+    from . import gate
+    if state is None:
+        state = _receipt(config.RUNS / run_id)
+    step, slot, since = state.get("step"), state.get("slot_started_at"), state.get("step_at")
+    if (step not in ("executor", "reviewer") or gate.slot_place(state) != "holding"
+            or not record.finite_number(slot) or not record.finite_number(since)):
+        return None
+    if scope := _scope(run_id, pid, state):
+        run_dir, pid, boot, ticks, unit, inode = scope
+        return Identity(run_dir, pid, boot, ticks, step, slot, since, unit, inode)
+
+
+def continuing(state):
+    """Whether `state` continues the local run process and memory scope that last launched here."""
+    prior = _last_scope
+    if prior is None or not isinstance(state, dict):
+        return False
+    run_id, pid = state.get("run_id"), os.getpid()
+    if not (isinstance(run_id, str) and run_id and type(state.get("pid")) is int
+            and state.get("pid") == pid and prior[:2] == (config.RUNS / run_id, pid)):
+        return False
+    with suppress(Exception):
+        return _scope(run_id, pid, state) == prior
+    return False
 
 
 def _baseline(path, role):

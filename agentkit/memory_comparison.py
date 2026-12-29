@@ -55,12 +55,18 @@ def observe(decision):
     starters = [dict(run_id=record.text(holder.state, "run_id"), role=record.text(holder.state, "step"),
                      remaining_mb=holder.remaining_mb, measured_mb=holder.measured_mb, projection=projection)
                 for holder, projection in zip(holders, details["starters"], strict=True)]
+    if "growth_mb" in details:
+        startup_mb = None
+        detail = dict(incoming=dict(kind="growth", growth_mb=details["growth_mb"]), starters=starters)
+    else:
+        startup_mb = details["startup_mb"]
+        detail = starters
     # Priority work can reset the head's queue_since while the same run is still queued.
     queued_at = _queue_start(decision.state.get("queued_at"), decision.at)
     _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
            decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
            decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
-           details["startup_mb"], json.dumps(starters, separators=(",", ":"), allow_nan=False)))
+           startup_mb, json.dumps(detail, separators=(",", ":"), allow_nan=False)))
 
 
 def _score(launch, estimate):
@@ -144,15 +150,31 @@ def _fields(pairs):
     return fields if len(fields) == len(pairs) else {}
 
 
-def _starters(row, by_key, window):
-    raw, at = row["starters"], row["at"]
+def _detail(raw):
+    # Earlier rows and ordinary startups store a list; continuing retries store a typed object.
     if not isinstance(raw, str):
-        return None
+        return None, None
     try:
-        items = json.loads(raw, object_pairs_hook=_fields)
+        parsed = json.loads(raw, object_pairs_hook=_fields)
     except (ValueError, RecursionError):
-        return None
-    if isinstance(items, list):
+        return None, None
+    if isinstance(parsed, list):
+        return "startup", parsed
+    if not isinstance(parsed, dict) or parsed.keys() != {"incoming", "starters"}:
+        return None, None
+    incoming, starters = parsed["incoming"], parsed["starters"]
+    if not (isinstance(incoming, dict) and isinstance(starters, list)
+            and incoming.keys() == {"kind", "growth_mb"} and incoming["kind"] == "growth"):
+        return None, None
+    growth = incoming["growth_mb"]
+    if growth is not None and (not record.finite_number(growth) or growth < 0):
+        return None, None
+    return "growth", starters
+
+
+def _starters(row, items, by_key, window):
+    if items is not None:
+        at = row["at"]
         lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
         return [_starter(item, by_key, row, lower, upper) for item in items]
 
@@ -163,10 +185,13 @@ def _compare(rows, first_by_slot, by_key, window):
     # Work backwards. Polls at the same instant are never evidence for one another.
     for at, group in groupby(reversed(rows), itemgetter("at")):
         polls = list(group)
+        kinds = []
         for row in polls:
             row["boot"] = _boot(row)
-            row["startup"] = _startup(row, grants, first_by_slot)
-            row["starters"] = _starters(row, by_key, window)
+            kind, items = _detail(row["starters"])
+            kinds.append(kind)
+            row["startup"] = _startup(row, grants, first_by_slot) if kind == "startup" else None
+            row["starters"] = _starters(row, items, by_key, window)
             times, lows = samples[row["boot"]]
             while times and times[0] > at + window:
                 times.popleft()
@@ -175,9 +200,9 @@ def _compare(rows, first_by_slot, by_key, window):
             row["sample_count"] = len(times)
             row["min_headroom_mb"] = lows[0][1] if lows else None
 
-        for row in polls:
+        for row, kind in zip(polls, kinds):
             if row["admitted"] == 1 and (key := _episode(row)):
-                grants[key] = None if key in grants else row
+                grants[key] = None if key in grants or kind != "startup" else row
             boot = row["boot"]
             free, reserve = row["free_mb"], row["min_free_mb"]
             if boot and all(record.finite_number(mb) and mb >= 0 for mb in (free, reserve)):
