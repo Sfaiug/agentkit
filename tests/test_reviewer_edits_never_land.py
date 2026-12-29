@@ -377,6 +377,18 @@ class ReviewerEdits(unittest.TestCase):
                 self.assertFalse(self.archive.exists())
                 self.assertFalse(any("WARN" in line for line in self.logs), self.logs)
 
+    def test_no_room_for_the_size_line_keeps_a_complete_review(self):
+        def full(message):
+            self.logs.append(message)
+            if message.startswith("review inputs: "):
+                raise OSError(errno.ENOSPC, "no room for the measurement")
+
+        with patch.object(self.lp, "log", full):
+            self.assertEqual(self.review({}), "PASS")
+        self.assertEqual(len(self.input_logs()), 1)
+        self.assert_restored()
+        self.assertFalse((self.lp.round_dir / "review-checkout").exists())
+
     def test_unavailable_allocation_keeps_the_file_and_verdict(self):
         target = self.lp.round_dir / "review-checkout/tracked.txt"
         lstat = Path.lstat
