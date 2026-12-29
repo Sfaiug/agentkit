@@ -519,6 +519,20 @@ class Parked(unittest.TestCase):
                     patch.object(deliver, "remote_tip", return_value=(0, sha, "")) as read:
                 self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
                 read.assert_called_once()
+            secret = "tok_secret_value_123"
+            onbranch_cfg = (f"command line:\0remote.origin.url\nhttps://{secret}@example.invalid/repo.git\0"
+                            f"command line:\0includeif.onbranch:main.path\n/tmp/{secret}.cfg\0").encode()
+            with patch.object(gitcall, "git", side_effect=lambda _wt, cmd, *_a, **_kw:
+                              onbranch_cfg if cmd == "config" else f"https://{secret}@example.invalid/repo.git\n".encode()):
+                with patch.object(gitcall, "git_dir", side_effect=gitcall.Stopped("timed out")):
+                    with self.assertRaises(gitcall.Stopped):
+                        transitions.origin_branch_sha("/nowhere", "origin/main")
+                with patch.object(gitcall, "git_dir", return_value=Path("/nowhere/.git")), \
+                        patch.object(gitcall, "common_dir", return_value=Path("/nowhere/.git")), \
+                        patch.object(gitcall, "tool_run", return_value=(0, "future\n", "")):
+                    with self.assertRaises(config.Error) as err:
+                        transitions.origin_branch_sha("/nowhere", "origin/main")
+                    self.assertNotIn(secret, str(err.exception))
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,
