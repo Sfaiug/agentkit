@@ -1780,8 +1780,16 @@ def make_worktree(repo, run_id, slug, base):
 
 
 def commit_identity(wt):
-    return {"head_sha": git(wt, "rev-parse", "HEAD"),
-            "tree_sha": git(wt, "rev-parse", "HEAD^{tree}")}
+    # Resolve HEAD once and read the commit itself, even with a commit graph. --sparse
+    # keeps that commit while the reserved top-level .git path stops at its root tree.
+    raw = git(wt, "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted",
+              "--objects", "--no-object-names", "--sparse", "HEAD", "--", ":(top,literal).git",
+              env={**EXACT_PATHS, "GIT_NO_LAZY_FETCH": "1"}, decode=bytes)
+    if isinstance(raw, bytes) and (pair := re.fullmatch(rb"([0-9a-f]+)\n([0-9a-f]+)\n", raw)):
+        head, tree = pair.groups()
+        if len(head) == len(tree) in (40, 64) and head.strip(b"0") and tree.strip(b"0"):
+            return {"head_sha": head.decode(), "tree_sha": tree.decode()}
+    raise config.Error(f"git rev-list returned an invalid commit and tree in {wt}")
 
 
 def integrated_base(wt, base, upstream=None):
