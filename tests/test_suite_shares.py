@@ -138,6 +138,42 @@ tmux() { echo reached-tmux; }
         self.assertEqual(suite.shares({}, 3), {})
         self.assertEqual(suite.shares({"acme": 1}, 1000000000), {"acme": 1})
 
+    def test_early_names_fill_the_first_pieces_by_their_part_of_the_work(self):
+        def early_pieces(costs, total, early):
+            owners = suite.shares(costs, total, early=early)
+            self.assertEqual(owners, suite.shares(dict(reversed(costs.items())), total,
+                                                  early=(*reversed(early), "absent", *early)))
+            self.assertEqual(owners.keys(), costs.keys())
+            first = {owners[name] for name in early}
+            self.assertEqual(first, set(range(1, len(first) + 1)))
+            self.assertEqual({owners[name] for name in costs.keys() - set(early)},
+                             set(range(len(first) + 1, min(total, len(costs)) + 1)))
+            return len(first)
+
+        even = {f"e{n:02d}": 1 for n in range(100)}
+        for costs, total, early, wanted in (
+                ({"slow": 60, "a": 30, "b": 30, "big": 1, "new": 0.5}, 4, ("big", "new"), 2),
+                (even, 20, tuple(even)[:4], 1),                     # four percent of the work
+                (even, 20, tuple(even)[:52], 11),                   # by work: 20 * 52 / 100
+                ({"long": 9, "x": 1, "y": 1, "z": 1}, 3, ("x", "y", "z"), 2),   # the rest fit in 1
+                # The rest, 1.2, fill exactly two pieces of 0.6; added as floats they need a third.
+                ({"a": 0.3, "b": 0.1, "c": 0.2, "d": 0.4, "e": 0.6}, 4, ("a", "b"), 2),
+                ({"a": 5, "b": 1, "c": 0}, 10**9, ("c",), 1),       # no more than its files
+                ({"a": 5, "b": 1, "c": 0}, 10**9, ("a", "b"), 2)):
+            with self.subTest(total=total, early=early):
+                self.assertEqual(early_pieces(costs, total, early), wanted)
+
+    def test_early_names_change_nothing_where_they_cannot_divide_the_pieces(self):
+        costs = {"a": 3, "b": 2, "c": 1}
+        for costs, total, early in (
+                (costs, 2, ()), (costs, 2, ("A", "a.py")), (costs, 2, tuple(costs)),
+                (costs, 1, ("c",)), ({}, 3, ("c",)), (dict.fromkeys(costs, 0), 2, ("c",)),
+                *(({**costs, "a": bad}, 2, ("c",))
+                  for bad in (float("inf"), float("nan"), -1))):
+            with self.subTest(costs=costs, total=total, early=early):
+                self.assertEqual(suite.shares(costs, total, early=early),
+                                 suite.shares(costs, total))
+
     def test_retry_clock_does_not_reserve_a_piece_for_backoff(self):
         # The retry fakes advance a clock, so their old 360s wait is no longer work.
         retry = [(name, body) for name, body in BLOCKS if name in ("retry_start", "9")]
@@ -210,7 +246,7 @@ print("TESTS_RUN=1")
             '# --- acme: already covered in a different piece\n'
             'python3 "$REPO/tests/test_smoked.py"\n')
 
-    def run_files(self, value):
+    def run_files(self, value, *early):
         # main uses the real selection and pool, with a recorder that exposes child output.
         code = '''import sys
 sys.path.insert(0, sys.argv[1])
@@ -221,10 +257,10 @@ def record(*args, **kw):
     print(result[1], end="", flush=True)
     return result
 every_file.run_file = record
-sys.exit(every_file.main(every_file.Path(sys.argv[2])))
+sys.exit(every_file.main(every_file.Path(sys.argv[2]), early=tuple(sys.argv[3:])))
 '''
-        return subprocess.run([sys.executable, "-c", code, str(REPO / "tests"), str(self.root)],
-                              env=dict(self.env, AK_SHARD=value), stdin=subprocess.DEVNULL,
+        return subprocess.run([sys.executable, "-c", code, str(REPO / "tests"), str(self.root),
+                               *early], env=dict(self.env, AK_SHARD=value), stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=60)
 
     def test_files_cover_the_rest_once_with_clean_separate_sandboxes(self):
@@ -257,6 +293,32 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
             proc = self.run_files(value)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(proc.stdout.count("fixture: "), 12)
+
+    def test_early_files_run_in_the_first_pieces_and_every_file_once(self):
+        self.files()
+        names = [f"tests/test_acme_{n:02d}.py" for n in range(12)]
+        early = (names[7], "tests/test_smoked.py", names[2], names[7])
+
+        def pieces(*early):
+            with ThreadPoolExecutor(3) as pool:
+                procs = list(pool.map(lambda k: self.run_files(f"{k}/3", *early), (1, 2, 3)))
+            for proc in procs:
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return [re.findall(r"^PASS  (tests/test_\S+)", proc.stdout, re.M) for proc in procs]
+
+        self.assertEqual(pieces(*early), pieces())      # no record: sizes are no seconds
+        record = self.root / "times"
+        record.write_text(json.dumps({name: n + 1 for n, name in enumerate(names)}))
+        self.env["AK_TIMES"] = str(record)
+        found = pieces(*early)
+        self.assertEqual(found[0], [names[7], names[2]])
+        self.assertCountEqual(sum(found, []), names)
+        for piece in found:
+            self.assertEqual(piece, sorted(piece, reverse=True))    # longest first
+        only = self.root / "only"
+        only.write_text("\n".join(names[:3]))
+        self.env["AK_ONLY"] = str(only)
+        self.assertEqual(pieces(*early), [names[2::-1]] * 3)
 
     def test_invalid_piece_fails_before_starting_checks(self):
         self.files()
