@@ -59,7 +59,7 @@ def pending(repo):
         tick([repo])
         last = {"version": due[0], "asked": time.time()}
         orch.replace_file(_file(repo, ".json"), json.dumps(last).encode())
-    return time.time() - last.get("asked", 0) < HOLD
+    return time.time() - last.get("asked", float("-inf")) < HOLD
 
 
 def run(repo):
