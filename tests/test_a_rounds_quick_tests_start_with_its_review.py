@@ -1,5 +1,6 @@
 """A review meets its chosen groups on the verified commit, in a checkout of their own."""
 
+import errno
 import json
 import os
 import subprocess
@@ -56,11 +57,35 @@ class QuickTests(Approving):
         self.assertEqual((quick.group / "cpu.idle").read_text(), "0")
         self.assertEqual((quick.group / "cpu.weight").read_text(), "1000")
         self.assertIn(str(quick.group), quick.launch(["true"]))
-        (quick.group / "cgroup.procs").write_text("123")
-        with patch.object(type(home), "rmdir"):
+        group = quick.group
+        (group / "cgroup.procs").write_text("123")
+        (group / "io.stat").write_text("8:0 wbytes=4096\n259:1 rbytes=13 wbytes=8192\n")
+        (home / "io.stat").write_text("8:0 wbytes=512\n")
+        with patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root)), patch.object(quick.lp, "log") as log, \
+                patch.object(type(home), "rmdir", side_effect=[OSError(errno.EBUSY, "busy"), None]) as remove:
             quick.close()
+            quick.close()
+        self.assertEqual(remove.call_count, 2)
+        log.assert_not_called()
+        log.file_only.assert_called_once_with(
+            f"disk writes ({group.name}, cumulative bytes written): 8:0=4096 259:1=8192")
         self.assertEqual((home / "cgroup.procs").read_text(), "123")
         self.assertEqual(quick.launch(["true"]), ["true"])
+
+    def test_cancelled_group_closes_without_counters_or_when_logging_fails(self):
+        for counters in (False, True):
+            quick, home = self.idle()
+            quick.cancel()
+            (quick.group / "cgroup.procs").write_text("")
+            if counters:
+                (quick.group / "io.stat").write_text("8:0 wbytes=1\n")
+            with patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root)), patch.object(quick.lp, "log") as log, \
+                    patch.object(type(home), "rmdir") as remove:
+                log.file_only.side_effect = OSError(errno.ENOSPC, "full")
+                quick.close()
+            self.assertEqual(log.file_only.call_count, int(counters))
+            remove.assert_called_once()
+            self.assertIsNone(quick.group)
 
     def test_speculative_group_needs_spare_cpu_before_approval(self):
         quick, _home = self.idle(("suite", ["slow"]))
