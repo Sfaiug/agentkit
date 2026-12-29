@@ -143,7 +143,8 @@ def _slot_sessions(waiting):
             break
         current = updated
     return (current, {name for name, record in records.items() if config.seat_first(record)},
-            {name for name, record in records.items() if config.seat_paused(record)})
+            {name: config.seat_paused(record) for name, record in records.items()
+             if record is not None})
 
 
 # Memory is what admission guards, and the CPU only once the runs building stand still for it
@@ -261,13 +262,15 @@ def _slot_places(state):
 
 
 def _paused_out(state, sessions=None, paused=None):
-    """Whether a waiting run is excluded from the line because its session is paused."""
+    """Whether pause excludes this run. None leaves it in line but cannot confirm Play."""
     name = transitions.launched_name(state)
-    if not name or transitions.slot_started(state):
+    if not name:
+        return None
+    if transitions.slot_started(state):
         return False
     if sessions is None or paused is None:
         sessions, _, paused = _slot_sessions([state])
-    return sessions.get(name) in paused and bool(slot_order(state)[0])
+    return paused.get(sessions.get(name)) and bool(slot_order(state)[0])
 
 
 def _slot_census(state, *, green=False):
@@ -487,15 +490,18 @@ def slot_line(ahead):
 def slot_note(state):
     # A peer's poll can drop a paused waiter or put a resumed one first before the
     # waiter's own poll updates its reason. Setup takes precedence as in claim_slot.
-    if state.get("slot_wait_kind") != "setup" and _paused_out(state):
+    paused = None if state.get("slot_wait_kind") == "setup" else _paused_out(state)
+    if paused:
         return slot_line(None)
     _, _, queue, *_ = slot_queue()
     run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
+    saved_pause = reason == slot_line(None)
     if run_id in queue:
-        stale = isinstance(reason, str) and (reason.startswith(_SLOT_POSITION)
-                                             or reason == slot_line(None))
-        if queue[0] != run_id or stale:
+        counted = isinstance(reason, str) and reason.startswith(_SLOT_POSITION)
+        if queue[0] != run_id or counted or saved_pause:
             return slot_line(queue.index(run_id))
+    elif saved_pause and paused is False:
+        reason = None
     return reason or slot_line(slot_counts(state)[1])
 
 
