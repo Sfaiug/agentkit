@@ -17,7 +17,7 @@ import time
 from itertools import accumulate
 from pathlib import Path
 
-from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
+from . import config, gitcall, hand_in, history, host, look, record as run_record, task as taskfile, turns
 
 
 RESUME_VISIBLE = 3600           # ak run status names a mid-turn resume in the age column for this long
@@ -1092,35 +1092,99 @@ def tick_resumes(state):
 _BAD_REPO = object()
 
 
-def _repo_key(state, seen=None):
-    """The repository `state` names: its recorded project when set, else its repo, resolved
-    to its common git directory while that checkout exists on disk.
-
-    None when both are omitted; `_BAD_REPO` when either is malformed, so a malformed
-    receipt never matches an omitted one.
-    """
-    repo = None
-    for field in ("project", "repo"):
-        value = state.get(field)
-        if value is None:
-            continue
-        if not isinstance(value, str):
-            return _BAD_REPO
-        if repo is None and value.strip():
-            repo = value
-    if repo is None:
+def _repo_text(state, field):
+    value = state.get(field)
+    if value is None:
         return None
-    if seen is not None and repo in seen:
-        return seen[repo]
+    if not isinstance(value, str):
+        return _BAD_REPO
+    return value if value.strip() else None
+
+
+def _git_dir(path, seen):
+    key = ("git", path)
+    if key in seen:
+        return seen[key]
     from . import orch  # here, not at the top: orch imports transitions
     try:
-        dirs = orch.git_dirs(repo)
+        dirs = orch.git_dirs(path)
     except (OSError, ValueError):
         dirs = None
-    key = str(dirs[0]) if dirs else repo
-    if seen is not None:
-        seen[repo] = key
-    return key
+    seen[key] = dirs
+    return dirs
+
+
+def _checkout_key(path, dirs, seen):
+    key = ("checkout", path)
+    if key in seen:
+        return seen[key]
+    from . import orch  # here, not at the top: orch imports transitions
+    stands = seen.get("stands")
+    if stands is None:
+        stands = seen["stands"] = look.once("listed checkouts", orch.listed)
+    try:
+        resolved = Path(path).resolve()
+    except (OSError, ValueError):
+        resolved = None
+    # Prefer an exact listed path over a symlink that happens to resolve to it, so listing order
+    # cannot move a live checkout under another symlinked project.
+    checkout = stands.get(resolved) if resolved is not None else None
+    if checkout is None:
+        checkout = orch.checkout_of(path, stands=stands)
+    answer = str(checkout) if checkout else str(dirs[0])
+    seen[key] = answer
+    return answer
+
+
+def _branch_repo_key(state, seen):
+    """The git repository owning `state`'s local branch: its common git directory from `repo`,
+    else from `worktree` when `repo` is gone, else the raw `repo` string.
+
+    None when `repo` is omitted; `_BAD_REPO` when `repo` is malformed. Never uses `project`:
+    two clones under one project heading own separate local refs.
+    """
+    repo = _repo_text(state, "repo")
+    if repo is _BAD_REPO or repo is None:
+        return repo
+    dirs = _git_dir(repo, seen)
+    if dirs:
+        return str(dirs[0])
+    worktree = _repo_text(state, "worktree")
+    if worktree and worktree is not _BAD_REPO:
+        dirs = _git_dir(worktree, seen)
+        if dirs:
+            return str(dirs[0])
+    return repo
+
+
+def _title_repo_key(state, seen):
+    """The project (or repository outside ~/code) `state`'s title counts in.
+
+    A live `repo` decides first -- its listed project (`orch.checkout_of`) when it is one,
+    else its common git directory -- so repointing a symlinked project never moves an existing
+    repo into another project, and separately listed worktrees stay separate. When `repo` is
+    gone or omitted, a recorded `project` keeps the project, else a live `worktree` still
+    finds it, else the raw `repo` string. None when both are omitted; `_BAD_REPO` when either
+    is malformed.
+    """
+    repo = _repo_text(state, "repo")
+    project = _repo_text(state, "project")
+    if repo is _BAD_REPO or project is _BAD_REPO:
+        return _BAD_REPO
+    if repo is None and project is None:
+        return None
+    if repo is not None:
+        dirs = _git_dir(repo, seen)
+        if dirs:
+            return _checkout_key(repo, dirs, seen)
+    if project is not None:
+        return project
+    worktree = _repo_text(state, "worktree")
+    if worktree and worktree is not _BAD_REPO:
+        dirs = _git_dir(worktree, seen)
+        if dirs:
+            return _checkout_key(worktree, dirs, seen)
+    return repo
 
 
 def supersession_index(states):
@@ -1128,13 +1192,13 @@ def supersession_index(states):
     without rescanning.
 
     `states` is an iterable of states, or `(run_dir, state)` pairs as `run_records`
-    yields. Answers `{("merged", repo, title): [(finished_when, run_id, display)]}` for
+    yields. Answers `{("merged", project, title): [(finished_when, run_id, display)]}` for
     merged runs with a title, and `{("from", repo, branch): [...]}` for every run relaunched
     `from:` a branch, each with a numeric finish (or start), newest first. Read-only.
     A merged relaunch is also answered under `{("merged-from", repo, branch): [...]}`,
     for the settled question, which only a merged replacement ends.
     """
-    index, seen = {}, {}
+    index, seen = {}, look.once("supersession paths", dict)
     for item in states:
         other = item[1] if isinstance(item, (tuple, list)) and len(item) == 2 else item
         if not isinstance(other, dict):
@@ -1146,17 +1210,18 @@ def supersession_index(states):
         branch = run_record.text(other, "from")
         if not (title or branch):
             continue
-        repo = _repo_key(other, seen)
-        if repo is _BAD_REPO:
-            continue
         if title:
-            index.setdefault(("merged", repo, title), []).append(
-                (when, other.get("run_id"), other.get("run_id") or title))
+            project = _title_repo_key(other, seen)
+            if project is not _BAD_REPO:
+                index.setdefault(("merged", project, title), []).append(
+                    (when, other.get("run_id"), other.get("run_id") or title))
         if branch:
-            entry = (when, other.get("run_id"), other.get("run_id") or branch)
-            index.setdefault(("from", repo, branch), []).append(entry)
-            if other.get("merged"):
-                index.setdefault(("merged-from", repo, branch), []).append(entry)
+            repo = _branch_repo_key(other, seen)
+            if repo is not _BAD_REPO:
+                entry = (when, other.get("run_id"), other.get("run_id") or branch)
+                index.setdefault(("from", repo, branch), []).append(entry)
+                if other.get("merged"):
+                    index.setdefault(("merged-from", repo, branch), []).append(entry)
     for entries in index.values():
         entries.sort(key=lambda entry: entry[0], reverse=True)
     return index
@@ -1165,9 +1230,9 @@ def supersession_index(states):
 def superseded_by(state, records=None, index=None, merged_only=False):
     """The later run that replaced this one, or None. Read-only.
 
-    A `↳` row appears only for a run nobody has replaced: in its repository a later merged
-    run of the same title supersedes it, and so does a later run relaunched `from:` its
-    branch, whatever that run's own ending -- the orchestrator took the work up
+    A `↳` row appears only for a run nobody has replaced: in its project a later merged
+    run of the same title supersedes it, and in its repository so does a later run relaunched
+    `from:` its branch, whatever that run's own ending -- the orchestrator took the work up
     again, and its title often says `(continued from its branch)`.  `r` names the
     replacement as `superseded by <run id>`.
     A merged run never supersedes itself. `records` is an iterable of states already
@@ -1179,17 +1244,19 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     title, branch = run_record.text(state, "title"), run_record.text(state, "branch")
     if not (title or branch) or state.get("merged"):
         return None
-    seen = {}
-    repo = _repo_key(state, seen)
-    if repo is _BAD_REPO:
+    seen = look.once("supersession paths", dict)
+    project = _title_repo_key(state, seen) if title else _BAD_REPO
+    repo = _branch_repo_key(state, seen) if branch else _BAD_REPO
+    if project is _BAD_REPO and repo is _BAD_REPO:
         return None
     mine = state.get("finished_at") or state.get("started_at") or 0
     if not isinstance(mine, (int, float)) or isinstance(mine, bool):
         mine = 0
     if index is not None:
+        by_title = index.get(("merged", project, title), ()) if project is not _BAD_REPO else ()
         relaunched = ("merged-from" if merged_only else "from", repo, branch)
-        later = [(when, display) for when, run_id, display in (
-                     *index.get(("merged", repo, title), ()), *index.get(relaunched, ()))
+        by_branch = index.get(relaunched, ()) if repo is not _BAD_REPO else ()
+        later = [(when, display) for when, run_id, display in (*by_title, *by_branch)
                  if run_id != state.get("run_id") and when > mine]
         return max(later)[1] if later else None
     found = []
@@ -1208,10 +1275,12 @@ def superseded_by(state, records=None, index=None, merged_only=False):
     for other in found:
         if merged_only and not other.get("merged"):
             continue
-        if not ((title and other.get("merged") and other.get("title") == title) or
-                (branch and other.get("from") == branch)):
-            continue
-        if _repo_key(other, seen) != repo:
+        title_match = (project is not _BAD_REPO and other.get("merged")
+                       and other.get("title") == title
+                       and _title_repo_key(other, seen) == project)
+        branch_match = (repo is not _BAD_REPO and other.get("from") == branch
+                        and _branch_repo_key(other, seen) == repo)
+        if not (title_match or branch_match):
             continue
         if other.get("run_id") == state.get("run_id"):
             continue

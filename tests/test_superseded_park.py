@@ -162,6 +162,107 @@ class SupersededPark(unittest.TestCase):
         for index in (None, transitions.supersession_index([omitted, corrupt])):
             self.assertIsNone(transitions.superseded_by(omitted, [omitted, corrupt], index))
 
+    def _git(self, *args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.org", *args],
+                       check=True)
+
+    def _settled_receipt(self, name, path, **extra):
+        directory = config.RUNS / name
+        directory.mkdir(parents=True)
+        _, state = run.settle_checkout(directory, {}, meta={"repo": str(path)} if path else {})
+        return {**state, "run_id": name, "title": "Fix parser", "base": "main", **extra}
+
+    def _supersession_view(self, old, new):
+        rows = [old, new]
+        index = transitions.supersession_index(rows)
+        peer = transitions.supersession_index([old, record.seat_summary(new)])
+        return (transitions.unfinished(old, rows), transitions.unfinished(old, index=index),
+                status.status_state_word(old, index), status.status_state_word(old, peer))
+
+    def test_repointed_symlink_and_separate_worktree_projects_do_not_clear_each_other(self):
+        api, web = self.root / "src" / "api", config.CODE / "web"
+        for repo in (api, web):
+            self._git("init", "-q", "-b", "main", repo)
+            self._git("-C", repo, "commit", "-qm", repo.name, "--allow-empty")
+        current = config.CODE / "current"
+        current.symlink_to(api, target_is_directory=True)
+        old = self._settled_receipt("old", current, state="fail", recovery_pending=True,
+                                    finished_at=10)
+        new = self._settled_receipt("new", web, state="pass", merged=True, finished_at=20)
+        self.assertEqual((old["project"], new["project"]), (str(current), str(web)))
+        self.assertEqual(self._supersession_view(old, new), (True, True, "needs you", "needs you"))
+
+        current.unlink()
+        current.symlink_to(web, target_is_directory=True)
+        self.assertEqual(self._supersession_view(old, new), (True, True, "needs you", "needs you"))
+
+        # Two separately listed projects under ~/code sharing a git dir outside ~/code stay apart.
+        source = self.root / "products"
+        self._git("init", "-q", "-b", "main", source)
+        self._git("-C", source, "commit", "-qm", "init", "--allow-empty")
+        store, docs = config.CODE / "store", config.CODE / "docs"
+        for path in (store, docs):
+            self._git("-C", source, "worktree", "add", "-q", "-b", path.name, path)
+        first = self._settled_receipt("first", store, state="fail", recovery_pending=True,
+                                      finished_at=10, base="store")
+        second = self._settled_receipt("second", docs, state="pass", merged=True,
+                                       finished_at=20, base="docs")
+        self.assertEqual((first["project"], second["project"]), (str(store), str(docs)))
+        self.assertEqual(self._supersession_view(first, second),
+                         (True, True, "needs you", "needs you"))
+
+    def test_from_branch_matches_only_the_clone_owning_that_ref(self):
+        own, clone = self.root / "agentkit", config.CODE / "agentkit"
+        self._git("init", "-q", "-b", "main", own)
+        self._git("-C", own, "commit", "-qm", "init", "--allow-empty")
+        self._git("clone", "-q", own, clone)
+        for path in (own, clone):
+            self._git("-C", path, "switch", "-qc", "ak/fix")
+            (path / "work").write_text(path.parent.name)
+            self._git("-C", path, "add", "work")
+            self._git("-C", path, "commit", "-qm", "local work")
+            self._git("-C", path, "switch", "-q", "main")
+        old = self._settled_receipt("old", own, state="fail", recovery_pending=True,
+                                    finished_at=10, branch="ak/fix")
+        new = self._settled_receipt("new", clone, title="Finish lint", state="pass", merged=True,
+                                    finished_at=20, **{"from": "ak/fix"})
+        self.assertEqual(old["project"], new["project"])
+        self.assertNotEqual(old["repo"], new["repo"])
+        self.assertEqual(self._supersession_view(old, new), (True, True, "needs you", "needs you"))
+
+    def test_inherited_launch_settles_with_same_checkout_and_after_launch_worktree_removal(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+
+        own, clone = self.root / "agentkit", config.CODE / "agentkit"
+        self._git("init", "-q", "-b", "main", own)
+        self._git("-C", own, "commit", "-qm", "init", "--allow-empty")
+        self._git("clone", "-q", own, clone)
+        old = self._settled_receipt("old", clone, state="fail", recovery_pending=True,
+                                    finished_at=10)
+        os.chdir(clone)
+        new = self._settled_receipt("new", None, state="pass", merged=True, finished_at=20)
+        self.assertEqual(old["repo"], new["repo"])
+        self.assertIsNone(new["project"])
+        self.assertEqual(self._supersession_view(old, new), (False, False, "done", "done"))
+
+        main, linked, work = config.CODE / "acme", self.root / "seat", config.WT / "first"
+        self._git("init", "-q", "-b", "main", main)
+        self._git("-C", main, "commit", "-qm", "init", "--allow-empty")
+        self._git("-C", main, "worktree", "add", "-q", "--detach", linked)
+        os.chdir(linked)
+        first = self._settled_receipt("first", None, state="fail", recovery_pending=True,
+                                      finished_at=10, branch="ak/fix", worktree=str(work))
+        self._git("-C", linked, "worktree", "add", "-q", "-b", "ak/fix", work)
+        os.chdir(cwd)
+        retry = self._settled_receipt("retry", main, state="pass", merged=True, finished_at=20)
+        continued = self._settled_receipt("continued", main, title="Finish fix", state="pass",
+                                          merged=True, finished_at=20, **{"from": "ak/fix"})
+        self.assertEqual(self._supersession_view(first, retry), (False, False, "done", "done"))
+        self._git("-C", main, "worktree", "remove", linked)
+        self.assertEqual(self._supersession_view(first, retry), (False, False, "done", "done"))
+        self.assertEqual(self._supersession_view(first, continued), (False, False, "done", "done"))
+
     def test_exhausted_run_with_an_unmerged_replacement_still_needs_you(self):
         parked = self.receipt("20260925-1257-parked", title="Fix the parser")
         self.receipt("20260925-1713-retry", title="Fix the parser", state="fail",

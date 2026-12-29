@@ -325,9 +325,10 @@ def runs():
 
 # A peer still counts for attendance and supersession. Only a whole record can carry
 # ownership into the view: a rename during use could otherwise promote a summary.
-_PEER_FIELDS = {"repo": (str,), "project": (str,), "run_id": (str,), "title": (str,),
-                "merged": (bool,), "from": (str,), "finished_at": (int, float),
-                "started_at": (int, float), "task": (str,), "unattended": (bool,)}
+_PEER_FIELDS = {"repo": (str,), "project": (str,), "worktree": (str,), "run_id": (str,),
+                "title": (str,), "merged": (bool,), "from": (str,),
+                "finished_at": (int, float), "started_at": (int, float),
+                "task": (str,), "unattended": (bool,)}
 _SEAT_FIELDS = {**_PEER_FIELDS, "launched_session": (str,), "session": (str,)}
 
 
