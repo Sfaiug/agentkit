@@ -7,12 +7,15 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fixtures.clock import Clock  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, gate, history, host, launch_memory, machine_turn, orch, worker  # noqa: E402
+from agentkit import (  # noqa: E402
+    config, gate, history, host, launch_memory, machine_turn, orch, record, turns, worker)
 
 RUN, PID, NOW = "fix-api", 4242, 10000     # NOW: the sandbox's fixed clock
 MIB = 1 << 20
@@ -22,14 +25,14 @@ class WorkerCharge(Sandbox):
     def setUp(self):
         super().setUp()
         self.slice = self.root / "cgroup/runs.slice"
-        self.boot = "boot-a"
+        self.boot, self.ticks = "boot-a", 7
         self.getpid = self.enterContext(patch.object(os, "getpid", return_value=PID + 1))
         for ctx in (patch.object(host, "PROC", self.root / "proc"),
                     patch.object(host, "CGROUP_ROOT", self.root / "cgroup"),
                     patch.object(orch, "run_slice_cgroup", lambda: self.slice),
                     patch.object(host, "alive", return_value=True),
                     patch.object(host, "process_identity",
-                                 lambda _pid: {"boot": self.boot, "ticks": 7, "started_at": 1.0}),
+                                 lambda _pid: {"boot": self.boot, "ticks": self.ticks, "started_at": 1.0}),
                     patch.object(history, "_unit_mb", return_value=5)):    # the run's own peak
             self.enterContext(ctx)
         os.environ.pop("AK_CGROUP_ROOT", None)
@@ -43,7 +46,7 @@ class WorkerCharge(Sandbox):
     def ready(self, step="executor", **changes):
         """Everything a reading needs: the receipt, the stamp, the membership and the unit."""
         self.state = {"run_id": RUN, "state": "running", "pid": PID, "slot_waiting": False,
-                      "process_identity": {"boot": self.boot, "ticks": 7},
+                      "process_identity": {"boot": self.boot, "ticks": self.ticks},
                       "slot_started_at": NOW - 100, "step": step, "step_at": NOW - 50,
                       "scope": f"agentkit-run-{RUN}", **changes}
         receipt = self.run_dir / "run.json"
@@ -51,6 +54,10 @@ class WorkerCharge(Sandbox):
         receipt.write_text(json.dumps(self.state))
         self.launch(10)
         self.unit(f"agentkit-run-{RUN}.scope")
+
+    def replace_scope(self, step="executor", **changes):
+        self.scope.rename(self.scope.with_name(f"gone-{self.scope.stat().st_ino}"))
+        self.ready(step, **changes)
 
     def launch(self, age):
         self.stamp.unlink(missing_ok=True)
@@ -146,27 +153,45 @@ class WorkerCharge(Sandbox):
             self.assertFalse(call().first)
         self.assertIsNone(call("reviewer"))
         self.ready("reviewer", slot_started_at=NOW - 60)
-        self.launch(70)    # a previous slot
+        self.launch(70)    # a previous slot, same process and scope
         review = call("reviewer-pr")
-        self.assertTrue(review.first)
+        self.assertFalse(review.first)
         self.assertEqual(review.identity.step, "reviewer")
+        self.assertEqual(review.identity.slot_started_at, NOW - 60)
         self.assertIsNone(call("reviewer", remote=True))
+        self.ready("reviewer", slot_started_at=NOW - 55)
+        self.launch(70)
+        self.assertFalse(call("reviewer-pr").first)
+
+        self.replace_scope("reviewer", slot_started_at=NOW - 50)
+        self.launch(70)
+        self.assertTrue(call("reviewer-pr").first)     # a fresh scope starts over
+
+        self.ticks = 8
+        self.ready("reviewer", slot_started_at=NOW - 48)
+        self.launch(70)
+        self.assertTrue(call("reviewer-pr").first)     # a new process birth starts over
+
+        self.boot = "boot-b"
+        self.ready("reviewer", slot_started_at=NOW - 47)
+        self.launch(70)
+        self.assertTrue(call("reviewer-pr").first)     # a new boot starts over
 
         def lose_stamp(unit, *, swap):
             mb = held(unit, swap=swap)
             self.stamp.unlink()
             return mb
 
-        self.ready(slot_started_at=NOW - 45)
+        self.replace_scope(slot_started_at=NOW - 45)
         with patch.object(host, "held_mb", lose_stamp):
             retry = call()
         self.assertEqual((retry.first, retry.mb), (False, 100))
 
-        self.ready(slot_started_at=NOW - 40)
+        self.replace_scope(slot_started_at=NOW - 40)
         self.assertFalse(call().first)    # already stamped in this slot
         with patch.object(host, "held_mb", side_effect=RuntimeError):
             self.assertIsNone(call())
-        self.ready(slot_started_at=NOW - 30)
+        self.replace_scope(slot_started_at=NOW - 30)
         self.stamp.unlink()
         with patch.object(host, "held_mb", return_value=None):
             self.assertIsNone(call())
@@ -188,11 +213,11 @@ class WorkerCharge(Sandbox):
         connect.assert_not_called()
 
     def start_worker(self, mb, age=10, role="executor"):
-        touch = Path.touch
+        touch, at = Path.touch, time.time() - age
 
         def stamp(path):
             touch(path)
-            os.utime(path, (NOW - age, NOW - age))
+            os.utime(path, (at, at))
 
         self.getpid.return_value = PID
         self.holds(mb)
@@ -219,6 +244,66 @@ class WorkerCharge(Sandbox):
         self.assertEqual(self.launches(), [
             (RUN, self.boot, NOW - 100, (NOW - 10) * 10**9, "executor", 1, 80, 300, 220),
             (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 120, 310, 190)])
+
+    def test_worker_retry_keeps_growth_after_earning_its_slot_back(self):
+        for ctx in (patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0"),
+                    patch.object(history, "recent_peak_rss_mb", return_value=100),
+                    patch.object(gate, "time", Clock(self.fail)),
+                    patch.object(host, "boot_id", lambda: self.boot),
+                    patch.object(host, "proc_stat", lambda _pid: host.ProcStat("S", 1, self.ticks, 0))):
+            self.enterContext(ctx)
+        (self.run_dir / "log.txt").touch()
+        self.stamp.unlink()
+        slot1 = self.state["slot_started_at"]
+
+        self.start_worker(80, age=10, role="executor")
+        self.holds(200)
+        self.assertEqual(self.sample(), (200, None, self.boot))
+
+        record.save_state(self.run_dir, {**self.state, "step": "reviewer", "step_at": NOW - 5})
+        self.start_worker(120, age=5, role="reviewer")
+        self.holds(145)
+        self.assertEqual(self.sample(), (200, 145, self.boot))
+
+        places = []
+
+        def backoff(delay):
+            self.assertEqual(delay, 60)
+            places.append(gate.slot_place(record.read_state(self.run_dir)))
+            time.time.return_value += delay
+
+        with patch.object(turns, "time", Clock(backoff)):
+            turns.transient_wait(self.run_dir / "round-1" / "reviewer", 60)
+        self.assertEqual(places, [None])
+        after = record.read_state(self.run_dir)
+        self.assertEqual(gate.slot_place(after), "holding")
+        slot2 = after["slot_started_at"]
+        self.assertEqual(slot2, NOW + 60)
+        self.holds(900)
+        self.assertEqual(self.sample(), (200, 145, self.boot))    # previous slot's observation stays rejected
+
+        self.start_worker(135, age=0, role="reviewer")
+        retry = launch_memory.snapshot()
+        self.assertEqual((retry.first, retry.mb, retry.identity.slot_started_at), (False, 135, slot2))
+        self.holds(155)
+        self.assertEqual(self.sample(), (200, 155, self.boot))
+
+        time.time.return_value += 10
+        slot3 = time.time()
+        self.replace_scope("executor", slot_started_at=slot3, step_at=slot3)
+        os.utime(self.stamp, (slot2, slot2))
+        self.start_worker(90, age=0, role="executor")
+        self.holds(210)
+        self.assertEqual(self.sample(), (210, 155, self.boot))
+
+        self.assertEqual(self.launches(), [
+            (RUN, self.boot, slot1, (NOW - 10) * 10**9, "executor", 1, 80, 200, 120),
+            (RUN, self.boot, slot1, (NOW - 5) * 10**9, "reviewer", 0, 120, 145, 25),
+            (RUN, self.boot, slot2, slot2 * 10**9, "reviewer", 0, 135, 155, 20),
+            (RUN, self.boot, slot3, slot3 * 10**9, "executor", 1, 90, 210, 120)])
+        with closing(sqlite3.connect(history.path())) as db:
+            readings = list(launch_memory.readings(db, slot1, slot3 + 1, {RUN: ("acme", slot3 + 1)}))
+        self.assertEqual(readings, [("acme", 1, 200), ("acme", 0, 25), ("acme", 0, 20), ("acme", 1, 210)])
 
     def test_only_the_launch_still_current_across_the_read_gets_the_peak(self):
         self.start_worker(80)

@@ -155,6 +155,9 @@ class Identity(NamedTuple):
     unit: Path
     unit_inode: int
 
+    def scope(self):
+        return self.run_dir, self.pid, self.boot, self.ticks, self.unit, self.unit_inode
+
     def measure(self):
         mb = host.held_mb(self.unit, swap=True)
         if record.finite_number(mb) and mb > 0 and identity(self.run_dir.name, self.pid) == self:
@@ -191,7 +194,8 @@ class Observation:
 
 
 _current = None
-_last_attempt = None, None, None
+_last_attempt = None, None, None, None
+_last_scope = None
 
 
 def snapshot():
@@ -228,33 +232,40 @@ def identity(run_id, pid, state=None):
 
 
 def _baseline(path, role):
-    global _last_attempt
+    global _last_attempt, _last_scope
     run_dir, pid = path.parent, os.getpid()
     # Count even an unmeasurable launch. If its receipt is unreadable, its time can still
     # place it in the next attempt's slot after a lost stamp.
-    previous, prior_slot, at = _last_attempt
+    previous, prior_slot, at, attempt_scope = _last_attempt
+    prior_scope = _last_scope
     key, now = (run_dir, pid), time.time()
-    _last_attempt = key, None, now
+    _last_attempt = key, None, now, None
     prior = None
     with suppress(FileNotFoundError):
         prior = path.lstat()
     state = _receipt(run_dir)
     slot = state.get("slot_started_at")
-    mb = None
+    owner = mb = None
     if role is not None and state.get("step") == role and run_dir.parent == config.RUNS:
         with suppress(Exception):
             owner = identity(run_dir.name, pid, state)
             if owner and max(slot, owner.step_at) <= now:
                 mb = owner.measure()
+    scope = owner.scope() if owner else None
+    if scope:
+        # A retry that gives up its slot during backoff returns to the same process and scope.
+        _last_scope = scope
+        _last_attempt = key, None, now, scope
     # A measured launch already confirmed its slot. A single stale receipt on any
     # other attempt mustn't make the next worker look like the first.
     if record.finite_number(slot) and (mb or _receipt(run_dir).get("slot_started_at") == slot):
-        _last_attempt = key, slot, now
+        _last_attempt = key, slot, now, scope
     if not mb:
         return None
-    first = previous != key or (prior_slot != slot if prior_slot is not None else at < slot)
-    if prior and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot:
-        first = False
+    same_slot = previous == key and attempt_scope in (None, scope) and (
+        prior_slot == slot if prior_slot is not None else at >= slot)
+    first = not (prior_scope == scope or same_slot
+                 or prior and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot)
     return owner, mb, first
 
 
