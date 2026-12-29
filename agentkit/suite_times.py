@@ -152,15 +152,30 @@ def _lines(log, offset=0):
             yield part
 
 
-def measured(log, offset=0):
-    """The file times in this command's whole output, before the gate caps it."""
+def reported(log, offset=0):
+    """Passing labels as written, so only a test's own report can rule out a hang."""
     found = {}
     try:
         for part in _lines(log, offset):
-            if part and (match := PASSED.match(part.decode(errors="replace"))):
+            if part and (match := PASSED.match(part.decode(errors="surrogateescape"))):
                 found[match[1]] = float(match[2])
     except OSError:
         pass
+    return found
+
+
+def measured(log, offset=0):
+    """The file times in this command's whole output, before the gate caps it."""
+    found, fallback = reported(log, offset), {}
+    # Keep the replacement spelling only when it names a single report label.
+    for name in found:
+        if not runner_path(name):
+            label = name.encode(errors="surrogateescape").decode(errors="replace")
+            fallback.setdefault(label, []).append(name)
+    for label, names in fallback.items():
+        if label not in found and len(names) == 1:
+            name, = names
+            found[label] = found.pop(name)
     return found
 
 
@@ -263,6 +278,11 @@ def inventory(paths):
         return None
 
 
+def shown(name):
+    """Keep literal backslashes distinct from the bytes displayed as escapes."""
+    return gitcall.shown(name.replace("\\", "\\\\"))
+
+
 def refusal(cwd, base, command, timings):
     """A test file the change adds owes each declared suite's own passing piece target, never
     earlier times, where that pass took it over the target.  So does one it edits -- a move or a
@@ -293,7 +313,7 @@ def refusal(cwd, base, command, timings):
             if old and not (old in then and name in now and then[old] <= target < now[name]):
                 continue
             said = f"{now[name]:g}s, up from {then[old]:g}s on {base}," if old else f"{seconds:g}s"
-            slow.append(f"FAIL  {name}: {said} exceeds the piece target {target:g}s; "
+            slow.append(f"FAIL  {shown(name)}: {said} exceeds the piece target {target:g}s; "
                         "split the test file or make it faster.")
         if slow:
             failures.append(f"$ {command}\n[test file over piece target]\n" + "\n".join(slow))
@@ -317,7 +337,7 @@ def origins(cwd, base):
 
 
 def runner_path(name):
-    """AK_ONLY takes one UTF-8 path per line. Surrogates preserve Git bytes only in memory."""
+    """AK_ONLY takes one UTF-8 path per line."""
     return not re.search(r"[\n\ud800-\udfff]", name)
 
 
@@ -346,7 +366,7 @@ def timed(cwd, versions, command):
     _, times = snapshot(cwd, env=source_env)
     config.ensure_dirs()
     for ref, files in versions:
-        only = "".join(f"{name}\n" for name in files if runner_path(name))
+        only = [name for name in files if runner_path(name)]
         if not only:
             found.append({})
             continue
@@ -359,17 +379,12 @@ def timed(cwd, versions, command):
             if not _unchanged(checkout, sha, env):
                 found.append({})
                 continue
-            # The box sees the private Git directory even under /tmp. Its default list
-            # writer uses the caller's locale, which need not encode Git's UTF-8 names.
-            listed = checkout / ".git/AK_ONLY"
-            with listed.open("x", encoding="utf-8") as fh:
-                fh.write(only)
-            suite_env = {**gate.suite_env(env), "AK_ONLY": str(listed), "AK_SHARD": "1/1"}
+            suite_env = {**gate.suite_env(env), "AK_SHARD": "1/1"}
             with log.open("wb") as output:
                 # `ran`: a runner given AK_ONLY may name what it ran in AK_RAN, as every other
                 # run of named tests lets it.
                 worker.boxed(["bash", "-c", command], 3600 * record.CEILING_HOURS,
-                             cwd=str(checkout), env=suite_env, times=times, ran=[],
+                             cwd=str(checkout), env=suite_env, times=times, only=only, ran=[],
                              activity=log, output=output,
                              silence=60 * record.SILENCE_MINUTES, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)

@@ -376,6 +376,24 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual((code, killed, failed), (3, False, [
             *sorted(NAMED, reverse=True), *(f" {test} " for test in NAMED)]))
 
+    def test_a_silence_stop_matches_only_the_bytes_of_the_test_that_passed(self):
+        activity = self.root / "check.log"
+        literal = "test_\ufffd.py"
+        raw = b"test_\xff.py\ntest_\xfe.py\n"
+
+        def stopped(_cmd, _limit, *, env, **_kw):
+            Path(env["AK_RAN"]).write_bytes(started)
+            return worker.TIMEOUT, "", True
+
+        for started, reports, hung in (
+                (raw, b"PASS  test_\xff.py (4s)\nPASS  test_\xfe.py (3s)\n", []),
+                (raw + literal.encode(), b"PASS  test_\xff.py (4s)\n", [literal])):
+            activity.write_bytes(reports)
+            ran = []
+            with patch.object(worker, "limited", side_effect=stopped):
+                worker.boxed(["true"], 10, env=dict(os.environ), cwd=self.root, activity=activity, ran=ran)
+            self.assertEqual(gate.unfinished(ran, activity, []), hung)
+
     def test_a_link_named_as_failed_is_not_followed_out_of_the_box(self):
         secret, failed, activity = self.root / "acme-token", [], self.root / "check.log"
         secret.write_text("acme-secret\n")

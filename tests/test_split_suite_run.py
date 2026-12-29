@@ -392,6 +392,8 @@ class TidyRun(unittest.TestCase):
         self.assertEqual((child["launched_session"], child["followup"]["run"]), ("seat", "fix-a"))
 
     def test_the_costliest_file_and_those_like_it_are_the_task(self):
+        self.commit({os.fsdecode(raw): "cart_total rounded" for raw in (b"test_\xff.py", b"test_\xfe.py")})
+        self.times.update({"test_\udcff.py": 310, "test_\udcfe.py": 30})
         self.start(1)
         path = self.spawned[0] / "task.md"
         body = task.parse_task(path)[1]

@@ -107,6 +107,14 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(suite_times.measured(log, len(before)),
                          {"file::part": 0, "\ufffd": 4, "final": 6.125})
 
+    def test_measured_keeps_distinct_byte_names_beside_a_literal_replacement_character(self):
+        log = self.sandbox / "piece.log"
+        times = {"test_\ufffd.py": 2, "test_\udcff.py": 90, "test_\udcfe.py": 99}
+        for names in (times, reversed(times)):
+            reports = "".join(suite_times.passed(name, times[name]) + "\n" for name in names)
+            log.write_bytes(reports.encode(errors="surrogateescape"))
+            self.assertEqual(suite_times.measured(log), times)
+
     def test_a_pinned_case_cannot_reprice_its_file_or_parts(self):
         file, other = "tests/test_slow.py", "tests/test_big.py"
         group = file + "::group"

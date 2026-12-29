@@ -3,6 +3,7 @@
 Black-box: AK_BIN runs in a Rig with a temporary HOME; no test suite is executed.
 """
 
+import json
 import os
 import sqlite3
 import sys
@@ -91,6 +92,14 @@ class TestAudit(unittest.TestCase):
             self.assertEqual(rows[name][0], f"{seconds:.1f}s")
         self.assertEqual((self.db.read_bytes(), self.times.read_bytes(),
                           self.rig.git("status", "--porcelain")), before)
+
+    def test_byte_escapes_do_not_name_another_test(self):
+        self.times.write_text(json.dumps({"tests/test_.py": 1, "tests/test_\udcff.py": 90,
+                                          r"tests/test_\xff.py": 80}))
+        rows = self.rows()
+        self.assertEqual(rows["tests/test_.py"][0], "1.0s")
+        self.assertEqual(rows[r"tests/test_\xff.py"][0], "90.0s")
+        self.assertEqual(rows[r"tests/test_\\xff.py"][0], "80.0s")
 
     def test_flakes_do_not_prove_redundancy(self):
         # A test can expose a broken target without ever being charged to a change.
