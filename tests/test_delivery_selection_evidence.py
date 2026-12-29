@@ -808,6 +808,155 @@ class SelectionEvidence(Selection):
         lost.unlink()
         self.assertIsNone(verification_coedit.matches(self.wt, self.base, {"cost.t": 1}, {"src"}))
 
+    def test_reintroduced_matches_sole_two_file_fix_and_ignores_checkout_state(self):
+        src, t1, t2, t3 = "client/page.style", "checks/one.t", "checks/two.t", "checks/merge.t"
+        broad, fixed, probe = "a > * + * {\nb > * + * {\n", "a > .ok {\nb > .ok {\n", verification_coedit.reintroduced
+        for body in ({t1: "v1\n"}, {t1: "v2\n"}):
+            self._commit({src: broad}, "b")
+            self._commit({src: fixed, **body}, "fix")
+        for branch, steps in (("side", ({src: broad}, {src: fixed, t2: "s\n"}, {"extra": "3\n"})),
+                              ("two", ({src: fixed}, {t3: "m\n"}))):
+            if branch == "two":
+                self._commit({src: broad}, "before merge")
+            self.git(self.wt, "checkout", "-qb", branch)
+            for files in steps:
+                self._commit(files, branch)
+            self.git(self.wt, "checkout", "-q", "-")
+            self.git(self.wt, "merge", "-q", "--no-ff", "-m", branch, branch)
+        base = self.head()
+        self._commit({src: fixed + "c >\t*{\nd >* {\n"}, "reintroduce")
+        head = self.head()
+        self._commit({src: broad, t1: "late\n"}, "advance")
+        (self.wt / t1).unlink()
+        (self.wt / "alias.t").symlink_to(t1)
+        self.git(self.wt, "replace", base, head)
+        with patch.object(verification_patterns, "_read_blobs", wraps=verification_patterns._read_blobs) as read:
+            self.assertEqual(probe(self.wt, base, head, {t1: 2.5, t2: 2}), [t1])
+        oids = [oid for call in read.call_args_list for oid in call.args[1]]
+        self.assertEqual(len(oids), len(set(oids)))
+        self.assertEqual(probe(self.wt, base, head, {t1: 2, t3: 3}), [])
+        for skip in ({t3}, {f"./{t3}"}, {f"{t3}::case"}, {f"{t3}#1"}, {f"./{t3}::case"}):
+            self.assertEqual(probe(self.wt, base, head, {t1: 2, t3: 3}, skip), [t1])
+        for alias in ("alias.t", f"checks/../{t1}"):
+            self.assertEqual(probe(self.wt, base, head, {t1: 2}, {alias}), [t1])
+
+    def test_reintroduced_checks_line_counts_thresholds_and_direction(self):
+        src, test, probe = "core/rules.css", "checks/rules.t", verification_coedit.reintroduced
+        for pre, post in (("a > * {\nb > * {\nc > * {\n", "a > * {\nb > * {\n"),
+                          ("a > * x\nb > * x\n", "a .ok\nb .ok\n"), ("a * { x\nb * { x\n", "a .ok\nb .ok\n")):
+            self._commit({src: pre}, "pre")
+            self._commit({src: post, test: pre}, "post")
+        split_base = self.head()
+        self._commit({src: "a .ok\nb .ok\nc > * {\nd > * {\n"}, "split")
+        self.assertEqual(probe(self.wt, split_base, self.head(), {test: 2}), [])
+        self._commit({src: "a > * {\nb > * {\n"}, "two")
+        self._commit({src: "x\n", test: "both\n"}, "drop")
+        base = self.head()
+        for body in ("x >* { y >* {\n", "x >* {\n", "a >* @\nb >* @\n", "a >_*_{\nb >_*_{\n", "a * > {\nb * > {\n", "x\n"):
+            self._commit({src: body}, "no match")
+            self.assertEqual(probe(self.wt, base, self.head(), {test: 2}), [])
+        self._commit({src: "x\na > * {\nb > * {\n"}, "rise")
+        head = self.head()
+        self.assertEqual(probe(self.wt, base, head, {test: 2}), [test])
+        self.assertEqual(probe(self.wt, head, base, {test: 2}), [])
+        self.assertEqual(probe(self.wt, base, base, {test: 2}), [])
+        self._commit({src: "a > * {\nb > * {\n", test: "rise\n"}, "past rise")
+        wrong_base = self.head()
+        self._commit({src: "x\n"}, "drop")
+        self.assertEqual(probe(self.wt, wrong_base, self.head(), {test: 2}), [])
+
+    def test_reintroduced_omits_ineligible_history_sources_and_tests(self):
+        src, test, gone, link, moved = "app/style", "tests/ok.t", "tests/gone.t", "tests/link.t", "tests/m.t"
+        broad, fixed, probe = "a > * {\nb > * {\n", "a .ok\nb .ok\n", verification_coedit.reintroduced
+        bad_names = ("bad:t", "bad t", "bad\\t", "bad#1")
+        self._commit({src: broad, gone: "1", link: "1", moved: "1", **dict.fromkeys(bad_names, "1")}, "seed")
+        self._commit({src: fixed, test: "ok", "run.sh": "#!/bin/sh\n"}, "three")
+        for prep, files in (
+            (lambda: (self.wt / "run.sh").chmod(0o755), {}),
+            (lambda: self.git(self.wt, "rm", "-q", gone), {}),
+            (lambda: None, {gone: "3"}),
+            (lambda: self.git(self.wt, "rm", "-q", gone), {}),
+            (lambda: None, {link: "2"}),
+            (lambda: ((self.wt / link).unlink(), (self.wt / link).symlink_to(src)), {}),
+            (lambda: self.git(self.wt, "mv", moved, "tests/m2.t"), {}),
+            *((lambda: None, {bad: "2"}) for bad in bad_names),
+        ):
+            self._commit({src: broad}, "b")
+            prep()
+            self._commit({src: fixed, **files}, "f")
+        self._commit({src: broad + "\0"}, "bin")
+        self._commit({src: fixed, test: "bin"}, "bin fix")
+        early_base = self.head()
+        self._commit({src: broad}, "vp")
+        self._commit({src: fixed, test: "vf"}, "valid")
+        base = self.head()
+        self._commit({"u": "1"}, "push")
+        after = self.head()
+        self._commit({src: broad}, "re")
+        head = self.head()
+        times = dict.fromkeys((test, gone, link, "tests/m2.t", *bad_names, f"./{test}", f"{test}::c1"), 2)
+        self.assertEqual(probe(self.wt, base, head, times), [test])
+        self.assertEqual(probe(self.wt, base, head, {"run.sh": 2}), ["run.sh"])
+        self.assertEqual(probe(self.wt, base, head, times | {"run.sh": 2}), [])
+        self.assertEqual(probe(self.wt, early_base, head, {test: 2}), [])
+        with patch.object(verification_coedit, "COMMITS", 1):
+            self.assertEqual(probe(self.wt, base, head, {test: 2}), [test])
+            self.assertEqual(probe(self.wt, after, head, {test: 2}), [])
+        for bad_times in ({src: 1, test: 2}, {f"./{src}": 1, test: 2}, {f"{src}::c": 1, test: 2},
+                          {src: 0, test: 2}, {f"./{test}": 2}, {f"{test}::c": 2},
+                          *({test: val} for val in (0, -1, True, float("inf"), float("nan"), 10 ** 400, "2"))):
+            self.assertEqual(probe(self.wt, base, head, bad_times), [])
+        self._commit({src: broad + "\0"}, "bin head")
+        self.assertEqual(probe(self.wt, base, self.head(), {test: 2}), [])
+        os.chmod(self.wt / test, 0o755)
+        self._commit({src: broad}, "chmod")
+        self.assertEqual(probe(self.wt, base, self.head(), {test: 2}), [])
+
+    def test_reintroduced_declines_bad_inputs_excess_and_unavailable_history(self):
+        src, test, probe = "lib/a.css", "tests/a.t", verification_coedit.reintroduced
+        broad, fixed = "a > * {\nb > * {\n" + "x\n" * 60, "a .ok\nb .ok\n" + "x\n" * 60
+        for tag in ("1", "2"):
+            self._commit({src: broad}, f"b{tag}")
+            self._commit({src: fixed, test: tag}, f"f{tag}")
+        base = self.head()
+        after = fixed + "c > * {\nd > * {\n"
+        self._commit({src: after}, "h")
+        head = self.head()
+        self.git(self.wt, "tag", "-am", "annotated", "v1", base)
+        tag, tree = self.git(self.wt, "rev-parse", "v1"), self.git(self.wt, "rev-parse", f"{base}^{{tree}}")
+        for bad in (None, "HEAD", base[:12], base.upper(), "0" * 40, "1" * 40, "a" * 64, tag, tree):
+            self.assertIsNone(probe(self.wt, bad, head, {test: 2}))
+            self.assertIsNone(probe(self.wt, base, bad, {test: 2}))
+        for args in ((self.root / "missing", base, head, {test: 2}), (object(), base, head, {test: 2}),
+                     (os.fsencode(self.wt), base, head, {test: 2}), (self.wt, base, head, None),
+                     (self.wt, base, head, [test]),
+                     *((self.wt, base, head, {test: 2}, ex) for ex in (None, test, 123, [None]))):
+            self.assertIsNone(probe(*args))
+        for bound in ("MAX_TESTS", "MAX_CHANGED"):
+            with patch.object(verification_patterns, bound, 0):
+                self.assertIsNone(probe(self.wt, base, head, {test: 2}))
+        charged = 2 * (len(broad) + len(fixed)) + len(fixed) + len(after)
+        with patch.multiple(verification_patterns, MAX_CHANGE_BYTES=1, MAX_BYTES=charged):
+            self.assertEqual(probe(self.wt, base, head, {test: 2}), [test])
+        with (patch.object(verification_patterns, "MAX_BYTES", charged - 1),
+              patch.object(verification_patterns, "_read_blobs", side_effect=AssertionError)):
+            self.assertIsNone(probe(self.wt, base, head, {test: 2}))
+        for target, attr, val in ((verification_coedit, "SECONDS", 0), (verification_delta, "LIMIT", 64),
+                                  (verification_delta, "_git", Mock(return_value=b"\0junk\0")),
+                                  (verification_patterns, "_blob_sizes", Mock(return_value=None)),
+                                  (verification_patterns, "_read_blobs", Mock(return_value=None))):
+            with self.subTest(attr=attr), patch.object(target, attr, val):
+                self.assertIsNone(probe(self.wt, base, head, {test: 2}))
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            for target, attr in ((verification_delta, "_git"), (verification_patterns, "_read_blobs"),
+                                 (local_objects, "reader")):
+                with patch.object(target, attr, side_effect=stop):
+                    self.assertRaises(type(stop), probe, self.wt, base, head, {test: 2})
+        store = Path(self.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+        parent = self.git(self.wt, "rev-parse", f"{base}~2")
+        (store / parent[:2] / parent[2:]).unlink()
+        self.assertIsNone(probe(self.wt, base, head, {test: 2}))
+
     def test_integrated_sample_needs_original_rules_and_one_sealed_split_command(self):
         def commit(name, rule=None):
             if rule is not None:
