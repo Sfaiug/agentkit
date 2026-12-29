@@ -130,8 +130,10 @@ class FreshReviewerCopy(unittest.TestCase):
 
             with self.subTest(code=code), patch.object(shutil, "copyfile", partial):
                 with self.assertRaises(config.Error) as raised:
-                    with gitcall.reviewer_checkout(repo, out, self.logs.append, self.fail):
+                    with gitcall.reviewer_checkout(repo, out, self.logs.append, self.fail,
+                                                   log_allocation=True):
                         self.fail("review started with an incomplete checkout")
+                self.assertEqual(self.logs, [])
                 self.assertEqual(raised.exception.__cause__.errno, code)
                 self.assertIn(str(tool), str(raised.exception))
                 self.assertEqual((os.listdir(self.round), work(repo, exact=True)), ([], before))

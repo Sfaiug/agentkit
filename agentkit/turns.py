@@ -1210,8 +1210,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
             if rules and rules_at:
                 masked = gitcall.base_rules(checkout, rules, rules_at)
         try:
-            with gitcall.reviewer_checkout(workspace, target, log, prepare) if role in (
-                    "reviewer", "reviewer-pr") else nullcontext(workspace) as cwd:
+            with (gitcall.reviewer_checkout(workspace, target, log, prepare, log_allocation=True)
+                  if role in ("reviewer", "reviewer-pr") else nullcontext(workspace)) as cwd:
                 text = text.replace(str(Path(workspace).resolve()), str(cwd))
                 if masked:
                     commit = gitcall.git(cwd, "rev-parse", "HEAD")
