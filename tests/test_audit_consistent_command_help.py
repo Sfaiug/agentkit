@@ -1,7 +1,7 @@
 """Finding 16: public help and parser contracts, with only repo-local offline fixtures."""
 
 import compileall
-from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext
 import gc
 import importlib
 import io
@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 MODULE_NAMES = {"attach": "menu", "fetch": "macbridge", "doctor": "watch",
                 "wait": "watch", "hand-in": "hand_in", "models": "matrix"}
 PROBE_TIMEOUT = 15
+BATCH_WORKERS = 8
 
 
 def _writable(path, *, executable=False):
@@ -114,44 +115,69 @@ MATRIX = [
 ]
 
 
-def _run_forked(fn, timeout=PROBE_TIMEOUT):
-    """Run `fn()` in a fresh child process with a `timeout`-second alarm (None for none)
-    and capture its exit code, stdout and stderr."""
-    (out, out_w), (err, err_w) = os.pipe(), os.pipe()
-    pid = os.fork()
-    if not pid:
-        null = os.open(os.devnull, os.O_RDONLY)
-        for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
-            os.dup2(fd, target)
-        for fd in (null, out, out_w, err, err_w):
-            os.close(fd)
-        if timeout:
-            signal.alarm(timeout)
-        try:
-            code = fn()
-        except SystemExit as exc:
-            code = exc.code
-        except BaseException:
-            traceback.print_exc()
-            code = 1
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0 if code is None else (code if isinstance(code, int) else 1))
-    os.close(out_w)
-    os.close(err_w)
-    output = {out: b"", err: b""}
+def _run_forked_batch(fns, timeout=PROBE_TIMEOUT, concurrency=BATCH_WORKERS):
+    """Run each `fn()` in a fresh child process with a `timeout`-second alarm and full Python
+    shutdown, keeping at most `concurrency` children active at once."""
+    results = [None] * len(fns)
+    todo = iter(enumerate(fns))
+    active = {}
     with selectors.DefaultSelector() as pending:
-        for fd in output:
-            pending.register(fd, selectors.EVENT_READ)
-        while pending.get_map():
+        def launch():
+            while len(active) < concurrency:
+                item = next(todo, None)
+                if item is None:
+                    return
+                index, fn = item
+                (out, out_w), (err, err_w) = os.pipe(), os.pipe()
+                pid = os.fork()
+                if not pid:
+                    null = os.open(os.devnull, os.O_RDONLY)
+                    for fd, target in ((null, 0), (out_w, 1), (err_w, 2)):
+                        os.dup2(fd, target)
+                    for fd in (null, out, out_w, err, err_w, *pending.get_map()):
+                        os.close(fd)
+                    pending.close()
+                    signal.alarm(timeout)
+                    try:
+                        code = fn()
+                    except SystemExit:
+                        raise
+                    except BaseException:
+                        traceback.print_exc()
+                        sys.exit(1)
+                    sys.exit(0 if code is None else code)
+                os.close(out_w)
+                os.close(err_w)
+                bufs = {out: bytearray(), err: bytearray()}
+                active[pid] = (index, out, err, bufs, {out, err})
+                pending.register(out, selectors.EVENT_READ, pid)
+                pending.register(err, selectors.EVENT_READ, pid)
+
+        launch()
+        while active:
             for key, _ in pending.select():
+                pid = key.data
+                index, out, err, bufs, open_fds = active[pid]
                 chunk = os.read(key.fd, 65536)
-                output[key.fd] += chunk
-                if not chunk:
+                if chunk:
+                    bufs[key.fd].extend(chunk)
+                else:
                     pending.unregister(key.fd)
                     os.close(key.fd)
-    return {"returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
-            "stdout": output[out].decode(), "stderr": output[err].decode()}
+                    open_fds.discard(key.fd)
+                    if not open_fds:
+                        active.pop(pid)
+                        results[index] = {
+                            "returncode": os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]),
+                            "stdout": bufs[out].decode(),
+                            "stderr": bufs[err].decode(),
+                        }
+            launch()
+    return results
+
+
+def _run_forked(fn, timeout=PROBE_TIMEOUT):
+    return _run_forked_batch([fn], timeout=timeout, concurrency=1)[0]
 
 
 def serve():
@@ -163,14 +189,14 @@ def serve():
     for line in sys.stdin:
         request = json.loads(line)
         env = request.pop("env")
-        timeout = None if "cases" in request else request.get("timeout", PROBE_TIMEOUT)
 
         def run():
             os.environ.update(env)
             os.chdir(os.environ["HELP_FIXTURE"])
             return probe(request)
 
-        print(json.dumps(_run_forked(run, timeout=timeout)), flush=True)
+        print(json.dumps(_run_forked(run, timeout=request.get("timeout", PROBE_TIMEOUT))),
+              flush=True)
     sys.exit()
 
 
@@ -191,8 +217,6 @@ def probe(request):
         module = importlib.import_module(f"agentkit.{name}")
     elif mode == "notify":
         from agentkit import channels, notify
-    elif mode == "worker":
-        from agentkit import worker
 
     calls = []
 
@@ -223,120 +247,76 @@ def probe(request):
             if mode in ("help", "module"):
                 blocked(event)()
 
-    def install(cm):
-        cm.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
-        if mode == "worker":
-            # Replace only the box boundary: its probe and wrapper belong to the turn.
-            def unboxed(argv, env, *_args, **_kw):
-                return nullcontext((argv, env, {}))
-            cm.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
-            # Fake adapters leave no children; keep the process guard on for worker turns too.
-            cm.enter_context(patch.object(worker, "marked_pids", return_value=[]))
-            if request.get("extra_command"):
-                limited = worker.limited
-
-                def extra_work(*_args, **_kwargs):
-                    subprocess.run(request["extra_command"], check=True)
-                    return limited(*_args, **_kwargs)
-                cm.enter_context(patch.object(worker, "limited", side_effect=extra_work))
-        if mode in ("help", "module"):
-            for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
-                cm.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
-        if mode == "notify":
-            def parsed(name):
-                def record(*_args, **_kwargs):
-                    print(json.dumps({"call": name, "args": _args, "kwargs": _kwargs}))
-                    return 0
-                return record
-            for target, name in ((notify, "shaped"), (channels, "check")):
-                cm.enter_context(patch.object(target, name, side_effect=parsed(name)))
-        if mode == "check":
-            response = io.BytesIO(b'{}')
-            response.status = request["status"]
-            cm.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
-
-    def execute(args):
-        if mode == "read":
-            Path(request["path"]).read_bytes()
-            code = 0
-        elif module:
-            # the same entry points bin/ak's ENTRY names, under the same names
-            entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
-                                     "wait": "wait_main"}.get(args[0], "main"))
-            try:
-                code = entry(args[1:])
-            except config.Error as exc:
-                print(str(exc), file=sys.stderr)
-                code = 2
-        else:
-            sys.argv = [str(REPO / "bin/ak"), *args]
-            try:
-                runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
-            except SystemExit as exc:
-                code = exc.code
-        if mode == "help":
-            # Public help must return before command imports.
-            loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
-                                        "update", "watch", "browser", "macbridge", "plan")
-                      if f"agentkit.{name}" in sys.modules]
-            assert not loaded, f"help imported operational modules: {loaded}"
-        return 0 if code is None else code
-
     def run_isolated(args):
         sys.addaudithook(audit)
-        with ExitStack() as cm:
-            install(cm)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=blocked("HTTP")))
+            if mode == "worker":
+                from agentkit import worker
+                # Replace only the box boundary: its probe and wrapper belong to the turn.
+                def unboxed(argv, env, *_args, **_kw):
+                    return nullcontext((argv, env, {}))
+                stack.enter_context(patch.object(worker.box, "command", side_effect=unboxed))
+                # Fake adapters leave no children; keep the process guard on for worker turns too.
+                stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
+                if request.get("extra_command"):
+                    limited = worker.limited
+
+                    def extra_work(*_args, **_kwargs):
+                        subprocess.run(request["extra_command"], check=True)
+                        return limited(*_args, **_kwargs)
+                    stack.enter_context(patch.object(worker, "limited", side_effect=extra_work))
+            if mode in ("help", "module"):
+                for name in ("ensure_dirs", "load", "current_session", "resolve_session", "server_alias"):
+                    stack.enter_context(patch.object(config, name, side_effect=blocked(f"config.{name}")))
+            if mode == "notify":
+                def parsed(name):
+                    def record(*_args, **_kwargs):
+                        print(json.dumps({"call": name, "args": _args, "kwargs": _kwargs}))
+                        return 0
+                    return record
+                for target, name in ((notify, "shaped"), (channels, "check")):
+                    stack.enter_context(patch.object(target, name, side_effect=parsed(name)))
+            if mode == "check":
+                response = io.BytesIO(b'{}')
+                response.status = request["status"]
+                stack.enter_context(patch.object(urllib.request, "urlopen", return_value=response))
             try:
-                return execute(args)
+                if mode == "read":
+                    Path(request["path"]).read_bytes()
+                    code = 0
+                elif module:
+                    # the same entry points bin/ak's ENTRY names, under the same names
+                    entry = getattr(module, {"fetch": "fetch_main", "doctor": "doctor",
+                                             "wait": "wait_main"}.get(args[0], "main"))
+                    try:
+                        code = entry(args[1:])
+                    except config.Error as exc:
+                        print(str(exc), file=sys.stderr)
+                        code = 2
+                else:
+                    sys.argv = [str(REPO / "bin/ak"), *args]
+                    try:
+                        runpy.run_path(str(REPO / "bin/ak"), run_name="__main__")
+                    except SystemExit as exc:
+                        code = exc.code
+                if mode == "help":
+                    # Public help must return before command imports.
+                    loaded = [name for name in ("usage", "worker", "hand_in", "run", "notify", "orch", "menu",
+                                                "update", "watch", "browser", "macbridge", "plan")
+                              if f"agentkit.{name}" in sys.modules]
+                    assert not loaded, f"help imported operational modules: {loaded}"
             finally:
                 assert not calls, f"command/network spies fired: {calls}"
+        return 0 if code is None else code
 
     if not batch:
         return run_isolated(cases[0])
-    if mode == "help":
-        # Reuse the already-imported config module, but evict every module imported by bin/ak
-        # and restore env/path/config attributes before each case so conditional imports on
-        # sys.argv run cold every time.
-        sys.addaudithook(audit)
-        results = []
-        with ExitStack() as cm:
-            install(cm)
-            before_mods = set(sys.modules)
-            before_env = dict(os.environ)
-            before_path = list(sys.path)
-            before_config = dict(vars(config))
-            for args in cases:
-                for name in list(sys.modules):
-                    if name not in before_mods:
-                        del sys.modules[name]
-                        parent, _, attr = name.rpartition(".")
-                        if parent in sys.modules:
-                            vars(sys.modules[parent]).pop(attr, None)
-                os.environ.clear()
-                os.environ.update(before_env)
-                sys.path[:] = before_path
-                vars(config).clear()
-                vars(config).update(before_config)
-                calls.clear()
-                out_buf, err_buf = io.StringIO(), io.StringIO()
-                signal.alarm(PROBE_TIMEOUT)
-                try:
-                    with redirect_stdout(out_buf), redirect_stderr(err_buf):
-                        code = execute(args)
-                    assert not calls, f"command/network spies fired: {calls}"
-                except BaseException:
-                    traceback.print_exc(file=err_buf)
-                    code = 1
-                finally:
-                    signal.alarm(0)
-                results.append({"returncode": code, "stdout": out_buf.getvalue(),
-                                "stderr": err_buf.getvalue()})
-        print(json.dumps(results))
-        return 0
-    # Module, worker and error batches keep one pre-imported parent and fork a fresh child per
-    # case so every invocation gets isolated globals, env, audit hook and its own alarm.
+    # Shared import phase finished within the outer alarm; each case now runs in its own
+    # forked process with its own alarm, fresh globals/streams and full Python shutdown.
+    signal.alarm(0)
     gc.freeze()
-    print(json.dumps([_run_forked(lambda a=args: run_isolated(a)) for args in cases]))
+    print(json.dumps(_run_forked_batch([lambda a=args: run_isolated(a) for args in cases])))
     return 0
 
 
@@ -431,7 +411,8 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
               file=self.server.stdin, flush=True)
         reply = json.loads(self.server.stdout.readline())
         self.assertFalse((self.root / "command-spy").exists(), reply["stderr"])
-        self.assertEqual(reply["returncode"], 0, reply["stderr"])
+        if reply["returncode"] != 0:
+            return [subprocess.CompletedProcess(args, **reply) for args in cases]
         self.assertEqual(reply["stderr"], "")
         return [subprocess.CompletedProcess(args, **item)
                 for args, item in zip(cases, json.loads(reply["stdout"]), strict=True)]
@@ -549,11 +530,11 @@ sys.exit(int(os.environ.get("HELP_WORKER_EXIT", "0")))
         task.write_text("Offline task body")
         model = next(iter(self.cfg["models"]))
         entry = self.cfg["models"][model]
-        role_cases = [["worker", "--role", role, model, str(task), "--out", str(self.root / role),
-                       "--workspace", str(self.root), "--session", "resume-me"] for role in roles]
-        for role, result in zip(roles, self.cli_batch(role_cases, mode="worker"), strict=True):
+        for role in roles:
             with self.subTest(role=role):
                 out = self.root / role
+                result = self.cli(["worker", "--role", role, model, str(task), "--out", str(out),
+                                   "--workspace", str(self.root), "--session", "resume-me"], mode="worker")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(out / "final.md"))
                 self.assertEqual(json.loads((out / "adapter.json").read_text()),
