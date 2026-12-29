@@ -1563,9 +1563,11 @@ def upstream_sha(wt, ref):
 
     Reads origin's advertised `refs/heads/<branch>` directly (`deliver.remote_tip`), scoped to
     `wt` (`gitcall.base_env`) so an inherited `GIT_DIR` cannot redirect it while URL rewrites
-    still apply.  A missing, unreadable or non-`origin/` branch, a failed read, or anything
-    other than a full commit ID (40 or 64 hex digits) returns None: tags, stale tracking refs
-    and longer branches sharing the suffix never match, and no fetch is needed to compare tips.
+    still apply.  Requires a configured `origin` remote first, because `ls-remote` otherwise
+    treats `"origin"` as a relative path.  A missing, unreadable or non-`origin/` branch, a
+    failed read, or anything other than a full commit ID (40 or 64 hex digits) returns None:
+    tags, stale tracking refs and longer branches sharing the suffix never match, and no fetch
+    is needed to compare tips.
     """
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
@@ -1576,8 +1578,10 @@ def upstream_sha(wt, ref):
     if not deliver._head_ref(branch):
         return None
     try:
-        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
-                                        env=gitcall.base_env(wt))
+        env = gitcall.base_env(wt)
+        if gitcall.git_out(wt, "remote", "get-url", "origin", env=env)[0] != 0:
+            return None
+        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}", env=env)
     except (config.Error, OSError):
         return None
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):

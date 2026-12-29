@@ -955,6 +955,15 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(narrow, "remote", "set-url", "origin", str(self.root / "missing"))
         self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
+        # Without a configured `origin`, a nested `./origin` repo must never be read as origin.
+        run.git(narrow, "remote", "remove", "origin")
+        nested = narrow / "origin"
+        run.git(narrow, "init", "-b", "main", "origin")
+        run.git(nested, "commit", "--allow-empty", "-m", "unrelated", env=gitcall.STAMP)
+        self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+        with patch.dict(os.environ, GIT_DIR=str(owner / ".git")):
+            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)

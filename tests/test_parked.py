@@ -472,30 +472,37 @@ class Parked(unittest.TestCase):
         sha = "ab" * 20
         with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")), \
                 patch.object(gitcall, "git", side_effect=AssertionError("no local rev")):
-            with patch.object(deliver, "remote_tip", side_effect=AssertionError("invalid ref")):
+            with patch.object(gitcall, "git_out", side_effect=AssertionError("invalid ref")), \
+                    patch.object(deliver, "remote_tip", side_effect=AssertionError("invalid ref")):
                 for bad in ("", None, "main", "upstream/main", "origin/", "origin/a..b", "origin/main*"):
                     self.assertIsNone(transitions.upstream_sha("/nowhere", bad))
                 self.assertIsNone(transitions.upstream_sha("", "origin/main"))
-            with patch.object(deliver, "remote_tip", return_value=(1, sha, "fatal: no such repo")):
+            with patch.object(gitcall, "git_out", return_value=(2, "error: No such remote 'origin'")), \
+                    patch.object(deliver, "remote_tip", side_effect=AssertionError("no origin remote")):
                 self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-            with patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped("timed out")):
-                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-            with patch.object(deliver, "remote_tip", return_value=(0, "origin/main;^{commit}", "")):
-                self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main;"))
-            for bad_oid in (None, "", "0" * 40, "0" * 64, "ab" * 19, "AB" * 20):
-                with patch.object(deliver, "remote_tip", return_value=(0, bad_oid, "")):
+            with patch.object(gitcall, "git_out", return_value=(0, "https://example.invalid/repo.git")) as origin:
+                with patch.object(deliver, "remote_tip", return_value=(1, sha, "fatal: no such repo")):
                     self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-            with patch.object(deliver, "remote_tip", return_value=(0, sha, "")) as read:
-                self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), sha)
-                read.assert_called_once()
-                self.assertEqual(read.call_args.args, ("/nowhere", "origin", "refs/heads/main"))
-                env = read.call_args.kwargs["env"]
-                self.assertEqual(env["GIT_DIR"], "/nowhere/.git")
-                self.assertNotIn("GIT_CONFIG_COUNT", env)
-                self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
-            with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
-                # a sha256 repository's 64-char oids count as an answer too
-                self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
+                with patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped("timed out")):
+                    self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
+                with patch.object(deliver, "remote_tip", return_value=(0, "origin/main;^{commit}", "")):
+                    self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main;"))
+                for bad_oid in (None, "", "0" * 40, "0" * 64, "ab" * 19, "AB" * 20):
+                    with patch.object(deliver, "remote_tip", return_value=(0, bad_oid, "")):
+                        self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
+                with patch.object(deliver, "remote_tip", return_value=(0, sha, "")) as read:
+                    self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), sha)
+                    read.assert_called_once()
+                    self.assertEqual(read.call_args.args, ("/nowhere", "origin", "refs/heads/main"))
+                    env = read.call_args.kwargs["env"]
+                    self.assertEqual(env["GIT_DIR"], "/nowhere/.git")
+                    self.assertNotIn("GIT_CONFIG_COUNT", env)
+                    self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+                    self.assertEqual(origin.call_args.args, ("/nowhere", "remote", "get-url", "origin"))
+                    self.assertEqual(origin.call_args.kwargs["env"], env)
+                with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
+                    # a sha256 repository's 64-char oids count as an answer too
+                    self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
 
     def test_parked_dry_run_changes_nothing_on_disk(self):
         due = self.receipt("20260922-1300-due", error_retry_at=self.now - 1,
