@@ -500,6 +500,12 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertIn(str(wt), gc.gc(lambda _: None))
         self.assert_saved(wt, state)
 
+    def refuse_save(self, wt, state):
+        (wt / "tracked.txt").write_text("only in index\n")
+        self.git(wt, "add", "tracked.txt")
+        (wt / "tracked.txt").write_text("only on disk\n")
+        self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+
     def test_expiry_respects_a_save_failure_after_planning(self):
         for mode in ("manual", "automatic"):
             with self.subTest(mode), patch.object(gc, "gc_due", return_value=True):
@@ -510,10 +516,7 @@ class CheckoutRemoval(unittest.TestCase):
         directory, wt, state = self.checkout(mode, started_at=when, finished_at=when, launched_session=None)
         plan = [item for item in gc.gc_plan() if item["path"] == str(directory)]
         self.assertEqual([item["kind"] for item in plan], ["old-run"])
-        (wt / "tracked.txt").write_text("only in index\n")
-        self.git(wt, "add", "tracked.txt")
-        (wt / "tracked.txt").write_text("only on disk\n")
-        self.assertFalse(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+        self.refuse_save(wt, state)
 
         with patch.object(gc, "gc_candidates", return_value=iter(plan)):
             self.assertEqual(gc.gc(lambda _: None), [])
@@ -703,11 +706,51 @@ class CheckoutRemoval(unittest.TestCase):
                 patch.object(gc.retention, "process_dirs", return_value=[]):
             return gc.gc(report or (lambda _: None), automatic=True)
 
-    def _auto_preview(self):
+    def _preview(self, *argv):
         out = io.StringIO()
         with patch.object(gc.retention, "process_dirs", return_value=[]), redirect_stdout(out):
-            self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
+            self.assertEqual(gc.cmd_gc(list(argv)), 0)
         return out.getvalue()
+
+    def test_automatic_preview_excludes_a_save_retry_from_the_estimate(self):
+        when = time.time() - 8 * DAY
+        ended = dict(started_at=when - 5, finished_at=when, pid=99999999, launched_session=None)
+        directory, wt, state = self.checkout("held", **ended, delivery_sha="a" * 40,
+                                             pr="https://github.com/acme/widgets/pull/1")
+        self.refuse_save(wt, state)
+        self.assertTrue(record.read_state(directory)["checkout_kept"])
+
+        def snapshot():
+            files = [*config.RUNS.glob("*/run.json"), *config.WT.glob("*/*"),
+                     *self.repo.glob(".git/worktrees/*/index")]
+            return self.git(self.repo, "show-ref", "--heads"), {p: p.read_bytes() for p in files}
+
+        def check(size, *flags):
+            before = snapshot()
+            preview = self._preview(*flags)
+            self.assertEqual(snapshot(), before)
+            self.assertIn(f"would retry saving ended-worktree {wt} and remove it only if the save succeeds",
+                          preview)
+            self.assertNotIn(f"would remove ended-worktree {wt}", preview)
+            self.assertNotIn(f"would remove remote-branch {state['branch']}", preview)
+            self.assertIn(f"incomplete estimate of {size} bytes of file data", preview)
+            return preview
+
+        check(0, "--automatic", "--dry-run")
+        manual = self._preview("--dry-run")
+        self.assertIn(f"would remove ended-worktree {wt}", manual)
+        self.assertIn(f"would remove remote-branch {state['branch']}", manual)
+
+        self.git(wt, "add", "tracked.txt")  # The retry could now succeed.
+        _, clean, _ = self.checkout("clean", **ended)
+        report = config.STATE / "model-unused.json"
+        report.write_text("{}\n")
+        size = sum(p.stat().st_blocks for p in [*clean.iterdir(), report]) * 512
+        self.assertGreater(size, 0)
+        preview = check(size, "--dry-run", "--automatic")
+        self.assertIn(f"would remove ended-worktree {clean}", preview)
+        self.assertIn(f"would remove model-report {report}", preview)
+        self.assertTrue(report.exists())
 
     def test_automatic_orphan_cleanup_keeps_unexplained_contents_and_removes_empty(self):
         docs = config.WT / "acme-docs"
@@ -782,7 +825,7 @@ class CheckoutRemoval(unittest.TestCase):
         kept = [docs, hidden, links, nested, unreadable_child, broken_git, cut,
                 fresh, writing, busy, leftover, *extra_kept]
         with patch.object(gc.retention, "process_paths", return_value={str(busy)}):
-            preview = self._auto_preview()
+            preview = self._preview("--automatic", "--dry-run")
             for folder in (empty, seat):
                 self.assertIn(f"gc: would remove orphan-worktree {folder}: no run record", preview)
             for folder in kept:
@@ -867,7 +910,7 @@ class CheckoutRemoval(unittest.TestCase):
         shutil.copytree(saved, restored, dirs_exist_ok=True)
         shutil.rmtree(saved)
         with patch.object(gc, "gc_plan", return_value=empty_plan):
-            self.assertIn("estimate of 0 bytes of file data", self._auto_preview())
+            self.assertIn("estimate of 0 bytes of file data", self._preview("--automatic", "--dry-run"))
         with patch.object(gc, "gc_candidates", return_value=iter(empty_plan)), \
                 patch.object(gc, "clear_tree", side_effect=AssertionError("must not recurse")):
             self.assertEqual(self._auto_gc(), [])
