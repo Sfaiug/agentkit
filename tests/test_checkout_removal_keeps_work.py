@@ -619,6 +619,10 @@ class CheckoutRemoval(unittest.TestCase):
         outside.write_bytes(b"keep")
         (links / "ext").symlink_to(outside)
         (links / "broken").symlink_to(self.root / "missing")
+        # Plain folder with bare-repo-looking files: Git must not probe HEAD or follow commondir.
+        head = links / "HEAD"
+        head.write_text("ref: refs/heads/main\n")
+        (links / "commondir").symlink_to(outside)
         deep = nested / "group" / "repo"
         deep.mkdir(parents=True)
         self.git(deep, "init", "-q")
@@ -659,7 +663,9 @@ class CheckoutRemoval(unittest.TestCase):
             self._age_dir(folder)
         index = Path(self.git(seat, "rev-parse", "--path-format=absolute", "--git-path", "index"))
         self._age_dir(index)
-        atimes = {p: p.lstat().st_atime_ns for p in (docs, hidden, links, nested)}
+        for f in (head, outside):
+            os.utime(f, (1000000000, 1000000000))
+        atimes = {p: p.lstat().st_atime_ns for p in (docs, hidden, links, nested, head, outside)}
         kept = [docs, hidden, links, nested, unreadable_child, broken_git, cut,
                 fresh, writing, busy, leftover, *extra_kept]
         with patch.object(gc.retention, "process_paths", return_value={str(busy)}):
@@ -675,12 +681,12 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertNotIn(str(seat), self.git(self.repo, "worktree", "list", "--porcelain"))
         for folder in kept:
             self.assertTrue(folder.is_dir(), folder)
+        for folder, before in atimes.items():
+            self.assertEqual(folder.lstat().st_atime_ns, before, folder)
         self.assertEqual((docs / "only.txt").read_bytes(), b"draft")
         self.assertEqual((hidden / ".secret").read_bytes(), b"hidden")
         self.assertEqual(outside.read_bytes(), b"keep")
         self.assertTrue((deep / ".git" / "HEAD").is_file())
-        for folder, before in atimes.items():
-            self.assertEqual(folder.lstat().st_atime_ns, before, folder)
         # Explicit manual cleanup preserves its handling of interrupted worktree removal.
         with patch.object(gc.retention, "process_dirs", return_value=[]):
             manual = gc.gc(lambda _: None)
@@ -720,6 +726,31 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertEqual(calls, [raced.name])
         self.assertEqual((raced / ".late").read_bytes(), b"arrived-before-rmdir")
         self.assertEqual(gc.leftovers(), {})
+        # An empty-only plan must neither count newly arrived data nor escalate to clear_tree.
+        (config.STATE / "gc.json").unlink(missing_ok=True)
+        restored = config.WT / "acme-restored"
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"@{int(time.time() - 2 * DAY)}"}):
+            self.git(self.repo, "worktree", "add", "-qb", "seat/restored", str(restored))
+        (self.repo / ".git" / "info" / "exclude").write_text("*.local\n")
+        (restored / "draft.local").write_bytes(b"x" * 16384)
+        self._age_dir(restored)
+        self._age_dir(Path(self.git(restored, "rev-parse", "--path-format=absolute",
+                                    "--git-path", "index")))
+        saved = restored.rename(self.root / "saved-checkout")
+        restored.mkdir()
+        self._age_dir(restored)
+        with patch.object(gc.retention, "process_dirs", return_value=[]):
+            empty_plan = [item for item in gc.gc_plan(automatic=True)
+                          if item["path"] == str(restored)]
+        self.assertEqual(len(empty_plan), 1)
+        shutil.copytree(saved, restored, dirs_exist_ok=True)
+        shutil.rmtree(saved)
+        with patch.object(gc, "gc_plan", return_value=empty_plan):
+            self.assertIn("estimate of 0 bytes of file data", self._auto_preview())
+        with patch.object(gc, "gc_candidates", return_value=iter(empty_plan)), \
+                patch.object(gc, "clear_tree", side_effect=AssertionError("must not recurse")):
+            self.assertEqual(self._auto_gc(), [])
+        self.assertEqual((restored / "draft.local").read_bytes(), b"x" * 16384)
 
 
 class BlockedOwnPr(OwnPr):

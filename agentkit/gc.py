@@ -633,7 +633,7 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
     One whose run left no record, a day after its last use (`last_used`): the line's
     scratch, a seat's own checkout, or one whose run never wrote its `run.json` -- unless one
     is being written, somebody is in the run's directory, or it holds work not yet committed
-    (`orphan_removal`).  A record that
+    (`holds_work`, or under automatic collection any entry in a folder without `.git`).  A record that
     cannot be read is still a record.
     And a run that passed and whose delivery
     ended without a merge -- the merge failed, or none was asked for -- a week after it
@@ -647,11 +647,26 @@ def stale_worktree(wt, now, paths, left, *, automatic=False):
         return None
     directory = config.RUNS / wt.name
     if not retention.present(directory / "run.json"):
-        if (not record.writing(directory) and not retention.busy(directory, paths)
-                and retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
-                and (how := orphan_removal(wt, automatic=automatic))):
+        if record.writing(directory) or retention.busy(directory, paths):
+            return None
+        if automatic:
+            empty = orphan_empty(wt)
+            if empty is None:
+                return None
+            if empty:
+                if retention.expired(wt.lstat().st_mtime, now, retention.EPHEMERAL_AGE):
+                    return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
+                            "why": "no run record", "empty": True}
+                return None
+        elif not os.path.lexists(os.path.join(wt, ".git")):
+            if retention.expired(wt.lstat().st_mtime, now, retention.EPHEMERAL_AGE):
+                return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
+                        "why": "no run record"}
+            return None
+        if (retention.expired(last_used(wt), now, retention.EPHEMERAL_AGE)
+                and not holds_work(wt)):
             return {"action": "remove", "kind": "orphan-worktree", "path": str(wt),
-                    "why": "no run record", **({"empty": True} if how == "empty" else {})}
+                    "why": "no run record"}
         return None
     state = retention.read_json(directory / "run.json")
     finished = (state or {}).get("finished_at")
@@ -694,29 +709,21 @@ def last_used(wt):
     return max(times)
 
 
-def orphan_removal(wt, *, automatic=False):
-    """How an orphan folder under ~/.agentkit/wt may go, or None to keep it: `'empty'` for an
-    empty folder with no `.git` under automatic collection, `'tree'` for a disposable Git
-    worktree (or a manual pass taking a folder whose `.git` went first).
-
-    Under automatic collection, lacking `.git` never authorizes recursion: a plain folder may
-    hold drafts, links or nested repositories, so only a readable, genuinely empty directory
-    is eligible, removed with `rmdir`.
-    """
-    if not automatic:
-        if not os.path.lexists(os.path.join(wt, ".git")):
-            return "tree"
-        return None if holds_work(wt) else "tree"
+def orphan_empty(wt):
+    """Under automatic collection, inspect `wt` before invoking Git so plain folders never
+    have links followed or files read: True when `.git` is absent and the folder is empty,
+    False when `.git` exists (Git worktree checks decide), None when `.git` is absent and the
+    folder holds anything or cannot be inspected."""
     try:
         with retention.reading(wt, directory=True) as fd:
             try:
                 os.lstat(".git", dir_fd=fd)
+                return False
             except FileNotFoundError:
                 with os.scandir(fd) as entries:
-                    return "empty" if next(entries, None) is None else None
+                    return True if next(entries, None) is None else None
     except OSError:
         return None
-    return None if holds_work(wt) else "tree"
 
 
 def holds_work(wt):
@@ -1506,9 +1513,12 @@ def gc(report, automatic=False):
                         paths = retention.process_paths()   # before our own lock is open
                         with (record.recovery_lock(directory) if retention.present(directory)
                               else nullcontext()):
+                            if item.get("empty") and not orphan_empty(path):
+                                continue
                             rechecked = stale_worktree(path, time.time(), paths, leftovers(),
                                                        automatic=automatic)
-                            if not rechecked or rechecked["kind"] != item["kind"]:
+                            if (not rechecked or rechecked["kind"] != item["kind"]
+                                    or (item.get("empty") and not rechecked.get("empty"))):
                                 continue
                             if item["kind"] == "unmerged-worktree":
                                 state = retention.read_json(directory / "run.json") or {}
