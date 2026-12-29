@@ -136,9 +136,13 @@ class ClaimOnce(Sandbox):
             gitcall.git(repo, *line.split())
         (config.STATE / "setup").mkdir()
         self.me["repo"] = str(repo)
+        other = self.put("other", 11, state="queued", queued_at=2, launched_session="docs")
         with patch.object(machine_setup, "tick") as start, gate.admission():
             self.assertFalse(gate.claim_slot(self.me, room))
             self.assertEqual(self.me["slot_wait_reason"], "waiting for acme's setup on this machine")
+            record.save_state(config.RUNS / "me", self.me)
+            self.assertEqual(gate.slot_queue()[2], ["other"])   # it holds no other project's run
+            self.assertTrue(gate.claim_slot(other, room))
             with patch.object(machine_setup, "HOLD", 0):    # one that hangs
                 self.assertFalse(machine_setup.pending(repo))
             with patch("time.sleep", lambda _: machine_setup.run(repo)), self.assertRaises(KeyError), \
