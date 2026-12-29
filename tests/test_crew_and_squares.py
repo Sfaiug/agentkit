@@ -21,6 +21,7 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
@@ -234,19 +235,24 @@ class CrewAndSquares(Sandbox):
             self.assertEqual(os.waitpid(child, 0), (child, 0))
             copy.assert_called_once()
 
-    def test_preparation_and_updates_stop_encoding_at_the_report_limit(self):
+    def test_preparation_and_updates_release_inputs_at_the_report_limit(self):
+        discarded = []
+
         class Lines(list):
             def __iter__(self):
+                discarded.append(weakref.ref(self))
                 yield "x" * activity._LIMIT
                 raise AssertionError("kept expanding an oversized report")
 
         directory = self.ended("checks")
         with activity.progress(directory, "test", line=Lines([1])) as show:
+            self.assertIsNone(discarded[-1]())
             show(child=22)
             self.assertEqual(activity.current(directory), [])
         with activity.progress(directory, "test") as show:
             show(child=22)
             show(child=33, lines=Lines([1]))
+            self.assertIsNone(discarded[-1]())
             self.assertEqual(activity.current(directory), [])
             show(child=44)
             self.assertEqual(activity.current(directory), [("test", 10000, {"child": 44})])
@@ -256,10 +262,32 @@ class CrewAndSquares(Sandbox):
                     other(child=66)
             self.assertEqual(activity.current(directory), [])
 
+    def test_details_changing_during_encoding_do_not_interrupt_a_check(self):
+        class Lines(list):
+            def __iter__(self):
+                details["finished"] = True
+                return super().__iter__()
+
+        directory = self.ended("checks")
+        for prepare in (activity.scope, activity.progress):
+            details = {"lines": Lines(["first"])}
+            with prepare(directory, "test", details=details):
+                self.assertEqual(activity.current(directory), [])
+        with activity.progress(directory, "test") as show:
+            show(child=22)
+            details = {"lines": Lines(["first"])}
+            show(child=33, details=details)
+            self.assertEqual(activity.current(directory), [])
+            with patch.object(json.JSONEncoder, "iterencode", side_effect=record.StopRequested), \
+                    self.assertRaises(record.StopRequested):
+                show(child=44)
+
     def test_failed_attempt_updates_leave_no_old_or_partial_report(self):
         directory = self.ended("checks")
+        cycle = []
+        cycle.append(cycle)
         with activity.progress(directory, "test") as show:
-            for value in (object(), float("nan"), "x" * activity._LIMIT):
+            for value in (object(), float("nan"), "x" * activity._LIMIT, cycle):
                 show(child=22)
                 self.assertEqual(len(activity.current(directory)), 1)
                 show(child=value)

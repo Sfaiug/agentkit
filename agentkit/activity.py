@@ -30,7 +30,8 @@ _LIMIT = 4096
 # failed unlink never matches the scope's VMA range in /proc/<pid>/map_files.
 _SPAN = ((_LIMIT - 1) // mmap.PAGESIZE + 2) * mmap.PAGESIZE
 _MAX_PID = 1 << 22    # Linux PID_MAX_LIMIT
-_ERRORS = (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError, MemoryError,
+# Iterating shared details can raise RuntimeError if a dictionary changes size.
+_ERRORS = (OSError, ValueError, TypeError, RuntimeError, OverflowError, AttributeError, MemoryError,
            ctypes.ArgumentError)
 _CLEAR = bytes(_LIMIT)
 _PROGRESS = ".progress.json"
@@ -80,9 +81,10 @@ def _copy(write, address, data):
 
 def _encode(row, *, changing=False):
     limit = _LIMIT - _DIGEST if changing else _LIMIT
-    # A small list of references can expand to arbitrarily large JSON.
+    # Stopping early leaves the encoder's circular reference table holding the
+    # entire input until GC. The byte and recursion limits already reject cycles.
     data = bytearray()
-    for chunk in json.JSONEncoder(allow_nan=False).iterencode(row):
+    for chunk in json.JSONEncoder(allow_nan=False, check_circular=False).iterencode(row):
         if len(data) + len(chunk) > limit:
             raise ValueError("activity too large")
         data.extend(chunk.encode("ascii"))
@@ -143,9 +145,9 @@ def _report(run_dir, kind, identity, changing):
 
     try:
         try:
-            work = Work(kind, 0 if changing else time.time(), identity)
             # Snapshot caller-owned values once, before acquiring the mapping.
-            base = Work(*json.loads(_encode(work), object_pairs_hook=waiter._strict))
+            data = _encode(Work(kind, 0 if changing else time.time(), identity))
+            base = Work(*json.loads(data, object_pairs_hook=waiter._strict))
             folder = Path(run_dir) / _FOLDER
             if os.getpid() == owner and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
@@ -164,6 +166,7 @@ def _report(run_dir, kind, identity, changing):
                 path = final
         except _ERRORS:
             release()
+        del kind, identity    # don't retain discarded inputs in the suspended generator
         yield show if changing else None
     finally:
         release()
