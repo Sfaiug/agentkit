@@ -710,18 +710,21 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     tree = _workspace(clean, cwd) if thrown else set()
     writable = _writable(clean, cwd, out_dir, state, places, logins, thrown=thrown)
     # Mount the real target too: a sandbox HOME often links the account's login.
-    targets = set()
+    targets, secret_targets = set(), set()
     try:
         homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
         secrets = _secrets(clean, cwd) if home_overlay else set()
         for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden), *secrets]:
             try:
-                targets.add(path.resolve(strict=True))
+                target = path.resolve(strict=True)
             except PermissionError:
                 raise
             except (OSError, RuntimeError):
                 # Missing, looping or under a file: nothing to hide there.
                 continue
+            targets.add(target)
+            if path in secrets:
+                secret_targets.add(target)
     except PermissionError as exc:
         # The command could open a closed directory it owns, so what it holds stays unknown.
         real = Path(os.path.realpath(exc.filename))
@@ -730,13 +733,12 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
     folders, files = {path for path in targets if path.is_dir()}, []
-    secrets = {path.resolve() for path in secrets}
     for path in sorted(targets):
         # Inside a hidden folder it is gone already, and no mount point can be made there.
         if any(parent in folders for parent in path.parents):
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
-        if path in folders - secrets:
+        if path in folders and path not in secret_targets:
             cmd.extend(["--tmpfs", str(path), *(() if path in writable else ("--remount-ro", str(path)))])
         elif not path.is_char_device():    # /dev/null, where a store is told to keep nothing, stays one
             files.append(path)

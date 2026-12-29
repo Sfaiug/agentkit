@@ -81,6 +81,7 @@ class ChecksBoxed(unittest.TestCase):
         for name in ("secrets", "env"):
             (account / name / "v2").mkdir(mode=0o700, parents=True)
             (account / name / "api").symlink_to("v2")
+            (account / name / "old").symlink_to("old")    # a loop must not stop another project's check
             (account / name / "linked").symlink_to(self.root / name)    # to a file kept elsewhere
             (project / name).symlink_to(account / name / "api")
             files += [account / name / "acme", project / name / "acme", self.root / name]
