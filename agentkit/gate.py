@@ -3112,8 +3112,10 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
-    suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    own whole run.  All but that whole run get the recorded times as delivery hands them
+    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Then as one piece with
+    `AK_ONLY` listing named tests (one, and two where the suite holds them), which must pass and
+    name just those as run (`AK_RAN`) with none failed
     (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
     its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
     just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
@@ -3123,6 +3125,7 @@ def check_suite_pieces(_argv=()):
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
     env = suite_env()
+    times = suite_times.handed(Path.cwd())
 
     def reported(path):
         # Each nonblank line as written, byte for byte, as often as written: a line ends at a
@@ -3135,9 +3138,15 @@ def check_suite_pieces(_argv=()):
             errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
+        def timed(label):
+            # A copy each: what one run writes there reaches no other.
+            path = Path(scratch, f"{label}-AK_TIMES")
+            path.write_text(times)
+            return {**env, "AK_TIMES": str(path)}
+
         files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
-            **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
+            **timed(index), "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
         if any([piece.wait() for piece in pieces]):
             raise SystemExit(1)
@@ -3159,7 +3168,8 @@ def check_suite_pieces(_argv=()):
             box["AK_ONLY"].write_bytes(
                 "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
             code = subprocess.run(["bash", "-c", command], env={
-                **env, "AK_SHARD": "1/1", **{key: str(path) for key, path in box.items()}
+                **timed(label), "AK_SHARD": "1/1",
+                **{key: str(path) for key, path in box.items()}
             }).returncode
             return code, {key: set(reported(box[key]))
                           for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
@@ -3210,9 +3220,12 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
             "everything when unset. Use the test runner's own sharding where it has one: "
             "jest, vitest and playwright take `--shard=k/N`; pytest can select by a "
-            "conftest option. Otherwise split the test file list by position. Pieces share "
-            "no temp dir, port, database or other file; together they run every test exactly "
-            "once.\n\n"
+            "conftest option. Otherwise split the test file list by position. Where the runner can "
+            "split by duration, balance the pieces by the file `AK_TIMES` names, ak's frozen "
+            "JSON map of each test's recorded label to its seconds, the same for every piece "
+            "and possibly empty. A test without a time there still runs; where the runner's own "
+            "split is safer, use that. Pieces share no temp dir, port, database or other file; "
+            "together they run every test exactly once.\n\n"
             f"For ak to know its tests, {suite_times.RUNNER}. It names them one a line, in the "
             "names the suite itself writes: each test it ran in the file `AK_RAN` names, "
             "each that failed in the file `AK_FAILED` names, and a test file that cannot be "
@@ -3222,9 +3235,10 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "written only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
-            "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
-            "listing named tests (which must pass), one none of them named, and both together.\n")
+            "`AK_SHARD=1/1` without `AK_TIMES`, which must pass and name each of its tests once: "
+            "the pieces together must name just those, each once. Last, the line as one piece with "
+            "`AK_ONLY` listing named tests (which must pass), one none of them named, and "
+            "both together.\n")
     try:
         handback.start_followups(state, directory, log, split={
             "command": command, "text": text, "check": check, "cost": str(path)})
