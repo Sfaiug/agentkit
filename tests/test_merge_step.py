@@ -1244,6 +1244,141 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         refused(lambda _r: (rt_live.rename(rt_bak), rt_alt.rename(rt_live)),
                 lambda _r: (rt_live.rename(rt_alt), rt_bak.rename(rt_live)), repo=rt)
 
+    def test_upstream_sha_refuses_worktree_and_empty_include_overrides(self):
+        project, wt = self.root / "team", self.root / "work"
+        nested = wt / "origin"
+        for repo in (project, wt, nested):
+            run.git(self.root, "init", "-b", "main", str(repo))
+            run.git(repo, "commit", "--allow-empty", "-m", repo.name, env=gitcall.STAMP)
+        expected, other = (run.git(r, "rev-parse", "HEAD") for r in (project, nested))
+        self.assertNotEqual(expected, other)
+        run.git(wt, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        run.git(wt, "config", "remote.origin.url", "../team")
+        real_run = gitcall.run_capped
+
+        def around(hide, restore=None, repo=wt):
+            def intercept(cmd, *args, **kwargs):
+                if "ls-remote" not in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                hide(repo)
+                try:
+                    return real_run(cmd, *args, **kwargs)
+                finally:
+                    if restore:
+                        restore(repo)
+            return intercept
+
+        def refused(hide, restore, repo=wt):
+            with patch.object(gitcall, "run_capped", side_effect=around(hide, restore, repo)):
+                self.assertIsNone(transitions.upstream_sha(repo, "origin/main"))
+
+        def status_lock(repo):
+            lock = gitcall.git_dir(repo) / "index.lock"
+            lock.write_bytes(b"")
+            lock.unlink()
+            run.git(repo, "status", "--short", env={"GIT_OPTIONAL_LOCKS": "1"})
+
+        # Ordinary projects without worktreeConfig enabled never ask git_dir and tolerate status locks.
+        for enabled in (None, "false"):
+            if enabled is not None:
+                run.git(wt, "config", "extensions.worktreeConfig", enabled)
+            with patch.object(gitcall, "run_capped", side_effect=around(status_lock)):
+                self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            with patch.object(gitcall, "git_dir", side_effect=AssertionError("no git_dir")):
+                self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        run.git(wt, "config", "extensions.worktreeConfig", "true")
+        with patch.object(gitcall, "run_capped", side_effect=around(status_lock)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+
+        # Transient worktree override: first when config.worktree is absent, then when it exists empty.
+        add_empty = lambda r: run.git(r, "config", "--worktree", "--add", "remote.origin.url", "")
+        unset_wt = lambda r: run.git(r, "config", "--worktree", "--unset-all", "remote.origin.url")
+        refused(add_empty, unset_wt)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(add_empty, unset_wt)
+
+        # Initially empty included file (absolute, relative, and tilde) modified and emptied again.
+        own = gitcall.git_dir(wt)
+        profiles, rel_inc = self.root / "default", own / "local.cfg"
+        profiles.touch()
+        rel_inc.touch()
+        for target_file, setting in ((profiles, str(profiles)), (rel_inc, "local.cfg")):
+            run.git(wt, "config", "--worktree", "include.path", setting)
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            refused(lambda _r, f=target_file: run.git(wt, "config", "--file", str(f), "remote.origin.url", ""),
+                    lambda _r, f=target_file: run.git(wt, "config", "--file", str(f), "--unset-all", "remote.origin.url"))
+            run.git(wt, "config", "--worktree", "--unset-all", "include.path")
+
+        home_inc = self.root / "home.cfg"
+        home_inc.touch()
+        run.git(wt, "config", "--worktree", "include.path", "~/home.cfg")
+        with patch.dict(os.environ, HOME=str(self.root)):
+            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+            refused(lambda _r: run.git(wt, "config", "--file", str(home_inc), "remote.origin.url", ""),
+                    lambda _r: run.git(wt, "config", "--file", str(home_inc), "--unset-all", "remote.origin.url"))
+        run.git(wt, "config", "--worktree", "--unset-all", "include.path")
+
+        # Relinked config.worktree (direct and chained) and edited symlink target are refused.
+        offline = self.root / "offline"
+        run.git(wt, "config", "--file", str(offline), "remote.origin.url", "")
+        worktree = own / "config.worktree"
+        mid = self.root / "mid"
+        def select(link, target):
+            tmp = link.parent / f".{link.name}.new"
+            tmp.symlink_to(target)
+            tmp.replace(link)
+        select(worktree, profiles)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(lambda _r: select(worktree, offline), lambda _r: select(worktree, profiles))
+        refused(lambda _r: run.git(wt, "config", "--file", str(profiles), "remote.origin.url", ""),
+                lambda _r: run.git(wt, "config", "--file", str(profiles), "--unset-all", "remote.origin.url"))
+        select(mid, profiles)
+        select(worktree, mid)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(lambda _r: select(mid, offline), lambda _r: select(mid, profiles))
+        worktree.unlink()
+
+        # Timeout retry aborts before the second ls-remote if config.worktree changed.
+        attempts = []
+        def write_on_timeout(cmd, *args, **kwargs):
+            if "ls-remote" in cmd:
+                attempts.append(cmd)
+                add_empty(wt)
+                unset_wt(wt)
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return real_run(cmd, *args, **kwargs)
+        with patch.object(gitcall, "run_capped", side_effect=write_on_timeout), patch.object(gitcall.time, "sleep"):
+            self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))
+        self.assertEqual(len(attempts), 1)
+
+        # Linked worktree uses its own git_dir, tolerates status locks, and refuses overrides/.git swaps.
+        linked, decoy = self.root / "linked", self.root / "decoy"
+        run.git(wt, "worktree", "add", "-b", "topic", str(linked))
+        run.git(wt, "worktree", "add", "-b", "decoy", str(decoy))
+        nested_linked = linked / "origin"
+        run.git(self.root, "init", "-b", "main", str(nested_linked))
+        run.git(nested_linked, "commit", "--allow-empty", "-m", "nested", env=gitcall.STAMP)
+        with patch.object(gitcall, "run_capped", side_effect=around(status_lock, repo=linked)):
+            self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
+        refused(add_empty, unset_wt, repo=linked)
+        linked_own = gitcall.git_dir(linked)
+        linked_rel = linked_own / "extra.cfg"
+        linked_rel.touch()
+        run.git(linked, "config", "--worktree", "include.path", "extra.cfg")
+        self.assertEqual(transitions.upstream_sha(linked, "origin/main"), expected)
+        refused(lambda _r: run.git(linked, "config", "--file", str(linked_rel), "remote.origin.url", ""),
+                lambda _r: run.git(linked, "config", "--file", str(linked_rel), "--unset-all", "remote.origin.url"),
+                repo=linked)
+        run.git(decoy, "config", "--worktree", "remote.origin.url", "")
+        saved_dotgit = (linked / ".git").read_bytes()
+        decoy_dotgit = (decoy / ".git").read_bytes()
+        def write_dotgit(data):
+            tmp = linked / ".git.new"
+            tmp.write_bytes(data)
+            tmp.replace(linked / ".git")
+        refused(lambda _r: write_dotgit(decoy_dotgit), lambda _r: write_dotgit(saved_dotgit), repo=linked)
+
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
         lp, run_dir, _ = make_loop(self.root, wt)
