@@ -6,7 +6,7 @@ walk ends so a rename between trees cannot earn the same blocks twice, even with
 one filesystem timestamp tick.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes
 import os
 from pathlib import Path
@@ -82,10 +82,12 @@ def estimate(plan):
                         raise OSError("directory mount changed")
                     with os.scandir(read) as listing:
                         for entry in listing:
-                            # Stream files now and close the listing before descending.
+                            # Defer only known directories. Verify unknown types as they arrive.
                             planned.setdefault(entry.name, {})["."] = True
-                            if not retention.maybe_dir(entry):
-                                yield entry.name, planned.pop(entry.name)
+                            with suppress(OSError):
+                                if entry.is_dir(follow_symlinks=False):
+                                    continue
+                            yield entry.name, planned.pop(entry.name)
             except OSError:
                 incomplete = True
         # A failed listing can still allow lookup of explicitly planned names.

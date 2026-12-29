@@ -4,7 +4,7 @@ Offline. Checkouts are tiny git repos under the test's own HOME, and nothing her
 the real ~/.agentkit. Pids are either dead or this process; nothing signals anything.
 """
 
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
@@ -187,12 +187,17 @@ class GcSweep(Sandbox):
         (bad / "other").write_bytes(b"x" * 8192)
         scan, mount = os.scandir, file_blocks._mount
 
-        def denied(fd):
+        @contextmanager
+        def faulty_listing(fd):
             if os.path.samestat(os.fstat(fd), bad.stat()):
                 raise PermissionError
-            return scan(fd)
+            with scan(fd) as entries, patch.object(os.DirEntry, "is_dir", side_effect=OSError), \
+                    patch.object(os, "open", wraps=os.open) as opened:
+                yield entries
+                # Unknown types must be inspected before the listing closes.
+                self.assertIn(good.name, [call.args[0] for call in opened.call_args_list])
 
-        with patch.object(os, "scandir", denied):
+        with patch.object(os, "scandir", faulty_listing):
             self.assertIn(expected, self.estimate(tree))
             size = (bad / "other").stat().st_blocks * 512
             self.assertIn(f"incomplete estimate of {size} bytes of file data",
@@ -226,20 +231,15 @@ class GcSweep(Sandbox):
         self.assertEqual(parent.lstat().st_atime, 1000)
 
     def test_a_file_moving_between_planned_directories_cannot_count_twice(self):
-        first, second = self.root / "first", self.root / "second"
-        for folder in (first, second):
-            folder.mkdir()
-        data = first / "data"
-        data.write_bytes(b"d" * 8192)
         scan = os.scandir
 
         def moving(fd):
-            if os.path.samestat(os.fstat(fd), second.stat()):
-                data.rename(second / "data")
+            if os.path.samestat(os.fstat(fd), self.other.stat()):
+                (self.repo / "tracked").rename(self.other / "data")
             return scan(fd)
 
         with patch.object(os, "scandir", moving):
-            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(first, second))
+            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(self.repo, self.other))
 
     def test_invalid_gc_flags_are_refused_before_planning(self):
         with patch.object(gc, "sweep_plan", side_effect=AssertionError("manual sweep")), \
