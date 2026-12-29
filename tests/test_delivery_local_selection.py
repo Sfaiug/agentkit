@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.live_runs import LiveRuns  # noqa: E402
-from agentkit import config, deliver, land, record, round_tests, suite_times  # noqa: E402
+from agentkit import config, deliver, history, land, record, round_tests, suite_times  # noqa: E402
 
 LINE = "sh suite.sh"
 ACCENTED = ".merge-de0f8495f88f7d1d9755b9aea1df1ff226f0884fd7526aee637a686718cdc5d4.lock"
@@ -61,6 +61,28 @@ class LocalSelection(LiveRuns):
                 with patch.object(land, "red_tests", return_value=[]) as red:
                     self.assertEqual(round_tests.chosen(lp), (LINE, [new]))
                     red.assert_called_once_with(turn, tree)
+
+    def test_a_siblings_edits_cannot_promote_a_rename_with_a_stale_time(self):
+        other = self.root / "other"
+        self.git(self.root, "clone", "-q", self.repo, other)
+        (other / "billing.py").touch()
+        self.git(other, "add", ".")
+        self.git(other, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "billing")
+        (self.repo / "api.py").rename(self.repo / "renamed.py")
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {LINE}\n---\n")
+        (self.repo / "shop.py").write_text("other()")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "rename and edit shop")
+        lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=self.base,
+                             state=dict(repo=str(self.repo), worktree=str(self.repo), target_sha=self.base))
+        suite_times._path(suite_times.snapshot(self.repo)[0]).write_text('{"renamed.py":150,"other.py":200}')
+        past = [("earlier", "renamed.py", {"billing.py"}, 1)]
+        with patch.object(history, "round_audit", return_value=({}, past)):
+            self.assertEqual(round_tests.chosen(lp), (LINE, ["other.py"]))
+            with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                            GIT_INDEX_FILE=str(other / ".git/index")):
+                self.assertEqual(round_tests.chosen(lp), (LINE, ["other.py"]))
 
     def test_diff_keeps_distinct_byte_names_beside_a_literal_replacement_character(self):
         paths = (b"test_\xff.py", b"test_\xfe.py", b"test_\xef\xbf\xbd.py", b"a\rb", b"a\nb")

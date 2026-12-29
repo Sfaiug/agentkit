@@ -316,9 +316,25 @@ def origins(cwd, base):
     return found
 
 
+def runner_path(name):
+    """AK_ONLY takes one UTF-8 path per line. Surrogates preserve Git bytes only in memory."""
+    return not re.search(r"[\n\ud800-\udfff]", name)
+
+
+def _unchanged(checkout, sha, env):
+    try:
+        return (gitcall.git(checkout, "rev-parse", "--verify", "HEAD", env=env) == sha
+                and not gitcall.git(checkout, "status", "--porcelain", "--untracked-files=normal", env=env)
+                and not gitcall.hidden_edits(checkout, env, lambda path: True))
+    except gitcall.Stopped:
+        raise
+    except config.Error:
+        return False
+
+
 def timed(cwd, versions, command):
     """For each (ref, files) of `versions`, {file: seconds} the suite `command` printed running
-    just those files (`AK_ONLY`) at that commit on this machine, in one clone of `cwd`: each
+    just those files (`AK_ONLY`) at that commit on this machine, in a fresh clone of `cwd`: each
     file's own, whatever became of the others.  A run that moved or edited its checkout timed
     something else, and times none.  None is kept (`keep`): an older commit lacks the files the
     change adds, and would drop their times from the record."""
@@ -328,26 +344,35 @@ def timed(cwd, versions, command):
     source_env = gitcall.base_env(cwd)
     _, times = snapshot(cwd, env=source_env)
     config.ensure_dirs()
-    with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
-        checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
-        gitcall.clone_borrowing(cwd, checkout, "--no-checkout", env=source_env)
-        env = gitcall.base_env(checkout)
-        for ref, files in versions:
-            sha = gitcall.git(cwd, "rev-parse", "--verify", f"{ref}^{{commit}}", env=source_env)
-            gitcall.git(checkout, "checkout", "--quiet", "--force", "--detach", sha, env=env)
-            gitcall.git(checkout, "clean", "-fdqx", env=env)
+    for ref, files in versions:
+        only = "".join(f"{name}\n" for name in files if runner_path(name))
+        if not only:
+            found.append({})
+            continue
+        sha = gitcall.git(cwd, "rev-parse", "--verify", f"{ref}^{{commit}}", env=source_env)
+        with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
+            checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
+            gitcall.clone_borrowing(cwd, checkout, "--no-checkout", env=source_env)
+            env = gitcall.base_env(checkout)
+            gitcall.git(checkout, "checkout", "--quiet", "--detach", sha, env=env)
+            if not _unchanged(checkout, sha, env):
+                found.append({})
+                continue
+            # The box sees the private Git directory even under /tmp. Its default list
+            # writer uses the caller's locale, which need not encode Git's UTF-8 names.
+            listed = checkout / ".git/AK_ONLY"
+            with listed.open("x", encoding="utf-8") as fh:
+                fh.write(only)
+            suite_env = {**gate.suite_env(env), "AK_ONLY": str(listed), "AK_SHARD": "1/1"}
             with log.open("wb") as output:
                 # `ran`: a runner given AK_ONLY may name what it ran in AK_RAN, as every other
                 # run of named tests lets it.
                 worker.boxed(["bash", "-c", command], 3600 * record.CEILING_HOURS,
-                             cwd=str(checkout), env={**gate.suite_env(env), "AK_SHARD": "1/1"},
-                             times=times, only=list(files), ran=[], activity=log, output=output,
+                             cwd=str(checkout), env=suite_env, times=times, ran=[],
+                             activity=log, output=output,
                              silence=60 * record.SILENCE_MINUTES, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)
-            kept = (gitcall.git(checkout, "rev-parse", "--verify", "HEAD", check=False, env=env) == sha
-                    and gitcall.git_out(checkout, "status", "--porcelain", "--untracked-files=normal",
-                                        env=env) == (0, ""))
-            found.append(measured(log) if kept else {})
+            found.append(measured(log) if _unchanged(checkout, sha, env) else {})
     return found
 
 
