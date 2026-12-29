@@ -37,7 +37,7 @@ class ExecutorTextIgnored(unittest.TestCase):
         directory = self.root / "run"
         directory.mkdir()
         state = {"run_id": "executor-text", "title": "Fixture", "state": "running",
-                 "scratch": True, "repo": "none", "worktree": str(workspace),
+                 "scratch": True, "repo": "none", "worktree": str(workspace), "notify_sink": "dry-run",
                  "base": "main", "base_sha": "abc123", "branch": "ak/fix-api",
                  "executor": "opus", "reviewer": "astra", "rounds": 1, "round_summaries": []}
         self.lp = run.Loop(config.load(), directory, state, {}, lambda _s: None, workspace,
