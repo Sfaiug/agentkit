@@ -6,8 +6,8 @@ are the fixture's.  The clock moves forward to age files, since utime cannot bac
 inode's change time.
 """
 
+from datetime import datetime
 import errno
-import json
 import os
 from pathlib import Path
 import re
@@ -156,20 +156,35 @@ class GcHome(Sandbox):
                 self.assertTrue(gc.gc_due())
 
     def test_a_disk_a_pass_leaves_short_pages_the_owner_once_a_day(self):
-        self.now = (self.now // DAY + 2) * DAY + DAY / 2
+        self.now = datetime(2026, 1, 15, 12).timestamp()
+        posts = []
 
-        def pages(free, hours):
-            self.now += hours * 3600 + 1
-            with patch.object(gc.host, "disk_use", return_value=((100 - free) * 1024, 100 * 1024)):
+        def post(payload, place, message, receipt):
+            posts.append(payload["content"])
+            receipt.update(status="pending" if len(posts) == 1 else "delivered")
+
+        def sweep(free, total=100, hours=1):
+            self.now += hours * 3600
+            with patch.object(gc.host, "disk_use", return_value=((total - free) * 1024, total * 1024)):
                 gc.gc(lambda _: None, automatic=True)
-            return [path.read_text() for path in notify.outbox().glob("*.json")]
-        with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}):
-            self.assertEqual(pages(10, 0), [])
-            [page] = pages(4, 1)
-            self.assertIn("nearly full · 4 G free, no run starts below 5 G", json.loads(page)["text"])
-            self.assertEqual((len(pages(3, 1)), len(pages(3, 24))), (1, 2))
+
+        with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}), \
+                patch.object(notify, "post", side_effect=post):
+            sweep(10)
+            self.assertEqual(posts, [])
+            sweep(4)
+            self.assertIn("nearly full · 4 G free, no run starts below 5 G", posts[0])
+            sweep(8)
+            self.assertEqual(len(posts), 1)
+            with patch.object(notify, "installed_at", return_value=self.now):
+                sweep(2, total=20)
+                sweep(1, total=20)
+            self.assertEqual(len(posts), 2)
+            self.assertIn("2 G free, no run starts below 3 G", posts[1])
+            sweep(3, hours=8)  # past local midnight, less than a day since delivery
+            self.assertEqual(len(posts), 3)
             with patch.object(notify, "page", side_effect=OSError(errno.ENOSPC, "full")) as page:
-                pages(3, 2)
+                sweep(3)
             page.assert_called_once()
 
     def test_without_an_openable_state_dir_no_pass_runs_or_is_scheduled(self):

@@ -10,6 +10,7 @@ import errno
 import fcntl
 import functools
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -69,11 +70,25 @@ def disk_short():
     cleared and the one that may take, or than `DISK_FLOOR_MB`; else None.  On 28 Dec 2026 work
     filled a disk to its end: the write that failed broke its file system, and ak stood still for
     five hours."""
-    disk = host.disk_use(config.HOME) if disk_pressure() else None
+    pressure = disk_pressure()
+    disk = host.disk_use(config.HOME) if pressure else None
     if disk is None:
         return None
-    free, needs = disk[1] - disk[0], max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
+    used, size = disk
+    free = size - used
+    target = max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
+    # Starts resume as soon as pressure lifts, even if two hours of work still won't fit.
+    needs = min(target, size * (100 - pressure[1]) / 100)
     return (free, needs) if free < needs else None
+
+
+def disk_wait():
+    """Keep the wait and the page legible even when rounding would say 5 G free, needs 5 G."""
+    if short := disk_short():
+        free, needs = map(host._g, short)
+        if free == needs:
+            return f"{int(short[0])} M", f"{math.ceil(short[1])} M"
+        return f"{free} G", f"{needs} G"
 
 
 def page_disk_short():
@@ -81,13 +96,13 @@ def page_disk_short():
     has cleared all it may.  What fails here, as the outbox's write on a full disk may, costs the
     pass nothing."""
     with suppress(Exception):
-        if short := disk_short():
-            free, needs = map(host._g, short)
+        if short := disk_wait():
+            free, needs = short
             here = machines.label(machines.HERE)
             line = (f"\U0001f534 the disk of {here if here != machines.HERE else 'this machine'} is "
-                    f"nearly full · {free} G free, no run starts below {needs} G · ak cleared all it "
+                    f"nearly full · {free} free, no run starts below {needs} · ak cleared all it "
                     "may: ask a session what else can go")
-            notify.page(f"disk:{date.fromtimestamp(time.time())}", "disk", line, line=line)
+            notify.page(f"disk:{date.fromtimestamp(time.time())}", "disk", line, line=line, owed=True)
 
 
 def collectible_worktree(directory, state):

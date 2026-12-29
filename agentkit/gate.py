@@ -651,9 +651,9 @@ def _host_admits(state, readings, is_first, holders):
     were retuned again and again, and one held every run for 22 hours of a calm host.  Nothing
     goes past a disk about to fill (`gc.disk_short`)."""
     from . import gc    # here, not at the top: it reaches run
-    if short := gc.disk_short():
-        free, needs = map(host._g, short)
-        return _held(state, f"waiting for disk · {free} G free, needs {needs} G", "disk")
+    if short := gc.disk_wait():
+        free, needs = short
+        return _held(state, f"waiting for disk · {free} free, needs {needs}", "disk")
     if readings is None:    # a run in its own scope starts work beside it; an unplaced one, here
         def units(run):
             return turns._scope_units(s) if turns.scope_is_real(s := run.get("scope")) else ()

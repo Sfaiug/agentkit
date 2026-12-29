@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from agentkit import box, host, config, gc, menu, orch, terminal, watch
+from agentkit import box, channels, host, config, gc, menu, orch, terminal, watch
 from agentkit import record as run_record
 from fixtures import meters
 from fixtures.hand_in import records
@@ -125,8 +125,9 @@ class Sandbox(unittest.TestCase):
                                  "OPENCODE_CONFIG_DIR": str(self.root / ".config/opencode"),
                                  # picks as marked, never by the minute a run's id holds
                                  "AK_PICK_DRAW": ""}))
-        # the owner's commands, never those of the seat the suite happens to be started in
-        os.environ.pop(config.SESSION_ENV, None)
+        # Neither the caller's seat nor the owner's webhook belongs to this HOME.
+        for name in (config.SESSION_ENV, *channels.ENV_NAMES):
+            os.environ.pop(name, None)
         for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, name, self.root / name.lower()))
         # no live harness listing in a throwaway HOME: a background `_keep` child outlives

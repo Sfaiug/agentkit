@@ -176,7 +176,10 @@ class CapacityHostReserve(unittest.TestCase):
             admitted, state = self.claim(readings)
             return None if admitted else (state["slot_wait_reason"], state["slot_wait_kind"])
         self.stack.enter_context(patch.object(config, "STATE", self.root))
+        self.stack.enter_context(patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}))
         self.assertEqual(reason(disk(4)), ("waiting for disk · 4 G free, needs 5 G", "disk"))
+        self.assertEqual(reason(disk(5 - 1 / 1024)),
+                         ("waiting for disk · 5119 M free, needs 5120 M", "disk"))
         for hour in range(168):
             # each day's worst hour is its noon: 1 to 6 G, and an odd day's 90
             fell = (90, *range(1, 7))[hour // 24] if hour % 24 == 12 else 0
@@ -186,6 +189,9 @@ class CapacityHostReserve(unittest.TestCase):
         with patch.object(stuck, "slot_stall", return_value="r"):      # not even one stalled first
             self.assertEqual(reason(disk(11)), ("waiting for disk · 11 G free, needs 12 G", "disk"))
         self.assertIsNone(reason(disk(12)))
+        self.assertEqual(reason(disk(10, total=70)),
+                         ("waiting for disk · 10 G free, needs 10.5 G", "disk"))
+        self.assertIsNone(reason(disk(10.5, total=70)))
         self.assertIsNone(reason(disk(11, total=70)))     # no fuller than any disk may be
 
     def test_cold_start_and_independent_limits_unchanged(self):
