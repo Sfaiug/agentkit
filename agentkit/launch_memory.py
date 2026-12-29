@@ -88,6 +88,9 @@ def _baseline(path, role):
     previous, prior_slot, at = _last_attempt
     key, now = (run_dir, pid), time.time()
     _last_attempt = key, None, now
+    prior = None
+    with suppress(FileNotFoundError):
+        prior = path.lstat()
     state = _receipt(run_dir)
     slot = state.get("slot_started_at")
     mb = None
@@ -103,10 +106,8 @@ def _baseline(path, role):
     if not mb:
         return None
     first = previous != key or (prior_slot != slot if prior_slot is not None else at < slot)
-    with suppress(FileNotFoundError):
-        prior = path.lstat()
-        if stat.S_ISREG(prior.st_mode) and prior.st_mtime >= owner.slot_started_at:
-            first = False
+    if prior and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot:
+        first = False
     return owner, mb, first
 
 

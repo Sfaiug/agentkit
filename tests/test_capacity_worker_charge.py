@@ -151,6 +151,16 @@ class WorkerCharge(Sandbox):
         self.assertEqual(review.identity.step, "reviewer")
         self.assertIsNone(call("reviewer", remote=True))
 
+        def lose_stamp(unit, *, swap):
+            mb = held(unit, swap=swap)
+            self.stamp.unlink()
+            return mb
+
+        self.ready(slot_started_at=NOW - 45)
+        with patch.object(host, "held_mb", lose_stamp):
+            retry = call()
+        self.assertEqual((retry.first, retry.mb), (False, 100))
+
         self.ready(slot_started_at=NOW - 40)
         self.assertFalse(call().first)    # already stamped in this slot
         with patch.object(host, "held_mb", side_effect=RuntimeError):
