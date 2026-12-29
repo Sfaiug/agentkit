@@ -49,10 +49,10 @@ STARTING = 6 * SLOT_POLL    # seconds past launching a worker that a run counts 
 
 
 GATE_POLL = 15      # seconds between a waiting gate's tries for a turn; each rewrites its log line
-# Seconds after which a piece that has a turn asks for no free core at its next look.  The turn's
-# cores were counted as it was taken (`_more`); a look since counts whatever anyone on the host has
-# ready, and in the night of 26 December 2026 found no core free 160 times of 173: 11 turns were
-# held and 6 ran a piece.
+# Seconds after its first look from which a suite's pieces, each with a turn, ask for no free core.
+# The turns' cores were counted as they were taken (`_more`); a look since counts whatever anyone on
+# the host has ready, and in the night of 26 December 2026 found no core free 160 times of 173.
+# Each piece waiting its own half minute, one after another, took 5 to 12 minutes to start them all.
 CORE_WAIT = 30
 
 
@@ -1204,15 +1204,23 @@ def _unlock(slot):
     fcntl.flock(slot, fcntl.LOCK_UN)
 
 
+def _begun_lately(slot, since=None):
+    """Whether the turn open at `slot` was granted, or its piece started, too short a while before
+    `since`, now unless given, for memory to show it: that takes a poll from the file's mtime.  One
+    a poll ahead is from before the clock was set back; one unread may be new."""
+    now = time.time()
+    return ((at := _stamp(slot)) is None
+            or (now if since is None else since) - GATE_POLL < at / 1e9 < now + GATE_POLL)
+
+
 def _held_cost(slot, since):
     """What one piece of the holder of the turn open at `slot` costs, the cgroup it runs in
     (`_say_cost`) and the MiB a sample begun at `since` may not show yet, or None where the file
     says nothing: a holder on code from before 11 Nov 2026.
     One on code from before groups names no cgroup: None in its place.
 
-    A measured piece's memory shows within a poll of its turn's grant or its own start, the
-    file's mtime: until then two holders each took two turns at 500 MiB in the same 1,050 free.
-    An mtime a poll ahead is from before the clock was set back; one unread may be new."""
+    Until a measured piece's memory shows (`_begun_lately`) two holders each took two turns at
+    500 MiB in the same 1,050 free."""
     try:
         said = json.load(slot)
     except (OSError, ValueError):
@@ -1221,8 +1229,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and (
-        (at := _stamp(slot)) is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL)
+    starting = said.get("measured") is True and _begun_lately(slot, since)
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -1613,6 +1620,7 @@ class _GateHold:
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
+        self.asked = None    # when a piece first looked for a free core
         # A turn a piece gives back wakes the piece taking at once, not at the next poll.
         self.lock, self.taking, self.queue = threading.Condition(), threading.Lock(), ExitStack()
 
@@ -1643,7 +1651,8 @@ class _GateHold:
         at once to the next holder in rank.  The place in line lasts from one piece to the next
         while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
+        one more piece (`_piece_fits`) and those begun too lately for memory to show them; a free
+        core only until `CORE_WAIT`, which the suite waits once. It waits for room without
         joining the host's line, since it already holds a turn. The next piece looks once this one
         has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
@@ -1661,7 +1670,7 @@ class _GateHold:
                 if stopped():
                     return None
             try:
-                fits = running_at_check = busy = since = None
+                fits = running_at_check = busy = None
                 while not stopped():
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
@@ -1669,7 +1678,8 @@ class _GateHold:
                         # A stop may have landed while waiting for `self.lock`.
                         if stopped():
                             return None
-                        running, busy = len(self.slots) - len(self.idle), None
+                        pieces, busy = [s for s in self.slots if s not in self.idle], None
+                        running, starting = len(pieces), sum(map(_begun_lately, pieces))
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         if idle and (looked or not cost or not running):
                             with ExitStack() as held:
@@ -1710,10 +1720,11 @@ class _GateHold:
                     if idle:
                         running_at_check = running
                         now = time.monotonic()
-                        if since is None:
-                            since = now
-                        fits = _piece_fits(*cost, self.landing_since,
-                                           waited=now - since >= CORE_WAIT)
+                        if self.asked is None:
+                            self.asked = now
+                        cpus, mem_mb = cost
+                        fits = _piece_fits(cpus, mem_mb * (1 + starting), self.landing_since,
+                                           waited=now - self.asked >= CORE_WAIT)
                         continue
                     if cost:
                         freed = self.more(self.slots, len(self.idle), cost)[0]

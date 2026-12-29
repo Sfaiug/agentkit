@@ -26,6 +26,7 @@ class SiblingMemory(unittest.TestCase):
                 self.assertIsNotNone(first)
                 memory.assert_not_called()
                 cpu.assert_not_called()
+            reserve.age_turns(hold)    # its memory shows
             yield hold, first
         self.assertEqual(gate._heavy_held(), [])
 
@@ -61,6 +62,15 @@ class SiblingMemory(unittest.TestCase):
                 self.assertEqual((cpu.call_count, memory.call_count), (1 + waits, 1 + waits))
                 claim.assert_called_once_with()
                 self.assertEqual(set(hold.slots) - set(hold.idle), {first, second})
+
+    def test_a_piece_counts_a_sibling_begun_too_lately_for_memory_to_show_it(self):
+        for free, waits in ((1999, 1), (2000, 0)):
+            with self.subTest(free=free), self.running() as (hold, first):
+                os.utime(first.fileno())
+                self.sample(free=free, cpu_wanted=0)
+                with patch.object(hold.lock, "wait", side_effect=lambda _: reserve.age_turns(hold)) as wait:
+                    self.assertIsNotNone(hold.take(lambda: wait.call_count > 1))
+                self.assertEqual(wait.call_count, waits)
 
     def test_recheck_without_waiting_when_one_of_two_siblings_finishes(self):
         with self.running() as (hold, first):

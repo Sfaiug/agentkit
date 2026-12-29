@@ -102,7 +102,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                 self.set_rates(check=14, run=3, wait=wait)
                 self.take(held, waits)
 
-    def test_no_free_core_holds_a_piece_for_half_a_minute_and_no_memory_as_long_as_it_lasts(self):
+    def test_no_free_core_holds_a_suite_for_half_a_minute_once_and_no_memory_as_long_as_it_lasts(self):
         meminfo = self.proc / "meminfo"
         # A sibling's end brings a look forward, which can fall just short of the half minute.
         for held_by, wake in ((None, None), (None, 29.9), ("memory", None), ("share", None)):
@@ -129,6 +129,7 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                         self._advance(seconds)
 
                 start, pauses = self.clock, []
+                held.asked = None    # the look above went by another clock than the one below
 
                 def sleep(seconds):
                     pauses.append(seconds)
@@ -139,16 +140,17 @@ class LivePieces(SharedDemandFixture, unittest.TestCase):
                             patch.object(host, "cpu_room", wraps=host.cpu_room) as cpu, \
                             patch.object(host.time, "sleep", side_effect=sleep), \
                             patch.object(held.lock, "wait", side_effect=poll):
-                        for _ in range(2 if held_by is None and not wake else 1):
+                        # The next piece waits out the half minute, and the one after it none.
+                        for looks, soonest, latest in (((3 if wake else 2, 30, 47), (0, 0, 1))
+                                                       if held_by is None else ((2, 600, 620),)):
                             cpu.reset_mock()
                             pauses.clear()
                             begun = self.clock
                             taken = held.take(lambda: waited() > 600)
                             self.assertEqual(taken is not None, held_by is None)
-                            self.assertEqual(cpu.call_count, 3 if wake else 2)
-                            after = pauses[4 * cpu.call_count:]
+                            self.assertEqual(cpu.call_count, looks)
+                            after = pauses[4 * looks:]
                             self.assertTrue(after and all(0.5 <= s <= 1.0 for s in after), after)
-                            soonest, latest = (30, 47) if held_by is None else (600, 620)
                             self.assertTrue(soonest <= waited() <= latest, waited())
                 finally:
                     meminfo.write_text(room)
