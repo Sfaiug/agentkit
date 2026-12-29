@@ -390,16 +390,20 @@ class ChecksBoxed(unittest.TestCase):
 
     def test_declared_writes_inside_home_still_persist(self):
         home = self.root / "home"
-        workspace, out, state = (home / name for name in ("workspace", ".agentkit/runs/check-acme", "state"))
+        workspace, out, state = (home / name for name in (
+            ".agentkit/wt/check-acme", ".agentkit/runs/check-acme", "state"))
         workspace.mkdir(parents=True)
         out.mkdir(parents=True)
         folder = home / ".agentkit/env"
         folder.mkdir()
         (folder / "old").symlink_to("..")
         (folder.parent / "key").write_text("fixture-secret")
+        (folder / "linked").symlink_to(workspace / "key")
+        (workspace / "key").write_text("fixture-secret")
         source = ("from pathlib import Path\n"
                   "old = Path.home() / '.agentkit/env/old'\n"
                   "assert old.is_dir() and not (old / 'key').exists()\n"
+                  "assert not Path('key').read_bytes()\n"
                   f"for place in map(Path, {[str(workspace), str(out), str(state)]!r}):\n"
                   " (place / 'kept').write_text('declared')\n"
                   f"Path({str(home / 'cache')!r}).write_text('temporary')")
@@ -416,6 +420,26 @@ class ChecksBoxed(unittest.TestCase):
         for place in (workspace, out, state):
             self.assertEqual((place / "kept").read_text(), "declared")
         self.assertFalse((home / "cache").exists())
+
+    def test_a_link_back_to_ak_keeps_the_proof_checkout_and_leaves_other_checks_alone(self):
+        config.HOME = self.root / ".agentkit"
+        config.RUNS = config.HOME / "runs"
+        run = self.lp.run_dir = config.RUNS / "check-acme"
+        wt = self.lp.wt = config.WT / run.name
+        self.lp.scratch = False
+        run.mkdir(parents=True)
+        config.SECRETS.mkdir()
+        (config.SECRETS / "old").symlink_to("..")
+        gitcall.git(config.HOME, "init", "-q")
+        (config.HOME / "check.sh").write_text("touch result && printf ready")
+        gitcall.git(config.HOME, "add", "check.sh")
+        gitcall.git(config.HOME, "commit", "-qm", "test", env=gitcall.STAMP)
+        gitcall.git(config.HOME, "worktree", "add", "-q", "--detach", str(wt), "HEAD")
+        with record.scratch(run) as other:
+            Path(other, "closed").mkdir(mode=0)   # walking another check's scratch would fail
+            result = prompts.proof_on(self.lp, "bash check.sh", run / "proof.log", "HEAD")
+        self.assertEqual((result["returncode"], result["output"]), (0, "ready"), result)
+        self.assertFalse((wt / "result").exists())
 
     def test_missing_home_overlay_support_refuses_before_the_check_starts(self):
         bindir = self.root / "bin"

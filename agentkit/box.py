@@ -43,7 +43,7 @@ SUPERVISOR = None if __name__ == "__main__" else Path(__file__).read_text()
 TERM_WAIT = 4
 
 
-def _contents(root):
+def _contents(root, *, skip=()):
     """Every path under root, through linked directories too, each directory once.
 
     A closed directory on the way raises PermissionError: what it holds is unknown."""
@@ -60,6 +60,8 @@ def _contents(root):
             continue
         seen.add(real)
         for entry in entries:
+            if skip and real / entry.name in skip:
+                continue
             found.append(Path(entry.path))
             try:
                 if entry.is_dir():
@@ -153,13 +155,17 @@ def _homes(env, cwd):
     return homes
 
 
-def _secrets(env, cwd):
+def _secrets(homes):
     """ak's own keys, and the repositories' variables, in each home a box covers: their folders and
     all that is in them. A command finds the variables it needs in its environment."""
     from . import config
-    folders = {root / config.PLACES[name] for name in ("SECRETS", "ENV")
-               for root in (config.HOME, *(home / ".agentkit" for home in _homes(env, cwd)))}
-    return folders.union(*map(_contents, folders))
+    roots = {config.HOME, *(home / ".agentkit" for home in homes)}
+    folders = {root / config.PLACES[name] for root in roots for name in ("SECRETS", "ENV")}
+    # A link back to ak must not walk live scratch or checkouts. The box mounts its
+    # own output and checkout over the copy, including a proof's throwaway layers.
+    skip = {Path(root, config.PLACES[name]) for root in map(os.path.realpath, roots)
+            for name in ("RUNS", "TMP", "WT")}
+    return folders.union(*(_contents(path, skip=skip) for path in folders)), skip
 
 
 def _credentials(env, cwd, agent=None):
@@ -579,26 +585,27 @@ def _scratch(out):
 
 
 @contextmanager
-def _blank(files, out_dir):
-    """bwrap's words showing each of `files` empty and read-only: as a regular file, since Codex
-    0.180.0 does not start on a config.toml that is /dev/null, and one with a name, since a box
-    inside this one mounts its own over it. A folder among them they show as a copy with no files: its
-    folders and links stand, so what leads through them still does, and writes go with the box."""
+def _blank(files, out_dir, skip):
+    """Fileless folder copies for _bind and bwrap's words showing files empty and read-only.
+
+    The folders and links stand so what leads through them still does. The blank is a regular
+    file since Codex 0.180.0 does not start on a config.toml that is /dev/null, and has a name
+    since a box inside this one mounts its own over it."""
     with tempfile.TemporaryDirectory(prefix=SCRATCH, dir=out_dir) as scratch:
-        blank, words = Path(scratch, "blank"), []
+        blank, words, copies = Path(scratch, "blank"), [], {}
+        omitted = skip | {Path(scratch)}
         blank.touch(0o600)
+
+        def ignore(directory, names):
+            return [name for name in names if Path(directory, name) in omitted]
+
         for i, path in enumerate(files):
             if path.is_dir():
-                # A link back to .agentkit puts scratch inside the tree being copied.
-                # Skip it and restore the supervisor's output mount over the copy.
-                copy = shutil.copytree(path, f"{scratch}/{i}", symlinks=True, copy_function=lambda *_: None,
-                                       ignore=shutil.ignore_patterns(Path(scratch).name))
-                words += ["--bind", copy, str(path)]
-                if out_dir is not None and path in out_dir.parents:
-                    words += ["--bind", str(out_dir), str(out_dir)]
+                copies[path] = shutil.copytree(path, Path(scratch, str(i)), symlinks=True,
+                                               copy_function=lambda *_: None, ignore=ignore)
             else:
                 words += ["--ro-bind", str(blank), str(path)]
-        yield words
+        yield copies, words
 
 
 @contextmanager
@@ -718,7 +725,7 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
     targets, secret_targets = set(), set()
     try:
         homes = {path.resolve() for path in _homes(clean, cwd)} if home_overlay else set()
-        secrets = _secrets(clean, cwd) if home_overlay else set()
+        secrets, skip = _secrets(homes) if home_overlay else (set(), set())
         for path in [*_credentials(clean, cwd, env.get("SSH_AUTH_SOCK")), *map(Path, hidden), *secrets]:
             try:
                 target = path.resolve(strict=True)
@@ -738,9 +745,10 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
         raise config.Error(f"{closed} is closed to you, so the worker box cannot see what it must "
                            f"hide there; run `chmod u+rx {shlex.quote(str(closed))}`") from None
     folders, files = {path for path in targets if path.is_dir()}, []
+    mounted = folders | writable | tree
     for path in sorted(targets):
-        # Inside a hidden folder it is gone already, and no mount point can be made there.
-        if any(parent in folders for parent in path.parents):
+        # A closer checkout or output mount brings its files back into view.
+        if next((parent for parent in path.parents if parent in mounted), None) in folders:
             continue
         # A folder the command also writes takes its writes, which go when the box ends.
         if path in folders and path not in secret_targets:
@@ -749,8 +757,8 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             files.append(path)
     from . import syncs
     if out_dir is None:
-        cmd[at:at] = _bind({}, writable, homes, tree)[0]
-        with syncs.ignored() as (filtered, fds), _blank(files, out_dir) as blank:
+        with syncs.ignored() as (filtered, fds), _blank(files, out_dir, skip) as (copies, blank):
+            cmd[at:at] = _bind(copies, writable, homes, tree)[0]
             yield [*cmd, *blank, *filtered, "--", *argv], clean, {"pass_fds": fds}
         return
     report = Path(out_dir).resolve() / PROCESSES
@@ -813,14 +821,14 @@ def command(argv, env, out_dir=None, *, cwd=None, state=(), places=(), logins=()
             return False
 
     with _scratch(report.parent) as scratch, \
-            syncs.ignored() as (filtered, fds), _blank(files, report.parent) as blank:
+            syncs.ignored() as (filtered, fds), _blank(files, report.parent, skip) as (copies, blank):
         read, write = os.pipe()
         try:
             # Short aliases allow Unix sockets even when out has a long run id.
             own = _own(scratch, clean, cwd, writable, targets, home_overlay)
-            mounts, overlaid, placed = _bind(own, writable, homes, tree)
+            mounts, overlaid, placed = _bind({**own, **copies}, writable, homes, tree)
             if worktree_view:
-                mounts += _shown(view, {*placed, *homes}, writable, targets, scratch)
+                mounts += _shown(view, {*placed, *homes}, writable, targets - copies.keys(), scratch)
                 folders.add(view[0][0])     # covered, so no place for Go's cache below
             clean["TMPDIR"] = "/var/tmp"
             if not home_overlay:
