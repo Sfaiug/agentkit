@@ -496,6 +496,7 @@ class Limits(unittest.TestCase):
 
     # --- 5: status shows the step and its age --------------------------------
 
+    @patch.dict(os.environ, COLUMNS="100")
     def test_v5f_status_shows_the_current_step_and_its_age(self):
         now = 1_000_000.0
         for name, step, age in (("20260914-1000-a", "executor", 41 * 60),

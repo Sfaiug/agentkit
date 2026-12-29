@@ -207,7 +207,7 @@ class DeliveryWait(unittest.TestCase):
         self.assertNotIn("delivery_wait", record.read_state(self.lp.run_dir))
 
     def _run_block(self, args):
-        with redirect_stdout(io.StringIO()) as buf:
+        with patch.dict(os.environ, COLUMNS="100"), redirect_stdout(io.StringIO()) as buf:
             self.assertEqual(status.cmd_status(args), 0)
         lines = [terminal.plain(line, spaced=True) for line in buf.getvalue().splitlines()]
         run_id = self.lp.run_dir.name
