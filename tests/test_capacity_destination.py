@@ -55,6 +55,15 @@ class CapacityDestination(unittest.TestCase):
         groups = [(Path(group), free, ceiling) for group, free, ceiling, *_ in found["memory_groups"] or ()]
         return groups, found.get("task_room")
 
+    def test_swap_reader_can_distinguish_zero_from_missing(self):
+        counter = self.runs / "memory.swap.current"
+        for value, expected in ((None, None), ("max", None), ("bad", None), ("0", 0), (str(3 * MB), 3)):
+            with self.subTest(value=value):
+                if value is not None:
+                    counter.write_text(value + "\n")
+                self.assertEqual(host._swap_mb(self.runs), expected or 0)
+                self.assertEqual(host._swap_mb(self.runs, missing=None), expected)
+
     def test_a_seat_reads_the_runs_slice_for_a_run_planned_there(self):
         # Before: a seat read its own ceiling, which hides the runs slice's room, and no budget at all.
         self.assertEqual(self.read(()), ([(self.seat, 100, 2000)], None))
