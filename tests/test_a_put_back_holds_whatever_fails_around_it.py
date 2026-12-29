@@ -19,7 +19,7 @@ import sys
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_go_live_retries_install as retries
@@ -72,24 +72,24 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
     def test_a_put_back_cut_off_after_its_exchange_is_finished_not_undone(self):
         before, handed = self.moved(), config.TMP / update.PUT_BACK / "handed"
 
-        def cut(step):
+        def cut(module, name, argv):
+            step = getattr(module, name)
+
             def ends(*args, **kw):
                 step(*args, **kw)
                 raise KeyboardInterrupt
-            return ends
+
+            with patch.object(module, name, ends), self.assertRaises(KeyboardInterrupt):
+                back.main(argv)
+
         with patch.dict(os.environ, QUIET):
-            for argv, module, name in (([], versions, "exchange"), (["--when-broken"], notify, "page"),
-                                       (["--when-broken"], update, "put_back_hand_back")):
-                with patch.object(module, name, cut(getattr(module, name))), \
-                        self.assertRaises(KeyboardInterrupt):
-                    back.main(argv)
-                if name == "exchange":
-                    with patch.object(config, "BEGAN", os.stat(self.clone)):
-                        update.go_live(self.fail)
-                        versions.final(time.time())
-                    with patch.object(versions, "git", return_value=(128, "read error")):
-                        self.assertEqual(back.main(["--when-broken"]), 1)
-                    self.assertEqual(self.head(), before)
+            cut(versions, "exchange", [])
+            with patch.object(config, "BEGAN", os.stat(self.clone)):
+                update.go_live(self.fail)
+                versions.final(time.time())
+            self.assertEqual(self.head(), before)
+            cut(notify, "page", ["--when-broken"])
+            cut(update, "put_back_hand_back", ["--when-broken"])
             told = {**json.loads(handed.read_text()), "told": True}
             handed.write_text(json.dumps(told))     # and a seat told meanwhile is told once
             self.assertEqual(back.main(["--when-broken"]), 0)
@@ -97,6 +97,24 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
         failed = retries.git(self.clone, "for-each-ref", "--format=%(objectname)", update.FAILED)
         self.assertEqual((failed, told["commit"], json.loads(handed.read_text())),
                          (self.new, self.new, told))
+
+    def test_a_keeper_that_swapped_its_own_folder_never_swaps_it_back_on_a_read_error(self):
+        before = self.moved()
+        retries.git(self.clone, "update-ref", update.FAILED + self.new, self.new)
+        versions.exchange(self.clone, versions.kept())
+        os.utime(versions.keep_link(), (1, 1), follow_symlinks=False)
+
+        with patch.object(versions, "git", wraps=versions.git) as read:
+            read.side_effect = lambda *args: (128, "read error") if read.call_count == 1 else DEFAULT
+            self.assertEqual(back.main(["--when-broken"]), 1)
+        ref = versions.repository() / (update.FAILED + self.new)
+        ref.write_text("truncated\n")
+        self.assertEqual(back.main(["--when-broken"]), 1)
+        self.assertEqual(self.head(), before)
+        ref.write_text(self.new + "\n")
+        with patch.dict(os.environ, QUIET):
+            self.assertEqual(back.main(["--when-broken"]), 0)
+        self.assertEqual((self.head(), update._failed()), (before, {self.new}))
 
     def test_a_confirmed_regression_holds_even_after_a_manual_put_back_without_a_seat(self):
         before = self.moved()
@@ -110,6 +128,17 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
         retries.git(seed, "push", "origin", "main")
         self.assertEqual(self.move(), 0)
         self.assertEqual(self.head(), before)
+
+    def test_a_regression_keeps_the_receipt_of_the_line_already_in_the_composer(self):
+        def typed(_run, _state, _key, line, _log, receipt, **_kw):
+            receipt({"line": line})
+
+        update.put_back_hand_back(self.new, "went back by hand")
+        with patch.object(watch, "after_merge_deliver", typed):
+            update._tell_put_back(self.fail)
+        before = update._handed(config.TMP / update.PUT_BACK)
+        update.put_back_hand_back(self.new, "went back", ["FAIL  3: smoke"], config.STATE / "output")
+        self.assertEqual(update._handed(config.TMP / update.PUT_BACK), {**before, "regression": True})
 
     def test_a_kept_version_whose_own_put_back_failed_replaces_a_newer_one(self):
         before = self.moved()
