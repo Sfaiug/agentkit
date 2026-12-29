@@ -196,6 +196,32 @@ class RecordOnlySeat(unittest.TestCase):
         self.assertLessEqual({"session-atoll-beta.json", "hook-atoll-beta.json"},
                              self.after_second)
 
+    def test_help_keeps_the_second_stop_and_removal_together(self):
+        help_text = self.home.ak("orch", "stop", "--help")
+        self.assertEqual(help_text.code, 0, help_text.err)
+        blocks = help_text.out.split("\n\n")
+        self.assertIn("past sessions", blocks[0])
+        self.assertNotIn("stop it again", blocks[0].lower())
+        self.assertIn("Stop it again to remove it.", blocks[2])
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class UnwritableStopMark(unittest.TestCase):
+    def test_a_stop_whose_mark_cannot_be_saved_fails_and_keeps_the_session_live(self):
+        with Home() as home:
+            Seat(home, "acme")
+            blocked = home.path / STATE / "seat-acme.tmp"
+            blocked.mkdir()
+            failed = home.ak("orch", "stop", "acme")
+            self.assertNotEqual(failed.code, 0, failed.out)
+            self.assertEqual(failed.out, "")
+            self.assertIn("could not stop the session acme", failed.err)
+            self.assertEqual(home.tmux("has-session", "-t", "=acme").code, 0)
+            blocked.rmdir()
+            done = home.ak("orch", "stop", "acme")
+            self.assertEqual(done.code, 0, done.err)
+            self.assertEqual(done.out, "stopped acme; reopen it from past sessions\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4532,11 +4532,12 @@ def mark_owner_closed(name):
     The seat stays closed: no hand-back reopens it, and the endings wait for the owner's own
     reopening instead.  A launch under the name clears it again.  A line still owed to the
     harness ended, to go on with what an earlier end cut off (`reopen`, `watch.revive`), goes
-    with it: the reopen after this one goes on with nothing.
+    with it: the reopen after this one goes on with nothing.  Returns whether the mark was saved.
     """
     from . import watch
-    watch.seat_write(name, stopped_at=time.time(), closed_by_owner=True,
-                     usage_wait=None, usage_refusal=None, midturn=None, owed_lines=None)
+    written = watch.seat_write(name, stopped_at=time.time(), closed_by_owner=True,
+                               usage_wait=None, usage_refusal=None, midturn=None, owed_lines=None)
+    return bool(written.get("closed_by_owner") and written.get("stopped_at"))
 
 
 def session_owned_files(name):
@@ -4619,7 +4620,9 @@ def cmd_stop(argv, forget=True):
                     # `closed_by_owner` for the same decision, a pause script's mark as well;
                     # it goes in ahead of the kill, so a hand-back meeting the session gone
                     # finds the seat closed.
-                    mark_owner_closed(name)
+                    if not mark_owner_closed(name):
+                        raise config.Error(f"could not stop the session {name}: "
+                                           "could not save its stop mark")
                     if session:
                         rc, out = tmux_out("kill-session", "-t", f"={name}",
                                            socket=seat_socket(session))
@@ -4643,7 +4646,7 @@ def cmd_stop(argv, forget=True):
                 watch.forget(name)   # its stall record and open question go with the owner's stop
                 stop.release_session(name)
                 if not record:
-                    # tmux alone held it: no record to keep, no number to reopen it
+                    # tmux alone held it: no record to keep, nothing to reopen
                     forget_seat(name, {}, warn)
                     removed = True
             notify.forget_card(name)

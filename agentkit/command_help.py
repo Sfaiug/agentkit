@@ -150,8 +150,8 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
                   "such as the drawing its owner picked: an image or a text capture of a screen.",
                   "ak orch look chart.png"),
     "orch stop": ("usage: ak orch stop NAME",
-                  "Stop a session and keep it among past sessions, which reopen it; stop it again\n"
-                  "to remove it.",
+                  "Stop a session and keep it among past sessions, which reopen it.\n"
+                  "Stop it again to remove it.",
                   "ak orch stop parser-fix"),
     "orch rename": ("usage: ak orch rename [--auto] [OLD] NEW",
                     "Rename a session; omit OLD to rename the session this runs in.\n"
