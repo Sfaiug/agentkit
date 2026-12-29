@@ -503,7 +503,7 @@ def kill_group(proc, run_id=None):
 
 def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=None,
             on_timeout=None, abort=None, stop=None, quiet=None, declared=within_declared_timeout,
-            began=None, on_spawn=None, **kwargs):
+            began=None, on_spawn=None, on_child=None, **kwargs):
     """Run a process group until it exits, goes silent, reaches an optional ceiling, or
     says something that means it will never finish.
 
@@ -517,6 +517,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     timer for every event; it is cheap enough to share with the ceiling check.
     The external ladder allows this observation delay and TERM cleanup to finish
     before intervening, so this watchdog can preserve the reason for the stop.
+    `on_child(pid)` gets the child's PID before `on_spawn()`, even if it already exited.
     `on_timeout(reason, pid)` runs before any signal, while the command's children
     can still be read for the stop diagnostic.
 
@@ -653,6 +654,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
 
     monitor = None
     try:
+        if on_child is not None:
+            on_child(proc.pid)
         if on_spawn is not None:
             on_spawn()
         if limit is not None or silence is not None or abort is not None:
