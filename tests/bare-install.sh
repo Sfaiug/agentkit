@@ -11,8 +11,12 @@
 # container docker made and never started, are theirs.
 set -euo pipefail
 
-INNER=900   # 6x the 150s bare install measured on 26 Nov 2026, for slow Debian mirrors
-OUTER=1020  # INNER plus its 30s kill grace and 90s to pull debian:trixie-slim and start/remove it
+# On 29 Dec 2026 the bare install took 228s. Round up to four minutes and
+# allow six times that for slow mirrors. Under disk pressure Docker took 1115s
+# to create a container and 271s to finish another. Give it a separate allowance.
+GRACE=30
+INNER=$((6 * 4 * 60))
+OUTER=$((2 * INNER + GRACE))
 
 inner='
 set -eu
@@ -33,10 +37,11 @@ su - acme -c "
 su - acme -c "ak --help" </dev/null
 '
 
-if ! out=$({
-  git archive HEAD | timeout -k 30 "$OUTER" docker run --rm -i docker.io/library/debian:trixie-slim \
-    timeout -k 30 "$INNER" sh -c "$inner"
-} 2>&1); then
+out=$({
+  git archive HEAD | timeout -k "$GRACE" "$OUTER" docker run --rm -i docker.io/library/debian:trixie-slim \
+    timeout -k "$GRACE" "$INNER" sh -c "$inner"
+} 2>&1) || {
+  printf 'bare install pipeline exited %s (install %ss max, overall %ss max)\n' "$?" "$INNER" "$OUTER" >&2
   [ -z "$out" ] || printf '%s\n' "$out" | tail -n 40 >&2 || true
   exit 1
-fi
+}

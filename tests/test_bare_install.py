@@ -173,6 +173,19 @@ class BareInstall(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertTrue((proc.stdout + proc.stderr).strip())
 
+    def test_silent_failure_reports_the_pipeline_status_and_both_limits(self):
+        with tempfile.TemporaryDirectory(prefix="bare-checkout-") as tmp:
+            checkout = make_checkout(Path(tmp))
+            for code in (124, 137):
+                with self.subTest(code=code):
+                    proc, record = self.run_script(checkout, docker_exit=code, wrap_timeout=True)
+                    outer = json.loads((record / "timeout.json").read_text())
+                    docker = json.loads((record / "args.json").read_text())
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn(f"pipeline exited {code}", proc.stderr)
+                    self.assertIn(f"install {docker[docker.index(IMAGE) + 4]}s", proc.stderr)
+                    self.assertIn(f"overall {outer[2]}s", proc.stderr)
+
     def test_outer_timeout_wraps_docker_and_exceeds_inner(self):
         with tempfile.TemporaryDirectory(prefix="bare-checkout-") as tmp:
             checkout = make_checkout(Path(tmp))
@@ -185,8 +198,9 @@ class BareInstall(unittest.TestCase):
         self.assertEqual(outer_args[3:5], ["docker", "run"])
         outer_secs = int(outer_args[2])
         inner_secs = int(docker_args[docker_args.index(IMAGE) + 4])
-        self.assertGreater(inner_secs, 0)
-        self.assertGreater(outer_secs, inner_secs)
+        # Replay the observed install, Docker creation and cleanup costs without sleeping.
+        self.assertGreaterEqual(inner_secs, 6 * 228)
+        self.assertGreaterEqual(outer_secs - inner_secs - int(outer_args[1]), 1115 + 271)
 
 
 if __name__ == "__main__":
