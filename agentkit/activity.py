@@ -45,11 +45,17 @@ def _lock(fd, held):
 @contextmanager
 def scope(run_dir, kind, **identity):
     """Report one operation for the duration of the block, best effort on either side of it."""
-    def release():
+    def remove():
         with suppress(OSError):
             os.unlink(path)
 
-    with ExitStack() as held:
+    def release():
+        # A fork inherits the callbacks but the mapping address is free for the child's use.
+        if os.getpid() == owner:
+            held.close()
+
+    owner, held = os.getpid(), ExitStack()
+    try:
         try:
             data = json.dumps(Work(kind, time.time(), identity), allow_nan=False).encode()
             folder = Path(run_dir) / _FOLDER
@@ -57,15 +63,17 @@ def scope(run_dir, kind, **identity):
                 folder.mkdir(mode=0o700, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
                     path = report.name
-                    held.callback(release)
+                    held.callback(remove)
                     report.write(data)
                     report.flush()
                     _lock(report.fileno(), held)
                 os.rename(path, path + ".json")
                 path += ".json"
         except (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError):
-            held.close()
+            release()
         yield
+    finally:
+        release()
 
 
 def _finite(text):

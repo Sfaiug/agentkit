@@ -10,6 +10,7 @@ while it waits; a run that ended is gone from it, whatever it delivered (their w
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
+from contextlib import ExitStack
 from pathlib import Path
 import fcntl
 import json
@@ -126,24 +127,14 @@ class CrewAndSquares(Sandbox):
         self.assertEqual(tasks(), [(2, "waiting")])
 
     def test_a_direct_probe_cannot_cover_a_new_record_after_the_clock_steps_back(self):
-        directory, sha = config.RUNS / "direct", "a" * 40
-        directory.mkdir()
-        _, state = run(directory.name, state="pass", repo=str(self.root), merged=True, pid=42,
-                       merge_sha=sha, finished_at=9990, health={"command": "true"})
-        seen, reaped = [], watch.box.reaped
-
-        def resume(*args):
-            seen.append(menu.own_tasks([(directory, state)]))
+        directory, sha = self.root, "a" * 40
+        state = dict(state="pass", repo=str(directory), merged=True, pid=42,
+                     merge_sha=sha, finished_at=9990, health={"command": "true"})
+        with watch._probe_scope((directory, None, "health", sha), sha, None):
+            self.assertEqual(menu.own_tasks([(directory, state)]), [(2, "moving")])
             later = dict(state, pid=43, finished_at=9999)
             (directory / "run.json").write_text(json.dumps(later))
-            seen.append(menu.own_tasks([(directory, later)], now=9999))
-            return reaped(*args)
-
-        with patch.object(watch.box, "reaped", resume), \
-                patch.object(watch.history, "_write", return_value=None):
-            checked = directory, None, "health", sha
-            self.assertEqual(watch.health_command(self.root, sha, "true", checked), (True, ""))
-        self.assertEqual(seen, [[(2, "moving")], [(2, "waiting")]])
+            self.assertEqual(menu.own_tasks([(directory, later)], now=9999), [(2, "waiting")])
 
     def test_activity_leaves_the_descriptors_the_command_needs(self):
         directory, sha = self.ended("checks"), "a" * 40
@@ -159,14 +150,18 @@ class CrewAndSquares(Sandbox):
 
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
-        with activity.scope(directory, "test", piece="first"):
-            subprocess.run([sys.executable, "-c", """
-import os, sys
-from agentkit import activity
-with activity.scope(sys.argv[1], "test", piece="second"):
-    pieces = sorted(work.identity["piece"] for work in activity.current(sys.argv[1]))
-    os._exit(0 if pieces == ["first", "second"] else 1)
-""", str(directory)], check=True, cwd=Path(__file__).resolve().parents[1], timeout=30)
+        with ExitStack() as parent:
+            parent.enter_context(activity.scope(directory, "test", piece="first"))
+            child = os.fork()
+            if not child:
+                try:
+                    with activity.scope(directory, "test", piece="second"):
+                        parent.close()    # the child's lock can reuse the parent's mapping address
+                        pieces = sorted(work.identity["piece"] for work in activity.current(directory))
+                        os._exit(0 if pieces == ["first", "second"] else 1)
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
             self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
         self.assertEqual(activity.current(directory), [])
 
