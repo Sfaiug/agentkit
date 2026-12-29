@@ -1415,38 +1415,15 @@ def kept_cpu(slice_dir, delay=0.1):
     return _kept_from_rates(rates, target, lower)
 
 
-def _cpu_room(every_thread):
-    readings = _injected()
-    if readings is not None:
-        name = "cpu_wanted"
-        if name not in readings and (every_thread or os.environ.get("AK_CGROUP_FILE") and _counts_every_thread()):
-            name = "procs_running"
-        wanted = _reading(readings, name)
-        cpus = _reading(readings, "cpus", "nproc")
-        if every_thread:
-            return None if wanted is None or wanted < 0 or cpus is None or cpus <= 0 else cpus - wanted
-        return None if wanted is None else (cpus or 1) - wanted
-    if every_thread and ((cpus := _number(cpu_count())) is None or cpus <= 0):
-        return None
-    wanted = []
-    for look in range(5):
-        if look:
-            time.sleep(0.25)
-        if every_thread:
-            if (running := _number(_procs_running())) is None or running < 0:
-                return None
-            wanted.append(running)
-            continue
-        if (before := _yielding_now()) is None or (running := _procs_running()) is None:
-            return None
-        threads = {scope: _ready(scope, identity) for scope, (_, identity) in before.items()}
-        if (after := _yielding_now()) is None:
-            return None
-        # A thread can appear in two siblings during migration. Either can still yield.
-        steady = before.items() & after.items()
-        ready = set().union(*(threads[scope] for scope, _ in steady))
-        wanted.append(max(0, running - len(ready)))
-    return ((cpus if every_thread else cpu_count()) * len(wanted) - sum(wanted)) / len(wanted)
+def _injected_cpu_room(readings, *, every_thread=False):
+    name = "cpu_wanted"
+    if name not in readings and (every_thread or os.environ.get("AK_CGROUP_FILE") and _counts_every_thread()):
+        name = "procs_running"
+    wanted = _reading(readings, name)
+    cpus = _reading(readings, "cpus", "nproc")
+    if every_thread:
+        return None if wanted is None or wanted < 0 or cpus is None or cpus <= 0 else cpus - wanted
+    return None if wanted is None else (cpus or 1) - wanted
 
 
 def cpu_room():
@@ -1461,18 +1438,39 @@ def cpu_room():
     without it, as their `procs_running` where every thread counts for an injected membership
     (AK_CGROUP_FILE), as an injected snapshot never reads the real machine's.
     """
-    return _cpu_room(False)
+    if (readings := _injected()) is not None:
+        return _injected_cpu_room(readings)
+    wanted = []
+    for look in range(5):
+        if look:
+            time.sleep(0.25)
+        if (before := _yielding_now()) is None or (running := _procs_running()) is None:
+            return None
+        threads = {scope: _ready(scope, identity) for scope, (_, identity) in before.items()}
+        if (after := _yielding_now()) is None:
+            return None
+        # A thread can appear in two siblings during migration. Either can still yield.
+        steady = before.items() & after.items()
+        ready = set().union(*(threads[scope] for scope, _ in steady))
+        wanted.append(max(0, running - len(ready)))
+    return (cpu_count() * len(wanted) - sum(wanted)) / len(wanted)
 
 
 def runnable_cpu_room():
-    """The host's cores less every thread that wants one now, or None where unread or invalid.
+    """The host's measured cores less every runnable thread now, or None where unread or invalid.
 
-    Same five-look mean of `/proc/stat`'s `procs_running` as `cpu_room`, without subtracting
-    yielding peers: work in an idle group outside the caller's slice cannot reclaim them.
-    Injected readings give `cpu_wanted` when present, else `procs_running`, requiring measured
-    positive `cpus`/`nproc`.
+    Reads `/proc/stat`'s `procs_running` once with no sleep and without subtracting yielding peers:
+    work in an idle group outside the caller's slice cannot reclaim them, and the chosen-test
+    scheduler cannot pause for sampling.  Injected readings give `cpu_wanted` when present, else
+    `procs_running`, requiring measured positive `cpus`/`nproc`.
     """
-    return _cpu_room(True)
+    if (readings := _injected()) is not None:
+        return _injected_cpu_room(readings, every_thread=True)
+    cpus = _number(os.cpu_count())
+    if cpus is None or cpus <= 0:
+        return None
+    running = _number(_procs_running())
+    return None if running is None or running < 0 else cpus - running
 
 
 def _yielding_now():

@@ -126,12 +126,14 @@ class QuickTests(Approving):
             (proc / "stat").write_text("procs_running 4\n")
             with patch.dict(os.environ, base_env), \
                     patch.object(host, "PROC", proc), \
+                    patch.object(os, "cpu_count", return_value=4), \
                     patch.object(host, "cpu_count", return_value=4), \
                     patch.object(host, "host_readings", return_value={"free_mb": 8192}), \
-                    patch.object(host.time, "sleep"):
+                    patch.object(host.time, "sleep") as sleep:
                 os.environ.pop("AK_HOST_READINGS", None)
                 self.assertEqual(host.cpu_room(), 1)
                 self.assertTrue(PIECE_FITS(.7, 110, None, waited=False))
+                sleep.reset_mock()
                 self.assertFalse(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
                 (proc / "stat").write_text("procs_running 3\n")
                 self.assertTrue(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
@@ -142,6 +144,10 @@ class QuickTests(Approving):
                 for stat_text in ("cpu 0 0 0 0\n", "procs_running -1\n", "procs_running bad\n"):
                     (proc / "stat").write_text(stat_text)
                     self.assertTrue(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                (proc / "stat").write_text("procs_running 1\n")
+                with patch.object(os, "cpu_count", return_value=None):
+                    self.assertTrue(PIECE_FITS(.7, 110, None, waited=False, group=quick.group))
+                sleep.assert_not_called()
 
             # Scheduler flow 1: saturated host defers speculative piece until CPU relief.
             (scope / "cpu.weight").write_text("1\n")
