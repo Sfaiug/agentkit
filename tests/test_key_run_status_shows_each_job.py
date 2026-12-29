@@ -8,7 +8,7 @@ other word a task's run gave.  A job whose launcher is no longer alive says so o
 and whose it is to go on; one whose result waits for a seat says why, and `--pending` shows
 those alone, however old.  Then each task that has a verdict says it, indented: a task that
 ended reads its run as it stands now, a blocked one with the error its run recorded.  Blocks go
-newest started first; one that finished more than seven days ago is history, shown only with
+newest started first. A delivered job finished over seven days ago shows only with
 `--history`; and run from a seat, only that seat's jobs show.
 
 Black-box: runs and receipts are records written by hand where ak keeps them, and the program
@@ -24,7 +24,9 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import Home, owner
+from fixtures import akconfig
+from fixtures.akbin import REAL_TMUX, Home, boxable, owner
+from fixtures.akseat import Seat
 
 DAY = 86400
 GONE = "  launcher gone; ak run resume {0} to continue, ak run stop {0} to end it"
@@ -173,6 +175,31 @@ class RunStatusShowsEachJob(unittest.TestCase):
         record(self.home, "20261107-120000-fix-api", state="pass", finished_at=now)
         run = self.home.ak("run", "status", "20261107-120000-fix-api", "--pending", "--json")
         self.assertEqual(json.loads(run.out), [])
+
+    @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+    def test_a_result_behind_a_draft_waits_until_delivery(self):
+        akconfig.write(self.home, ["opus"])
+        seat = Seat(self.home, screen="claude-draft-pane.txt")
+        line = "job job-acme: all tasks finished"
+        now = time.time()
+        ended(self.home, "job-acme", now - 8 * DAY - 600, now - 8 * DAY,
+              seat=seat.name, handback_pending=line)
+        done = self.home.tick()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(seat.typed(), "")
+        why = "its seat is not at its prompt"
+        for args in ((), ("job-acme",), ("--pending",)):
+            self.assertEqual([block[:2] for block in self.status(*args)],
+                             [["job job-acme: 1 merged", f"  hand-back waiting: {why}"]], args)
+        row, = json.loads(self.home.ak("run", "status", "--pending", "--json").out)
+        self.assertEqual((row["job_id"], row["handback_wait_reason"]), ("job-acme", why))
+
+        seat.show("claude-prompt-pane.txt")
+        done = self.home.tick()
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(seat.wait_lines(1), [line])
+        self.assertEqual(self.status("--pending"), [])
+        self.assertEqual(json.loads(self.home.ak("run", "status", "--pending", "--json").out), [])
 
     def test_run_from_a_seat_only_that_seats_jobs_show(self):
         now = time.time()

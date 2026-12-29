@@ -172,6 +172,26 @@ class NoReplay(Sandbox):
         self.assertNotIn("handback_pending", state)
         self.assertNotIn("handback_note", state)
 
+    def test_a_job_waits_for_a_prompt_once_its_seat_reopens_busy(self):
+        directory = config.JOBS / "job-acme"
+        directory.mkdir()
+        watch.seat_write(SEAT, closed_by_owner=True)
+        jobs.save_job(directory, {"job_id": directory.name, "seat": SEAT, "tasks": [],
+                                  "finished_at": time.time(), "handback_pending": "end"})
+        jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(jobs.read_job(directory)["handback_wait_reason"], watch.OWNER_CLOSED_REASON)
+        with patch.object(orch, "start"):
+            orch.launch(SEAT, "fable", self.root, ["fable"], "thread-seat")
+        self.rows = [self.live()]
+        self.screen, self.rule = "working", "working.spinner"
+        jobs.deliver_job_handbacks(self.logs.append)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status(["--pending"]), 0)
+        self.assertIn("hand-back waiting: its seat is not at its prompt", out.getvalue())
+        self.screen, self.rule = "at_prompt", "prompt.composer"
+        jobs.deliver_job_handbacks(self.logs.append)
+        self.assertEqual(self.typed, [(SEAT, "end")])
+
     def test_a_reboot_leaves_a_seat_the_owner_closed_closed(self):
         # A pause script ends a seat and leaves its record: after a reboot the tick brings
         # back every seat with a proven conversation that owes work, but never one he closed

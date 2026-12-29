@@ -101,25 +101,22 @@ def blocked_note(state, word=None):
 
 
 def handback_waiting(state):
-    """`hand-back waiting: <why>` for an ending held for a closed seat, else "".
+    """The wait line for a pending result with a reason.
 
-    The one line `ak run status` keeps under a row whose seat the owner closed or ak could not
-    reopen: the ending was never typed, so the wait has to be visible somewhere.  A seat
-    mid-turn leaves the same flag without a reason, and shows no line: the tick types it at the
-    next quiet prompt.
+    A run waiting for a quiet prompt has no reason recorded and shows no line.
+    A job's row supplies a reason for every pending result.
     """
-    if not state.get("handback_pending"):
-        return ""
     why = state.get("handback_wait_reason")
-    if not why:
-        return ""
-    return f"hand-back waiting: {why}"
+    return f"hand-back waiting: {why}" if state.get("handback_pending") and why else ""
 
 
 def job_row(directory, job):
-    """That job as `ak run status --json` prints it."""
-    return {**job, "paths": {"record": str(jobs.receipt_path(directory)),
-                             "logs": str(directory / "log.txt")}}
+    """The job as status shows it, with the current reason for any pending result."""
+    row = {**job, "paths": {"record": str(jobs.receipt_path(directory)),
+                            "logs": str(directory / "log.txt")}}
+    if job.get("handback_pending"):
+        row["handback_wait_reason"] = jobs.handback_reason(job)
+    return row
 
 
 def job_head(directory, job, cfg, index):
@@ -129,7 +126,7 @@ def job_head(directory, job, cfg, index):
     print(jobs.job_block_line(shown))
     if not alive:
         print(jobs.job_gone_line(directory, job))
-    if waiting := handback_waiting(job):
+    if waiting := handback_waiting(job_row(directory, job)):
         print(f"  {waiting}")
     return shown["tasks"]
 
@@ -821,8 +818,8 @@ def cmd_status(argv):
             continue
         found.append((directory, state))
     if pending:
-        found, receipts = ([(d, s) for d, s in listed if handback_waiting(s)]
-                           for listed in (found, receipts))
+        found = [(d, s) for d, s in found if handback_waiting(s)]
+        receipts = [(d, job) for d, job in receipts if job.get("handback_pending")]
     found.sort(key=status_key, reverse=True)
     if machine:
         rows = []
@@ -842,7 +839,7 @@ def cmd_status(argv):
             finished = job.get("finished_at")
             # finished jobs older than the run history window are history, like old runs, unless
             # their result still waits
-            if (not show_history and not handback_waiting(job)
+            if (not show_history and not job.get("handback_pending")
                     and isinstance(finished, (int, float)) and now - finished > gc.GC_AGE):
                 continue
             for task in job_head(directory, job, job_cfg, index):

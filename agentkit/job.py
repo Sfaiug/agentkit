@@ -159,6 +159,15 @@ def waits_live(job):
         return True
 
 
+def handback_reason(job, *, live=None):
+    """Why a pending line waits. Only a failed or refused reopen saves a reason."""
+    if live is None:
+        live = waits_live(job)
+    if live:
+        return "a merge is not live yet"
+    return job.get("handback_wait_reason") or "its seat is not at its prompt"
+
+
 def job_task_by_name(job, name):
     for task in job["tasks"]:
         if task["name"] == name:
@@ -528,6 +537,8 @@ def _hand_back_pending(job_dir, job, line, log, busy=None):
         lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
         receipt_fields=_receipt_fields(job_dir, job),
         prepare=lambda mark: _prepare_job_mark(job_dir, job, mark))
+    if answer == "busy" and job.get("handback_wait_reason"):
+        mark_job_delivery(job_dir, job, handback_wait_reason=None)
     if answer == "gone":
         told = None
         try:    # the seat's lock is never waited for under the job's (`handback.announce`)
@@ -1983,8 +1994,7 @@ def run_job_loop(cfg, job_dir, job):
         else:
             answer = "live" if waits_live(job) else _hand_back_pending(job_dir, job, line, log)
             if answer in ("busy", "live"):
-                why = ("a merge it tells of is not live yet" if answer == "live"
-                       else "its seat is not at its prompt")
+                why = handback_reason(job, live=answer == "live")
                 log(f"job {job['job_id']}: {why}; the tick hands it back")
     orch.stop_scope(job.get("scope"), log, wait=False)
     return 1 if undelivered else 0

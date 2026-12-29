@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, done_check, job as jobs, notify, orch, plan, watch
+from agentkit import config, done_check, job as jobs, notify, orch, plan, status, watch
 from agentkit import record as run_record
 
 SEAT = "seat-acme"
@@ -109,6 +109,10 @@ class DeliveryJobLive(Sandbox):
         self.live("a")
         self.tick()
         self.assertEqual(self.typed, [])
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(status.cmd_status(["--pending"]), 0)
+        self.assertIn("job job-acme: 2 merged\n  hand-back waiting: a merge is not live yet",
+                      out.getvalue())
         self.assertEqual(jobs.read_job(self.job_dir), job)
         self.live("b")
         self.tick()
