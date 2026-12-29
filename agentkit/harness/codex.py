@@ -1954,14 +1954,30 @@ def queue_submission(name, expected, line, message_id, allow, receipt, deadline=
     return outcome
 
 
+def _sources(client):
+    """Who opened each thread that server has loaded: "user", "tui_side_chat", ..., or None where it
+    does not say, as of one unloaded since it was listed."""
+    found = {}
+    for thread in client.call("thread/loaded/list", {})["data"]:
+        found[thread] = None
+        with contextlib.suppress(config.Error):
+            found[thread] = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
+    return found
+
+
 def switch_main(name, thread, model, effort):
     """Its rollout says so at once (`running`), and its screen.  The server takes any name, and each
-    turn on a wrong one then fails: one it does not list is its screen's to refuse (0.180.0, 27 Dec 2026)."""
+    turn on a wrong one then fails: one it does not list is its screen's to refuse (0.180.0, 27 Dec 2026).
+    So is a move while another chat of the owner's is loaded: after `/new` or `/resume` that one is in
+    the pane, unknown here until prompted (`_open_thread`).  One left unloads within a minute or so."""
     def move(client, _target):
         listed = client.call("model/list", {}).get("data") or []     # hidden ones, which its screen refuses, left out
         efforts = [at.get("reasoningEffort") for each in listed if each.get("model") == model
                    for at in each.get("supportedReasoningEfforts") or ()]
-        return effort in efforts and client.call("thread/settings/update", {
+        if effort not in efforts or any(source in (None, "user") for each, source in _sources(client).items()
+                                        if each != thread):
+            return False
+        return client.call("thread/settings/update", {
             "threadId": thread, "model": model, "effort": effort}) is not None
     return _with_main(name, thread, time.monotonic() + 5, on_known=move)    # an old list is fetched anew: 1 s
 
@@ -2150,11 +2166,7 @@ def holds(record):
 
 def side_chat_open(record):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
-    def source(client, thread):
-        with contextlib.suppress(config.Error):     # unloaded since it was listed, or not said: no side chat
-            return client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"].get("threadSource")
-    return _asked(record, lambda client, _: "tui_side_chat" in (
-        source(client, thread) for thread in client.call("thread/loaded/list", {})["data"]), own=False)
+    return _asked(record, lambda client, _: "tui_side_chat" in _sources(client).values(), own=False)
 
 
 def goal(record):

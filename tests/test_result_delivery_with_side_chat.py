@@ -399,12 +399,16 @@ class SideChat(MainResult):
     def test_a_move_switches_main_in_a_turn_too(self):
         models, typed = self.cfg["models"], self.enterContext(patch.object(watch, "type_at_prompt", return_value=0))
         cfg = self.cfg | {"models": models | {"next": models["astra"] | {"model": "next"}}}
-        for self.status, effort, taken in (("notLoaded", "high", False), ("active", "high", True),
-                                           ("idle", "high", True), ("idle", "max", False)):     # not on its list
+        side, new = {"side": "tui_side_chat", "named": "thread_title"}, {"new": "user"}
+        for self.status, effort, self.loaded, taken, keyed in (
+                ("notLoaded", "high", {}, False, 0), ("active", "high", side, True, 0), ("idle", "high", {}, True, 0),
+                ("idle", "max", {}, False, 1),      # not on its list
+                ("idle", "high", new, False, 1), ("idle", "high", {"unsaid": -32600}, False, 1)):   # `/new`, no prompt yet
+            typed.reset_mock()
             watch.seat_write("acme", owed_lines=orch.switch_lines(cfg, "acme", "next", effort, lambda _name: "%7"))
             watch.tell_owed("acme", QUIET, cfg)
             self.assertEqual((self.queued, not watch.seat_read("acme").get("owed_lines"), typed.call_count),
-                             ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken, effort == "max"))
+                             ([{"threadId": "main", "model": "next", "effort": "high"}] * taken, taken, keyed))
             self.queued.clear()
 
     def test_pausing_during_a_safety_server_retry_waits_for_resume(self):
