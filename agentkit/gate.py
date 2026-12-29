@@ -26,7 +26,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from fractions import Fraction
 from pathlib import Path
 
-from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
+from . import (alike_tests, behind, check_activity, config, cores, gitcall, handback, helper,
+               history, host, look, machines, orch, stuck)
 from . import machine_setup, memory_comparison, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
@@ -4061,6 +4062,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measured.sample()
             return aborting() if aborting else False
         failed = []
+        if publish := check_activity.on_child.get():
+            kwargs["on_child"] = publish
         result = worker.boxed(["bash", "-c", command], limit, cwd=str(cwd), activity=activity,
                               output=output, env=env, times=times, abort=abort,
                               cpu=measured.cpu if measured else None,

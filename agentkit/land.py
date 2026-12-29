@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (behind, change_rules, config, gitcall, landing_history, look, prompts, record,
-               suite_maintenance, suite_times, transitions, turns, update, versions)
+from . import (behind, change_rules, check_activity, config, gitcall, landing_history, look,
+               prompts, record, suite_maintenance, suite_times, transitions, turns, update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -1843,7 +1843,7 @@ def _round(stacks, floor, high, command, tests, log, batch):
     picked = [floor + (n + 1) * (high - floor) // (count + 1) for n in range(count)]
     with ThreadPoolExecutor(max_workers=max(1, count)) as pool:
         probes = {index: pool.submit(_probe, *stacks[index][:4], command, tests, cost, not away,
-                                     batch(index))
+                                     batch(index)[0])
                   for index in picked}
     answers = {index: probe.result() for index, probe in probes.items()}
     if answers:
@@ -1865,7 +1865,7 @@ class _Obsolete(Exception):
 
 
 def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), batch=None,
-                target_tree=None, checked_target=None):
+                target_tree=None, checked_target=None, covered=None):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), {} where it ran out of memory again, or None where an unmerged run in it was
     stopped before its red pieces went whole again: they had hours to go for a tree nobody will
@@ -1892,7 +1892,8 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), ba
                 log(f"{exc} during its check: the stack's red pieces do not run whole again")
                 raise _Obsolete from exc
 
-    with suppress(_Obsolete), landing_history.check(
+    members = covered or [(directory, state)]
+    with suppress(_Obsolete), check_activity.prepare(members), landing_history.check(
             directory, state, identity, "check", batch, collect=clean_timings is not None,
             shadow=shadow, scratch=scratch) as attempt:
         ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
@@ -2151,8 +2152,10 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 # The same answer key also settles later members skipped by `active`.
                 covered = covered_stacks(index)
                 keys = {stack[3:] for stack in covered}
-                shared = [s[0].name for s in stacks[index + 1:] if s[3:] in keys]
-                return [*ahead(index + 1), *shared], len(covered) + len(shared)
+                shared = [s for s in stacks[index + 1:] if s[3:] in keys]
+                names = [*ahead(index + 1), *(s[0].name for s in shared)]
+                snapshots = [s[:2] for s in covered + shared]
+                return (names, len(snapshots)), snapshots
 
             def cover(index, checks, tested, at=None, code=None, failed=()):
                 covered = covered_stacks(index)
@@ -2368,7 +2371,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                         _took_turn(turn, held, (s[0] for s in stacks), part["tests"], stacks[top][5])
                         answer_tree(top, None, pool.submit(
                             _check_tests, *stacks[top][:4], part["command"], part["piece"],
-                            part["tests"], log, stacks[top][5], batch(top)),
+                            part["tests"], log, stacks[top][5], batch(top)[0]),
                             (part["command"], tuple(part["tests"])))
                         if tuple(stacks[top][3:]) in answers:
                             batched = True
@@ -2462,7 +2465,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             # that stack's `tests:` line does: its tests that failed run there.
                             runs = narrowing and (index, narrowing) not in passed_alone and (
                                 command if index >= owner else suite)
-                            group = batch(index)
+                            group, snapshots = batch(index)
                             if runs:
                                 job = pool.submit(_check_tests, member, saved, scratch, tree,
                                                   runs, failing["fix"]["piece"], tests, log,
@@ -2494,7 +2497,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                     break
                                 job = pool.submit(_check_tree, member, saved, scratch, tree,
                                                   checks, log, suite, excused, group, target_tree,
-                                                  (repo, upstream, tip))
+                                                  (repo, upstream, tip), covered=snapshots)
                                 running[job] = index, checks, None
                             _took_turn(turn, held, (s[0] for s in stacks[:index + 1]),
                                        tests if runs else None, excused)

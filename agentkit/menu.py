@@ -140,7 +140,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import channels, command_help, config, gitcall, handback, history, ledger, matrix, motion, notifications_page, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import (apply_panel, carried, current_roles, drop_list, effort_row, kept_count, live_sync,
+from . import (apply_panel, carried, check_activity, current_roles, drop_list, effort_row, kept_count, live_sync,
                logins, look, machines, money, open_runs, parsed)
 from . import pty_relay, record, releases, role_choices, role_draft, seat_options, session_rosters, size_table, standby, takers, warm
 from . import table as tables, week_meters
@@ -1577,6 +1577,8 @@ def task_projection(state, now=None, run_dir=None):
         line = state["waiting_on"]
         if "fix" in line:
             return Task(2, "waiting", run, "waiting for a fix")
+        if run_dir is not None and (check := check_activity.running(run_dir, state)):
+            return Task(2, "moving", run, *check, now)
         return Task(2, "waiting", run, "waiting to land", state.get("line_since", line.get("joined")), now)
     if word == "running":
         born = _worker_birth(state, now)

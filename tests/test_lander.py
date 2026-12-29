@@ -4,23 +4,27 @@ Offline: real git and gate commands in an acme sandbox, fake process ownership a
 No model, delivery, live state or process cleanup is allowed.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
-from agentkit import config, deliver, gate, gc, land, record, roundloop, run, suite_times, turns, watch, worker
+from agentkit import (activity, config, deliver, gate, gc, host, land, menu, record, roundloop,
+                      run, suite_times, turns, watch, worker)
 
 SUITE = "test -f base.txt && test ! -f broken.txt"
 ONCE = "test -f tip.txt && test -f work.txt"
@@ -569,27 +573,148 @@ class Lander(LanderFixture, unittest.TestCase):
         self.wake.assert_not_called()
 
     def test_a_busy_suite_gives_back_and_retakes_the_checkers_heavy_turn(self):
-        flag = self.root / "busy"
+        flag, go = self.root / "busy", self.root / "go"
+        os.mkfifo(go)
+        fd = os.open(go, os.O_RDWR)
+        self.addCleanup(os.close, fd)
         cmd = (f"test -f '{flag}' || {{ touch '{flag}'; exit 75; }}; "
-               'test "$AK_HEAVY_TURN" = 1')
-        directory = self.member(once=cmd)
+               f'test "$AK_HEAVY_TURN" = 1 && read -t 25 < "{go}"')
+        members = [self.member("first", once=cmd), self.member("later", 2, more="yes")]
+        saved = [(d, record.read_state(d)) for d in members]
         self.advance()
         (config.HOME / config.CONFIG_NAME).write_text("max_gates = 1\n")
-        released = []
+        released, before, waiting = [], [], [(2, "waiting")] * 2
+        spawned, launch, popen = threading.Event(), worker.limited, subprocess.Popen
+
+        def tasks():
+            return menu.own_tasks([(d, record.read_state(d)) for d in members], now=1120)
 
         def poll(_seconds, **_kw):
             released.append(len(gate._heavy_held()))
+            self.assertEqual(tasks(), waiting)
+            fcntl.flock(holder, fcntl.LOCK_UN)
 
-        with (patch.dict(os.environ, {"AK_MAX_RUNS": ""}),
+        def retry(*args, on_spawn=None, **kw):
+            if not flag.exists() or spawned.is_set():
+                return launch(*args, on_spawn=on_spawn, **kw)
+
+            def start(*args, **kw):
+                child = popen(*args, **kw)
+                before.append(tasks())
+                display.time.return_value = 1000
+                return child
+
+            def after():
+                if on_spawn:
+                    on_spawn()
+                spawned.set()
+
+            with patch.object(subprocess, "Popen", start):
+                result = launch(*args, on_spawn=after, **kw)
+            self.assertEqual(tasks(), waiting)
+            return result
+
+        with (gate.gate_lock(None, 0).open("a") as holder,
+              patch.dict(os.environ, {"AK_MAX_RUNS": ""}),
               patch.object(gate, "time", wraps=gate.time) as clock,
+              patch.object(activity, "time") as display,
+              patch.object(activity, "_copy", wraps=activity._copy) as copies,
+              patch.object(worker, "limited", retry),
               patch.object(gate, "mark_gate_wait", side_effect=AssertionError("member write")),
-              patch.object(gate.history, "close_step", side_effect=AssertionError("member step"))):
+              patch.object(gate.history, "close_step", side_effect=AssertionError("member step")),
+              ThreadPoolExecutor(1) as pool):
+            fcntl.flock(holder, fcntl.LOCK_EX)
             clock.sleep.side_effect = poll
-            land.check_line(self.turn)
-        self.assertEqual(released, [0])
-        self.assertIn("land", self.wait(directory))
+            display.time.return_value = 500
+            job = pool.submit(land.check_line, self.turn)
+            try:
+                self.assertTrue(spawned.wait(15))
+                active = tasks()
+                self.assertEqual(active, [(2, "moving")] * 2)
+                for task in active:
+                    self.assertEqual(task.reason, f"running tests on {gate.history.machine_name()}")
+                    self.assertEqual(task.age, "2m")
+                for d, state in saved:
+                    self.assertEqual(record.read_state(d), state)
+                    for changes in (dict(pid=43), dict(process_identity={}), dict(finished_at=1),
+                                    dict(interrupted_at=2), dict(review=dict(state["review"], head_sha="new")),
+                                    dict(waiting_on=dict(state["waiting_on"], joined=99)),
+                                    dict(waiting_on=dict(state["waiting_on"], line="other"))):
+                        self.assertEqual(menu.own_tasks([(d, state | changes)]), waiting[:1])
+                    self.assertEqual(menu.own_tasks([(d, dict(state, state="stopped"))]), [])
+                with patch.object(record, "process_active", return_value=True):
+                    self.assertEqual(tasks(), waiting)
+                with patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, -1, 1)):
+                    self.assertEqual(tasks(), waiting)  # same PID, another birth
+            finally:
+                os.write(fd, b"go\n")
+            job.result()
+        self.assertEqual(released, [1, 0])
+        self.assertEqual(before, [waiting])
+        # Only the initial empty mapping per member. Exit needs no timed clear.
+        self.assertEqual(sum(not any(call.args[2]) for call in copies.call_args_list), 2)
+        self.assertEqual(tasks(), waiting)
+        for directory in members:
+            self.assertIn("land", self.wait(directory))
         self.assertEqual(len(gate._heavy_held()), 0)
         self.wake.assert_called_once()
+
+    def test_a_fast_exit_needs_no_display_write_before_the_next_check(self):
+        directory = self.member(once="true")
+        self.advance()
+        popen, launch = subprocess.Popen, worker.limited
+
+        def fast(*args, **kw):
+            child = popen(*args, **kw)
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            return child
+
+        def run(*args, **kw):
+            with patch.object(subprocess, "Popen", fast):
+                return launch(*args, **kw)
+
+        with (patch.object(worker, "limited", side_effect=run) as commands,
+              patch.object(activity, "_copy", wraps=activity._copy) as copies):
+            land.check_line(self.turn)
+        self.assertEqual(commands.call_count, 2)
+        copies.assert_called_once()  # only the initial empty mapping
+        self.assertIn("land", self.wait(directory))
+
+    def test_a_failed_display_update_never_writes_a_clear(self):
+        directory = self.member()
+        with land.check_activity.prepare([(directory, record.read_state(directory))]):
+            publish = land.check_activity.on_child.get()
+            with patch.object(activity, "_copy", side_effect=OSError) as writes:
+                publish(os.getpid())
+                with patch.object(activity, "_encode", side_effect=MemoryError):
+                    publish(os.getpid())
+            writes.assert_called_once()
+            self.assertTrue(any(writes.call_args.args[2]))
+
+    def test_display_failures_leave_the_verdict_and_stops_alone(self):
+        members = [self.member("first"), self.member("later", 2, more="yes")]
+        self.advance()
+        with patch.object(land.check_activity, "ExitStack", side_effect=MemoryError):
+            with land.check_activity.prepare([(d, record.read_state(d)) for d in members]):
+                self.assertIsNone(land.check_activity.on_child.get())
+        with patch.object(activity, "progress", side_effect=record.StopRequested):
+            with self.assertRaises(record.StopRequested):
+                land.check_line(self.turn)
+        first, second = MagicMock(), MagicMock()
+        first.__exit__.side_effect = MemoryError
+        second.__exit__.side_effect = record.StopRequested
+        with patch.object(activity, "progress", side_effect=[first, second]):
+            with self.assertRaises(record.StopRequested):
+                land.check_line(self.turn)
+        first.__exit__.assert_called_once()
+        with patch.object(activity, "progress") as progress:
+            broken = progress.return_value
+            broken.__enter__.side_effect = MemoryError
+            progress.side_effect = [MemoryError, broken]
+            land.check_line(self.turn)
+            broken.__enter__.assert_called_once()
+        for directory in members:
+            self.assertIn("land", self.wait(directory))
 
     def test_a_sharded_suite_holds_derived_turns_without_claiming_its_member(self):
         pieces = self.root / "pieces"

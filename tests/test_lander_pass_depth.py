@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from test_lander import LanderFixture, config, gate, land, record, run
-from agentkit import release_batch, status, update
+from agentkit import menu, release_batch, status, update, worker
 
 
 class QueuedCheck(Future):
@@ -139,6 +139,38 @@ class LanderPassDepth(LanderFixture, unittest.TestCase):
         self.assertTrue(woken.is_set())
         self.assertEqual(len(self.checks), 5)
         self.assert_cleaned()
+
+    def test_a_queued_check_covers_its_saved_twins_without_the_stack_ahead(self):
+        self.finish_checks_in_order()
+        ahead = self.member("ahead", once="")
+        first = self.member("first", 2, once="true", more="yes")
+        twin = self.member("twin", 3, once="true", more="yes")
+        saved = [(d, record.read_state(d)) for d in (ahead, first, twin)]
+        self.advance(**{"AGENTS.md": "# acme\n"})
+
+        def wake(name, _log):
+            # Both checks were submitted. The second hasn't started yet.
+            with record.record(twin) as state:
+                state.update(pid=5678)
+            return 999
+
+        def observe():
+            self.assertEqual([menu.task_projection(s, run_dir=d) for d, s in saved],
+                             [(2, "waiting"), (2, "moving"), (2, "moving")])
+            self.assertEqual(menu.task_projection(record.read_state(twin), run_dir=twin),
+                             (2, "waiting"))
+
+        def boxed(cmd, limit, *, on_child, **_kw):
+            # The pipe holds the child until communicate closes its input after on_spawn.
+            return worker.limited(["cat"], limit, stdin=subprocess.PIPE, on_child=on_child,
+                                  on_spawn=observe)
+
+        self.wake.side_effect = wake
+        with patch.object(worker, "boxed", side_effect=boxed) as commands:
+            land.check_line(self.turn)
+        commands.assert_called_once()
+        self.assertIn("land", self.wait(first))
+        self.assertNotIn("land", self.wait(twin))
 
     def test_rebuilding_after_a_red_stack_continues_in_the_same_pass(self):
         members = self.members(red=2)
