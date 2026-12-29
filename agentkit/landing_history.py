@@ -308,8 +308,32 @@ def _record_verification_shadow(db, row, stack, head, started, payload, decision
     return _attach(db, "verification_shadow", payload, where, (row, *stack, head, started))
 
 
-def _attach(db, column, payload, where, args):
-    """Add an optional observation once, without waiting or leaving an empty migration."""
+def _focus(db, run_id, head, after, started):
+    """Observed work predicting green, or None unless both kinds ran and all were clean."""
+    # Only a key of run_id alone can seek both the run and its rowid bound. Count from
+    # the index before filtering so even unrelated checks in this run cost at most 129 rows.
+    window = "FROM checks INDEXED BY checks_run_id WHERE run_id=?1 COLLATE BINARY AND rowid<=?2"
+    keys = db.execute("SELECT name, coll FROM pragma_index_xinfo('checks_run_id') WHERE key")
+    if (keys.fetchall() != [("run_id", "BINARY")]
+            or db.execute(f"SELECT 1 {window} LIMIT 1 OFFSET 128", (run_id, after)).fetchone()):
+        return None
+    # Filter in SQLite before loading any clocks. Another head or kind can have unreadable data.
+    rows = db.execute(
+        "SELECT kind, exit, rerun, narrow, requested_at, started_at, finished_at "
+        f"{window} AND kind COLLATE BINARY IN ('rules','done-when') AND tree=?3 COLLATE BINARY",
+        (run_id, after, head))
+    kinds, seconds = set(), []
+    for kind, code, rerun, narrow, requested, began, finished in rows:
+        if (not all(type(flag) is int and flag == 0 for flag in (code, rerun, narrow))
+                or not batch_replay._in_order(requested, began, finished, started) or requested <= 0):
+            return None
+        kinds.add(kind)
+        seconds.append(finished - requested)
+    return math.fsum(seconds) if len(kinds) == 2 else None
+
+
+def _attach(db, column, payload, where, args, kind="TEXT"):
+    """Attach once without waiting. Compute deferred observations under the same write lock."""
     saved = db.execute("PRAGMA busy_timeout").fetchone()
     started_tx = added = False
     try:
@@ -317,12 +341,18 @@ def _attach(db, column, payload, where, args):
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
             started_tx = True
+        if callable(payload):
+            payload = payload(db)
+            if payload is None:
+                if started_tx:
+                    db.rollback()
+                return
         if column not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
             if not db.execute(f"SELECT 1 FROM landing_decisions {where}", args).fetchone():
                 if started_tx:
                     db.rollback()
                 return
-            db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} TEXT")
+            db.execute(f"ALTER TABLE landing_decisions ADD COLUMN {column} {kind}")
             added = True
         if db.execute(
                 f"UPDATE landing_decisions SET {column}=? {where} "
@@ -707,14 +737,19 @@ def _start(line, run_id, tree, batch, decision, head=None, *, shadow=None, forec
         if shadow is not None:
             seal = _optional(db, _record_verification_shadow, rowid, stack, head, now, shadow,
                              decision)
-        if seal and forecast:
+        if seal and decision == "check":
             where = _OPEN + "AND verification_shadow=?{0} AND after_check=?"
             args = rowid, *stack, head, now, seal, after
-            stored = _optional(db, _attach, "verification_forecast", forecast,
-                               where.format("", "check"), args)
+            if forecast:
+                stored = _optional(db, _attach, "verification_forecast", forecast,
+                                   where.format("", "check"), args)
+            if stack[3:] == (json.dumps([run_id]), 1):
+                _optional(db, _attach, "verification_focus_s",
+                          lambda db: _focus(db, run_id, head, after, now),
+                          where.format(" COLLATE BINARY", "check"), args, "REAL")
 
             def confirm(db):
-                # Only confirmation needs byte equality. Decoding can hide a trigger's UTF-16 rewrite.
+                # Decoding can hide a trigger's UTF-16 rewrite.
                 exact = (where + " AND verification_forecast=?{0}").format(" COLLATE BINARY", "check")
                 if db.execute(f"SELECT 1 FROM landing_decisions {exact}", (*args, forecast)).fetchone():
                     return rowid, now, seal, hashlib.sha256(forecast.encode()).hexdigest(), names
