@@ -508,9 +508,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
               patch.object(land, "_blame_tip") as walk,
-              patch.object(verification_result, "tip_repeats",
-                           side_effect=AssertionError("single failure must not read"))):
+              patch.object(verification_result, "tip_repeats") as reader):
             land.check_line(self.turn)
+        reader.assert_not_called()
         self.assertEqual(walk.call_args.args[5:7], ("2/2", ["test_tax.sh"]))
         tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
         head = run.git(self.repo, "rev-parse", "HEAD")
@@ -521,6 +521,22 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 self.assertIsNone(aborted.row)
                 raise RuntimeError("boom")
         self.assertIsNone(aborted.row)
+
+    def test_a_failed_behind_split_without_a_launched_repair_keeps_the_original_walk(self):
+        suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
+                               "1/*) tests=test_wait.sh;; 2/*) tests=test_import.sh")
+        history.start_run("fix-api", started_at=1)
+        self.merge("fix-api", **{"test_wait.sh": "exit 1\n", "test_import.sh": "exit 1\n",
+                                 "AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        with (patch.object(watch, "seat_closed", return_value=True),
+              patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip") as walk,
+              patch.object(verification_result, "tip_repeats",
+                           return_value={"1/2": (8.0, 9.0), "2/2": (1.0, 2.0)}) as reader):
+            land.check_line(self.turn)
+        self.assertEqual((self.observed()[:2], self.prepared, walk.call_count), (("fail", True), [], 1))
+        reader.assert_not_called()
+        self.assertEqual(walk.call_args.args[5:7], ("1/2", ["test_wait.sh"]))
 
     def test_cheaper_tip_walk_limits_fall_back_and_propagate_stops(self):
         suite = NAMING
@@ -589,9 +605,9 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
                 ("dup-piece", make([two[0], {**two[1], "piece": "1/2"}]), *orig),
                 ("wrong-piece", make(), "2/2", ["test_wait.sh"]),
                 ("wrong-tests", make(), "1/2", ["test_other.sh"])):
-            with self.subTest(label), patch.object(verification_result, "tip_repeats",
-                                                   side_effect=AssertionError("must not read")):
+            with self.subTest(label), patch.object(verification_result, "tip_repeats") as reader:
                 self.assertEqual(land._cheaper_tip_walk(attempt, suite, piece, again), (piece, again))
+                reader.assert_not_called()
 
 
 if __name__ == "__main__":

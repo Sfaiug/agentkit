@@ -643,12 +643,13 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
         how = (f"{' '.join(again)} of {what} again, run alone" if again else
                f"{what} alone through the retry ladder")
         log(f"{upstream} at {tip[:12]} fails {how}: the target's own red, repaired")
-        _repair(turn, directory, state, tree, red, log)
+        repaired = _repair(turn, directory, state, tree, red, log)
         # A red that named no test blames nobody: on an earlier commit a piece's number holds
         # other tests, and a walk of whole suites is not worth a history row.
         if again:
             _excuse(turn, red["tests"], suite)
-            walk_piece, walk_tests = _cheaper_tip_walk(attempt, suite, piece, again)
+            walk_piece, walk_tests = (_cheaper_tip_walk(attempt, suite, piece, again)
+                                      if repaired else (piece, again))
             _blame_tip(directory, state, scratch, tip, suite, walk_piece, walk_tests, log)
     else:
         log(f"{upstream} at {tip[:12]} fails {what} alone: the line waits, nobody is blamed; "

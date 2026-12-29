@@ -235,10 +235,10 @@ class RedOnTheTip(unittest.TestCase):
             return blame_tip(*args, **kw)
 
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
-              patch.object(verification_result, "tip_repeats",
-                           side_effect=AssertionError("probe tip must not read")),
+              patch.object(verification_result, "tip_repeats") as reader,
               patch.object(land, "_blame_tip", side_effect=after_launch) as walk):
             land.check_line(self.turn, said.append)
+            reader.assert_not_called()
             walk.assert_called_once()
             # a red that repeats: no step of the ladder would clear it, nor the piece add to it;
             # the walk for its first red commit runs them alone, and an earlier commit, without
