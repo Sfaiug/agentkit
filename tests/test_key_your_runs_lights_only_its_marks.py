@@ -19,7 +19,7 @@ from test_key_models_own_tables import home_of
 from test_key_one_highlight import BLACK, COMES, SELECTION, click, grounds, lit_rows, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, AT_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import BOLT_40, ECHO_40, FULL_40, GALE_40, NOVA_40
+from test_key_your_runs_screen import BOLT_40, ECHO_40, FULL_40, NOVA_40
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -133,11 +133,9 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         self.settled(term, BOLT_40, body=AT_40, width=40)
 
     def test_pointing_at_a_mark_turning_a_folded_page_never_fades_onto_another_model(self):
-        # On a held motion clock, pointing at echo's mark turns the page 16 lines so Gale's
-        # folded lines land where Nova's stood; Nova's fading highlight never bleeds onto Gale
         clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
         clock.write_text("1000")
-        term = self.open((40, FULL_40[1] - 16), env={"AK_MOTION_CLOCK": str(clock)})
+        term = self.open((40, FULL_40[1] - 4), env={"AK_MOTION_CLOCK": str(clock)})
         opening = term.wait(lambda screen: ECHO_40[0] in screen and AT_40[0] in screen)
         nova = opening.splitlines().index(NOVA_40[0])
         echo = opening.splitlines().index(ECHO_40[0])
@@ -151,12 +149,12 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         def turned(_):
             frame = looks(term.screen(colours=True, blank=True))
             frames.append(frame)
-            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[16:17]
-                    and [plain(line).rstrip() for line in frame[17:22]] == ECHO_40
-                    and grounds(frame[17:22]) == {COMES})
+            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[4:5]
+                    and [plain(line).rstrip() for line in frame[27:32]] == ECHO_40
+                    and grounds(frame[27:32]) == {COMES})
         term.wait(turned)
         frame = frames[-1]
-        self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], GALE_40[1:])
+        self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], AT_40[10:13])
         self.assertEqual(grounds(frame[nova + 1:nova + 4]), {BLACK})
 
 

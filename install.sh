@@ -16,6 +16,8 @@
 set -euo pipefail
 # Existing harnesses stay frozen even when this installer is run without a shell rc.
 export DISABLE_AUTOUPDATER=1 MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
+# A seat on a named account hands its account down; an install sets up the usual logins.
+unset AGENTKIT_ACCOUNT
 # cd looks a relative path up in CDPATH, printing where it went, unless it starts with ./
 REPO=$(dirname -- "${BASH_SOURCE[0]}"); case $REPO in /*) ;; *) REPO=./$REPO ;; esac
 REPO=$(cd -- "$REPO" && pwd)

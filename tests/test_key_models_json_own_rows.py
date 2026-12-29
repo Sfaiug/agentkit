@@ -12,9 +12,7 @@ builder and reviewer, other than its own role, are the team now's — whoever or
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact, of its
 own role only what rows naming its model took, all of it where a name stands in), each
 orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
-`runs.seats` its tasks were orchestrated as, the `outcomes` and `outcomes_live` they own and,
-as `team` does, what the own changes of their writers took (`usage_own`,
-tests/test_key_a_seats_tasks_carry_its_own_changes.py); those in use first in the order held,
+`runs.seats` its tasks were orchestrated as; those in use first in the order held,
 then most tasks across the ledger, model, harness, name and effort (none last).
 `team` sums the teams whose builder and reviewer are both the team now's, whoever orchestrated.
 
@@ -81,11 +79,11 @@ def row(harness, model, effort, in_use, tasks, live, first_pass=None, reviews=No
 
 
 def orch(*args, **extra):
-    return {**row(*args, **extra), "usage_own": EMPTY, **IDLE}
+    return {**row(*args, **extra), **IDLE}
 
 
 def team(*args, **extra):
-    return {**summed(*args, **extra), "usage_own": EMPTY}
+    return summed(*args, **extra)
 
 
 def own_of(runs, reviews, findings=None):

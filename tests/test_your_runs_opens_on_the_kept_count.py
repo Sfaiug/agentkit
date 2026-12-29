@@ -17,10 +17,9 @@ def sample_count(cfg, tasks=20, points=Fraction(100, 3)):
     team = {**ledger._team({"orchestrator": who("opus", opus), "executor": who("opus", opus), "reviewer": who("astra", astra, reviewed=True)}),
             "tasks": tasks, "live": tasks, "first_pass": 10, "reviews": 25, "issues": 5, "disputed": 2, "taken_back": 1,
             "hours": {"build": Fraction(20, 3), "review": Fraction(10, 3), "checks": 0, "waiting": None},
-            "outcomes": {("s1", "l1"): (who("opus", opus), True)}, **{v: [{"k": 1}] for v, *_ in ledger.VIEWS}}
+            **{v: [{"k": 1}] for v, *_ in ledger.VIEWS}}
     team["usage"]["executor"].points[prov, "pro", opus["model"]] = points
     team["usage"]["executor"].unrated[None] = Fraction(5, 3)
-    team["usage_own"]["orchestrator"].points[prov, "pro", opus["model"]] = Fraction(1, 3)
     return prov, {prov: {"pro": {"points": 10}}}, [team], {("opus", "xhigh", opus["harness"], opus["model"]): ([12.5, 30.0] * 10, [0, 1] * 10)}
 
 
@@ -62,7 +61,7 @@ class KeptCountAndOpen(Sandbox):
         self.assertEqual((kept_count.path().read_bytes(), list(config.STATE.glob(".*.tmp"))), (before, []))
         self.assertTrue(any("20" in line for line in self.open_page(
             patch.object(matrix, "counted", side_effect=AssertionError("counted")), patch.object(menu, "waited", side_effect=AssertionError("waited")))))
-        kept_count.path().write_text('{"version": 999}')
+        kept_count.path().write_text(json.dumps({**raw, "version": 1}))     # kept as read before
         calls = []
         for _ in range(2):
             self.open_page(patch.object(matrix, "counted", lambda _c, with_own=False: calls.append(1) or (None, plans, {}, teams, worked, [])))

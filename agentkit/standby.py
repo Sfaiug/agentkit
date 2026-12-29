@@ -354,6 +354,17 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
             return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
+def _open():
+    """Give this machine's owner back each folder in ~/code and ak's folder it cannot list or enter.
+    rsync empties a folder to delete it: one shut here that the home has not got, as a test leaves
+    one on a machine that was the home itself, would fail every pass.  Only once rsync has failed,
+    as the walk takes long, so the pass after it ends well.  The slash takes the walk into ak's
+    folder where that is a link, as rsync's own does."""
+    subprocess.run(["find", str(config.CODE), f"{config.HOME}/", "-type", "d", "!", "-perm",
+                    "-u+rx", "-exec", "chmod", "u+rwx", "{}", ";"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _copy(alias, home, copied, stamp, began):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
     machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
@@ -435,6 +446,7 @@ def _copy(alias, home, copied, stamp, began):
                           "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
                           f"{config.HOME}/"], rest)):
         if why := _rsync([*base, *args], given):
+            _open()
             return why
     # history.db is installed whole: SQLite replays a WAL over the database beside it, its own or
     # not, when `_page` or a takeover opens it.  The home's pair crosses into a fresh folder of a
@@ -464,19 +476,24 @@ def _copy(alias, home, copied, stamp, began):
 
 def _branches(alias):
     """Keep records outside git until their commits cross.  No index crosses: staged objects
-    may be on no branch.  Let fetch pack here as only a home runs `gc.pack_repositories`."""
+    may be on no branch.  Let fetch pack here as only a home runs `gc.pack_repositories`.
+    A home where no run or move has made ak's repository yet has none to cross: its folder, asked
+    for from the one above, is then missing from the records and no failure."""
     own = versions.repository()
-    records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", "--include=/worktrees/",
-               f"--exclude=/worktrees/{'[0-9a-f]' * 12}.*/",
-               "--include=/worktrees/*/",
-               *(f"--include=/worktrees/*/{name}" for name in ("HEAD", "gitdir", "commondir")),
-               "--exclude=*", f"{alias}:{own}/", f"{config.TMP / FOLDER}/"]
+    trees = f"/{own.name}/worktrees/"
+    records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", f"--include=/{own.name}/",
+               f"--include={trees}", f"--exclude={trees}{'[0-9a-f]' * 12}.*/",
+               f"--include={trees}*/",
+               *(f"--include={trees}*/{name}" for name in ("HEAD", "gitdir", "commondir")),
+               "--exclude=*", f"{alias}:{own.parent}/", f"{config.TMP / FOLDER}/"]
     fetch = ["git", "-C", str(own), "-c", "gc.auto=6700", "-c", "maintenance.auto=true",
              "-c", "gc.autoDetach=false", "fetch", "--quiet", "--prune", "--no-tags",
              "--no-write-fetch-head", f"{alias}:{own}", f"+refs/heads/*:{BRANCHES}/*"]
     try:
         if why := _rsync(records, None):
             return why
+        if not (config.TMP / FOLDER / own.name).is_dir():
+            return None
         if not own.is_dir():
             with versions.holding():
                 if why := versions.adopt(update.agentkit_dir()):
@@ -520,7 +537,7 @@ def _checkouts():
                 continue
         restored.add(branch)
 
-    for saved in (config.TMP / FOLDER / "worktrees").glob("*"):
+    for saved in (config.TMP / FOLDER / own.name / "worktrees").glob("*"):
         with contextlib.suppress(OSError, ValueError):
             local = own / "worktrees" / saved.name / "gitdir"
             if copied((saved / "gitdir").read_text().strip()) and (

@@ -1,8 +1,8 @@
 """Where a line of `ak models` leaves an amount out because a plan it drew on has no price in the
-config's currency, the note under the tables ends with one more part naming each such plan once,
-company first, and where its price is taken (`(c, Subscriptions)`), folded with the
-note's other parts on a narrow terminal and in ASCII separators without UTF-8.  Once every plan
-drawn has a price, as under `[money.paid]`, that part is gone and each row shows its amount.
+config's currency, one line under the tables names each such plan once, company first, and
+where its price is taken (`(c, Subscriptions)`), folded on a narrow terminal and in ASCII
+separators without UTF-8.  Once every plan drawn has a price, as under `[money.paid]`, nothing
+stands under the tables and each row shows its amount.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 judged by the output and exit code.  Fails against /bin/false.
@@ -15,7 +15,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akscreen import ENV
-from test_key_models_own_tables import MODELS, NOTE, NOTE_FOLDED, USED_TEAM, WIDE, used_home
+from test_key_models_own_tables import MODELS, USED_TEAM, WIDE, used_home
 
 ASCII = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
 PROVIDERS = {"anthropic": {"mode": "subscription", "accounts": ["default"]},
@@ -47,13 +47,11 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         reviewer = next(line for line in wide if line.startswith("■ Crux 2[ medium"))
         self.assertTrue(builder.endswith("  0.6%"), builder)
         self.assertTrue(reviewer.endswith("  €0.20 · 0.2%"), reviewer)
-        self.assertEqual(wide[wide.index(NOTE[0]) - 1:], [
-            "", *NOTE, "no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
-        # on a narrow terminal the new part folds with the note's other parts
+        self.assertEqual(wide[wide.index(reviewer) + 1:], [
+            "", "no amount: no price in euros for OpenAI · pro (c, Subscriptions)"])
         narrow = self.shown({"currency": "EUR"}, columns=40)
-        self.assertEqual(narrow[narrow.index(NOTE_FOLDED[0]) - 1:], [
-            "", *NOTE_FOLDED, "no amount: no price in euros for OpenAI",
-            "· pro (c, Subscriptions)"])
+        self.assertEqual(narrow[-3:], [
+            "", "no amount: no price in euros for OpenAI", "· pro (c, Subscriptions)"])
         # without UTF-8 it uses ASCII separators
         ascii_lines = self.shown({"currency": "EUR"}, env=ASCII)
         self.assertTrue("\n".join(ascii_lines).isascii(), ascii_lines)
@@ -69,7 +67,7 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
             "  orchestrating  ━━━━━━╸────  €0.15 · 0.4%",
             "  building       ━━━━━━━━━━━  €0.25 · 0.6%",
             "  reviewing      ━━━━━━━━╸──  €0.20 · 0.2%"])
-        self.assertEqual(wide[wide.index(NOTE[0]) - 1:], ["", *NOTE])
+        self.assertTrue(wide[-1].startswith("■ Crux 2[ medium"), wide)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,7 @@
 stood (building and reviewing in `work`, the task's own checks and waiting in `wait`, in all for
 a row with none live, its usage then ending ` in all`, no `time` column on any table), on 104
 cells, the narrowest where every table stands in columns, the first line says the team's hours as
-`<work> of work and <wait> of wait per merged task`, and the note under the tables says what work
-and wait hold in one line.
+`<work> of work and <wait> of wait per merged task`.
 Black-box: `AK_BIN` in a terminal over a history whose tasks have known hours of each of the four
 parts, with a dead proxy; fails against /bin/false."""
 
@@ -66,17 +65,13 @@ class YourRunsWorkAndWait(unittest.TestCase):
         # Each role's live rows carry work and wait per merged task; echo (0 live) says them in all
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70           -           -            -  3.2 h  3.0 h      -",
+            [f"● {NOVA} high     20    50% 30–70           -            -  3.2 h  3.0 h      -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
              f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -   3.2 h   3.0 h"
              "         -",
              f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -  32.0 h  30.0 h"
              "  - in all"])
-        # The note explains what work and wait hold, in one line, with no `time`
-        note = body[len(body) - list(reversed(body)).index(""):]
-        self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", note)
-        self.assertFalse(any("time" in line.split() for line in note), note)
         # Marking gale beside bolt sums all four parts across both (54 h work, 104 h wait / 30 live)
         term.keys("Down", "Down", "Space")
         marked = body_lines(lines(term.wait(lambda s: "■ gale high" in s and "Marked together:" in s)))
@@ -84,28 +79,22 @@ class YourRunsWorkAndWait(unittest.TestCase):
             marked[0],
             "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86           -           -            -  1.8 h  3.5 h      -",
+            f"● {NOVA} high     40    75% 60–86           -            -  1.8 h  3.5 h      -",
             marked)
         self.assertIn(
             f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%   1.8 h   3.5 h"
             "         -",
             marked)
-        # On 80 cells too, work and wait stay together on one line of the note
-        term.resize(80, 44)
-        narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "adds its own changes" in s)))
-        self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", narrow)
 
     def test_folded_rows_show_work_and_wait_and_in_all_for_zero_live(self):
         _, body = self.open_your_runs(size=(40, 56))
         self.assertFalse(any("time" in line.split() for line in body), body)
         self.assertIn("  work 3.2 h  wait 3.0 h  usage -", body)
         self.assertIn("  work 1.1 h  wait 3.7 h  usage -", body)
-        echo_at = body.index("□ echo medium")
-        echo_lines = body[echo_at:body.index("", echo_at)]
-        self.assertEqual(echo_lines, ["□ echo medium",
-                                      "  tasks 20  merged 0% 0–16  issues 4.0",
-                                      "  taken back -  broke later -",
-                                      "  work 32.0 h  wait 30.0 h", "  usage - in all"])
+        self.assertEqual(body[-5:], ["□ echo medium",
+                                     "  tasks 20  merged 0% 0–16  issues 4.0",
+                                     "  taken back -  broke later -",
+                                     "  work 32.0 h  wait 30.0 h", "  usage - in all"])
 
 
 if __name__ == "__main__":
