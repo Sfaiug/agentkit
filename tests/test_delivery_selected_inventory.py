@@ -25,6 +25,20 @@ class DeliverySelectedInventory(unittest.TestCase):
             "PASS  ordinary output without a newline", "λ#1", "café::β", "café::α"),
             {"café::α": 0, "λ#1": 1.234567, "café::β": 2})
 
+    def test_only_what_follows_the_offset_counts(self):
+        before = "PASS  a (9s)\nPASS  other (1s)\nPASS  cut"
+        self.log.write_text(before + "PASS  a (2s)\n")
+        self.assertEqual(suite_times.selected(self.log, ["a"], len(before)), {"a": 2})
+        self.assertIsNone(suite_times.selected(self.log, ["a"]))
+
+    def test_a_long_progress_line_hides_no_report_beside_it(self):
+        long = "." * 42000
+        self.assertEqual(self.selected(f"{long}\nPASS  a (2s)\n", "a"), {"a": 2})
+        for bad in (f"PASS  a (2s)\n{long}", f"PASS  a (2s)\nPASS  {long}\n",
+                    f"{long}PASS  a (2s)\n"):
+            with self.subTest(bad=bad[:20]):
+                self.assertIsNone(self.selected(bad, "a"))
+
     def test_requests_and_reports_must_match_one_for_one(self):
         a, b = "PASS  a (1s)\n", "PASS  b (2s)\n"
         self.assertIsNone(self.selected(""))

@@ -1,4 +1,4 @@
-"""A merge counts before live confirmation. A plan line counts once across attempts."""
+"""A merge counts before live confirmation."""
 
 import json
 import unittest
@@ -7,7 +7,6 @@ from fixtures.akscreen import ENV
 from test_key_limits_first_issues_table import paid_home
 from test_key_models_json_counts_tasks_by_team import FAILED, run
 from test_key_models_orchestrator_columns import shown
-from test_key_models_own_tables import COSTS, PLAN_LINES
 
 
 class DeliveryMergeLabels(unittest.TestCase):
@@ -24,13 +23,11 @@ class DeliveryMergeLabels(unittest.TestCase):
         result = home.ak("models", "--json", env=ENV)
         self.assertEqual(result.code, 0, result.err)
         row, = [r for r in json.loads(result.out)["own"]["orchestrator"] if r["tasks"]]
-        self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
-                         (22, 20, 20, 19))
+        self.assertEqual((row["tasks"], row["live"]), (22, 20))
 
         # All 12 points of usage came from the unsuccessful task. Divide by the 20 merges.
         folded = shown(home, 40)
         self.assertIn("  tasks 22  merged 91% 72–97", folded)
-        self.assertIn("  plan lines 95%  answers in -", folded)
         for width, lines in ((40, folded), (120, shown(home))):
             with self.subTest(width=width):
                 self.assertTrue(all(len(line) <= width for line in lines), lines)
@@ -38,8 +35,6 @@ class DeliveryMergeLabels(unittest.TestCase):
                 self.assertIn("20 of 22 tasks merged", text)
                 self.assertIn("$0.28 per merged task", text)
                 self.assertIn("$0.28 · 0.6%", text)
-                self.assertIn(PLAN_LINES, text)
-                self.assertIn(COSTS[1], text)
                 self.assertNotIn("went live", text)
                 self.assertNotIn("per task live", text)
 

@@ -173,7 +173,7 @@ class SuiteInRound(unittest.TestCase):
         self.assertNotIn("final_check", state)
         self.assertEqual(status.status_final_check(directory, state),
                          "final check: none (no once-commands)")
-        self.assertNotIn("runs these once at landing", "\n".join(body for _, body in self.prompts))
+        self.assertNotIn("The loop runs these", "\n".join(body for _, body in self.prompts))
         self.assertNotIn(SUITE, (directory / "result.md").read_text())
 
     def test_no_merge_runs_a_part_of_the_suite_each_round_and_the_suite_nowhere(self):
@@ -199,20 +199,20 @@ class SuiteInRound(unittest.TestCase):
         self.assertEqual(self.gates, [("donewhen.log", ["true", "false"])] * 2)
         self.assertFalse(state["round_summaries"][0]["done_when"])
         self.assertNotIn("final_check", state)
-        self.assertNotIn("run once at landing", "\n".join(body for _, body in self.prompts))
+        self.assertNotIn("The loop runs these", "\n".join(body for _, body in self.prompts))
         self.assertIn("false", (directory / "result.md").read_text())
         self.assertEqual(status.status_final_check(directory, state),
                          "final check: none (no once-commands)")
 
-    def test_reviewer_is_told_the_suite_runs_at_landing(self):
+    def test_reviewer_is_told_the_suite_runs_after_it_passed(self):
         self.commit(f"---\ntests: {SUITE}\n---\n# acme\n")
         directory, state = self.launch("landing-context", ["true"])
         self.assertEqual(state["state"], "pass", self.logs)
         reviews = [body for role, body in self.prompts if role.startswith("reviewer")]
         self.assertTrue(reviews)
         prompt = reviews[0]
-        self.assertIn(f"runs once at landing on the commit to be merged: {SUITE}", prompt)
-        self.assertIn("These run at landing; their absence here is by design "
+        self.assertIn(f"runs after a passing review: {SUITE}", prompt)
+        self.assertIn("These run after a passing review; their absence here is by design "
                       "and is never a finding.", prompt)
         self.assertIn("ak runs the project's own tests itself once you pass the change", prompt)
         self.assertNotIn(SUITE + "\n[exit", prompt)

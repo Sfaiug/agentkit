@@ -16,7 +16,8 @@ from . import batch_replay, config, history, land, landing_history, verification
 
 # What `round_tests.chosen` observes beside its choice. A receipt leaves out one that named nothing
 # or could not look, so a panel's count is what it named, never what it missed.
-PANELS = "path_matches", "pattern_matches", "reference_matches", "basename_matches", "coedit_matches"
+PANELS = ("path_matches", "pattern_matches", "reference_matches", "removed_reference_matches",
+          "basename_matches", "coedit_matches")
 # Together at most 64 MiB of receipts. The first 61 averaged 45 KiB, the largest of 3,745 was 86.
 MEMBERS = 256       # runs read: any more of a batch stay unknown
 RECEIPT = 1 << 18   # bytes
@@ -113,4 +114,14 @@ def _files(items, objects):
     """Digests of the files `items` name, each spelled as recorded and folded as an alert's is."""
     if type(items) is not list:
         raise ValueError("not a list of names")
-    return landing_history._digests(land._file(item["name"] if objects else item) for item in items)
+
+    def file(name):
+        # Folding a case can hide the only sign of a damaged or oversized label.
+        if "\ufffd" in name or name.splitlines() != [name]:
+            raise ValueError("invalid test name")
+        path = land._file(name)
+        if path != name:
+            landing_history._digests([name])
+        return path
+
+    return landing_history._digests(file(item["name"] if objects else item) for item in items)

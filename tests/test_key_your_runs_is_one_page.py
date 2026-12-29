@@ -81,16 +81,13 @@ class YourRunsIsOnePage(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        # Leave 16 folded lines off screen, Bolt lit and echo, the last row, near the foot;
-        # the pointer onto echo's mark turns the page on to the note's last line, so a click read
-        # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
-        term, title = self.open((40, FULL_40[1] - 16)), "agentkit · config · your runs"
-        settled(term, NOVA_40, body=AT_40[:-16], title=title, tail=ORCH_KEYS)
-        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-16], title=title)
+        term, title = self.open((40, FULL_40[1] - 3)), "agentkit · config · your runs"
+        settled(term, NOVA_40, body=AT_40[:-3], title=title, tail=ORCH_KEYS)
+        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-3], title=title)
         bolt, echo = (shown.index(row[0]) + 1 for row in (BOLT_40, ECHO_40))
         term.type(point(1, echo) + click(1, bolt))
-        settled(term, [], body=AT_40[16:], title=title)
-        settled(term, ECHO_40, "Space", body=AT_40[16:], title=title)
+        settled(term, [], body=AT_40[3:], title=title)
+        settled(term, ECHO_40, "Space", body=AT_40[3:], title=title)
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()

@@ -136,7 +136,7 @@ class GcHome(Sandbox):
         pattern = r'HOME / "([A-Za-z0-9_.-]+)"|\.agentkit/([A-Za-z0-9_.-]+)'
         found = subprocess.run(
             ["git", "-C", str(REPO), "grep", "-h", "-o", "-I", "-E", pattern, "--",
-             "agentkit", "bin", "adapters", "hooks", "tools", "templates", "install.sh"],
+             "agentkit", "bin", "adapters", "hooks", "tools", "install.sh"],
             capture_output=True, text=True).stdout.splitlines()
         names = {(match[1] or match[2]).rstrip(".")
                  for match in map(lambda line: re.fullmatch(pattern, line), found) if match}

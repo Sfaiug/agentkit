@@ -121,10 +121,9 @@ class ReviewPrSuiteFallback(unittest.TestCase):
         self.review(target, head)
         self.assertEqual(self.gates, [[]], self.logs)
         prompt = self.reviews[-1]
-        self.assertIn(f"runs once at landing on the commit to be merged: {SUITE}", prompt)
-        self.assertNotIn("the repository suite runs after a passing review", prompt)
+        self.assertIn(f"runs after a passing review: {SUITE}", prompt)
 
-    def test_own_pr_with_comment_apostrophe_still_says_suite_runs_at_landing(self):
+    def test_own_pr_with_comment_apostrophe_still_says_suite_runs_later(self):
         suite = f"{SUITE} # it's a smoke check"
         target = self.commit(f"---\ntests: {suite}\n---\n# acme\n")
         head = self.commit("# acme\n\nChanged.\n")
@@ -137,7 +136,7 @@ class ReviewPrSuiteFallback(unittest.TestCase):
                 patch.object(run, "merge_own_pr", return_value=True):
             self.review(target, head)
         self.assertEqual(self.gates, [], self.logs)
-        self.assertIn("(the repository suite runs once at landing; nothing was run before this review)",
+        self.assertIn("(the repository suite runs after a passing review; nothing was run before this review)",
                       self.reviews[-1])
 
     def test_retried_pr_review_clears_stale_donewhen_log_before_fail(self):

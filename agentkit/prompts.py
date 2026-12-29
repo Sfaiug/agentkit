@@ -51,7 +51,7 @@ HANDOVER = ("## Another model started this round\n"
 
 def plan_context(seat):
     """The seat's open plan lines (`plan.open_lines`), for the review of its own PR: the
-    outcomes the user agreed to, each with the check that proves it and the project it is
+    outcomes it set out to deliver, each with the check that proves it and the project it is
     on.  A line another run or job of the seat still serves is left out: it is the set a launch
     refuses to claim again (`run.claimed_plan_lines`), and that work lands on its own, so a
     finding for it would redo it inside this PR.  A review launched from no seat has no plan."""
@@ -61,8 +61,8 @@ def plan_context(seat):
                   if plan.link(plan.LINE.match(line)) not in taken]
     if not open_lines:
         return ""
-    return ("## The plan this PR serves\nThe session's open plan lines, the outcomes the user "
-            "agreed to, each naming the project it is on:\n" + "\n".join(open_lines) + "\nAn "
+    return ("## The plan this PR serves\nThe session's open plan lines, the outcomes it set "
+            "out to deliver, each naming the project it is on:\n" + "\n".join(open_lines) + "\nAn "
             "outcome on this repository that this PR claims to deliver but misses is a finding "
             "whose proof is that line's check, run with `--run`.\n\n")
 
@@ -87,9 +87,7 @@ def linked_outcome(state, task_body):
 
 def decided_section(path):
     """Read only the task: the worker body also carries repository rules."""
-    if not path.is_file():
-        return ""
-    lines = taskfile.decided(taskfile.parse_task(path)[1])
+    lines = taskfile.settled(path)
     if not lines:
         return ""
     return ("## Decided before the build\n"

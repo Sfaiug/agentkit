@@ -1,9 +1,10 @@
-"""Record explicit Ctrl+] skips of a single visible blue Codex queued question on the launch receipt.
+"""Record on the launch receipt which queued Codex question its owner skips with Ctrl+].
 
 Codex writes no reply or hook on skip. Before a standalone Ctrl+] reaches Codex, capture the launch
-pane, match one single-line blue title against kept questions, and store its id on the receipt (`skipped`).
+pane and store on the receipt (`skipped`) the id of the one kept question whose words the open card
+shows (`_card`). Where that names none, or several, match one single-line blue title instead.
 """
-import contextlib, json, os, re
+import contextlib, functools, json, os, re
 from pathlib import Path
 from .. import config, watch
 from . import codex
@@ -17,6 +18,62 @@ OPTION = re.compile(r"^    (\d+)\. (\S.*)$")
 WORD = re.compile(r"([A-Za-z0-9]+)(?: |\Z)")
 SEP = re.compile(r"(?<= )· +[0-9]+\.(?= |\Z)")
 POS = re.compile(r"^  (\d+) of (\d+)(?: · \d+s)?$")
+# Above an open card's title in Codex 0.180.0: the last row not indented, messages queued, its place.
+ABOVE = re.compile(r"(?:• Queued\s+follow-up\s+inputs|\S.*)?\n*(?:  \u21b3.*\n(?:    .*\n|\n)*)*(?:  (\d+) of (\d+)(?: · \d+s)?\n+)?")
+
+
+def _said(text):
+    """Its letters and digits: Codex wraps a text anywhere, and draws its Markdown in signs of its own
+    or none, leaving out what language a block of code is in."""
+    return "".join(filter(str.isalnum, re.sub(r"```\S*", "", text)))
+
+
+def _reads(text, question):
+    """What a text on the screen says, or None where it holds a plain sign `question` has not: `C++` is not `C#`.
+    Codex draws `1)` as `1.`."""
+    signs = {" ", "\n", *question.replace(")", ").")}
+    return _said(text) if {c for c in text if c.isascii() and not c.isalnum()} <= signs else None
+
+
+def _card(pane):
+    """The card open in Codex's queue, or None: its place (`1 of 3`), 0 where that is not drawn though it
+    is not alone; the first row of its title; and a test of a question's text, whether that is all the
+    card says, from first to last.  Where words typed for an answer stand below its title, nothing
+    drawn tells where they begin: the test is how many of its rows, from the first, say that text."""
+    try:
+        state, rule, keys = watch.screen_state("codex", pane or "")
+    except config.Error:
+        return None
+    if (state, rule) != ("asking", "asking.queued") or not keys.startswith("enter"):
+        return None
+    above, _, keys = ("\n" + watch.strip_sgr(pane)).rpartition("\n  enter")
+    rows = "\n".join(row.rstrip() for row in above.split("\n"))
+    card = re.split(r"(?m)^(?=\S)", rows)[-1] + "\n"
+    head, alone = ABOVE.match(card), "question" not in keys
+    place, card = (int(head[1] or alone), int(head[2] or alone)), card[head.end():].rstrip("\n")
+    first = " ".join(card.partition("\n")[0].split())
+    title, _, answer = card.rpartition("\n")
+    # faint, and as much of it as the window is wide
+    if "  Type your answer".startswith(answer) and f"\x1b[2m{answer.strip()}" in pane:
+        return place, first, lambda question: _reads(title, question) == _said(question)
+    choices = list(re.finditer(r"(?m)^(?:    |  › )(\d+)\.(?: |$)", card))
+    if not any("›" in choice[0] for choice in choices):
+        rows = card.split("\n")
+        return place, first, lambda question: next((n for n in range(len(rows), 0, -1) if _reads(
+            "\n".join(rows[:n]), question) == _said(question)), 0)
+    last = int(choices[-1][1])
+    cut = re.search(r"option(?:…| \d+/)", keys)     # a list longer than the window, which shows some rows of it
+
+    def asks(question):
+        title, listed, offered = question.rpartition(" Options: 1. ")
+        # after those it offers comes Codex's own choice, with what they typed there
+        own = int((re.findall(r" · (\d+)\. ", offered) or [1])[-1]) + 1
+        title, offered = _said(title), _said("1. " + offered)
+        said = _reads(card[:choices[-1].start()] if last == own else card, question) or ""
+        rest = said[len(title):]
+        return bool(listed) and said.startswith(title) and bool(
+            last == own and rest == offered or cut and (offered.endswith(rest) if last == own else rest in offered))
+    return place, first, asks
 
 
 def _blue(line):
@@ -50,7 +107,7 @@ def _visible_title(pane):
 
 
 def _call_key(qid):
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, RecursionError):
         tool, call, index = json.loads(qid)
         if isinstance(tool, str) and tool and isinstance(call, str) and call and type(index) is int and index >= 0:
             return tool, call
@@ -156,8 +213,35 @@ def observer(seat, capture, receipt=None):
         unasked = (state := watch.seat_read(name)).get("unasked")
         all_kept = watch.questions_kept(unasked)
         kept = [q for q in all_kept if isinstance(q.get("id"), str) and q["id"]]
-        title, clipped, detail = _visible_title(capture()) if kept else (None, False, None)
-        if not title:
+        if not kept:
+            return None
+        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        def save(qid):
+            with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
+                with codex._locked_receipt(receipt_path, blocking=False) as data:
+                    if data is not None and data.get("launch") == launch:
+                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in kept_ids] if isinstance(data.get(KEY), list) else []
+                        data[KEY] = list(dict.fromkeys([*seen, qid]))
+        done = skipped(record, unasked, blocking=False)
+        drawn = [q for q in kept if q["id"] not in done]
+        # A side chat queues cards of its own: beside one no skip is read, and its question stands meanwhile.
+        if watch.side_chat("codex", (pane := capture()) or ""):
+            return None
+        (at, of), first, asks = _card(pane) or ((0, 0), None, None)
+        if asks and of:
+            fits = [asks(q["text"]) for q in kept]
+            # the most rows, as the title of one can begin with the whole of another
+            same = [q for q, fit in zip(kept, fits) if fit and fit == max(fits)]
+            found = [q for q in same if q in drawn]
+            # two of one call that read alike are `_numbered_pair`'s
+            if len(found) == 1 and [_call_key(q["id"]) for q in same].count(_call_key(found[0]["id"])) == 1:
+                # One the seat keeps no more, as it took it back, is drawn still, ahead of those asked since.  So where
+                # as many cards are drawn, or more, the place of this one, counted from the last, has to fit too.
+                sure = of < len(drawn) or found == drawn[::-1][of - at:][:1]
+                return functools.partial(save, found[0]["id"]) if sure else None
+        title, clipped, detail = _visible_title(pane)
+        # the row above its choices is the title only where the title is one row
+        if not title or asks and title != first:
             return None
         matched = [q for q in kept if _matches_title(q["text"], title)]
         matches = {q["id"] for q in matched}
@@ -176,12 +260,5 @@ def observer(seat, capture, receipt=None):
             calls = {key for x in skipped(record, unasked, blocking=False) if (key := _call_key(x))}
             if _call_key(qid) not in calls and qid not in _active_origins(name):
                 return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
-        def save():
-            with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
-                with codex._locked_receipt(receipt_path, blocking=False) as data:
-                    if data is not None and data.get("launch") == launch:
-                        seen = [x for x in data.get(KEY) if isinstance(x, str) and x in kept_ids] if isinstance(data.get(KEY), list) else []
-                        data[KEY] = list(dict.fromkeys([*seen, qid]))
-        return save
+        return functools.partial(save, qid)
     return observe

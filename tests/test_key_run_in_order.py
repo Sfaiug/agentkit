@@ -30,37 +30,48 @@ def wait_for(read, bound=180):
     return seen
 
 
-def launch(case, health, executor, reviewer, front=(), repo=None, then=lambda tasks: None):
+def launch(case, health, executor, reviewer=None, front=(), repo=None, then=lambda tasks: None):
     """Tasks a, b and c launched in order from the seat, followed until the seat has the job's
     line; `front` is each task's front matter, `repo` its `repo:` if not the rig's, `then` what
     the test does to the task files once the job is under way.  `executor` may be a function of
     the directory the fake adapters share with the test."""
-    case.home = home = Home()
-    case.addClassCleanup(home.close)
+    case.home = home = unittest.enterModuleContext(Home(outside_tmp=True))
     akconfig.write(home, ["opus", "astra"])
     case.rig = rig = Rig(home, "widget",
                          files={"AGENTS.md": f"---\ntests: true\nhealth: {health}\nusers: none\n---\n"})
     case.gh = GitHub(home)
-    case.seat = Seat(home, "acme", cwd=rig.path, planned=(f"test -f {name}.txt" for name in "abc"),
-                     record={"workers": ["opus"], "reviewers": ["astra"]})
+    case.seat = Seat(home, "acme", cwd=rig.path,
+                     planned=("test -f a.txt", "test -f c.txt"),
+                     record={"repo": str(rig.path), "workers": ["opus"],
+                             "reviewers": ["astra"] if reviewer else []})
+    seat = {"AGENTKIT_SESSION": case.seat.name}
+    done = home.ak("plan", "add", "b is ready", "--check", "test -f b.txt", env=seat, cwd=rig.path)
+    assert done.code == 0, done.out + done.err
     shared = home.root / "adapters"
-    case.fakes = fakeadapter.install(home, codex=reviewer, claude=executor(shared)
+    case.fakes = fakeadapter.install(home, codex=reviewer or "pass", claude=executor(shared)
                                      if callable(executor) else executor)
     tasks = [taskfile.write(home, repo or rig.path, f"Add {name}", name=name, front=dict(front),
-                            done_when=(f"test -f {name}.txt",)) for name in "abc"]
-    done = home.ak("run", *map(str, tasks), "--in-order", "--bg",
-                   env={"AGENTKIT_SESSION": case.seat.name})
+                            done_when=(f"test -f {name}.txt", *checks)) for name, checks in
+             (("a", ()), ("b", ("test -f links.txt",)), ("c", ()))]
+    done = home.ak("run", *map(str, tasks), "--in-order", "--bg", env=seat)
     assert done.code == 0, done.out + done.err
     case.directory, = (home.path / ".agentkit/jobs").iterdir()
     then(tasks)
-    wait_for(lambda: (case.job().get("card_sent") or {}).get("kind") == "handback")
 
 
-def write(name):
-    return {**fakeadapter.WORK, "write": {f"{name}.txt": name}}
+def write(*names):
+    return {"write": {f"{name}.txt": name for name in names}, "commit": "add files"}
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
+def setUpModule():
+    if not (REAL_TMUX and boxable()):
+        raise unittest.SkipTest("no tmux, or no bwrap able to box a tick here")
+    cases = Case.__subclasses__()
+    for case in cases:
+        case.start()
+    wait_for(lambda: all((case.job().get("card_sent") or {}).get("kind") == "handback" for case in cases))
+
+
 class Case(unittest.TestCase):
     @classmethod
     def job(cls):
@@ -83,8 +94,19 @@ class Case(unittest.TestCase):
 
 class EveryTaskMerges(Case):
     @classmethod
-    def setUpClass(cls):
-        launch(cls, "true", [write(name) for name in "abc"], "pass")
+    def start(cls):
+        # a also ticks b's plan line before b starts. b still has a link to add.
+        launch(cls, "true", [write("a", "b"), write("links"), write("c")])
+        done = cls.home.ak("wait", cls.directory.name, env={"AGENTKIT_SESSION": cls.seat.name})
+        assert done.code == 0, done.out + done.err
+
+    def test_an_ordered_job_keeps_its_line_after_the_first_merge_ticks_it(self):
+        for name, line in zip("abc", ("test -f a.txt", "b is ready", "test -f c.txt")):
+            state = self.run_of(name)
+            self.assertTrue(state["merged"])
+            self.assertTrue(state["plan_line"].startswith(line + " · written "), state)
+        plan = (self.home.path / ".agentkit/state/plan-acme.md").read_text()
+        self.assertIn("- [x] b is ready", plan)
 
     def test_each_task_starts_on_the_merge_of_the_one_before(self):
         merges = {pr["url"]: pr["merge"]["commit"] for pr in self.gh.prs()}
@@ -95,8 +117,7 @@ class EveryTaskMerges(Case):
         self.assertEqual([task["state"] for task in self.job()["tasks"]], ["merged"] * 3)
 
     def test_the_jobs_line_is_the_seats_one_wake_though_each_task_went_live(self):
-        for name in "abc":
-            wait_for(lambda: self.tick() or self.run_of(name).get("live_at"))
+        wait_for(lambda: self.tick() or all(self.run_of(name).get("live_at") for name in "abc"))
         self.tick()
         self.assertEqual(self.notices(),
                          [f"job {self.directory.name}: all 3 tasks finished"])
@@ -104,10 +125,10 @@ class EveryTaskMerges(Case):
 
 class ATaskThatFailsEndsTheJob(Case):
     @classmethod
-    def setUpClass(cls):
+    def start(cls):
         # b's reviewer finds the fixture's defect in its one round; c is never started
-        launch(cls, "none", [write("a"), {**fakeadapter.WORK, "write": {
-            "b.txt": "b", "retry.txt": "x"}}], ["pass", "fail"], front={"rounds": 1})
+        launch(cls, "none", [write("a"), write("b", "links", "retry")], ["pass", "fail"],
+               front={"rounds": 1})
 
     def test_the_rest_never_start_and_the_line_names_them(self):
         self.assertEqual([(task["state"], bool(task["run_id"])) for task in self.job()["tasks"]],
@@ -122,7 +143,7 @@ class ATaskThatFailsEndsTheJob(Case):
 
 class ATaskThatPassesUnmergedEndsTheJob(Case):
     @classmethod
-    def setUpClass(cls):
+    def start(cls):
         # a scratch task passes and merges nothing, so neither b nor c starts
         launch(cls, "none", write("a"), "pass", repo="none")
 
@@ -148,7 +169,7 @@ class ATaskThatPassesUnmergedEndsTheJob(Case):
 
 class ATaskGivenABranchOfItsOwnWhileQueuedNeverRuns(Case):
     @classmethod
-    def setUpClass(cls):
+    def start(cls):
         def hold(shared):
             return {**write("a"), "sh": f"for i in $(seq 1200); do [ -f {shared}/release ] && "
                                         "break; sleep .1; done"}
@@ -158,7 +179,7 @@ class ATaskGivenABranchOfItsOwnWhileQueuedNeverRuns(Case):
             wait_for(lambda: cls.fakes["claude"].n)
             tasks[1].write_text(tasks[1].read_text().replace("---\n# ", "from: main\n---\n# ", 1))
             (cls.fakes["claude"].dir / "release").touch()
-        launch(cls, "none", hold, "pass", then=edit)
+        launch(cls, "none", hold, then=edit)
 
     def test_it_is_refused_at_its_start_and_the_rest_never_start(self):
         self.assertEqual([(task["state"], bool(task["run_id"])) for task in self.job()["tasks"]],

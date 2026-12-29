@@ -7,6 +7,7 @@ round's of the tests it chose from this record (`gate.run_done_when`'s `chosen`)
 every piece of a suite gets one copy, taken as the suite starts, in the file AK_TIMES names, so
 all of them cut the same shares (tests/every_file.py)."""
 
+from bisect import bisect_left
 import json
 import math
 from pathlib import Path
@@ -36,14 +37,18 @@ def _path(project):
 def snapshot(cwd, *, limit=None):
     """The repository ID and its test times, shared by every piece of a split."""
     _, project = gitcall.repository_ids(cwd)
+    return project, _kept(project, limit)
+
+
+def _kept(project, limit=None):
     try:
         path = _path(project)
         if limit is None:
-            return project, path.read_text()
+            return path.read_text()
         raw = config.read_regular(path, limit + 1)
-        return project, raw.decode() if len(raw) <= limit else ""
+        return raw.decode() if len(raw) <= limit else ""
     except (OSError, UnicodeError):
-        return project, ""
+        return ""
 
 
 def handed(cwd, *, limit=None):
@@ -91,15 +96,19 @@ def unreported(repo):
     none of its tests.  A plain row of a suite run in pieces ran one piece or some tests.  The
     suite is its default branch's as last fetched, which landings ran: a checkout left behind it,
     or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
-    suites landed whole and reported nothing read as declaring no suite)."""
+    suites landed whole and reported nothing read as declaring no suite).  Landings, suite and
+    times are this checkout's alone, whatever others share its name or git's environment names;
+    one git cannot identify is not named."""
     from . import gate
-    # At every done seat's Stop, skip Git (`handed`) until a landing and the full history
-    # once a test has a time. Check again below in case a landing just wrote its times.
+    # At every done seat's Stop, skip Git until a landing and the full history once a test
+    # has a time. Check again below in case a landing just wrote its times.
     name = Path(repo).name
-    if not history.has_landing_check(name) or read(handed(repo)):
+    project = history.suite_repository(repo) if history.has_landing_check(name) else None
+    if project is None or read(_kept(project)):
         return False
-    checks = history.landing_checks(name)
-    suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF)
+    checks = history.landing_checks(name, project)
+    suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF,
+                                              env=gitcall.base_env(repo))
     if not suite:
         return False
     shares, whole = {}, False
@@ -115,7 +124,7 @@ def unreported(repo):
             shares.setdefault((run, tree, count), set()).add(index)
     whole = whole or any(len(found) == int(count) for (_, _, count), found in shares.items()
                          if count.isdigit())
-    return whole and not read(handed(repo))
+    return whole and not read(_kept(project))
 
 
 def read(text):
@@ -129,15 +138,17 @@ def read(text):
 
 
 def _lines(log, offset=0):
-    """Yield each raw line, or None for a line too long to read whole."""
+    """Yield each raw line. One too long to read whole is None where it can hide a report, as it
+    begins like one or never ends, and b"" where it is only noise."""
     with open(log, "rb") as lines:
         lines.seek(offset)
-        start = True
         while part := lines.readline(LINE):
-            whole = part.endswith(b"\n") or len(part) < LINE
-            if start:
-                yield part if whole else None
-            start = whole
+            if not part.endswith(b"\n") and len(part) == LINE:
+                noise = not part.startswith(b"PASS  ")
+                while part and not part.endswith(b"\n"):
+                    part = lines.readline(LINE)
+                part = b"" if part and noise else None
+            yield part
 
 
 def measured(log, offset=0):
@@ -152,11 +163,12 @@ def measured(log, offset=0):
     return found
 
 
-def _reports(path):
-    """One time per label in a complete log. A piece may report nothing."""
+def _reports(path, offset=0, noise=False):
+    """One time per label in a complete log. A piece may report nothing. With `noise`, a long
+    line that is no report is passed over."""
     times = {}
-    for raw in _lines(path):
-        if raw is None:
+    for raw in _lines(path, offset):
+        if not raw and (raw is None or not noise):
             raise ValueError
         line = raw.decode()
         if not TIMED.match(line):
@@ -180,10 +192,11 @@ def _positive_total(seconds):
     return total
 
 
-def selected(path, names):
-    """Seconds from one raw command log, or None unless requests and reports match one to one."""
+def selected(path, names, offset=0):
+    """Seconds from one raw command log, read from byte `offset`, or None unless requests and
+    reports match one to one."""
     try:
-        times = _reports(path)
+        times = _reports(path, offset, noise=True)
         requested = list(names)
         if len(requested) != len(times) or set(requested) != times.keys():
             return None
@@ -293,11 +306,21 @@ def timed(cwd, versions, command):
     return found
 
 
-def keep(cwd, log):
+def keep(cwd, log, requested=()):
     """Add the times the check whose whole output is the file `log` printed to the record of
     `cwd`, the checkout it ran on, the latest of a test's winning; a test whose file that
     checkout no longer has leaves it."""
     found = measured(log)
+    if requested:
+        # A runner can time a requested case under any enclosing label. The combined log
+        # cannot tell which go timed it whole. No label read by measured can fill LINE.
+        names = sorted(test[:LINE] for test in requested)
+        for label in list(found):
+            for prefix in (label + "::", label + "#"):
+                index = bisect_left(names, prefix)
+                if index < len(names) and names[index].startswith(prefix):
+                    del found[label]
+                    break
     if not found:
         return
     from . import watch

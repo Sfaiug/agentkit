@@ -22,8 +22,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from bisect import insort
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, InvalidStateError, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
@@ -121,7 +122,7 @@ class Loop:
         """The preamble this run's workers get: a scratch run has no commits to talk about.
 
         A seat's own PR is reviewed as a task is: its writer is named in the task, and its
-        suite runs once at landing, which only the task reviewer's preamble says.
+        suite runs after a passing review, which only the task reviewer's preamble says.
         """
         if self.scratch:
             return f"{name}-scratch"
@@ -316,8 +317,10 @@ def _check_checkout(source, checkout, head):
 
 
 def check_fix_on_tip(lp):
-    """A given command passing on the target needs no model turn to fix it."""
-    from . import gate  # here, not at the top: it reaches run
+    """A given command passing on the target needs no model turn to fix it.  A failed night's
+    sharded suite goes as one piece handed its tests, and passes only by naming each as run and
+    nothing against it: every share would run the whole list again, and none says whether it ran."""
+    from . import gate, nightly  # here, not at the top: they reach run
     if (lp.scratch or not lp.fix_run or not lp.every or lp.state.get("split_suite")
             or lp.state.get("tidy_suite")
             or (lp.state.get("repair") or {}).get("flaky")):
@@ -333,10 +336,13 @@ def check_fix_on_tip(lp):
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
             _check_checkout(lp.wt, checkout, tip)
-            ok, _ = gate.run_round(lp.every, checkout, lp.run_dir / "tip.log", set(),
-                                   lp.done_when_limit, lp.log, silence=lp.turn_limit,
-                                   run_dir=lp.run_dir,
-                                   checked=(lp.run_dir, 0, "done-when", tip))
+            check, cmds, how = gate.run_round, lp.every, {}
+            if night := nightly.target_check(lp.state, lp.run_dir / "task.md", lp.every):
+                check, cmds = gate.run_done_when, [night[0]]
+                how = {"only": night[1], "shard": "1/1", "heavy": True, "night": True}
+            ok, _ = check(cmds, checkout, lp.run_dir / "tip.log", set(), lp.done_when_limit,
+                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                          checked=(lp.run_dir, 0, "done-when", tip), **how)
     except (config.Error, OSError) as exc:
         lp.log(f"fix check unavailable: {exc}; continuing to the first executor turn")
         return
@@ -902,14 +908,24 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 lp.log(message)
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
-        def try_away(index, group_checked, say):
+        # why each group is not there, and those that ran there once: here decides them
+        reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
+        measure = [primary and checked is not None and checked[2] == "chosen"] * len(groups)
+        # since when each group is not waiting here, and what broke on a helper (`helper.start`)
+        gone, prepared = {}, {}
+        def try_away(index, ask, group_checked, say):
             asked, group, path = time.time(), groups[index], logs[index]
-            with gate.selected_piece(lp.wt, command, group, times, cost) as (alias, why, piece):
+            with gate.selected_piece(lp.wt, command, group, times, cost, prepared=prepared,
+                                     useful=lambda _: not ask.cancelled()) as (alias, why, piece):
                 if not alias:
-                    say(f"runs here: {why}")
+                    reasons[index] = why
                     return
+                if not ask.set_running_or_notify_cancel():
+                    return    # it started here meanwhile
+                gone.setdefault(index, clock())
                 who = machines.label(alias)
                 say(f"on {who}")
+                ran_there.add(index)
                 stop_check()
                 with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
                     try:
@@ -918,20 +934,28 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             activity=path, output=out, silence=lp.turn_limit,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
                     except OSError as exc:
-                        say(f"runs here: {who} could not start it ({exc})")
+                        reasons[index] = f"{who} could not start it ({exc})"
                         return
                     stop_check()
+                    if code == helper.FULL:    # its room went before anything of it ran
+                        ran_there.discard(index)
+                        measure[index] = False
                     if not killed:
                         ran, failed, absent, flaky = named.values()
                         if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
+                            if measure[index] and group and len(ran) == len(group):
+                                costs = suite_times.selected(path, group)
+                                stop_check()
+                                if costs is not None:
+                                    ended["selected"] = costs
                             ended["exit"] = 0
                             return True, f"$ {command}\n[exit 0]\nOn {who}"
                         ended["exit"] = code or 1
                     why = ("stopped at its limit" if killed else helper.failure(code) if code else
                            "did not report every test cleanly")
-                    say(f"runs here: {who} {why}")
+                    reasons[index] = f"{who} {why}"
 
-        def run_group(index, there=False):
+        def run_group(index, ask=None):
             gitcall._RUN_CONTEXT.state = state
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
             stop_check()
@@ -941,10 +965,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             def say(message):
                 if log_fn:
                     log_fn(f"chosen tests {index + 1}/{len(groups)} {message}")
-            if there:
-                return try_away(index, group_checked, say)
-            if not away:
-                say("runs here: no place on a suite helper")
+            if ask:
+                return try_away(index, ask, group_checked, say)
+            say(f"runs here: {reasons[index]}")
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
                 gitcall._RUN_CONTEXT.check = quick
@@ -956,15 +979,28 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
+
+        def ask_again(index, ask):
+            """`run_group` there for a group that waits here: it can start here, which cancels
+            `ask`, until a machine has taken it. An answer after that is dropped."""
+            try:
+                result = run_group(index, ask)
+            except BaseException as exc:
+                with suppress(InvalidStateError):
+                    ask.set_exception(exc)
+            else:
+                with suppress(InvalidStateError):
+                    ask.set_result(result)
         pending = deque([] if away else range(len(groups)))
         here, results, next_fit = {}, [None] * len(groups), 0.0
         promotion = quick.promoted if quick else None
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-            running = {}
+            running, asks = {}, {}
             try:
                 if away:
                     for i in range(len(groups)):
-                        running[pool.submit(run_group, i, True)] = i
+                        gone[i] = clock()
+                        running[pool.submit(run_group, i, Future())] = i
                 while pending or running:
                     stop_check()
                     while pending:
@@ -985,8 +1021,22 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
                             next_fit = time.monotonic() + gate.GATE_POLL
+                            # A helper full as the review began has room minutes later: asked only
+                            # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
+                            index = next((i for i in pending
+                                          if i not in ran_there and i not in asks), None)
+                            if index is not None:
+                                ask = asks[index] = Future()
+                                running[ask] = index
+                                # Not the pool's, whose end would wait for a machine asleep.
+                                threading.Thread(target=ask_again, args=(index, ask),
+                                                 daemon=True).start()
                             break
                         index = pending.popleft()
+                        if ask := asks.pop(index, None):
+                            if not ask.cancel():
+                                continue    # a machine took it, or its answer is read below
+                            del running[ask]
                         future = pool.submit(run_group, index)
                         running[future] = index
                         here[future] = time.monotonic()
@@ -995,15 +1045,19 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     done.discard(promotion)
                     for future in done:
                         index = running.pop(future)
+                        asks.pop(index, None)
                         if future in here:
                             del here[future]
                             next_fit = 0.0
                         results[index] = future.result()
+                        # A lost piece can spend its whole limit. Only the local run and
+                        # its wait for room count against the budget for checking it here.
+                        if index in gone:
+                            deadlines[index] += clock() - gone.pop(index)
+                        if index in pending:
+                            pending.remove(index)
                         if results[index] is None:
-                            # A lost piece can spend its whole limit. Only the local run and
-                            # its wait for room count against the budget for checking it here.
-                            deadlines[index] = clock() + budget
-                            pending.append(index)
+                            insort(pending, index)
                 stop_check()
             except BaseException:
                 for future in running:
@@ -2023,14 +2077,12 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     else:
         heading = (f"## Done-when output (run by the loop on commit "
                    f"{identity.get('head_sha', '')[:12]}; {passed} of {total} commands exited 0)")
+    # before the merge or behind it, as `deliver._merges_ahead` decides on the change that passed
+    later = getattr(lp, "once", ()) or (getattr(lp, "every", ()) if lp.state.get("review_pr")
+                                        and not lp.state.get("own_pr") else ())
     deferred = ""
-    if getattr(lp, "once", ()):
-        deferred = ("\n".join(f"runs once at landing on the commit to be merged: {cmd}"
-                               for cmd in lp.once)
-                    + "\nThese run at landing; their absence here is by design "
-                      "and is never a finding.")
-    elif lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "every", ()):
-        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in lp.every)
+    if later:
+        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in later)
                     + "\nThese run after a passing review; their absence here is by design "
                       "and is never a finding.")
     if deferred and gitcall.declared(lp.wt, "tests") in (*getattr(lp, "once", ()),
@@ -2400,7 +2452,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         overridden_log = None
         lp.log(f"WARN {overridden}; overriding to FAIL")
     prompts.record_findings(lp, review_dir, submitted, verdict)
-    lp.state["notes"] = submitted.notes
+    unproven = {**(lp.state.get("unproven") or {}), **submitted.unproven}       # of every round
+    lp.state["unproven"] = unproven = {defect: items for defect, items in unproven.items() if items}
+    lp.state["notes"] = list(dict.fromkeys([*sum(unproven.values(), []), *submitted.notes]))
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
     # to what merges
@@ -2497,7 +2551,8 @@ def landing_fixer(lp, text, name):
     if failure:
         # Save the actual fixer with its summary before a check or review can stop.
         lp.state["waiting_on"]["fixed"] = True
-        lp.state["review_pending"]["summary"] = summary
+        if pending := lp.state.get("review_pending"):   # none in a round after the review it was for
+            pending["summary"] = summary
         lp.save()
     return summary
 
@@ -2564,9 +2619,10 @@ def rounds(lp):
     transitions.invalidate_saved_pass(lp.state, lp.cfg, lp.log)
     lp.rounds = lp.state["rounds"]
     lp.save()
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return     # the lander's verdict resumes delivery, never a task round
     pending = lp.state.get("review_pending")
+    if ((lp.state.get("waiting_on") or {}).get("line")
+            and (lp.state.get("verdict") == "PASS" or (pending or {}).get("record") is False)):
+        return     # the lander's verdict resumes delivery; a round begun on its re-review goes on
     if (pending and "record" not in pending and pending.get("round") == lp.rnd + 1
             and pending.get("reason", "").startswith("Re-review after the ")):
         # Older landing receipts reserved the next round before record=False existed.
@@ -2719,8 +2775,6 @@ def fix_after_failed_review(lp, upstream, how):
     none at all; a done-when that failed it comes with its output, so a PASS the gate
     overrode is fixed on what the gate said.
     """
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return False
     what = f"the {how} of {upstream}"
     while transitions.round_allowed(lp):
         fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"

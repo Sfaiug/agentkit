@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
@@ -109,6 +109,121 @@ class DeliveryBoxPaths(unittest.TestCase):
     def test_ordinary_checkout(self):
         repo, _ = self.make_repo(b"ordinary")
         self.assert_box_paths(repo, {repo / ".git"})
+
+    def test_one_failed_read_restarts_both_questions_with_a_ceiling(self):
+        repo, wt = self.make_repo(b"acme-\xff", worktree="wt")
+        common = repo / ".git"
+        flags = ["--absolute-git-dir", "--git-common-dir"]
+        filters = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
+        env = {**self.env, **dict.fromkeys(filters, str(self.out))}
+        for ws, own in ((repo, common), (wt, common / "worktrees/wt")):
+            error = subprocess.CalledProcessError(128, "git", stderr=b"acme\nerror: \xff\n")
+            for prefix in ([], [error], [DEFAULT, error]):
+                with self.subTest(ws=ws, failed_at=len(prefix)):
+                    with patch.object(subprocess, "run", wraps=subprocess.run,
+                                      side_effect=prefix + [DEFAULT, DEFAULT]) as run:
+                        self.assertEqual(box._writable(env, ws, None, (), (), ()), {ws, own, common})
+                    self.assertEqual([call.args[0][1:] for call in run.call_args_list],
+                                     [["rev-parse", flag] for flag in flags[:len(prefix)] + flags])
+                    for i, call in enumerate(run.call_args_list):
+                        options = call.kwargs
+                        self.assertEqual(options["cwd"], ws)
+                        self.assertTrue(options["check"] and options["capture_output"])
+                        self.assertEqual((options["text"], options["timeout"]), (False, 10))
+                        clean = options["env"]
+                        self.assertTrue(clean.keys().isdisjoint(filters))
+                        self.assertEqual((clean["GIT_TERMINAL_PROMPT"], clean["GH_PROMPT_DISABLED"]),
+                                         ("0", "1"))
+                        self.assertEqual(clean.get("GIT_CEILING_DIRECTORIES"),
+                                         str(ws.parent) if prefix and i >= len(prefix) else None)
+
+    def assert_refused(self, ws, *replies, change=None):
+        original = next(reply for reply in replies if isinstance(reply, Exception))
+        git = box._git
+
+        def read(*args, **kwargs):
+            reply = replies[calls.call_count - 1]
+            try:
+                if isinstance(reply, Exception):
+                    raise reply
+                if reply is DEFAULT:
+                    return git(*args, **kwargs)
+                return subprocess.CompletedProcess("git", 0, reply)
+            finally:
+                if change and calls.call_count == len(replies):
+                    change()
+
+        with patch.object(box, "_git", side_effect=read) as calls, \
+                self.assertRaises(type(original)) as caught:
+            box._writable(self.env, ws, None, (), (), ())
+        self.assertIs(caught.exception, original)
+        self.assertEqual(calls.call_count, len(replies))
+
+    def test_wrong_answers_and_second_errors_keep_the_original_failure(self):
+        repo, wt = self.make_repo(b"acme", worktree="wt")
+        common = os.fsencode(repo / ".git") + b"\n"
+        own = os.fsencode(repo / ".git/worktrees/wt") + b"\n"
+        failure = subprocess.CalledProcessError(128, "git")
+        for wrong in (b"", b".git\n", own[:-1], common, own + b"\0\n"):
+            with self.subTest(wrong=wrong):
+                self.assert_refused(wt, failure, wrong, DEFAULT)
+        self.assert_refused(wt, common, failure)
+        self.assert_refused(wt, DEFAULT, failure, common, own)
+        self.assert_refused(wt, failure, DEFAULT, own)
+        self.assert_refused(repo, failure, DEFAULT, b".git/../.git\n")
+        for error in (subprocess.CalledProcessError(1, "git"), subprocess.TimeoutExpired("git", 10),
+                      OSError("git")):
+            self.assert_refused(repo, error)
+            self.assert_refused(repo, failure, DEFAULT, error)
+        self.assert_refused(repo, failure, subprocess.CalledProcessError(128, "git"))
+
+    def test_replacement_at_either_comparison_refuses_recovery(self):
+        repo, wt = self.make_repo(b"acme", worktree="wt")
+        own = repo / ".git/worktrees/wt"
+        failure = subprocess.CalledProcessError(128, "git")
+        alias = self.root / "current"
+        alias.symlink_to(wt)
+        (self.root / "next").symlink_to(repo)
+        self.assert_refused(alias, failure, change=lambda: (self.root / "next").replace(alias))
+        for path in (wt / ".git", own / "gitdir", own / "commondir"):
+            def replace():
+                data = path.read_bytes()
+                path.unlink()
+                path.write_bytes(data)
+
+            with self.subTest(path=path):
+                self.assert_refused(wt, failure, change=replace)
+                self.assert_refused(wt, DEFAULT, failure, DEFAULT, DEFAULT, change=replace)
+        self.assert_refused(wt, failure, change=lambda: (own / "gitdir").write_bytes(b"elsewhere\n"))
+
+        def move():
+            saved = repo.rename(self.root / "saved")
+            repo.mkdir()
+            (saved / ".git").rename(repo / ".git")
+
+        self.assert_refused(repo, failure, DEFAULT, DEFAULT, change=move)
+
+    def test_uncertain_layout_only_disables_recovery(self):
+        repo, wt = self.make_repo(b"acme", worktree="wt")
+        common = repo / ".git"
+        own = common / "worktrees/wt"
+        failure = subprocess.CalledProcessError(128, "git")
+        back = own / "gitdir"
+        back.write_bytes(os.fsencode(wt / ".git") + b"\nextra\n")
+        self.assert_refused(wt, failure)
+        back.unlink()
+        os.mkfifo(back)
+        self.assert_refused(wt, failure)
+        self.assertEqual(box._writable(self.env, wt, None, (), (), ()), {wt, own, common})
+        storage = common.rename(self.root / "storage")
+        common.symlink_to(storage)
+        self.assert_refused(repo, failure)
+        self.assertEqual(box._writable(self.env, repo, None, (), (), ()), {repo, storage})
+        (self.root / "parent:acme").mkdir()
+        ambiguous, _ = self.make_repo(b"parent:acme/repo")
+        self.assert_refused(ambiguous, failure)
+        self.assertEqual(box._writable(self.env, ambiguous, None, (), (), ()),
+                         {ambiguous, ambiguous / ".git"})
 
     def test_carriage_returns_and_single_lf_trim(self):
         for name, wt_name in ((b"acme\r", "wt-end-cr"), (b"acme\rwidgets", "wt-mid-cr")):

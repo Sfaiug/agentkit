@@ -1,7 +1,8 @@
 """On `c`, a terminal where a model's role cells do not fit beside even one cell of its label draws
 each role on a line of its own under the label, named there instead of over a column, so no row
 wraps; the keys and the pointer act on the role whose line they are on, a page too short for the
-row stays on that line and ↑/↓ still leave it, and a wider terminal has its columns back.
+row stays on that line, ↑/↓ take the lines in turn, ←/→ stay on theirs, and a wider terminal
+has its columns back.
 Black-box: `AK_BIN` as the menu over an akseat.py seat in an akterm.py terminal, its harnesses
 fakeadapter.py's; it fails against `/bin/false`."""
 
@@ -58,7 +59,7 @@ class ModelRowsFold(unittest.TestCase):
             time.sleep(0.05)
 
     def test_the_keys_walk_the_folded_cells_and_step_the_role_they_are_on(self):
-        self.term.keys("Right", "Right")
+        self.term.keys("Down")
         self.term.wait(lambda screen: opus(screen)[0][2:] == ["    builds        [■]medium",
                                                               "    reviews        ■ medium"])
         self.term.keys("Right", "Space")
@@ -83,18 +84,28 @@ class ModelRowsFold(unittest.TestCase):
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(review_effort="high")
 
+    def test_an_arrow_goes_where_it_points_line_by_line(self):
+        for keys, lit in ((("Right", "Right", "Left"), "    orchestrates  [●]medium"),     # stays on its line
+                          (("Down",), "    builds        [■]medium"),
+                          (("Down",), "    reviews       [■]medium"),
+                          (("Down",), "    orchestrates  [○]"),        # the next model's first
+                          (("Up", "Up"), "    builds        [■]medium"),
+                          (("Right", "Down", "Left"), "    reviews       [■]medium")):   # by the efforts
+            self.term.keys(*keys)
+            self.term.wait(lambda screen: lit in lines(screen))
+
     def test_a_page_too_short_for_the_row_stays_on_the_cell_the_keys_are_on(self):
         self.term.resize(32, 12)
         self.term.wait("    orchestrates  [●]medium")
-        self.term.keys("Right", "Right", "Right", "Right")      # to the review mark, the last line
+        self.term.keys("Down", "Down")                          # to the review mark, the last line
         self.term.wait("    reviews       [■]medium")
         self.term.keys("Right", "Space")
         self.term.wait("    reviews        ■ high")
         self.term.keys("Left", "Down")                          # the review mark, onto the next row
-        self.term.wait("    reviews       [□]")
+        self.term.wait("    orchestrates  [○]")
         self.term.keys("Up")                                    # and back, whatever line it is on
         self.term.wait("    reviews       [■]high")
-        self.term.keys("Left", "Left", "Left", "Left")
+        self.term.keys("Up", "Up")
         self.term.wait("    orchestrates  [●]medium")
         self.term.keys("Escape")        # the page applies it as it closes
         self.stepped_to(review_effort="high")

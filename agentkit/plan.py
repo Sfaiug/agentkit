@@ -121,12 +121,13 @@ def prompted(name):
 
 
 def prompt_latch(name):
-    """(turn, launched, record) from the newest stop latch of `name` across renames, or (0, None, {})."""
+    """(turn, launched, record) from the newest stop latch of `name` across renames, or (0, None, {}).
+    Never waits on a FIFO in its place: a key the owner pressed waits for this (`codex_skip`)."""
     def stamp(each):
         try:
-            data = json.loads(config.stop_path(each).read_text(encoding="utf-8"))
+            data = config._read_json(config.stop_path(each))
             turn = data.get("turn")
-        except (OSError, ValueError, AttributeError, config.Error):
+        except (AttributeError, config.Error):
             return None
         return (turn, each, data) if isinstance(turn, (int, float)) and not isinstance(turn, bool) else None
     try:

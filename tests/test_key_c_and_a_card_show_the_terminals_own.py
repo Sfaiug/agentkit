@@ -76,7 +76,7 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
         self.assert_only_lit("c", self.rest(("c",), "› Fable 5.1"))
         self.assert_only_lit("sessions", self.rest(("a",), "⏎ apply to 1"))
         self.rest(("Escape",), "a apply")
-        self.rest(("Down", "Down", "Down"), "› Subscriptions")     # past 6 Astra and Models
+        self.rest(("Down",) * 4, "› Subscriptions")    # past Codex, 6 Astra and Models
         self.rest(("Enter",), "› Claude")
         self.assert_only_lit("Subscriptions, an act picked", self.rest(("Right",), "⏎ remove"))
         self.assert_only_lit("Remove over Subscriptions", self.rest(("Enter",), "× Remove"))

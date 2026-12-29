@@ -1,8 +1,7 @@
 """What ak tells a seat of `review_rounds`, `executor_lines` and `orchestrator_lines` is what this host set.
 
-The rulebook a seat opens on, the task template written beside it and `ak run --help` say the
-numbers in force, whole sentences reading right at any of them; with no setting they say ak's
-defaults.  A `$` the owner wrote in `rules.md` stays as written, as does a task a person left in
+The rulebook a seat opens on and `ak run --help` say the numbers in force, whole sentences
+reading right at any of them; with no setting they say ak's defaults.  A `$` the owner wrote in `rules.md` stays as written, as does a task a person left in
 the tasks folder.  A config.toml ak cannot use stops a command, never its help.
 Black-box: the program `AK_BIN` names, judged by the file it writes for a seat and what it prints.
 This test fails against `/bin/false`.
@@ -82,7 +81,7 @@ class Help(unittest.TestCase):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class Rulebook(unittest.TestCase):
     def book(self, project=None, **settings):
-        """The rulebook a seat opened on this host is handed, then its task template."""
+        """The rulebook a seat opened on this host is handed."""
         with Home() as home:
             adapters = home.root / "adapters"
             shutil.copytree(REPO / "tests/fixtures/adapters", adapters)
@@ -100,59 +99,49 @@ class Rulebook(unittest.TestCase):
                            cwd=cwd, env={"AGENTKIT_ADAPTER_DIR": str(adapters)})
             self.assertEqual(done.code, 0, done.err)
             self.assertEqual(task.read_text(), DRAFT)
-            return ((home.path / ".agentkit/state/rulebook-acme.md").read_text(),
-                    (home.path / ".agentkit/state/task-template.md").read_text())
+            return (home.path / ".agentkit/state/rulebook-acme.md").read_text()
 
     def test_says_the_numbers_in_force(self):
-        book, template = self.book(executor_lines=150, review_rounds=4, orchestrator_lines=20)
-        self.assertIn("at most 150 added lines with its tests", template)
-        self.assertIn("Four rounds is the budget (`rounds` defaults to 4).", template)
-        for words in ("at most 150 added lines with its tests", "you build at most 20 added lines",
+        book = self.book(executor_lines=150, review_rounds=4, orchestrator_lines=20)
+        for words in ("Four review rounds a change",
+                      "at most 150 added lines with its tests", "you build at most 20 added lines",
                       "ak refuses your own PR above 20 lines"):
             self.assertIn(words, book)
         for words in DEFAULTS:
             self.assertNotIn(words, book)
 
     def test_reads_right_at_either_end_of_the_budget(self):
-        one, many = self.book(review_rounds=1)[1], self.book(review_rounds=7)[1]
-        self.assertIn("One round is the budget (`rounds` defaults to 1).", one)
-        self.assertIn("7 rounds is the budget (`rounds` defaults to 7).", many)
+        for rounds, words in ((1, "One review round a change"), (7, "7 review rounds a change")):
+            self.assertIn(words, self.book(review_rounds=rounds))
 
     def test_reads_right_with_no_line_limits(self):
-        book, template = self.book(executor_lines="no limit", orchestrator_lines="no limit")
-        for text in (book, template):
-            self.assertIn("no limit on added lines", text)
-            self.assertNotIn("at most no limit", text)
-            self.assertNotIn("split it", text)
+        book = self.book(executor_lines="no limit", orchestrator_lines="no limit")
+        self.assertIn("no limit on added lines", book)
+        self.assertNotRegex(book, "at most no limit|split it")
         self.assertIn("you build with no line limit", book)
 
-    def test_review_off_reads_right_in_the_rulebook_and_task_template(self):
-        book, template = self.book(review_rounds=0)
-        self.assertIn("No review: a change lands on its checks; no reviewer.", template)
-        for text in (book, template):
-            self.assertNotIn("0 rounds", text)
+    def test_review_off_reads_right(self):
+        book = self.book(review_rounds=0)
+        self.assertIn("No review: a change lands on its checks; no reviewer.", book)
+        self.assertNotIn("0 rounds", book)
 
     def test_executor_off_replaces_the_task_instructions(self):
-        book, template = self.book(executor_lines=0)
-        for text in (book, template):
-            self.assertIn("Executors are off; the orchestrator builds every change itself.", text)
-            self.assertNotIn("at most 0 added lines", text)
+        book = self.book(executor_lines=0)
+        self.assertIn("Executors are off; the orchestrator builds every change itself.", book)
+        self.assertNotIn("at most 0 added lines", book)
         self.assertIn("at most 50 added lines per PR; split larger changes", book)
         self.assertNotIn("Launch with `ak run <task>.md", book)
         self.assertNotIn("as a task and an executor builds it", book)
 
     def test_project_executors_off_overrides_the_host_in_the_rulebook(self):
-        book, _ = self.book(project={"executor_lines": 0, "orchestrator_lines": 2})
+        book = self.book(project={"executor_lines": 0, "orchestrator_lines": 2})
         self.assertIn("Executors are off; the orchestrator builds every change itself.", book)
         self.assertIn("at most 2 added lines per PR; split larger changes", book)
         self.assertNotIn("Launch with `ak run <task>.md", book)
         self.assertNotIn("as a task and an executor builds it", book)
 
     def test_says_ak_s_defaults_with_no_setting_and_the_owner_s_dollars_as_written(self):
-        book, template = self.book()
-        self.assertIn("at most 300 added lines with its tests", template)
-        self.assertIn("Three rounds is the budget (`rounds` defaults to 3).", template)
-        self.assertNotIn("$", template)
+        book = self.book()
         for words in DEFAULTS:
             self.assertIn(words, book)
         self.assertEqual(book.count("$"), OWN.count("$"))

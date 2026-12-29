@@ -63,7 +63,7 @@ class AListAClickOpensStaysOnTheScreen(unittest.TestCase):
         steady(term, "esc leave")
         term.keys("c")
         steady(term, "> Fable 5.1")
-        term.keys("Down", "Down")
+        term.keys("Down", "Down", "Down")
         steady(term, "> Models")
         term.keys("Enter")
         steady(term, "> Claude Code")

@@ -1332,19 +1332,36 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     marks = attempt.marks if attempt else []
     pieces, confirmed = {}, {}
     timings, lengths, excluded = {}, {}, []
+    prices = None
+
+    def charge(times, tests):
+        return sum(times.get(test, 0) for test in tests)
+
+    def spare_replay(tests):
+        # The check may end here only if it already took what its parts are charged below, at
+        # these same prices: another check can publish dearer ones before it ends.
+        times = suite_times.read(suite_times.handed(scratch))
+
+        def keep():
+            nonlocal prices
+            prices = times
+        return keep if charge(times, tests) <= time.monotonic() - started - sum(excluded) else None
+
     flaky = [] if flaky is None else flaky
     absent = [] if absent is None else absent
     # Tests named alone cost what a model's own test does, which takes no turn: on a host out of
     # CPU none comes until it is idle, and the wait held whole lines up to an hour (30 Oct 2026).
     with (nullcontext() if only else gate.list_turn(None, log_path, log, cmds, scratch,
                                                     shard=shard, context=context)) as sharded:
+        helper_free = None
         # A spare check must never get the last turn ahead of the check it predicts.
         if (checked_target and not only and sharded and sharded == suite and len(cmds) == 1
                 and attempt and attempt.sample):
             try:
                 from . import verification_trial
-                verification_trial.dispatch(*checked_target, identity["head_sha"], wait["line"],
-                                            identity["tree_sha"], attempt.sample)
+                helper_free = verification_trial.dispatch(
+                    *checked_target, identity["head_sha"], wait["line"], identity["tree_sha"],
+                    attempt.sample)
             except (gitcall.Stopped, record.StopRequested):
                 raise
             except Exception:
@@ -1357,7 +1374,9 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             marks=marks, shard=shard, pieces=pieces, only=only, confirmed=confirmed,
             flaky=flaky, checked=(directory, None, kind, identity["head_sha"]), exits=exits,
             timings=timings, took=lengths, absent=absent, known=over, blamed=kind == "landing",
-            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay)
+            clean_timings=clean_timings, excluded=excluded, before_replay=before_replay,
+            spare_replay=spare_replay if kind == "landing" and len(cmds) == 1 and not (
+                shard or only or over) else None, helper_free=helper_free)
         took = time.monotonic() - started - sum(excluded)
     if ok and suite and kind == "landing" and not shard and not only:
         if failure := suite_times.refusal(scratch, _upstream(state), suite, timings):
@@ -1398,8 +1417,8 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     # hours, ahead of a whole check that took one (14 Nov 2026).
     # A tip's parts are only recorded.
     if parts and kind == "landing":
-        times = suite_times.read(suite_times.handed(scratch))
-        if sum(times.get(test, 0) for part in parts for test in part["tests"]) > took:
+        times = prices if prices is not None else suite_times.read(suite_times.handed(scratch))
+        if charge(times, (test for part in parts for test in part["tests"])) > took:
             parts.clear()
     if attempt and not any(map(red.get, ("short", "interrupted", "excused"))):
         attempt.evidence = parts, flaky, exits

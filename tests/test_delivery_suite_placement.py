@@ -3,16 +3,19 @@ Hold local turns at a known share until the real helper dispatch declines or run
 waiting pieces. The fake ssh records whether the helper got as far as preparing the tree.
 """
 
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import closing, ExitStack
 import io
+import itertools
 import sqlite3
 import subprocess
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import test_suite_helper as fixture
-from agentkit import config, gate, gitcall, helper, history, worker
+from agentkit import config, gate, gitcall, helper, history, land, record, verification_trial, worker
 
 MAC = "acme-mac"
 SUITE = fixture.SUITE
@@ -196,6 +199,91 @@ class SuitePlacement(unittest.TestCase):
     def test_one_preparation_does_not_count_once_per_piece(self):
         self.observed(MAC, 30, 60, runs=1)
         self.assertEqual(self.dispatch(), 1)
+
+    def offered(self, *codes, vms=1, home=True, expires=None, raises=None):
+        """How often a landing check offers the room its helper frees. The helper's pieces exit
+        `codes`, then 0, the ceiling passing during the one numbered `expires`; where `home` has a
+        turn, its first piece stays out until every place on the helper has ended."""
+        self.slots, self.waited = 1, 0.0
+        self.turns.clear()
+        begun, joined, together = threading.Event(), threading.Event(), threading.Barrier(vms)
+        order, asked, places, queues, offers = itertools.count(1), [], [], [], []
+        send, pinned = helper.start, gitcall.commit_identity(self.repo)
+
+        class Pool(gate.ThreadPoolExecutor):
+            def submit(self, go, *args):
+                future = super().submit(go, *args)
+                if go.__name__ == "place" and args:    # one on the helper
+                    places.append(future)
+                    if len(places) == vms:
+                        joined.set()
+                return future
+
+        class Queue(gate._Pieces):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                queues.append(self)
+
+        def start(*args, **kwargs):
+            if asked or home and (not self.turns or not begun.wait(60)):
+                return None, "busy"
+            asked.append(True)
+            return send(*args, **kwargs)
+
+        def local(*_args, **_kw):
+            begun.set()
+            self.assertTrue(joined.wait(60))
+            self.assertFalse(wait(places, 60).not_done)
+            return 0, "", False
+
+        def remote(*_args, **_kw):
+            piece = next(order)
+            if piece <= vms:    # each place has one before any ends
+                together.wait(60)
+            elif vms > 1:    # the last piece outlasts the other place
+                wait(places, 60, FIRST_COMPLETED)
+            self.waited = 9e9 if piece == expires else 0.0
+            return codes[piece - 1] if piece <= len(codes) else 0, "", False
+
+        def freed():
+            first = queues[0]
+            offers.append(bool(first.cond._is_owned() or first.waiting or not first.out))
+            if raises:
+                raise raises
+
+        state = {"repo": str(self.repo), "base": "main",
+                 "waiting_on": {"joined": 1, "line": ".merge-acme"}}
+        with patch.object(gate, "GATE_POLL", 0.01), patch.object(helper, "start", start), \
+                patch.object(helper, "room", return_value=((vms, 2, 820, vms), "")), \
+                patch.object(gate, "_Pieces", Queue), patch.object(gate, "ThreadPoolExecutor", Pool), \
+                patch.object(gate, "_acquire_gate_turn", self.turn if home else self.ask_again), \
+                patch.object(worker, "boxed", local), patch.object(worker, "limited", remote), \
+                patch.object(verification_trial, "dispatch", return_value=freed):
+            ok, text, _ = land._check(
+                self.root, state, self.repo, [SUITE], self.root / "live.log", lambda _: None,
+                suite=SUITE, checked_target=(self.repo, "origin/main", pinned["head_sha"]),
+                attempt=SimpleNamespace(identity=pinned, marks=[], sample=("acme",)))
+        self.assertTrue(ok, text)
+        # Each came with the split's lock free, no piece waiting and one still out.
+        self.assertNotIn(True, offers)
+        return len(offers)
+
+    def test_a_freed_helper_is_offered_once_while_the_last_piece_is_out(self):
+        self.assertEqual(self.offered(raises=OSError("refused")), 1)
+
+    def test_two_places_on_the_helper_offer_once(self):
+        self.assertEqual(self.offered(vms=2), 1)
+
+    def test_an_explicit_stop_from_the_offer_stops_the_check(self):
+        for stop in (gitcall.Stopped, record.StopRequested):
+            with self.subTest(stop=stop), self.assertRaises(stop):
+                self.offered(raises=stop("stopped"))
+
+    def test_nothing_is_offered_after_a_red_or_lost_piece_or_the_ceiling_or_with_none_out(self):
+        for codes, how in (((1,), {}), ((0, 0, 1), {}), ((0, 0, helper.LOST), {}),
+                           ((helper.LOST,), {"vms": 2}), ((), {"expires": 3}), ((), {"home": False})):
+            with self.subTest(codes=codes, **how):
+                self.assertEqual(self.offered(*codes, **how), 0)
 
     def test_only_complete_green_first_passes_of_this_suite_and_project_count(self):
         self.observed(MAC, 30, 60, runs=7)

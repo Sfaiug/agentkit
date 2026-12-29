@@ -1,4 +1,4 @@
-"""A task file as the orchestrator writes one from templates/task.md, and the runs it started.
+"""A task file as the orchestrator writes one, and the runs it started.
 
 `write` puts it at `<root>/tasks/<slug>.md`, outside HOME and the repository: front matter
 between `---` lines (`repo:`, then each `front` key in order, a list repeating its key), then

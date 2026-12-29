@@ -18,7 +18,7 @@ import test_review_gate as gate
 import test_proof_weighed as proof
 from agentkit import (browser, config, deliver, gc, gitcall, hand_in, handback, host, job as jobs, menu, notify,  # noqa: E402
                       orch, run, staffing, stop, task, transitions, watch, worker)
-from agentkit import parsed, plan, record, roundloop
+from agentkit import parsed, plan, record, roundloop, task as taskfile
 from fixtures.hand_in import stateful
 from fixtures.landing import landing
 from fixtures.sandbox import parses
@@ -188,6 +188,8 @@ class FollowupRuns(unittest.TestCase):
 
     def test_merge_launches_each_item_with_evidence_and_the_session_workers(self):
         directory, state = self.source(followups=[DEFECT + "\nreproduction details", OTHER])
+        settled = ["Not wanted: a default for an empty list", "Accepted: ratio(0) raises"]
+        (directory / "task.md").write_text("# Fixture\n\n## Decided\n" + "\n".join(settled) + "\n")
         config.save_session(self.cfg, "seat", self.executor, [self.reviewer])
         with patch.dict(os.environ, {"AGENTKIT_SESSION": "", "AK_RUN_DEPTH": "1",
                                     "AGENTKIT_RUN": "parent", "AK_PARENT_RUN": "parent",
@@ -205,6 +207,7 @@ class FollowupRuns(unittest.TestCase):
             for key in ("AGENTKIT_RUN", "AK_PARENT_RUN", "AGENTKIT_UNATTENDED", "AK_RUN_ROLE"):
                 self.assertNotIn(key, env)
             self.assertIn(item, (child / "task.md").read_text())
+            self.assertEqual(taskfile.settled(child / "task.md"), settled)
             self.assertIn("base: origin/main", (child / "task.md").read_text())
             self.assertEqual(receipt["followup"]["run"], directory.name)
             # what an older ak still running a run it admitted matches its site by

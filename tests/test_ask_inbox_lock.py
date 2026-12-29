@@ -103,7 +103,7 @@ class AskInboxLock(unittest.TestCase):
         return watch.ask_inbox({}, question, PR, SHA, self.logs.append)
 
     def test_another_sender_waits_for_the_question_and_its_enter(self):
-        read = threading.Event()        # the second sender has read the composer empty
+        waits = threading.Event()       # the second sender has found the lock held
         senders = []
 
         def second():
@@ -115,16 +115,15 @@ class AskInboxLock(unittest.TestCase):
                 else:
                     held = False
                     fcntl.flock(handle, fcntl.LOCK_UN)
+            waits.set()
             return held, watch.type_into({"name": "inbox"}, "/rename quay", self.logs.append)
 
         def tmux(*args, **kw):
             if args[0] == "send-keys" and not senders:
-                # the question goes in under the inbox's lock: the second sender reads the
-                # composer still empty, and waits on that lock for the question's Enter
+                # the question goes in under the inbox's lock: the second sender waits on that
+                # lock for the question's Enter
                 senders.append(pool.submit(second))
-                self.assertTrue(read.wait(5), "the second sender never read the composer")
-            if args[0] == "capture-pane" and threading.current_thread() is not threading.main_thread():
-                read.set()
+                self.assertTrue(waits.wait(5), "the second sender never tried the lock")
             return self.tmux(*args, **kw)
 
         with ThreadPoolExecutor(max_workers=1) as pool, \

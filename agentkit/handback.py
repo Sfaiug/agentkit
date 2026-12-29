@@ -182,6 +182,8 @@ def final_check_line(state, cmds):
             return f"final check: {record['outcome']} at landing{sha}"
         if record.get("sha"):
             return f"final check: {record['outcome']} on {record['sha']}"
+    if state.get("landing_reds") and state.get("state") == "fail":     # the line's, its repair failed too
+        return "final check: failed at landing"
     if not taskfile.group_commands(cmds)[1]:
         return "final check: none (no once-commands)"
     return "final check: not run"
@@ -1041,7 +1043,7 @@ def _apply_marks(state, marks):
             state[key] = value
 
 
-def mark_delivery(run_dir, state, **marks):
+def mark_delivery(run_dir, state, *, merge_seat=None, **marks):
     """Write what a run still owes somebody onto the record as it stands, and nothing else.
 
     Never the caller's whole snapshot: two processes can be holding one each, and a whole
@@ -1052,9 +1054,24 @@ def mark_delivery(run_dir, state, **marks):
     is written at all.  A mark given as None is removed; `pending_inbox`, the merge question a
     run still owes the inbox, is written the same way and for the same reason.  The caller's
     own copy is updated too, so what it does next reads what the record says.  False when the
-    record had moved on and the marks were dropped.
+    record had moved on and the marks were dropped.  A NOT LIVE notice sent to `merge_seat`
+    settles the merge only if that seat launched it, never restoring a lost record.
     """
     def onto(current):
+        if merge_seat is not None:
+            if not current or not current.get("merged") or any(
+                    current.get(key) != state.get(key) for key in (
+                        "run_id", "process_identity", "pr", "delivery_sha", "merge_sha")):
+                return None
+            try:
+                # The seat can be renamed while its Enter is confirmed.
+                seat = config.resolve_session(merge_seat)
+                resolved = {merge_seat: seat}
+                if (transitions.launched_session(state, resolved) != seat
+                        or transitions.launched_session(current, resolved) != seat):
+                    return None
+            except config.Error:
+                return None
         if current is None:
             current = dict(state)
         elif not same_attempt(state, current):
@@ -1480,6 +1497,7 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy
             return None
         checks = {} if request else state.get("followup_checks") or {}
         items = [request["text"]] if request else state["followups"]
+        settled = [] if request else taskfile.settled(run_dir / "task.md")     # holds for its fixes too
         record = config.session_records().get(config.resolve_session(session), {})
         executors = record.get("workers") != []      # a seat that marks none gets no new run
         handed, repo = {"followup_runs": []}, None
@@ -1549,6 +1567,8 @@ def start_followups(state, run_dir, log, cfg=None, repair=None, split=None, tidy
                         '`ak hand-in blocked "<question>"`.\n\n'
                         f"## Done when\n```bash\nbash {check}\n```\n")
                     (directory / turns.REGRESSION.parent).mkdir()
+                if settled:
+                    task += "\n## Decided\n" + "\n".join(settled) + "\n"
                 (directory / "task.md").write_text(task)
                 (directory / "log.txt").touch()
                 if split:
@@ -1731,8 +1751,8 @@ def _at_budget(state):
 
 def next_move(state, way):
     """The seat's next step from the ending and its detail, from `way`, what `_way_on` said.
-    Spent reviews say split: the task was too big, not the worker; a block or
-    a failing check, rewrite: more rounds would not pass.  A budget unread may have rounds left: only a
+    Spent reviews say split: the task was too big, not the worker; a FAIL with some left, rewrite:
+    more rounds of the same would not pass.  A budget unread may have rounds left: only a
     rescoped task is known spent."""
     if transitions.exhausted_wait(state):
         return "wait for the provider", ""
@@ -1743,12 +1763,12 @@ def next_move(state, way):
         return RESULT_NAMES, f", `{named}`"
     if _at_budget(state) and review_failed(state):
         return "split the task", ""
-    if state.get("state") == "blocked":
+    branch, failed = state.get("branch"), state.get("state") == "fail"
+    if state.get("state") == "blocked" or failed and branch and transitions.change_spent(state):
         # A sibling can spend the last round while this notice waits for its seat.
-        branch = state.get("branch")
         return "split or redesign the task", f" (original branch `{branch}`)" if branch else ""
-    if failed_check(state):
-        return "rewrite the task and relaunch it", f" with `from: {state['branch']}`" if state.get("branch") else ""
+    if failed and not state.get("review_pr") and (branch or failed_check(state)):     # a PR's review has no task
+        return "rewrite the task and relaunch it", f" with `from: {branch}`" if branch else ""
     return "read the result", ""
 
 

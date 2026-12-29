@@ -3049,7 +3049,6 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
-    hand_task_template()
     # The rulebook this launch hands its harness, written down before the harness is up: its
     # first prompt may already be offered a newer one, which nothing after may wipe.  Under
     # the seat's lock, so a rename going on keeps its record; a launch whose harness never
@@ -3459,19 +3458,6 @@ def fetched(repo):
                         check=False, env=gitcall.project_env(repo)))
 
 
-def hand_task_template():
-    """Put templates/task.md, saying this host's numbers, beside the seats' rulebooks: in ak's
-    state, since each writing replaces it and the tasks folder holds what people wrote.  A seat
-    that cannot get it still has its rules, so a failed write stops nothing, and the next launch
-    or changed rulebook tries again."""
-    try:
-        config.STATE.mkdir(parents=True, exist_ok=True)
-        written = (config.REPO / "templates" / "task.md").read_text()
-        replace_file(config.STATE / "task-template.md", config.in_force(written).encode())
-    except OSError:
-        pass
-
-
 def write_rulebook(session, new=None):
     """Write the rulebook `session` is launched with (`config.seat_rulebook`, `new` the record a
     new seat is saved as once it opens) under its name and return its path:
@@ -3697,7 +3683,6 @@ def rulebook_news(session, conversation, whole=lambda news: news):
     found = rulebook_due(name)
     if not found or found[1] != conversation:
         return ""
-    hand_task_template()    # the numbers its rulebook now says may be new
     record, _, text = found
     sha = config.rulebook_digest(text)
     handed = rulebook_handed(record, conversation, sha)

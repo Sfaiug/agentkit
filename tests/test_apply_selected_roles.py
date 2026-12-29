@@ -46,7 +46,7 @@ class ApplySelectedRoles(Sessions):
                          (before["acme-web"]["efforts"], {"executor": {"fable": ["xhigh"]}},
                           {**before["acme-docs"]["efforts"], "fable": {"effort": "xhigh"}}, self.given))
         self.term.keys("a")
-        self.assertNotIn("⏎ apply to", key_line(self.term.wait("Already up to date")))
+        self.assertNotIn("⏎ apply to", key_line(self.term.wait("Up to date except orchestrates and reviews")))
         self.term.keys("Escape")
         self.term.wait(BACK)
         snap, _ = self.raw(), self.asked("Left", "Left", "Enter", "Escape")
@@ -79,7 +79,7 @@ class ApplySelectedRoles(Sessions):
         self.assertIn((m["orchestrator"], m["efforts"][m["orchestrator"]]["effort"]),
                       {("fable", "xhigh"), ("opus", "xhigh")})
         self.term.keys("a")
-        self.term.wait("Already up to date")
+        self.term.wait("Up to date except builds and reviews")
 
     def test_reviews_implicit_continue_with_empty_and_mouse_at_40_cols(self):
         akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"],
@@ -88,7 +88,7 @@ class ApplySelectedRoles(Sessions):
         self.up({"acme-imp": {"model": "fable", "record": {"workers": ["opus"], "efforts": FABLE["efforts"]}},
                  "acme-cw": {"model": "fable", "record": {"workers": ["fable"], "reviewers": ["astra"],
                                                           "efforts": eff}}}, size=(40, 20))
-        self.term.keys("Down", "Down", "Down", "a", "Space")
+        self.term.keys(*["Down"] * 9, "a", "Space")
         self.assertNotIn("⏎ apply to", key_line(self.term.wait("Select a role")))
         self.term.keys("Enter")
         self.click("□ reviews", "reviews")
@@ -100,7 +100,7 @@ class ApplySelectedRoles(Sessions):
         mid = self.enter()
         self.assertEqual((mid["acme-imp"]["workers"], mid["acme-imp"]["reviewers"], mid["acme-cw"]["continue_with"]),
                          (["opus"], ["opus", "astra"], {"reviewers": ["opus"]}))
-        self.asked("Up", "Up", "Up", "Right", "Right", "Enter", "Escape")
+        self.asked(*["Up"] * 8, "Enter", "Escape")
         self.assertEqual(self.enter()["acme-cw"]["continue_with"], {"reviewers": ["opus"], "workers": ["opus"]})
 
 

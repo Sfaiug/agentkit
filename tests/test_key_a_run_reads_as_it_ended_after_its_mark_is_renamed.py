@@ -43,10 +43,7 @@ class ARunReadsAsItEndedAfterItsMarkIsRenamed(unittest.TestCase):
             "repo": str(rig.path), "launched_session": seat.name, "pr": pr, "merged": True,
             "merge_sha": github.pr(1)["merge"]["commit"], "finished_at": time.time(),
             "deployed": None, "health": {}, "executor": "opus", "reviewer": "astra",
-            "review": {"executor": "opus", "reviewer": "astra",
-                       "executor_provider": "anthropic", "reviewer_provider": reviewer_provider,
-                       "verdict": "PASS", "returncode": 0, "done_when": True,
-                       "head_sha": sha, "tree_sha": rig.git("rev-parse", f"{sha}^{{tree}}")}})
+            "review": rig.review(sha, provider=reviewer_provider)})
         akconfig.write(home, models)
         done = home.tick()
         self.assertEqual(done.code, 0, done.out + done.err)

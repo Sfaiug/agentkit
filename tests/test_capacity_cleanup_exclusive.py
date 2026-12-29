@@ -253,6 +253,22 @@ class CleanupExclusive(unittest.TestCase):
         self.assertIn(code, (0, 1))
         return code == 0
 
+    def test_a_clean_filter_can_read_its_runs_status_while_it_is_saved(self):
+        self.write(state="stopped", merged=False)
+        self.status_line("true")
+        (self.repo / ".git/info/attributes").write_text("note filter=acme\n")
+        self.git("config", "filter.acme.required", "true")
+        self.git("config", "filter.acme.clean",
+                 f'timeout 15 "{sys.executable}" "{AK}" run status {NAME} --json '
+                 '< /dev/null > "$HOME/status.json" && sed s/draft/finished/')
+        (self.wt / "note").write_text("draft\n")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(stop.cmd_clean([NAME]), 0)
+        shown, = json.loads((self.root / "status.json").read_text())
+        self.assertEqual((shown["run_id"], shown["state"]), (NAME, "stopped"))
+        self.assertEqual(self.git("show", f"{self.state['branch']}:note"), "finished")
+        self.assert_line_ran(tree=False)
+
     def test_a_new_launch_cannot_write_into_the_commit_of_the_attempt_being_cleaned(self):
         self.state.update(state="stopped", merged=False)
         self.write()

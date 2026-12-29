@@ -1,6 +1,7 @@
 """Staged leftovers never wedge the done-when; every in-checkout test sandbox is swept. Offline."""
 
 import ast
+import json
 import os
 from pathlib import Path
 import re
@@ -323,6 +324,110 @@ class LeftoverStagedAndSandboxes(unittest.TestCase):
         if not settles:
             self.settle(state)
         self.assertEqual(self.held(repo, wt), before)
+
+    def test_ambiguous_artifact_preserves_worker_edit(self):
+        cr, lf = "result\r", "result\n"
+        invalid, literal = os.fsdecode(b"raw\xff"), os.fsdecode(b"raw\xef\xbf\xbd")
+
+        def contents(repo, tree):
+            names = run.git(repo, "ls-tree", "-r", "--name-only", "-z", tree,
+                            decode=gitcall.probe_decode)
+            return {name: gitcall.git_bytes(repo, "show", f"{tree}:{name}")
+                    for name in names.split("\0") if name}
+
+        def receipt(labels):
+            return json.loads(json.dumps(sorted(labels)))
+
+        for worker, output, change in (
+                (lf, cr, "edit"), (cr, lf, "edit"), (cr + "\n", lf, "remove"),
+                (lf, cr, "remove"), (literal, invalid, "edit"), (invalid, literal, "edit"),
+                ("app.py", lf, "none"), ("app.py", literal, "none"),
+                ("notes", os.fsdecode(b"caf\xc3\xa9"), "older")):
+            for action in ("commit", "drop"):
+                with self.subTest(worker=worker, output=output, change=change, action=action):
+                    repo, wt, state = self.checkout(worker)
+                    expected = {"app.py": "value = 2\n"}
+                    if change == "remove":
+                        (wt / worker).unlink()
+                    elif change == "none":
+                        run.git(wt, "restore", "app.py")
+                        expected["app.py"] = "old\n"
+                    else:
+                        (wt / worker).write_text("worker\n")
+                        expected[worker] = "worker\n"
+                    run.git(wt, "add", "--", worker)
+                    labels = {"unrelated\n"}
+                    if change == "older":
+                        labels.add("caf\udcc3\udca9")
+                        (wt / output).write_text("generated\n")
+                    else:
+                        with gate.checkout_artifacts(wt, labels):
+                            (wt / output).write_text("generated\n")
+                        saved = {lf: "./" + lf, literal: "./raw\ufffd"}.get(output, output)
+                        self.assertEqual(labels, {"unrelated\n", saved})
+                    run.git(wt, "add", "--", output)
+                    artifacts = state["artifacts"] = receipt(labels)
+                    with gitcall.leftover_tree(wt, artifacts) as (tree, _index):
+                        self.assertEqual(contents(repo, tree), expected)
+                    if action == "commit":
+                        gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                        self.assertEqual(run.git(wt, "show", f":{output}"), "generated")
+                    else:
+                        self.assertTrue(worktrees.drop_checkout(state, self.logs.append,
+                                                                keep_branch=True), self.logs)
+                        self.assertFalse(wt.exists())
+                    self.assertEqual(contents(repo, "ak/save"), expected)
+
+        for worker, output, label, change in (
+                (lf, cr, lf, "edit"), (cr, lf, lf, "edit"),
+                (literal, invalid, "raw\ufffd", "edit"), (invalid, literal, "raw\ufffd", "edit"),
+                (cr + "\n", None, lf, "remove"), (lf, None, lf, "edit"),
+                (invalid, None, "raw\ufffd", "edit"), (cr, None, lf, "index"),
+                ("notes", lf, lf, "gate"), (lf, None, lf, "untracked")):
+            with self.subTest(worker=worker, output=output, label=label, change=change):
+                repo, wt, state = self.checkout("app.py" if change == "untracked" else worker)
+                labels = {label}
+                if change == "remove":
+                    (wt / worker).unlink()
+                else:
+                    (wt / worker).write_text("worker\n")
+                if change == "untracked":
+                    run.git(wt, "restore", "app.py")
+                else:
+                    run.git(wt, "add", "--", worker)
+                if change == "index":
+                    (wt / worker).write_text("old\n")
+                if change == "gate":
+                    with gate.checkout_artifacts(wt, labels):
+                        (wt / output).write_text("generated\n")
+                    self.assertEqual(labels, {lf, "./" + lf})
+                elif output:
+                    (wt / output).write_text("generated\n")
+                artifacts = state["artifacts"] = receipt(labels)
+                before = self.held(repo, wt)
+                files = {p.name: p.read_bytes() for p in wt.iterdir()}
+                with self.assertRaisesRegex(config.Error, "ambiguous"):
+                    with gitcall.leftover_tree(wt, artifacts):
+                        pass
+                with self.assertRaisesRegex(config.Error, "ambiguous"):
+                    gitcall.commit_leftovers(wt, self.logs.append, artifacts, state)
+                self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+                self.assertTrue(state["checkout_kept"])
+                self.assertEqual(self.held(repo, wt), before)
+                self.assertEqual({p.name: p.read_bytes() for p in wt.iterdir()}, files)
+
+        repo, wt, state = self.checkout(cr)
+        (wt / cr).write_text("staged\n")
+        run.git(wt, "add", "--", cr)
+        (wt / cr).write_text("old\n")
+        labels = set()
+        with gate.checkout_artifacts(wt, labels):
+            (wt / lf).write_text("generated\n")
+        state["artifacts"] = receipt(labels)
+        before = self.held(repo, wt)
+        self.assertFalse(worktrees.drop_checkout(state, self.logs.append, keep_branch=True))
+        self.assertEqual(self.held(repo, wt), before)
+        self.assertEqual((wt / cr).read_text(), "old\n")
 
     def test_directory_replacements(self):
         literal = "docs/guide [1]*"

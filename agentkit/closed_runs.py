@@ -3,21 +3,23 @@ cutoff and its ending is settled for good: a state in `record.ENDED`, no `gate_t
 reported or handed back (`handback.already_handed_back`).  Each of those is in the receipt's bytes
 and none turns with the clock or a recovery, so the same bytes settle the same run whenever read.
 
-A hint under config.STATE keeps each settled run's start beside a SHA-256 of that start and the
-bytes read: a run is left out unparsed only while the bytes read at its path now give that digest
-again.  No time or inode is trusted, so a coarse stamp, a clock step, a link swapped between stat
-and read, a digit changed in the hint or a writer racing this read costs a parse, never a run.
+A hint under config.STATE binds each settled run's start and the two facts night review needs
+to the receipt bytes with SHA-256. No time or inode is trusted, so a coarse stamp, a clock step,
+a link swapped between stat and read, a digit changed in the hint or a writer racing this read
+costs a parse, never a run.
 """
 
+from collections import namedtuple
 from contextlib import suppress
 import hashlib
 import io
 import json
 import math
 
-from . import config, handback, orch, record
+from . import config, handback, history, orch, record
 
 HINT = "closed-runs.json"
+ReceiptFacts = namedtuple("ReceiptFacts", "sandbox merged")
 
 
 def _number(value):
@@ -25,9 +27,11 @@ def _number(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
-def _digest(start, data):
+def _digest(start, data, sandbox, merged):
     # a number's repr holds no newline, so the first one ends it
-    return hashlib.sha256(b"%r\n%s" % (start, data)).hexdigest()
+    digest = hashlib.sha256(b"%r\n%d%d\n" % (start, sandbox, merged))
+    digest.update(data)
+    return digest.hexdigest()
 
 
 def _settled(state):
@@ -45,15 +49,19 @@ def _load_hint(path, names):
             loaded = json.loads(raw)
             held = hashlib.sha256(json.dumps(loaded, sort_keys=True).encode()).digest()
             return ({k: v for k, v in loaded.items() if k in names and isinstance(v, list)
-                     and len(v) == 2 and _number(v[0]) and type(v[1]) is str and len(v[1]) == 64}
+                     and len(v) == 4 and _number(v[0]) and type(v[1]) is str and len(v[1]) == 64
+                     and type(v[2]) is bool and type(v[3]) is bool}
                     if isinstance(loaded, dict) else {}), held
     return {}, None
 
 
-def pending(since):
+def pending(since, receipts=None):
     """Return (runs, remember). Runs are readable (directory, record) pairs in
-    `record.run_dirs` order, except settled runs started before `since`. Call remember()
-    after the diagnostic succeeds to replace the hint if its entries changed."""
+    `record.run_dirs` order, except settled runs started before `since`. Fill `receipts`
+    with every readable run's facts by directory name, including those left out.
+    Call remember() after the diagnostic succeeds to replace the hint if its entries changed."""
+    if receipts is not None:
+        receipts.clear()
     dirs = record.run_dirs()
     hint, held = _load_hint(path := config.STATE / HINT, {d.name for d in dirs})
     found, settled = [], {}
@@ -63,7 +71,9 @@ def pending(since):
         except OSError:
             continue
         entry = hint.get(directory.name)
-        if not (entry is not None and entry[0] < since and entry[1] == _digest(entry[0], data)):
+        if entry and entry[0] < since and entry[1] == _digest(entry[0], data, *entry[2:]):
+            facts = ReceiptFacts(*entry[2:])
+        else:
             try:
                 # Decode the same bytes we digested, as `record._state` would read them.
                 state = record._parsed(io.TextIOWrapper(io.BytesIO(data)).read())
@@ -71,10 +81,15 @@ def pending(since):
                 continue
             if state is None:
                 continue
+            facts = ReceiptFacts(history.sandbox(state.get("repo")), bool(state.get("merged")))
             start = state.get("started_at")
-            entry = [start, _digest(start, data)] if _number(start) and _settled(state) else None
+            entry = None
+            if _number(start) and _settled(state):
+                entry = [start, _digest(start, data, *facts), *facts]
             if entry is None or not start < since:
                 found.append((directory, state))
+        if receipts is not None:
+            receipts[directory.name] = facts
         if entry is not None:
             settled[directory.name] = entry
 

@@ -2,6 +2,7 @@
 
 import array
 import fcntl
+import math
 import os
 import re
 import select
@@ -723,7 +724,8 @@ def is_sequence(answer):
     return isinstance(answer, str) and answer.startswith(ESC) and answer != ESC
 
 
-def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said=""):
+def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, first=None, said="",
+          waits=0):
     """One sub-screen in the shared frame: the landed docs/cli-design.md chrome,
     then the caller's prompt.
 
@@ -736,11 +738,15 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     are what is where on the body, {its line, from 0: (what, [(first, last, cell)])}: the
     screen's spots (`under`), the key line's items among them, are what it returns.  `drawn` is
     a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
+    The last `waits` lines of the body say what is waited on, and are none of the page (`page_up`):
+    under one that stands with no key line they are in that line's place, no blank under them.
     """
-    global _NAME
+    global _NAME, _BODY
     keys = key_line(keyline, first=first)
     _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
-    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body, "", *keys]
+    _BODY = len(body) - waits
+    lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled, said=said), *body,
+             *[""] * bool(keys or not (waits and _BODY)), *keys]
     spots = {3 + line: place for line, place in (places or {}).items()}
     spots.update(key_spots(keys, 4 + len(body)))
     if taken():
@@ -863,12 +869,13 @@ class Key(namedtuple("Key", "name char col row notches", defaults=("", 0, 0, 1))
     __slots__ = ()
 
 
-class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0))):
+class Spot(namedtuple("Spot", "what cell first last name", defaults=(None, None, 0, 0, None))):
     """What a click or the pointer is on (`under`): `what`, the row's -- a seat, a model's row, a
     choice -- or None off every row and on the key line; `cell`, the one of that row whose
-    columns `first` to `last` hold it -- a mark, an arrow, a key-line item -- or None.  A cell
-    that is a tuple -- a state word, a usage row, a provider's name -- is never lit (`lit`): its
-    screen lights it where a click on it acts, as on a meter (menu.meter_spots)."""
+    columns `first` to `last` hold it -- a mark, an arrow, a key-line item -- or None; `name`,
+    what a cell its page numbers is, where the page says (table.laid).  A cell that is a tuple --
+    a state word, a usage row, a provider's name -- is never lit (`lit`): its screen lights it
+    where a click on it acts, as on a meter (menu.meter_spots)."""
     __slots__ = ()
 
 
@@ -880,6 +887,7 @@ GIVE = "\033[?1006l\033[?1003l\033[?25h\033[?1049l"
 # its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane too.
 HOLD, RELEASE = "\033[?2026h", "\033[?2026l"
 CLICK = 2.0        # the longest the screen stands still for a button to come up (`_click`)
+MEANT = 0.5        # how long what a draw puts under a still pointer takes no click (`_rest`)
 FRAME = "AK_MENU_FRAME"   # the descriptor a menu starting itself again leaves its last frame on
 _TAKEN = None      # the Keyboard that has the terminal now, or None
 _GIVEN = False     # one gave it back, and no screen is ak's: what is written keeps its colours
@@ -907,6 +915,10 @@ _UP = None         # while a `Keyboard` has the terminal, its rows as written, t
                    # one written over since (`over`); empty, nothing on it is known
 _UP_OF, _WHOLE = None, 0.0     # ... the screen and theme they are of, and when all went last
 _MOVED = 0.0       # when a move of the pointer was last answered
+_RESTS = None      # the move or click the pointer rests since, on any screen; None after a key (`_rest`)
+_LAID = None, -math.inf     # ... what it is on there, and when a draw put that in another's place
+_PAGE, _ROWS = object(), {}     # the screen up, one a call (`clicks_its_own`), and its `rows_are`
+_BODY = 0          # how many lines the page of the last `frame` has (`page_up`)
 _HELD = None       # a move read and not answered yet, and when the first of them was
 _NEXT = None       # a key read past a move, answered after it, and what it was on
 _REPORT = re.compile(r"\x1b\[<\d+;\d+;\d+[Mm]")   # a mouse report, as mode 1006 sends one
@@ -1069,12 +1081,13 @@ class Keyboard:
         ends the hold (HOLD).  Without, any hold is ended, so a notice or a crash in a program
         started under one shows at once.
         """
-        global _TAKEN, _POINTER, _AWAY, _HELD, _UP, _GIVEN, _KEEP
+        global _TAKEN, _POINTER, _AWAY, _HELD, _UP, _GIVEN, _KEEP, _RESTS
         if _TAKEN is not self:
             return
         self._send(HOLD + self.sequences[1] if held else self.sequences[1] + RELEASE)
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
         _TAKEN, _POINTER, _AWAY, _HELD, _UP, _KEEP = None, None, False, None, None, False
+        _RESTS = None
         _GIVEN = True
         for number, handler in self.kept.items():
             signals.signal(number, handler)
@@ -1336,15 +1349,21 @@ def _click(key, fd):
     """The click that `key`, the left button going down, begins, read until the button is up.
     Nothing is drawn meanwhile, so it acts on what was there when the button went down.  Let go
     on another spot or held for CLICK it is none: the pointer's last move meanwhile, or no key.
+    One begun within MEANT of a draw that put what it is on there (`_rest`) is the pointer's move
+    onto that: a double click's second press, or one meant for what stood there before.
     Any other key ends it and is the one read, on that same draw."""
-    global _HELD
+    global _HELD, _POINTER
     at = Key("answer")
     while True:
         if key.name == "press":
             press, until = key, time.monotonic() + CLICK
+            early = _thing(key) == _LAID[0] and 0 <= motion.moment() - _LAID[1] < MEANT
         elif key.name == "release":
-            same = under(key, _SPOTS)[:2] == under(press, _SPOTS)[:2]
-            return key._replace(name="click") if same else at
+            if under(key, _SPOTS)[:2] != under(press, _SPOTS)[:2]:
+                return at
+            if early:
+                _POINTER = None      # told, though what is there now may have the last's number
+            return key._replace(name="point" if early else "click")
         elif key.name == "point":
             at = key
         elif key.name != "answer":
@@ -1367,7 +1386,9 @@ def read_key(timeout=None, wake=None):
     rest is already there when its Esc is read, and a lone Esc is answered without waiting for
     more, as crossterm and Bubble Tea answer it.  A click is read whole, the button down and up
     again (`_click`), whatever `timeout` and `wake` say meanwhile, so no draw comes between and
-    what it opens is never handed the rest of it.
+    what it opens is never handed the rest of it.  What a draw has just put under the pointer in
+    another's place it only lights: so the second press of a double click never answers what the
+    first one asked, nor picks what came in as the button went down.
 
     The pointer is answered, `point`, only once it is on another spot of the screen up than it
     was when that was drawn (`lit`): another row, another cell, off what it was on, or off rows
@@ -1385,8 +1406,9 @@ def read_key(timeout=None, wake=None):
     """
     global _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES, _STALE
+    _rest()
     (key, on), _NEXT = _NEXT or (None, None), None
-    if key is not None and key.name == "click" and under(key, _SPOTS)[:2] != on:
+    if key is not None and key.name == "click" and _thing(key) != on:
         # the draw of the move before it put something else there: the pointer's move onto that
         key, _HELD = None, (key._replace(name="point"), time.monotonic())
     fd = sys.stdin.fileno()
@@ -1416,6 +1438,8 @@ def read_key(timeout=None, wake=None):
         key = _key(fd)
         if key.name == "press":
             key = _click(key, fd)
+        if key.name not in ("click", "answer", "release"):     # a click once it is answered
+            _rest(key)
         if coalesce and key.name.startswith("wheel"):
             key = _notches(key, fd)
         # no key at all: the terminal's, to `sense` or `follow`; the end of another screen's click
@@ -1440,7 +1464,7 @@ def read_key(timeout=None, wake=None):
         elif _HELD is not None:
             on, at = (under(which, _SPOTS)[:2] for which in (key, _HELD[0]))
             if key.name != "click" or on != at or on[1] is None or isinstance(on[1], tuple):
-                key, _NEXT = None, (key, on)
+                key, _NEXT = None, (key, _thing(key))
                 break
             _point(_HELD[0])       # a cell that acts is drawn there: no draw comes before it
             _HELD = None
@@ -1449,6 +1473,8 @@ def read_key(timeout=None, wake=None):
         _point(key)
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
+    if key.name == "click":
+        _rest(key)
     _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
     if key.name == "click" and spot == Spot():
         # on nothing: one the keys hold stays theirs, so the next move takes it wherever it goes;
@@ -1594,6 +1620,44 @@ def _point(key):
     global _POINTER, _AWAY, _POINTED
     _POINTER, _POINTED = key, under(key, _SPOTS)
     _AWAY = _off(_POINTED)
+
+
+def _thing(key):
+    """What `key`, a click or the pointer, is on of the screen up, as `_rest` knows it again: that
+    screen, the row (`rows_are`) and its cell, by its name where it has one, a key-line item by
+    its words, as one key does another thing under others, and one that only explains being the
+    row; or None."""
+    what, cell, first, last, name = under(key, _SPOTS)
+    if what is None and cell is not None:
+        cell = ANSI.sub("", columns(_SHOWN[key.row - 1], first, last)).strip()
+    cell = None if isinstance(cell, tuple) else cell if name is None else name
+    return None if what is cell is None else (_PAGE, _ROWS.get(what, what), cell)
+
+
+def _rest(key=None):
+    """Keep what the pointer rests on and since when a draw has it there (`_LAID`): asked before
+    each read, of the draws since the last, and told each `key` read.  What the pointer goes to
+    itself was always there, and so was what a draw with nothing there took away; a row's own
+    words, come up as the pointer's coming lights it and not on a click after, are there since
+    the row is; and any other key ends it: a click after one is meant."""
+    global _RESTS, _LAID
+    if key is not None:
+        _RESTS = key if key.name in ("point", "click") else None
+    now, (was, since) = _RESTS and _thing(_RESTS), _LAID
+    if key is not None:
+        if now != was:      # gone there: a click that does lights it, as a move does
+            _RESTS, _LAID = _RESTS and _RESTS._replace(name="point"), (now, -math.inf)
+    elif now not in (None, was):
+        own = _RESTS.name == "point" and was == (*now[:2], None)
+        _LAID = now, since if own else motion.moment()
+
+
+def rows_are(names):
+    """What each row of the screen up is, {its place: what it is}, on a page that knows its rows by
+    their place alone: so one come in where another was is another (`_rest`).  Under None, what
+    the key line's keys act on, where a press may put another there."""
+    global _ROWS
+    _ROWS = names
 
 
 def _off(spot):
@@ -1784,8 +1848,8 @@ def under(key, spots):
     """The `Spot` a click or the pointer at `key` is on, of a screen's `spots`: {screen row:
     (what, [(first, last, cell)])}, rows and columns counted from 1 as the terminal counts; a
     cell that is a row of its own, one of several on its line (a meter on `c`), is (first, last,
-    cell, its row).  A row drawn on more lines than one says after its cells which of them the
-    line is, from 0 (`held`).
+    cell, its row), and its name where it has one.  A row drawn on more lines than one says after
+    its cells which of them the line is, from 0 (`held`).
 
     The one place a position is read back to what a screen drew there, for a click and for the
     pointer alike, so what is lit is what a click there acts on, all of it and nothing else: a
@@ -1797,7 +1861,7 @@ def under(key, spots):
     what, places, *_ = spots.get(key.row, (None, ()))
     for first, last, cell, *own in places:
         if first <= key.col <= last:
-            return Spot(own[0] if own else what, cell, first, last)
+            return Spot(own[0] if own else what, cell, first, last, *own[1:])
     whole = what is not None and all(isinstance(cell, tuple) for _, _, cell, *_ in places)
     if whole and 1 <= key.col <= (_SPOT_WIDTH if spots is _SPOTS else layout_width()):
         return Spot(what)
@@ -1871,6 +1935,14 @@ def lit(lines, spots):
 def on_screen():
     """The screen up, its lines top down as last drawn, with the pointer's light (`lit`)."""
     return list(_PAINTED)
+
+
+def page_up():
+    """A function giving the lines of the page up between its rule and its key line, as drawn, for a
+    wait to leave there (`menu._saving`): none at a time they do not fit, the terminal another
+    width than they were drawn at or without a line for what is waited on under them."""
+    wide, lines = _SPOT_WIDTH, _PAINTED[2:2 + _BODY]
+    return lambda: lines if layout_width() == wide and len(lines) + 4 < height() else []
 
 
 def lights():
@@ -2178,6 +2250,7 @@ def put_back():
     finally:
         if _PAINTED is not was[2] and taken() and (width(), height(), _RESIZES) == laid:
             _SPOTS, _SHOWN, _PAINTED, _SPOT_WIDTH, up, frames = was
+            _rest(_RESTS)     # what stood there all along is what the pointer went to
             written(_PAINTED, "".join(f"\033[{row};{column}H{text}"
                                       for row, column, _, text in frames), screen=up and up[0])
 
@@ -2188,13 +2261,13 @@ def clicks_its_own(read):
     it moves: a cell it rests on is no row the keys' highlight is on."""
     @wraps(read)
     def reading(*args, **kwargs):
-        global _POINTER, _AWAY, _HELD, _UP, _KEEP
-        was = _KEEP
-        _POINTER, _AWAY, _HELD, _KEEP = None, False, None, False
+        global _POINTER, _AWAY, _HELD, _UP, _KEEP, _PAGE, _ROWS
+        was = _KEEP, _PAGE, _ROWS
+        _POINTER, _AWAY, _HELD, _KEEP, _PAGE, _ROWS = None, False, None, False, object(), {}
         try:
             return read(*args, **kwargs)
         finally:
-            _POINTER, _AWAY, _HELD, _KEEP = None, False, None, was
+            _POINTER, _AWAY, _HELD, (_KEEP, _PAGE, _ROWS) = None, False, None, was
             _UP = _UP and []     # what it wrote where the cursor was is no draw's
     return reading
 

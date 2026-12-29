@@ -635,6 +635,12 @@ def conversation_stores():
             for module in _plugins("conversation_stores") for store in module.conversation_stores()]
 
 
+def seat_stores():
+    """The folders a harness keeps its seats' conversations in where its turns' are in others
+    (`[worker] sessions`), from every plugin that keeps any: what its seats carry on from."""
+    return [folder for module in _plugins("seat_stores") for folder in module.seat_stores()]
+
+
 def idle_conversations(before):
     """Each conversation a harness keeps as rows of its own database and never ends itself, as
     [{"harness": its name, "id": its id}]: a top-level one nobody updated since `before` (Unix
@@ -1152,17 +1158,18 @@ class Harness:
         reported = self._hook("reported")
         return reported(launch) if reported else self.conversation(launch)
 
-    def answers(self, record, cwd, conversation):
+    def answers(self, record, cwd, conversation, left=False):
         """Each question the owner answered on its own question card, oldest first, as {at,
         question, choices: [{label, description}], answer}: the answer in the owner's words as
         the harness recorded it, the question and choices in the seat's.  Unless its module
-        reads them, none; nor one with no answer, or with any part of it not text."""
+        reads them, none; nor one with any part of it not text, nor, but with `left`, one its
+        module tells they left without an answer, that one blank."""
         hook = self._hook("answers")
         return [answer for answer in hook(record, cwd, conversation) if all(
             isinstance(text, str) for text in (answer["question"], answer["answer"], *(
                 text for choice in answer["choices"]
                 for text in (choice["label"], choice["description"]))))
-            and answer["answer"].strip()] if hook else []
+            and (left or answer["answer"].strip())] if hook else []
 
     def error(self, record, cwd, conversation):
         """The error the harness recorded as that conversation's last event: the text it showed,
@@ -1240,7 +1247,7 @@ class Harness:
         return hook(record, cwd, self.conversation(record, cwd)) if hook else None
 
     def forms(self, record, cwd, conversation):
-        """The native question forms its launch lists open in that conversation, each with its
+        """The native question forms its launch lists open in that conversation, or `every` one, each with its
         `id`: [] for none, or None where it publishes no list, as by default.  OSError where
         its list exists and cannot be read."""
         hook = self._hook("forms")

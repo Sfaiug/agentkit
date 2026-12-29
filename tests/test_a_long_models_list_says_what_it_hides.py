@@ -2,9 +2,10 @@
 
 The owner, 23 Dec 2026: "what if the model selection is too large and does not fit on the
 screen. How is that handeled."  Walked end to end on a session's models page in a terminal, then
-laid out at many heights, with `c`'s rows under the table and without, folded and plain.
+laid out at many heights: `c`'s rows under the table or none, folded, plain, a list open over it.
 """
 
+from itertools import product
 from pathlib import Path
 import re
 import sys
@@ -16,7 +17,7 @@ from fixtures.akbin import REAL_TMUX, Home  # noqa: E402
 from fixtures.akseat import Seat  # noqa: E402
 from fixtures.akterm import Terminal  # noqa: E402
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import menu, terminal  # noqa: E402
+from agentkit import drop_list, effort_row, menu, terminal  # noqa: E402
 
 NAMES = ["orchestrates", "builds", "reviews"]
 MORE = [f"Model {n}" for n in range(12)]
@@ -91,32 +92,49 @@ class OnATerminal(unittest.TestCase):
 
 
 class AtManyHeights(Sandbox):
-    def test_the_highlight_shows_the_rest_is_counted_and_the_pointer_moves_nothing(self):
+    def test_the_highlight_shows_an_open_list_s_model_too_and_the_rest_is_counted(self):
         models = self.cfg["models"]
         models.update((label, {**models["opus"], "model": label, "label": label}) for label in MORE)
+        efforts = effort_row.listed(["low", "medium", "high", "xhigh", "max"], ["high"], ())
         for width, utf8, under in ((100, True, ()), (100, False, menu.CONFIG_ROWS), (24, True, ()),
                                    (40, True, menu.CONFIG_ROWS), (46, True, menu.CONFIG_ROWS)):
             with mock.patch.object(terminal, "layout_width", return_value=width), \
                     mock.patch.object(terminal, "utf8", return_value=utf8):
-                body, places = menu.config_body(self.cfg, rows=under)
-                rows = {}
-                for line, (row, _) in places.items():
-                    rows.setdefault(row, []).append(line)
+                rows, boxes = {}, {}
+                body, places = menu.config_body(self.cfg, rows=under, boxes=boxes)
+                if width == 46:     # two meters scroll with this page (menu.meters_led)
+                    meters = [(at, at + 20, ("usage", at), ("usage", at)) for at in (1, 24)]
+                    body = ["meters", *body]
+                    places = {0: (None, meters), **{line + 1: at for line, at in places.items()}}
+                for line in places:
+                    for row in menu.rows_on(places, line):
+                        rows.setdefault(row, []).append(line)
                 for height in range(8, 45, 3):
                     top = 0
                     for here in [*rows, *reversed(rows)]:
                         with self.subTest(width=width, height=height, here=here), \
                                 mock.patch.object(terminal, "height", return_value=height):
                             top = self.moved(body, places, rows, here, top)
+                    for (name, role), (here, *_) in product(
+                            (("opus", 1), (MORE[5], 2), (MORE[-1], 1)), efforts):
+                        model, nth, *box = ("model", name), *boxes[name, role]
+                        laid = drop_list.laid(body, places, (model, nth, *box), efforts, here)
+                        others = {**rows, here: [line for line, at in laid[1].items() if at[0] == here]}
+                        mine = others.pop(model)        # its name shows, so it is not counted
+                        with self.subTest(width=width, height=height, model=name, here=here), \
+                                mock.patch.object(terminal, "height", return_value=height):
+                            top = self.moved(*laid, others, here, top, (mine[0], mine[nth]))
 
-    def moved(self, body, places, rows, here, top):
-        """The top of the page once the highlight comes to `here` from a page at `top`."""
+    def moved(self, body, places, rows, here, top, over=()):
+        """The top of the page once the highlight comes to `here` from a page at `top`, `over`
+        the lines of the model a list is open for, its name alone on a page of two."""
         def page(row, top):
             return menu.matrix_page(body, places, row, top, (), "esc back")
         top, room = page(here, top)
         shown, spots = menu.page_shown(body, places, here, top, room)
         if fits := len(rows[here]) <= room:
             self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
+        self.assertLessEqual({body[line] for line in over[:room - 1]}, set(shown))
         whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
         said = [terminal.plain(line, True) for line in shown]
         if fits:
@@ -124,7 +142,7 @@ class AtManyHeights(Sandbox):
         else:           # a row taller than the page, its lines out of view counted too
             self.assertTrue(any(hidden(said)), said)
         # no mark whose model's name is out of view
-        self.assertLessEqual({row for row, _, _ in spots.values()},
+        self.assertLessEqual({row for row, _, _ in spots.values() if row in rows},
                              {row for row, _, part in spots.values() if part == 0})
         if isinstance(body[0], menu.Heads) and any(
                 row[0] == "model" and rows[row][0] > top for row in whole) and (
