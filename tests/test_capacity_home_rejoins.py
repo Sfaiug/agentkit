@@ -3,6 +3,7 @@ has at rest. Each home piece still needs a turn."""
 
 from contextlib import ExitStack, contextmanager
 import fcntl
+from functools import cache
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_suite_helper as fixture
-from agentkit import config, gate, helper, worker
+from agentkit import config, gate, gitcall, helper, worker
 
 ACQUIRE = gate._acquire_gate_turn    # the gate itself, which the fixture fakes
 ROOM = helper.room
@@ -27,6 +28,12 @@ ROOMY = {"mem_total_mb": 64000, "free_mb": 64000}
 class HomeRejoins(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
+        # The checkout never changes and the fake workers never unpack its bundle.
+        self.stack.enter_context(patch.multiple(gitcall, common_dir=cache(gitcall.common_dir),
+                                                repository_ids=cache(gitcall.repository_ids),
+                                                git_out=cache(gitcall.git_out)))
+        self.stack.enter_context(patch.object(helper, "_recipe", cache(helper._recipe)))
+        self.stack.enter_context(patch.object(helper, "_parcel"))
         os.environ["AK_MAX_RUNS"] = ""
         os.environ.pop("AK_MIN_FREE_MB", None)
         self.stack.enter_context(patch.object(gate, "_acquire_gate_turn", ACQUIRE))
