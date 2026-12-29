@@ -931,7 +931,7 @@ def settled():
     with session_lock(name) as name:
         taken = questions.pending(name)
         if taken:
-            kept = questions.unskipped(name, watch.questions_kept(watch.seat_read(name).get("unasked")))
+            kept = watch._turn_questions(name)      # one answered or skipped has no card any more
             watch.take_back(name, kept, _told_ids(name, kept))
             clear(name)
             plan._redress(name)     # its word and its bar with it, as asking showed them

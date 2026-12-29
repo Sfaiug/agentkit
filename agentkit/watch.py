@@ -2935,12 +2935,12 @@ def take_back(name, kept, told):
     turn ends: `turns`, the current one and theirs, as no prompt names a goal's own next turn until a reply
     in it does; `since`, the owner's last message; and `cards`, each `told` where the owner was alerted to
     it and nothing asked since has taken that over (`keep_questions`)."""
-    if cards := [q for q in kept if q["id"]]:
+    if kept:
         note, told = taken_back(name), {*told, *(seat_read(name).get("told") or ())}
         seat_write(name, told=None, taken_back={
-            "turns": [turn_key(name), *note.get("turns", ()), *(q.get("native_turn", q.get("prompted_at")) for q in cards)],
+            "turns": [turn_key(name), *note.get("turns", ()), *(q.get("native_turn", q.get("prompted_at")) for q in kept)],
             "since": max((m["at"] for m in _owner_said(name)), default=_prompt_turn(name)[0]),
-            "cards": [*note.get("cards", ()), *({"id": q["id"], "text": q["text"], "told": q["id"] in told} for q in cards)]})
+            "cards": [*note.get("cards", ()), *({"id": q["id"], "text": q["text"], "told": q["id"] in told} for q in kept)]})
 
 
 def _skipped_ids(name, unasked, **how):

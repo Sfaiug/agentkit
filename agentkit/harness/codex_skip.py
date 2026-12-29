@@ -257,14 +257,13 @@ def observer(seat, capture, receipt=None):
             matches = _match_option(matched, title, detail)
         fallback = len(matches) > 1 and not clipped
         back = [q for q in old if _matches_title(q["text"], title)]
-        if back and not fallback:       # no place here tells it from one asked since that reads the same
+        if back and not fallback:
+            # No place here tells it from one asked since that reads the same: the old one is drawn first,
+            # and the other stands until the next skip.
             near = [q for q in matched if q in drawn]
-            sure = _match_option([*near, *back], title, detail) if clipped and detail else set()
-            sure = sure or (set() if near else {back[0]["id"]})
-            if sure & {q["id"] for q in back}:
-                return functools.partial(save, *sure)
-            if sure != matches:
-                return None
+            matches = (_match_option([*near, *back], title, detail) if clipped and detail else set()) or {back[0]["id"]}
+            if matches & {q["id"] for q in back}:
+                return functools.partial(save, *matches)
         qid = _numbered_pair(unasked, all_kept, kept, title, detail, state, record) if fallback else (matches.pop() if len(matches) == 1 else None)
         if not qid:
             return None

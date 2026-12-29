@@ -232,11 +232,13 @@ class CodexLiveQuestions(Sandbox):
         color = ask("Which color?", "three")
         looked("queued", "needs you", 1), prompt("three"), notify.answered(SEAT, self.now, replies=[color]), looked("counting", "working", 1)
 
-        # four rows show no place: a skip there is of the new one only where the old one reads otherwise
+        # four rows show no place: a skip there is of the old one, drawn first, but where that reads otherwise
         four = [" ", "  \x1b[38;5;75mWhich size?", "\x1b[39m  \x1b[1;7m› 1. Small      ", "\x1b[0m "]
-        for turn, old, told in (("four", "Which size?", False), ("five", "Which way?", True)):
+        for turn, old, word in (("four", "Which size?", "needs you"), ("five", "Which way?", "working")):
             prompt(turn), ask(old, turn, True), notify.settled(), ask("Which size?", turn, True)
-            self.assertEqual((skip("", "", pane=four), self.looked("", four)[0]), (told, "working" if told else "needs you"), turn)
+            self.assertEqual((skip("", "", pane=four), self.looked("", four)[0]), (True, word), turn)
+            if word == "needs you":     # the other's, then
+                self.assertEqual((skip("", "", pane=four), self.looked("worked-on")[0]), (True, "working"))
             notify.settled()
 
         # their skip of the old one, in four rows or by its place, leaves a later skip sure
@@ -302,12 +304,16 @@ class CodexLiveQuestions(Sandbox):
         looked(tiny, 1), notify.settled(), looked(tiny, 1, "working"), ask("Which size? Options: 1. `Tiny`"), looked(tiny, 1)
         notify.settled(), looked(PANES["worked-on"], 1, "working")
 
-        # what the owner types since, or replies to the old card, ends what its alert told
-        for reply in (False, True):
+        # what the owner types, before or since, or replies to the old card, ends what its alert told
+        for case, (reply, first) in enumerate(((False, False), (True, False), (False, True))):
             self.now += 5
-            self.posts.clear(), prompt(f"said-{reply}"), (old := ask("Which size?")), looked(one, 1), notify.settled()
+            self.posts.clear(), prompt(f"said-{case}"), (old := ask("Which size?")), looked(one, 1)
+            if not first:
+                notify.settled()
             self.now += 5
             said.append({"at": self.now, "text": "Wait for my sketch", **({"replies": old} if reply else {})})
+            if first:       # answered, it is not there to take back
+                notify.settled(), self.assertEqual(watch.taken_back(SEAT), {})
             looked(PANES["worked-on"], 1, "working"), ask("Which size?"), looked(one, 2)
             notify.settled(), looked(PANES["worked-on"], 2, "working")
 
