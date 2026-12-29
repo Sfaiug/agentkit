@@ -1749,7 +1749,7 @@ def next_move(state, way):
     if state.get("state") == "blocked" or failed and branch and transitions.change_spent(state):
         # A sibling can spend the last round while this notice waits for its seat.
         return "split or redesign the task", f" (original branch `{branch}`)" if branch else ""
-    if failed and not state.get("own_pr") and (branch or failed_check(state)):     # its PR has no task
+    if failed and not state.get("review_pr") and (branch or failed_check(state)):     # a PR's review has no task
         return "rewrite the task and relaunch it", f" with `from: {branch}`" if branch else ""
     return "read the result", ""
 

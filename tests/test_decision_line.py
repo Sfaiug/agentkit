@@ -67,6 +67,10 @@ class DecisionLine(Sandbox):
         line, stopped = told()
         self.assertIn("Next: rewrite the task and relaunch it with `from: ak/late`. Result:", line)
         self.assertEqual(stopped, "stopped late: branch ak/late kept; relaunch with from: ak/late")
+        # a pull request's review has no task to rewrite, whoever wrote the pull request
+        for own in (True, False):
+            review = {**state, "own_pr": own, "review_pr": "https://github.com/acme/widgets/pull/7"}
+            self.assertEqual(handback.next_move(review, ""), ("read the result", ""))
         self.ending("again", spent=2, state="fail", verdict="FAIL", change="late")
         line, stopped = told()
         self.assertIn("Next: split or redesign the task (original branch `ak/late`). Result:", line)
