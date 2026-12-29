@@ -29,9 +29,8 @@ class HomeRejoins(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
         # The checkout never changes and the fake workers never unpack its bundle.
-        self.stack.enter_context(patch.multiple(gitcall, common_dir=cache(gitcall.common_dir),
-                                                repository_ids=cache(gitcall.repository_ids),
-                                                git_out=cache(gitcall.git_out)))
+        self.stack.enter_context(patch.object(gitcall, "repository_ids",
+                                              return_value=gitcall.repository_ids(self.repo)))
         self.stack.enter_context(patch.object(helper, "_recipe", cache(helper._recipe)))
         self.stack.enter_context(patch.object(helper, "_parcel"))
         os.environ["AK_MAX_RUNS"] = ""

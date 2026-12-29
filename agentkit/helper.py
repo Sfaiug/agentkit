@@ -51,9 +51,16 @@ Away = namedtuple("Away", "alias key repo image count cpus memory_mb most branch
                           "programs only", defaults=(None,))
 
 
+def _discover_env(env):
+    """A child finding its own repository inherits neither the caller's nor our checkout."""
+    return {key: value for key, value in os.environ.items() if key not in env}
+
+
 def _remote(alias, verb, *args, **kwargs):
     argv = [*machines.ssh(alias), _line(verb, *args)]
-    return subprocess.run(argv, capture_output=True, **kwargs) if kwargs else argv
+    if not kwargs:
+        return argv
+    return subprocess.run(argv, capture_output=True, env=_discover_env(gitcall.base_env(".")), **kwargs)
 
 
 def _line(verb, *args):
@@ -93,13 +100,24 @@ def _recipe(cwd, repo, ref="HEAD"):
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
     replaces goes. ValueError: the recipe copies something other than files `ref` tracks, named
     by plain path, which ak cannot send."""
+    env = gitcall.base_env(cwd)
+
+    def tracked(path):
+        entry = gitcall.git(cwd, "ls-tree", "-z", ref, "--", path, check=False,
+                            env=env, decode=os.fsdecode)
+        info, _, name = entry.partition("\t")
+        mode, _, blob = info.partition(" blob ")
+        if name != os.path.normpath(path) + "\0" or mode not in ("100644", "100755"):
+            raise ValueError(f"{path} is not a file {ref} tracks")
+        return int(mode[3:], 8), gitcall.git(cwd, "cat-file", "blob", blob, env=env, decode=bytes)
+
     path = (gitcall.declared(cwd, "suite_image") if ref == "HEAD"
             else gitcall.front_value(gitcall.agents_text(cwd, ref), "suite_image"))
     if not path:
-        if gitcall.git_out(cwd, "cat-file", "-e", f"{ref}:{RECIPE}")[0]:
+        if gitcall.git_out(cwd, "cat-file", "-e", f"{ref}:{RECIPE}", env=env)[0]:
             return None
         path = RECIPE
-    files = {"image/Containerfile": gitcall.tracked_file(cwd, path, ref)}
+    files = {"image/Containerfile": tracked(path)}
     for line in re.sub(r"\\\n", " ", files["image/Containerfile"][1].decode()).splitlines():
         words = line.split()
         if not words or words[0].upper() not in ("COPY", "ADD"):
@@ -109,7 +127,7 @@ def _recipe(cwd, repo, ref="HEAD"):
                 word.startswith(("-", "/", "[")) or set(word) & set("*?[$<") or
                 ".." in word.split("/") for word in sources):
             raise ValueError(f"`{line.strip()}` copies something other than tracked files")
-        files.update((f"context/{source}", gitcall.tracked_file(cwd, source, ref)) for source in sources)
+        files.update((f"context/{source}", tracked(source)) for source in sources)
     digest = hashlib.sha256()
     for name in sorted(files):
         mode, data = files[name]
@@ -172,12 +190,15 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
     the suite compares against) and a bundle of their history the helper lacks: the whole history
     the first time, which can outgrow memory; `turn(tar)` adds a turn's own. With `warm` (`start`)
     there is no bundle."""
+    env = gitcall.base_env(cwd)
+    clean = _discover_env(env)
+    child = {**clean, "GIT_DIR": env["GIT_DIR"]}
     revs = ["HEAD", *([f"refs/remotes/origin/{default}"] if default else [])]
     tips = [f"{commit}^{{commit}}" if commit else "HEAD", *revs[1:]]
     heads = subprocess.run(["git", "-C", str(cwd), "rev-parse", *tips], capture_output=True,
-                           text=True, check=True).stdout.split()
+                           text=True, check=True, env=child).stdout.split()
     have = [sha for sha in known
-            if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}")[0]]
+            if not gitcall.git_out(cwd, "cat-file", "-e", sha + "^{commit}", env=env)[0]]
     with tarfile.open(fileobj=parcel, mode="w") as tar, tempfile.TemporaryFile() as bundle:
         tar.add(TOOLS / "piece.sh", "piece.sh")
         for name, (mode, data) in [*files.items(),
@@ -195,17 +216,19 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             if commit:
                 fmt, _, common = subprocess.run(
                     ["git", "-C", str(cwd), "rev-parse", "--show-object-format", "--git-common-dir"],
-                    capture_output=True, check=True).stdout.removesuffix(b"\n").partition(b"\n")
+                    capture_output=True, check=True, env=child).stdout.removesuffix(b"\n").partition(b"\n")
+                child = clean
                 subprocess.run(["git", "init", "--bare", "-q", "--template=",
-                                f"--object-format={fmt.decode()}", source], check=True)
+                                f"--object-format={fmt.decode()}", source], check=True, env=child)
                 objects = (Path(cwd) / os.fsdecode(common) / "objects").resolve()
                 (Path(source) / "objects/info/alternates").write_bytes(
                     b'"' + b"".join(b"\\%03o" % b for b in os.fsencode(objects)) + b'"\n')
                 (Path(source) / "HEAD").write_text(f"{heads[0]}\n")
                 if default:
-                    subprocess.run(["git", "-C", source, "update-ref", revs[1], heads[1]], check=True)
+                    subprocess.run(["git", "-C", source, "update-ref", revs[1], heads[1]],
+                                   check=True, env=child)
             if not subprocess.run(["git", "-C", source, "bundle", "create", "-", *revs, "--not",
-                                   *have], stdout=bundle, stderr=subprocess.DEVNULL).returncode:
+                                   *have], stdout=bundle, stderr=subprocess.DEVNULL, env=child).returncode:
                 bundle.seek(0)
                 tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
 
@@ -243,9 +266,10 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         aliases = []
     if not aliases:
         return None, "no suite helper set up"
-    if commit and gitcall.git_out(cwd, "cat-file", "-e", f"{commit}^{{commit}}")[0]:
+    env = gitcall.base_env(cwd)
+    if commit and gitcall.git_out(cwd, "cat-file", "-e", f"{commit}^{{commit}}", env=env)[0]:
         return None, f"cannot read commit {commit}"
-    repo = gitcall.repository_id(cwd)
+    repo = gitcall.repository_id(cwd, env=env)
     try:
         image, recipe = _recipe(cwd, repo, commit or "HEAD") or (None, None)
     except ValueError as exc:
@@ -253,8 +277,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         return None, f"the suite helper cannot build suite_image: {exc}"
     if not image:
         return None, "no recipe for the suite helper"
-    code, branch = (1, "") if commit else gitcall.git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")
-    named, default = gitcall.git_out(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD")
+    code, branch = (1, "") if commit else gitcall.git_out(
+        cwd, "symbolic-ref", "-q", "--short", "HEAD", env=env)
+    named, default = gitcall.git_out(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD", env=env)
     programs = {program for names in orch.agent_programs().values() for program in names
                 if config.harness_binary(program)}
     wide = 2 ** 64 - 1    # the shard, CPUs and MiB, unknown before the probe, at their widest
@@ -263,9 +288,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
                  "" if named else default.removeprefix("origin/"), " ".join(sorted(programs)),
                  (files or {}).get("AK_ONLY"))
     # Only exact commits: a name could move, and a tag's own ID is none the helper looks for.
-    if warm and (gitcall.git_out(cwd, "rev-parse", f"{commit}^{{commit}}") != (0, commit)
+    if warm and (gitcall.git_out(cwd, "rev-parse", f"{commit}^{{commit}}", env=env) != (0, commit)
                  or gitcall.git_out(cwd, "for-each-ref", "--format=%(symref) %(objecttype)",
-                                    "refs/remotes/origin/HEAD")
+                                    "refs/remotes/origin/HEAD", env=env)
                  != (0, f"refs/remotes/origin/{fresh.default} commit")):
         return None, "a warm probe needs a full commit ID and origin's default branch"
 
@@ -376,7 +401,8 @@ def places(piece_cpus, piece_mem_mb, cwd):
     narrowing sends as many probes in a round (land._round). 0 where the repository has no
     recipe, as `start` then sends nothing."""
     try:
-        aliases, repo = _takers("tests"), gitcall.repository_id(cwd)
+        aliases = _takers("tests")
+        repo = gitcall.repository_id(cwd, env=gitcall.base_env(cwd))
         if not aliases or not _recipe(cwd, repo):
             return 0
     except (config.Error, ValueError):
