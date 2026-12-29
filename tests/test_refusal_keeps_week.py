@@ -83,12 +83,19 @@ class RefusalKeepsWeek(unittest.TestCase):
         # the refusal comes an hour on: it measures its own window and not the week
         self.now[0] += 3600
 
-    def answer(self, meters):
+    def answer(self, meters, error=None):
         (self.fake / "usage.json").write_text(
-            json.dumps({"provider": "meta", "meters": meters, "error": None}))
+            json.dumps({"provider": "meta", "meters": meters, "error": error}))
 
     def spent(self, name):
         return [{"name": name, "used": 100, "resets_at": self.five_ends, "window_secs": FIVE}]
+
+    def record_quota(self, end):
+        quota = [{**self.spent("quota")[0], "resets_at": end}]
+        record = config.STATE / "usage-meta.json"
+        record.write_text(json.dumps({"meters": quota}))
+        os.utime(record, (self.now[0], self.now[0]))
+        self.answer(quota)
 
     def row(self):
         """Muse's share as its cell on the grid says it, then the rest as the line under it does."""
@@ -108,10 +115,7 @@ class RefusalKeepsWeek(unittest.TestCase):
 
     def test_a_refused_turn_s_quota_record_keeps_the_week(self):
         # a turn was refused: its plugin wrote the quota record, and the adapter answers it alone
-        record = config.STATE / "usage-meta.json"
-        record.write_text(json.dumps({"meters": self.spent("quota")}))
-        os.utime(record, (self.now[0], self.now[0]))
-        self.answer(self.spent("quota"))
+        self.record_quota(self.five_ends)
         usage.collect(self.cfg, refresh=True)
         self.assert_week_kept()
 
@@ -135,6 +139,38 @@ class RefusalKeepsWeek(unittest.TestCase):
                 usage._probe_gently(self.cfg, "meta")
                 self.assertNotIn("exhausted_until", usage._cached_provider("meta"))
                 self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"]), ["acme"])
+
+    def test_a_weekly_reset_inside_five_hours_identifies_the_refused_meter(self):
+        end = self.now[0] + 1800
+        week = {"name": "weekly", "used": 98, "resets_at": end, "window_secs": WEEK}
+        window = {**self.spent("window")[0], "used": 25}
+        self.answer([window, week])
+        usage.collect(self.cfg)
+        # muse.sh sees only the reset and reports five hours for either limit this close.
+        self.record_quota(end)
+        self.now[0] += usage.CACHE_TTL + 1
+        usage.mark_exhausted(self.cfg, "meta", until=end, model="acme")
+        self.assertEqual({m["name"] for m in usage.held(self.cfg)["meta"]["meters"]},
+                         {"quota", "window"})
+        self.now[0] += 1
+        self.answer([window])
+        reading = usage.signed_in(self.cfg, "meta", "default", self.now[0])
+        self.assertEqual(reading.get("exhausted_until"), end)
+        self.now[0] += usage.PROBE_EVERY + 1
+        self.answer([{**week, "used": 10}])
+        usage._probe_gently(self.cfg, "meta")
+        self.assertEqual(usage.pick_order(self.cfg, usage.held(self.cfg), ["acme"]), ["acme"])
+
+    def test_failed_probe_cannot_lift_a_quota_refusal_with_a_cached_later_reset(self):
+        usage.collect(self.cfg)
+        end = self.now[0] + 1800
+        self.record_quota(end)
+        self.now[0] += 1
+        usage.mark_exhausted(self.cfg, "meta", until=end, model="acme")
+        self.now[0] += 1
+        self.answer([], "unknown: HTTP 503")
+        reading = usage.signed_in(self.cfg, "meta", "default", self.now[0])
+        self.assertEqual(reading.get("exhausted_until"), end)
 
     def test_the_probe_s_own_429_keeps_the_week(self):
         # no turn was refused; the probe itself was, and the 429 named only the window it hit

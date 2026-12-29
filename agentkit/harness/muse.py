@@ -331,10 +331,16 @@ def signed_in(state_dir, account):
         (state_dir / kept).unlink(missing_ok=True)
 
 
-def refusal_meter(name, seconds):
-    """A turn calls either limit quota. As in muse.sh, only the week can outlast five hours."""
-    if name == "quota":
-        return "weekly" if seconds > 18000 else "window"
+def refusal_meter(name, seconds, end, previous):
+    """muse.sh guesses five hours for any reset that close. The week's reset identifies
+    the week even then, unless the session shares it."""
+    if name != "quota":
+        return name, seconds
+    same = [m for m in previous if end and m.get("resets_at") == end]
+    if seconds > 18000 or (any(m.get("window_secs") == 604800 for m in same)
+                           and not any(m.get("name") == "window" for m in same)):
+        return "weekly", 604800
+    return "window", seconds
 
 
 def usage_extra(out, data, state_dir):
