@@ -26,6 +26,7 @@ class SiblingMemory(unittest.TestCase):
                 self.assertIsNotNone(first)
                 memory.assert_not_called()
                 cpu.assert_not_called()
+            reserve.age_turns(hold)    # granted long enough ago that each piece looks again
             yield hold, first
         self.assertEqual(gate._heavy_held(), [])
 
@@ -61,6 +62,16 @@ class SiblingMemory(unittest.TestCase):
                 self.assertEqual((cpu.call_count, memory.call_count), (1 + waits, 1 + waits))
                 claim.assert_called_once_with()
                 self.assertEqual(set(hold.slots) - set(hold.idle), {first, second})
+
+    def test_the_count_that_granted_a_measured_suite_its_turns_starts_all_their_pieces(self):
+        for ago, mem_mb, start in ((gate.GATE_POLL - 5, 500, 4), (gate.GATE_POLL, 500, 0),
+                                   (0, gate._Estimate(500), 0)):
+            with self.subTest(ago=ago, mem_mb=mem_mb), self.running() as (hold, _):
+                reserve.age_turns(hold, ago)
+                hold.cost = (1, mem_mb)
+                with patch.object(hold.lock, "wait") as wait:
+                    pieces = [hold.take(lambda: wait.called) for _ in range(4)]
+                self.assertEqual((4 - pieces.count(None), hold.uneven), (start, not start))
 
     def test_recheck_without_waiting_when_one_of_two_siblings_finishes(self):
         with self.running() as (hold, first):

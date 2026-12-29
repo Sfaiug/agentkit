@@ -1204,15 +1204,21 @@ def _unlock(slot):
     fcntl.flock(slot, fcntl.LOCK_UN)
 
 
+def _unseen(at, since):
+    """Whether a turn granted, or a piece started, at `at` (`_stamp`) shows its memory in no sample
+    begun at `since` yet: that takes a poll.  One a poll ahead is from before the clock was set back."""
+    return since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
+
+
 def _held_cost(slot, since):
     """What one piece of the holder of the turn open at `slot` costs, the cgroup it runs in
     (`_say_cost`) and the MiB a sample begun at `since` may not show yet, or None where the file
     says nothing: a holder on code from before 11 Nov 2026.
     One on code from before groups names no cgroup: None in its place.
 
-    A measured piece's memory shows within a poll of its turn's grant or its own start, the
-    file's mtime: until then two holders each took two turns at 500 MiB in the same 1,050 free.
-    An mtime a poll ahead is from before the clock was set back; one unread may be new."""
+    For a poll from its turn's grant or its own start, the file's mtime (`_unseen`), a measured
+    piece's memory counts beside what the sample shows: without it two holders each took two turns
+    at 500 MiB in the same 1,050 free.  An mtime unread may be new."""
     try:
         said = json.load(slot)
     except (OSError, ValueError):
@@ -1221,8 +1227,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and (
-        (at := _stamp(slot)) is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL)
+    starting = said.get("measured") is True and ((at := _stamp(slot)) is None or _unseen(at, since))
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -1650,7 +1655,9 @@ class _GateHold:
         at once to the next holder in rank.  The place in line lasts from one piece to the next
         while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. While every other holder
+        still counts the turn's price (`_held_cost`), the count that granted it stands and it asks
+        for neither: with half a minute each, the last of 11 started after five. It waits for room without
         joining the host's line, since it already holds a turn. The next piece looks once this one
         has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
         one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
@@ -1678,7 +1685,10 @@ class _GateHold:
                             return None
                         running, busy = len(self.slots) - len(self.idle), None
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
-                        if idle and (looked or not cost or not running):
+                        granted = (_stamp(self.idle[-1])
+                                   if idle and cost and self.stamp and _measured(cost) else None)
+                        if idle and (looked or not cost or not running
+                                     or granted is not None and _unseen(granted, time.time())):
                             with ExitStack() as held:
                                 if claims and not claims.acquire(blocking=False):
                                     busy = lambda: claims.acquire() and claims.release()
