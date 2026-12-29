@@ -77,7 +77,7 @@ class GitHub:
         _save(self.file, {"login": login, "remotes": str(home.root / "remotes"), "prs": [],
                           "ids": 0, "access": {}, "replies": [], "checks": {}, "required": {}})
         home.fake("gh", "#!/bin/sh\nexec " + shlex.join(
-            [sys.executable, "-I", __file__, str(self.file), str(home.log("gh"))]) + ' "$@"\n')
+            [sys.executable, "-IS", __file__, str(self.file), str(home.log("gh"))]) + ' "$@"\n')
 
     def prs(self):
         """Every PR, oldest first: gh's fields for it, its `repo`, its `head` as

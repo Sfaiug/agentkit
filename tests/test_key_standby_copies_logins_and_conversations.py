@@ -19,9 +19,10 @@ from fixtures.twohomes import Machines
 
 CONVERSATION = ".codex/sessions/2026/11/14/rollout-2026-11-14T07-36-00-7c0ffee.jsonl"
 # The home's, which a pass copies: the usual login, a second account's, and a conversation each of
-# Claude Code and Codex.
+# Claude Code, Codex and a Codex seat, which keeps its own apart.
 COPIED = (".claude/.credentials.json", ".claude-acme-second/.credentials.json",
-          ".claude/projects/-home-acme-code-api/7c0ffee.jsonl", CONVERSATION)
+          ".claude/projects/-home-acme-code-api/7c0ffee.jsonl", CONVERSATION,
+          CONVERSATION.replace("/", "/agentkit-seats/acme/", 1))
 # Each machine's own: a harness's settings, an account's, and Claude Code's install.
 OWN = (".claude/settings.json", ".claude-acme-second/settings.json",
        ".local/share/claude/versions/2.1.316")

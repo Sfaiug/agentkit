@@ -48,6 +48,7 @@ let lists = {}, held, tick;
 globalThis.setInterval = (fn) => { tick = fn; return { unref() {} }; };
 console.log = () => {};
 const ctx = { session: { get: async () => ({}), form: { list: async ({ sessionID }) =>
+  lists[sessionID]?.[0] === null ? lists[sessionID].shift() :     // a leading null refuses one read
   lists[sessionID] === "held" ? new Promise((resolve) => { held = resolve; }) : lists[sessionID] ?? [] } },
   event: { async *subscribe() {
     for await (const line of createInterface({ input: process.stdin })) {
@@ -512,7 +513,7 @@ class OpencodeLiveQuestions(Sandbox):
             notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
             unavailable()
             self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(), retry()), ("Which color?", [CARD] * 4, [CARD] * 4))
-        forms.write_text(listed)
+        forms.write_text(json.dumps({SESSION: [], "every": json.loads(listed)[SESSION]}))     # open still, in a tab it left
         self.status = "delivered"
         self.assertEqual((retry(), retry()), ([CARD] * 5, [CARD] * 5))
         # One that cannot be read is no proof SQLite's leftover part asks anything.
@@ -576,6 +577,30 @@ class OpencodeLiveQuestions(Sandbox):
             check(posts, color)
         notify._card_write(SEAT, dict(notify._card_read(SEAT), delivered_form=[color["id"], color["at"]]))   # an older ak's
         check(15, color, opened=shape), check(15, color)
+        # A tab the seat left asks on: alerted once, and behind whatever else needs its owner.
+        left = dict(shape, id="frm_left", text="Which edge?")
+        listed = lambda *own: forms.write_text(json.dumps({SESSION: own, "every": [*own, left]}))
+        for posts, late, *own in (16, []), (17, [], size), (17, []), (18, [shape], size), (18, []), (18, [], size), (18, []), (19, [], shape), (19, []):
+            for _ in range(2):
+                listed(*own), (got := self.look(CLIPPED)), listed(*own, *late), (sent := self.card_pass())
+            self.assertEqual((got["reason"], bool(got.get("in_turn")), sent), ([*own, left][0]["text"], not own, [CARD] * posts))
+        with patch.object(watch.time, "time", return_value=self.now), notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which port?")
+        self.assertEqual([len(self.card_pass(advance=wait)) for wait in (0, 59, 1)], [19, 19, 20])
+
+    def test_left_form_without_webhook(self):
+        """Where no webhook takes the alert, a form left open in another tab gets one desktop notice,
+        whatever is asked and answered in between."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("UserPromptSubmit")
+        self.status = "disabled"
+        notify.terminal_notice.return_value = True
+        left, size = ({"id": "frm_" + key, "text": f"Which {key}?", "at": self.now} for key in ("edge", "size"))
+        for own, told in (([], 1), ([size], 2), ([], 2)):
+            forms.write_text(json.dumps({SESSION: own, "every": [*own, left]}))
+            self.look(CLIPPED), self.card_pass(), self.card_pass()
+            self.assertEqual(notify.terminal_notice.call_count, told)
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after its list was unread, is no news, whatever its
@@ -626,6 +651,7 @@ class OpencodeLiveQuestions(Sandbox):
         opencode.launched(SEAT, self.root, SESSION)
         forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
         self.write_hook("Stop", at=9_999)
+        notify.terminal_notice.return_value = True
         for n, (self.status, *steps) in enumerate((
                 ("delivered", (0, [0], "look card", 0), (30, [], "look", 0), (40, [0], "look", 0), (61, [0], "look card", 0),
                  (99, [0], "look card", 0), (100, [0], "look card", 1), (110, [], "look card", 1), (200, [0], "look card", 1)),
@@ -636,8 +662,10 @@ class OpencodeLiveQuestions(Sandbox):
                  (360, [900], "retry", 3)),
                 ("delivered", (-9, [], "look card", 0), (0, [0], "look", 0), (-2, [0], "card", 0), (59, [0], "look card", 0),
                  (60, [0], "look card", 1)),
+                *((status, (0, [0], "look card", 0), (60, [0], "look card", 1), (65, [], "look card", 1), (69, [69], "look card", 1),
+                   (129, [69], "look card", 2)) for status in ("pending", "disabled")),
                 ("delivered", (0, [900], "look card", 0), (50, [900], "chat", 0), (60, [900], "look card", 1)))):
-            self.posts.clear()
+            self.posts.clear(), notify.terminal_notice.reset_mock()
             for at, dated, does, sent in steps:
                 self.now = (start := 20_000 + 1_000 * n) + at
                 forms.write_text(json.dumps({SESSION: [{"id": f"frm_{n}", "text": "Size?", "at": start + s} for s in dated]}))
@@ -646,7 +674,7 @@ class OpencodeLiveQuestions(Sandbox):
                     "chat" in does and notify._said(SEAT, "needs", "Which port?")       # it moves no form's minute
                     "card" in does and self.card_pass(advance=0)
                     "retry" in does and notify.retry_pending()
-                self.assertEqual(len(self.posts), sent, (n, at))
+                self.assertEqual((len(self.posts), notify.terminal_notice.call_count), (sent, min(sent, 1)), (n, at))
 
     def test_sole_retry(self):
         """A sole SQLite question's card Discord has not taken goes out late, by either path, only
@@ -925,6 +953,7 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
         created = lambda fid, question, sid=SESSION: {"type": "form.created", "data": {"form": form(fid, question, sid)}}
         settled = lambda how, sid=SESSION: {"type": "form." + how, "data": {"sessionID": sid}}
         receipt = opencode.path_for(config.session_record(SEAT)) / "session"
+        every = lambda: [item["id"] for item in json.loads(receipt.with_name("forms.json").read_text())["every"]]
         follow = lambda sid: (config.update_session(SEAT, conversation=sid), receipt.write_text(sid))
         with subprocess.Popen(plugin, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as node:
             watchdog = threading.Timer(60, node.kill)
@@ -958,17 +987,22 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             # Another conversation's form is not this seat's to answer.
             other = form("frm_other", "Which tab?", OTHER)
             self.assertEqual(step(lists={OTHER: [other]}, event=created("frm_other", "Which tab?", OTHER)), mine)
-            # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that read lands
-            # late, a refused read of OTHER publishes nothing, and OTHER's form keeps its first sight.
+            self.assertEqual(every(), ["frm_third"])
+            # The seat follows OTHER, back, and OTHER again while SESSION's read is slow: that one lands
+            # late and holds up none.  OTHER's form keeps its first sight until its list is refused twice.
             follow(OTHER)
             theirs = ("needs you", "Which tab?", ["frm_other"], self.now + 0.5)
-            self.assertEqual(step(tick=True), theirs)
+            self.assertEqual((step(tick=True), every()), (theirs, ["frm_third", "frm_other"]))
             follow(SESSION)
             self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
             follow(OTHER)
-            self.assertEqual(step(lists={OTHER: {}}, tick=True), theirs)
-            self.assertEqual(step(release=[]), theirs)
-            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs)
+            self.assertEqual(step(lists={OTHER: [None, other]}, tick=True), theirs)
+            # SESSION's form, in the tab the seat left, still needs its owner.
+            self.assertEqual((step(lists={OTHER: {}}, tick=True)[:3], every()), (("needs you", "", None), ["frm_third"]))
+            self.assertEqual(self.look(CLIPPED)["reason"], "Which shape?")
+            self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs := (*theirs[:3], self.now - 0.5))
+            self.assertEqual((step(lists={SESSION: [second]}, release=[]), every()), (theirs, ["frm_second", "frm_other"]))
+            self.assertEqual((step(lists={SESSION: {}}, tick=True), every()), (theirs, ["frm_other"]))
             # Reads of one session land in order: a slow one that saw the form never follows the reply.
             step(lists={OTHER: "held"}, tick=True)
             step(lists={OTHER: []}, event=settled("replied", OTHER))
@@ -978,6 +1012,9 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
                                     "release": [], "tick": True}) + "\n", capture_output=True, text=True, timeout=30)
             self.assertEqual(nested.stdout, "ok\n", nested.stderr)
             self.assertEqual(self.look(CLIPPED)["word"], "working")
+            (published := receipt.with_name("forms.json")).unlink()
+            step(lists={OTHER: {}}, tick=True)
+            self.assertFalse(published.exists())      # an OpenCode without forms: its database speaks
 
     def test_inline_parts_without_session_part_table_read_needs_you(self):
         self.write_hook("UserPromptSubmit", at=10_000.0)

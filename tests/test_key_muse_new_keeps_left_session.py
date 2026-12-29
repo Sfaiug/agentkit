@@ -54,11 +54,7 @@ class MuseNewKeepsLeftSession(unittest.TestCase):
         home.write(".agentkit/state/plan-acme.md", "- [x] The upload page has a retry button · "
                    "check: `true` · acme · written 2026-11-08 10:05 · done 0123456789ab\n")
         self.checked = self.fake.dir / "checked.md"
-        self.fake.behave({"sh": f"cp conversation.md {shlex.quote(str(self.checked))}; "
-                                f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- "
-                                f"{shlex.quote(SECOND)} . | head -n 1):1\" 'no receipt email' "
-                                f"'the owner asked for it' --quote {shlex.quote(SECOND)}",
-                          "final": "Checked.", "hand_in": [["done"]]})
+        self.fake.behave(fakeadapter.missing_receipt(AK, SECOND, self.checked))
         self.a = self.open("--model", "spark", "--workers", "spark")["session"]
         self.turn(self.a, FIRST, SECOND)
         self.b = str(uuid.uuid4())      # `/new`, which fires no hook

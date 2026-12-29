@@ -88,7 +88,7 @@ class ASeatWhoseRunARestartEndedWaitsForIt(unittest.TestCase):
         cls.ticked = home.ak("watch")
         until("a new loop took each restarted run", lambda: cls.claude.n == 4,
               shown=lambda: [(run["dir"] / "log.txt").read_text() for run in cls.runs.values()])
-        time.sleep(0.5)     # keys reach the pane a moment after tmux takes them
+        cls.runs["parked"]["seat"].wait_lines(1)
 
     @classmethod
     def restarted(cls, name):

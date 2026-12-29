@@ -54,7 +54,7 @@ def held(release, then):
     """A turn that waits for the test to let it go (at most 100 s), then does `then`."""
     wait = (f"i=0; while [ ! -f {shlex.quote(str(release))} ] && [ $i -lt 1000 ]; "
             "do sleep 0.1; i=$((i+1)); done")
-    return {"sh": wait, **then}
+    return {**then, "sh": wait + "\n" + then.get("sh", "")}
 
 
 def state(run_dir):
@@ -89,29 +89,7 @@ class Seated:
         self.assertNotIn("## Follow-up plan", result.splitlines())
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class SeatWithExecutors(Seated, unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.seat("acme")
-        # The fix run's turn waits for the test, so what the merge started is still there to read.
-        fakeadapter.install(cls.home, claude=["work", held(cls.release, fakeadapter.PASS)],
-                            codex=[REVIEW, "pass"])
-        cls.done = cls.home.ak("run", str(cls.task), env={"AGENTKIT_SESSION": "acme"},
-                               timeout=600)
-        cls.addClassCleanup(cls.settle)
-        cls.plan = cls.plan_file.read_text()
-        cls.parent_dir, *fixes = taskfile.runs(cls.home)
-        cls.fix_dir = fixes[0] if len(fixes) == 1 else None
-
-    @classmethod
-    def settle(cls):
-        # A fix run still going would outlive this Home, so it ends before the Home goes.
-        for run in taskfile.runs(cls.home):
-            if alive(state(run).get("pid")):
-                cls.home.ak("run", "stop", run.name)
-        cls.release.write_text("")
-
+class SeatWithExecutors(Seated):
     def test_the_run_merges_with_its_follow_up(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         parent = state(self.parent_dir)
@@ -120,14 +98,14 @@ class SeatWithExecutors(Seated, unittest.TestCase):
 
     def test_a_fix_run_has_it_with_the_reviewer_s_command_as_its_done_when(self):
         self.assertIsNotNone(self.fix_dir, taskfile.runs(self.home))
-        fix = state(self.fix_dir)
+        fix = self.started
         self.assertIn(fix.get("state"), ("queued", "running"))
         self.assertEqual(fix.get("launched_session"), "acme")
         self.assertIn(f"## Done when\n```bash\n{CHECK}\n```", (self.fix_dir / "task.md").read_text())
         self.assertEqual(state(self.parent_dir).get("followup_runs"), [self.fix_dir.name])
 
     def test_the_seat_s_plan_is_as_it_was_before_the_merge(self):
-        self.assertEqual(self.plan, self.before)
+        self.assertEqual(self.at_merge, self.before)
 
     def test_the_result_lists_the_follow_up_and_its_fix_run(self):
         self.assertIsNotNone(self.fix_dir, taskfile.runs(self.home))

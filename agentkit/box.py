@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from string import Template
 
 # What a box never passes on: GitHub tokens, and the SSH agent's address.
@@ -235,19 +235,117 @@ def _walls(cmd):
     cmd.extend(["--remount-ro", "/dev"])
 
 
+def _checkout(cwd, workspace, held):
+    """Optional evidence for a retry. Keep each inode in use until the last comparison."""
+    identities = []
+
+    def opened(path, flags):
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+        held.callback(os.close, fd)
+        info = os.fstat(fd)
+        identities.append((info.st_dev, info.st_ino))
+        return fd, info
+
+    def directory(path, *, via=None):
+        if (via or path).resolve(strict=True) != path:
+            raise ValueError
+        return opened(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY)[0]
+
+    def pointer(path):
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError
+        fd, info = opened(path, os.O_RDONLY)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 8192:
+            raise ValueError
+        data = os.read(fd, info.st_size + 1)
+        if len(data) != info.st_size or not data.endswith(b"\n") or re.search(br"[\0\r\n]", data[:-1]):
+            raise ValueError
+        return data[:-1]
+
+    dot = workspace / ".git"
+    try:
+        root = directory(workspace, via=Path(cwd))
+        if stat.S_ISDIR(dot.lstat().st_mode):
+            own = common = dot
+        else:
+            named = pointer(dot)
+            own = Path(os.fsdecode(named.removeprefix(b"gitdir: ")))
+            common = own.parent.parent
+            if (not own.is_absolute() or named != b"gitdir: " + os.fsencode(own)
+                    or own.parent.name != "worktrees" or common.name != ".git"):
+                return None
+            directory(own)
+            directory(own.parent)
+            if (pointer(own / "gitdir") != os.fsencode(dot)
+                    or pointer(own / "commondir") != b"../.."):
+                return None
+        directory(common)
+        for name in ("commondir", "gitdir"):
+            try:
+                (common / name).lstat()
+            except FileNotFoundError:
+                continue
+            return None
+        # Optional evidence must leave room for Popen's stdout, stderr and exec-error pipes.
+        with ExitStack() as spare:
+            for _ in range(6):
+                spare.callback(os.close, os.dup(root))
+        return own, common, identities
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _workspace(clean, cwd):
     """The checkout at `cwd` and its Git storage."""
     workspace = Path(cwd).resolve()
     places = {workspace}
-    if (workspace / ".git").exists():
-        git_env = {key: value for key, value in clean.items()
-                   if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
+    if not (workspace / ".git").exists():
+        return places
+    git_env = {key: value for key, value in clean.items()
+               if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}
+
+    def answers(env):
         for flag in ("--absolute-git-dir", "--git-common-dir"):
-            # One path per Git answer, as raw bytes: a path may hold newlines, carriage
-            # returns or bytes outside the locale encoding; only Git's single trailing LF goes.
-            result = _git(["rev-parse", flag], git_env, workspace, check=True, text=False)
-            places.add((workspace / os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
-    return places
+            yield _git(["rev-parse", flag], env, workspace, check=True, text=False).stdout
+
+    def unchanged():
+        with ExitStack() as sample:
+            return _checkout(cwd, workspace, sample) == before
+
+    with ExitStack() as held:
+        before = _checkout(cwd, workspace, held)
+        if before is None:
+            held.close()
+        first = []
+        try:
+            for raw in answers(git_env):
+                first.append(raw)
+                # Paths may hold CR, LF or bytes outside the locale. Only Git's final LF goes.
+                places.add((workspace / os.fsdecode(raw.removesuffix(b"\n"))).resolve())
+            return places
+        except subprocess.CalledProcessError as error:
+            ceiling = str(workspace.parent)
+            if error.returncode != 128 or before is None or os.pathsep in ceiling:
+                raise
+            own, common, _ = before
+            absolute = os.fsencode(own) + b"\n"
+            if first and (first != [absolute] or places != {workspace, own}):
+                raise
+            if not unchanged():
+                raise
+            # Exclude an enclosing repository even if the checkout vanishes between samples.
+            from . import config
+            try:
+                git_dir, shared = answers({**git_env, "GIT_CEILING_DIRECTORIES": ceiling})
+            except (OSError, ValueError, subprocess.SubprocessError, config.Error):
+                pass
+            else:
+                expected = {os.fsencode(common) + b"\n"}
+                if own == common:
+                    expected.add(b".git\n")
+                if git_dir == absolute and shared in expected and unchanged():
+                    return {workspace, own, common}
+            raise
 
 
 def _writable(clean, cwd, out_dir, state, places, logins, *, thrown=False):

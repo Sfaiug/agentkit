@@ -8,6 +8,7 @@ Offline: temporary HOME, fake check lengths, admission and launches; short local
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
@@ -160,7 +161,8 @@ class SplitSuiteRun(unittest.TestCase):
                        "conftest", "by position", "no temp dir, port, database or other file",
                        "every test exactly once", "`AK_RAN`", "`AK_FAILED`", "`AK_ONLY`",
                        "`AK_NOT_THERE`", "cannot be loaded in both", "only where its variable is set",
-                       "`AK_SHARD=1/1`", "each once",
+                       "`AK_SHARD=1/1` without `AK_TIMES`", "each once",
+                       "possibly empty", "A test without a time there still runs",
                        "`PASS  <file> (<seconds>s)` for each file that passes"):
             self.assertIn(phrase, body)
 
@@ -283,6 +285,47 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         (self.repo / "fail").touch()
         self.assertNotEqual(proof().returncode, 0)
         self.assertEqual(len(list((self.repo / "proof").glob("tests-*"))), 3)
+
+    def test_aks_check_hands_all_but_the_whole_run_the_recorded_times(self):
+        (self.repo / "AGENTS.md").write_text("---\ntests: python3 suite.py # AK_SHARD\n---\n")
+        (self.repo / "suite.py").write_text('''import os, pathlib
+tests = ["alpha", "beta", "gamma"]
+path = os.environ.get("AK_TIMES")
+times = pathlib.Path(path).read_text() if path else None
+if path:
+    pathlib.Path(path).write_text("spoiled")    # reaches no other run
+ran = pathlib.Path(os.environ["AK_RAN"])
+pathlib.Path("given", ran.name).write_text(repr(times))
+if "AK_ONLY" in os.environ:
+    asked = pathlib.Path(os.environ["AK_ONLY"]).read_text().split()
+    pathlib.Path(os.environ["AK_NOT_THERE"]).write_text(
+        "".join(f"{test}\\n" for test in asked if test not in tests))
+    mine = [test for test in asked if test in tests]
+else:
+    k, n = map(int, os.environ["AK_SHARD"].split("/"))
+    mine = tests[k - 1::n]
+    if times and pathlib.Path("drops").exists():
+        mine = [test for test in mine if test in times]
+ran.write_text("".join(f"{test}\\n" for test in mine))
+''')
+        self.stack.enter_context(chdir(self.repo))
+        self.stack.enter_context(patch.dict(os.environ, {"AK_TIMES": str(self.root / "caller")}))
+        given = self.repo / "given"
+        given.mkdir()
+        for times in ("", json.dumps({"alpha": 8, "gamma": 0.4})):
+            with self.subTest(times), patch.object(suite_times, "handed", return_value=times):
+                gate.check_suite_pieces()
+                self.assertEqual({path.name: path.read_text() for path in given.iterdir()}, {
+                    "whole": "None", **dict.fromkeys(
+                        ("1", "2", "3", *(f"{trial}-AK_RAN" for trial in
+                                          ("one", "two", "missing", "both"))), repr(times))})
+                (self.repo / "drops").touch()
+                if times:
+                    with self.assertRaisesRegex(SystemExit, "'beta' 0/1"):
+                        gate.check_suite_pieces()
+                else:
+                    gate.check_suite_pieces()    # no times: that split still holds every test
+                (self.repo / "drops").unlink()
 
 
 CART, TAX, LOGIN = "tests/test_cart.py", "tests/test_cart_tax.py", "tests/test_login.py"

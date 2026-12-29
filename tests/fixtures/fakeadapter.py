@@ -59,7 +59,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -79,6 +78,16 @@ DISPUTE = {"final": "Disputed.", "hand_in": [
 CONCEDE = {"final": "Conceded.", "hand_in": [
     ["concede", "retry.txt:1", "The task requires this file."], ["done"]]}
 LENT = ".fake/login.json"
+
+
+def missing_receipt(ak, request, checked=None):
+    quote = shlex.quote(request)
+    copy = f"cp conversation.md {shlex.quote(str(checked))}; " if checked is not None else ""
+    # Only the original owner messages can support --quote.
+    source = f"$(grep -rlF -- {quote} owner | head -n 1):1"
+    return {"sh": f'{copy}{shlex.quote(ak)} hand-in finding "{source}" '
+                  f"'no receipt email' 'the owner asked for it' --quote {quote}",
+            "final": "Checked.", "hand_in": [["done"]]}
 
 
 def lent(account):
@@ -193,6 +202,7 @@ def toml(value):
 def install(home, **harnesses):
     """A fresh fake for each harness named, scripted with a step or a list of them; the
     Adapters by harness."""
+    import shutil
     from .akbin import AK    # here: a turn runs this file as a script, outside the package
     directory = home.root / "adapters"
     directory.mkdir(exist_ok=True)
@@ -205,7 +215,7 @@ def install(home, **harnesses):
             fake._file(kind).unlink(missing_ok=True)
         fake.behave(*(steps if isinstance(steps, list) else [steps]))
         fake.script.write_text("#!/bin/sh\nexec " + shlex.join(
-            [sys.executable, "-I", str(directory / Path(__file__).name), str(directory), harness,
+            [sys.executable, "-IS", str(directory / Path(__file__).name), str(directory), harness,
              AK]) + ' "$@"\n')
         fake.script.chmod(0o755)
         shipped = REPO / "adapters" / f"{harness}.toml"
