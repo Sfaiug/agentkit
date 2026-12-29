@@ -1600,7 +1600,7 @@ class Client:
                     return None
                 _remaining(self.deadline)
                 # `systemError` stands from a failed turn's end until the next one starts
-                return "idle" if kind == "systemError" else kind
+                return "idle" if kind == "systemError" else "asking" if "waitingOn" in str(status.get("activeFlags")) else kind
         except (OSError, ValueError, RuntimeError, struct.error, config.Error):
             return None
 
@@ -1817,7 +1817,7 @@ def _with_main(name, expected, deadline, on_idle=None, on_known=None, *, reopene
                 if on_idle and status == "idle":
                     return on_idle(client, target)
                 if on_known:
-                    if status not in ("active", "idle") or observe() != target:
+                    if not status or observe() != target:
                         return None
                     result = on_known(client, target)
                 else:
@@ -2214,7 +2214,7 @@ def ask(event):
                 "reason": f"ak did not ask the owner this: {str(exc).rstrip('.')}. Ask again"}
     if failed:
         return {"decision": "block", "reason": "ak could not record this question. Ask again"}
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notify.AGAIN}}
+    return notify.QUESTION_CONTEXT
 
 
 def answered(event):

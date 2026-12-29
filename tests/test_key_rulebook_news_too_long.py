@@ -21,12 +21,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home, shipped_rules
 from fixtures.hookdrive import Hooks
+from test_key_answer_context import HEAD, QUESTION
 
 CONVERSATION = "7d3c1e2a-5b4f-4a6e-8c9d-0e1f2a3b4c5d"
 CHANGE = ".agentkit/state/change-acme.md"
 LIMIT = 10000
 SILENT = (0, "", "", [])
-QUESTION = "Which schema should the parser read?"
 NOT_OWNER = "<task-notification>done"      # a turn begun on finished work: no question rides
 # Each one character, two UTF-16 code units and four UTF-8 bytes: only a count in code units
 # takes 5,000 of them past the limit and leaves 4,000 within it.
@@ -114,10 +114,12 @@ class TooLong(unittest.TestCase):
 
     def test_a_question_that_leaves_no_room_to_name_the_file_goes_alone(self):
         self.rules(f"Rule two. {WIDE * 5000}\n")
-        # its context, as tests/test_key_answer_context.py pins it, 12 units short of the limit
-        self.ask(f"{QUESTION} {'Q' * 9860}")
+        padding = LIMIT - 12 - units(HEAD + f"Asked 2026-01-01 00:00:00 UTC:\n{QUESTION} ")
+        question = f"{QUESTION} {'Q' * padding}"
+        self.ask(question)
         news = self.told()
-        self.assertIn(QUESTION, news)
+        self.assertEqual(units(news), LIMIT - 12)
+        self.assertIn(question, news)
         self.assertNotIn(str(self.home.path / CHANGE), news)
         self.pointed(NOT_OWNER)
 

@@ -24,8 +24,9 @@ from unittest.mock import ANY, call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, looker, menu, owner, update, warm
+from agentkit import config, looker, menu, owner, update, warm, watch
 from fixtures.sandbox import Sandbox
+from fixtures.tick import only_passes
 
 READ = [[{"name": "fix-api"}], [("acme", [menu.Task(1, "moving", "acme-run")])]]
 
@@ -182,7 +183,7 @@ class ShellWarmRead(Sandbox):
         self.assertEqual(shown, [])
         read_now.assert_called_once_with(look=True, began=ANY)
 
-    def test_with_none_up_a_menu_of_the_installed_checkout_starts_a_server_and_a_dry_run_none(self):
+    def test_a_menu_starts_a_server_and_a_tick_a_looker_of_the_installed_checkout_and_a_dry_run_none(self):
         live = Path.home() / "agentkit"
         for starts, dry_run, before in (
                 (False, False, lambda: None),        # no install is stamped
@@ -194,7 +195,16 @@ class ShellWarmRead(Sandbox):
                     patch.object(menu.orch, "listing", return_value=[]), \
                     patch.object(warm, "_start") as started, redirect_stdout(io.StringIO()):
                 self.assertEqual(menu.loop(self.cfg, dry_run=dry_run), 0)
-            self.assertEqual(started.mock_calls, [call(str(REPO))] * starts)
+            self.assertEqual(started.mock_calls, [call(str(REPO), "serve")] * starts)
+            # and a tick a looker alone where there are seats: a server in cron's environment
+            # refuses the menus of a shell, and reads what a project's commands say on cron's PATH
+            for seats in ({}, {"fix-api": {}}):
+                with only_passes(Path.home(), "warm looker"), patch.object(warm, "_start") as started, \
+                        patch.object(config, "session_records", return_value=seats), \
+                        patch.object(watch, "gh_json", return_value=(None, "offline")), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(watch.main(["--dry-run"] * dry_run), 0)
+                self.assertEqual(started.mock_calls, [call(str(REPO), "look")] * (starts and bool(seats)))
 
     def test_a_silent_or_trickling_server_never_waits_past_wait_and_reads_first(self):
         clock = FakeClock()

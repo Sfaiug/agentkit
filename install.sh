@@ -965,6 +965,7 @@ awk '
 cat >>"$tmp" <<'ALIASES'
 # agentkit aliases
 export MUSE_NO_AUTO_UPDATE=1   # muse updates itself hourly otherwise; `ak update` owns that
+export AGY_CLI_DISABLE_AUTO_UPDATE=true   # and agy whenever it starts
 alias orch='ak orch'
 ALIASES
 if [ "$OS" = Darwin ]; then

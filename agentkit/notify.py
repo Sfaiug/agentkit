@@ -746,10 +746,11 @@ def ak_prompt(session, said, notice):
                for sent in typed_since(session, 0))
 
 
-# Told to a seat as it asks, whichever way a message then reaches it: ak cannot tell which
-# questions one leaves open (`answered`), only the seat can.
+# Only the seat can tell which questions a message leaves open (`answered`). Repeat the
+# reminder with the reply because dismissing a card can discard its context.
 AGAIN = ("Any message the owner types counts as the answer to every open question: "
          "ask again at once any it leaves open.")
+QUESTION_CONTEXT = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": AGAIN}}
 
 
 def answer_context(session, said):
@@ -763,12 +764,12 @@ def answer_context(session, said):
     if not watch.owner_question(notice) or ak_prompt(session, said, notice):
         return ""
     dated = notice.get("asked_at") or {}
-    context = []
+    context = [AGAIN, "Questions you asked the owner that this prompt may answer:"]
     for question in questions(notice):
         asked = dated.get(question_key(question), notice["time"])
         stamp = datetime.fromtimestamp(asked, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         context.append(f"Asked {stamp}:\n{question}")
-    return "Questions you asked the owner that this prompt may answer:\n\n" + "\n\n".join(context)
+    return "\n\n".join(context)
 
 
 def progress(session, capture, seat_harness):
@@ -1289,15 +1290,18 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) while their conversation's list holds one: not while none is
-    published, and OSError where it cannot be read, so a later retry reads it again.
+    Native forms (`form_ids`) a minute after a look last found one in their conversation's list:
+    not while none is published, and OSError where unreadable, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
         return _sole_question(answer) == sole
     if not event.get("form_ids"):
         return _queue_asked(session, event)
-    seat = conversation_of(session)
+    from . import watch
+    seat, shown, now = conversation_of(session), watch.seat_read(session), time.time()
+    found = watch._stamp(shown.get("word_since")) or 0 if shown.get("word") == "needs you" else now
     return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
+               and not any(0 <= now - since < CARD_WAIT for since in (found, watch._stamp(form.get("at")) or 0))
                for form in (seat and seat[0].forms(*seat[1:])) or ())
 
 
@@ -1338,9 +1342,8 @@ DELIVERED = {"current_question": "delivered_question", "current_form": "delivere
 
 def _covered(current, delivered):
     """Match exactly, except a group of forms covers any left open and old partial draws ignore `drawn`."""
-    if isinstance(delivered, list) and delivered and isinstance(delivered[0], list):
-        pairs = current if isinstance(current[0], list) else [current]
-        return all(pair in delivered for pair in pairs)
+    if isinstance(delivered, list):
+        return all(part in delivered for part in current)
     if isinstance(current, dict) and isinstance(delivered, dict):
         return current == {k: v for k, v in delivered.items() if k != "drawn"}
     return current == delivered
@@ -1371,7 +1374,7 @@ def _carry_card(session, card):
     # A partial delivery supersedes a group, but a sole receipt stands while its id is still confirmed.
     if (ids := went.get("form_ids")) and not went.get("current_form"):
         prior = carried.get("delivered_form")
-        if prior and (isinstance(prior[0], list) or prior[0] not in ids):
+        if prior and (isinstance(prior[-1], str) and len(prior) > 1 or prior[0] not in ids):
             del carried["delivered_form"]
     return carried
 
@@ -1906,6 +1909,9 @@ def transition(session, answer=None, now=None, dry_run=False, log=print, seat=No
             if opened:
                 card = {"word": word, "since": since, "episode": secrets.token_hex(16),
                         "sent": False, **_carry_card(name, card)}
+            if answer.get("form_since") and not card.get("sent"):
+                # its list was unread meanwhile, whether or not a look saw it: its minute starts again
+                card["since"] = max([card["since"], *(t for t in (answer.get("since") or 0, answer["form_since"]) if t <= at)])
             # An unsent card holding `began` was opened by a version that did not judge it.
             if opened or "began" in card and not card.get("sent"):
                 card.pop("began", None)

@@ -559,9 +559,9 @@ class HealthAfterMerge(unittest.TestCase):
         self.probes.side_effect = probe
         with patch.object(watch, "time", clock), patch.object(watch.update, "go_live") as move:
             self.assertEqual(watch.follow_live(directory), 0)
-        self.assertEqual(attempts, [NOW + 0.1 + offset for offset in (0, 25, 50)])
+        self.assertEqual(attempts, [NOW + 0.1 + offset for offset in (0, 20, 40)])
         self.assertEqual([call.args for call in clock.sleep.call_args_list],
-                         [(0.1,), (15,), (15,)])
+                         [(0.1,), (10,), (10,)])
         self.assertEqual(record.read_state(directory)["live_at"], attempts[-1] + 10)
         move.assert_not_called()
 

@@ -123,7 +123,7 @@ class AResumedSession(Run, unittest.TestCase):
 
     def test_counting_again_at_the_run_s_end_adds_nothing_and_the_sum_stays(self):
         self.assertEqual(len(self.rows), 4, self.rows)
-        self.assertEqual(sums(self.home), [(6210 + 4565,)])
+        self.assertEqual(sums(self.home), [(sum(row[name] for row in self.rows for name in TYPES),)])
 
 
 class AResultWithoutModelUsage(Run, unittest.TestCase):
