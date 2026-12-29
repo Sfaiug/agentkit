@@ -2031,10 +2031,10 @@ def pr_head(cwd, url, *, observe=None):
     return current
 
 
-def remote_tip(cwd, source, ref, *, env=None, before_retry=None, git_options=()):
+def remote_tip(cwd, source, ref, *, env=None, before_retry=None):
     """(git's exit code, the commit `ref` names in the repository at `source` or None, git's
     output).  Only `ref` itself counts: ls-remote also lists every ref whose name ends in it."""
-    rc, out, err = gitcall.tool_run(["git", "-C", str(cwd), *git_options, "ls-remote", "--", source, ref],
+    rc, out, err = gitcall.tool_run(["git", "-C", str(cwd), "ls-remote", "--", source, ref],
                                     env=env, before_retry=before_retry)
     if gitcall.stopped(rc, err):
         raise gitcall.Stopped(f"git ls-remote -- {source} {ref} stopped in {cwd}: {(out + err).strip()}")

@@ -9,6 +9,7 @@ spent across its runs and may still spend.
 
 from bisect import bisect_left
 from collections import Counter
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -17,7 +18,7 @@ import time
 from itertools import accumulate
 from pathlib import Path
 
-from . import config, gitcall, hand_in, history, host, local_clone, record as run_record, task as taskfile, turns
+from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
 
 
 RESUME_VISIBLE = 3600           # ak run status names a mid-turn resume in the age column for this long
@@ -1558,16 +1559,24 @@ def parkable_conflict(state, run_dir=None, now=None):
     return _integration_fail_guards(state, run_dir)
 
 
-def _origin_urls(wt, env):
+def _origin_settings(wt, env, stack):
     # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
     # read ./origin. That path is legitimate when the URL is explicitly "origin".
     url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-    configured = gitcall.git(wt, "config", "--null", "--get-all", "remote.origin.url",
-                             env=env, decode=bytes)
-    urls = local_clone._active_values(configured)
-    if not urls or not urls[0].strip() or not url.strip():
+    configured = gitcall.git(wt, "config", "--null", "--show-origin", "--get-all", "remote.origin.url",
+                             env=env, decode=bytes).split(b"\0")[:-1]
+    if not configured or not configured[-1].strip() or not url.strip():
         raise config.Error(f"origin URL is empty in {wt}")
-    return urls[0], url
+    # Git replaces the config file on each write. Hold the originals open so
+    # even an unset/add of the same URL between checks cannot reuse the inode.
+    files = {}
+    for source in set(configured[::2]):
+        if source.startswith(b"file:"):
+            path = Path(wt) / os.fsdecode(source.removeprefix(b"file:"))
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            files[path] = gitcall._stat_id(os.fstat(fd))
+    return url, configured, files
 
 
 def origin_branch_sha(wt, ref):
@@ -1582,19 +1591,16 @@ def origin_branch_sha(wt, ref):
         raise config.Error(f"invalid origin ref: {ref!r}")
 
     env = gitcall.base_env(wt)
-    configured, url = _origin_urls(wt, env)
+    with ExitStack() as stack:
+        origin = _origin_settings(wt, env, stack)
 
-    def same_origin():
-        if _origin_urls(wt, env) != (configured, url):
-            raise config.Error("origin changed")
+        def same_origin():
+            if _origin_settings(wt, env, stack) != origin:
+                raise config.Error("origin changed")
 
-    # A writer can remove and restore the URL entirely between checks. Pin the
-    # first fetch URL for ls-remote alone, letting Git apply insteadOf once.
-    rc, sha, _ = deliver.remote_tip(
-        wt, "origin", f"refs/heads/{branch}", before_retry=same_origin,
-        git_options=("-c", "remote.origin.url=", "--config-env=remote.origin.url=AK_ORIGIN_URL"),
-        env={**env, "AK_ORIGIN_URL": os.fsdecode(configured)})
-    same_origin()
+        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
+                                        env=env, before_retry=same_origin)
+        same_origin()
     if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
         raise config.Error(f"cannot read a commit for {ref} from origin")
     return sha

@@ -969,6 +969,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         # Both URL checks see the project even if the whole advertisement
         # falls between a script's unset-all and add of the same URL.
         run.git(narrow, "remote", "add", "origin", str(origin))
+        # A slashless URL (including an empty one) would turn on this mirror.
+        rules = self.root / "mirror.config"
+        run.git(narrow, "config", "--file", str(rules), f"url.{nested}.insteadOf", str(origin))
+        run.git(narrow, "config", "includeIf.hasconfig:remote.*.url:*.path", str(rules))
+        self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
         real_run = gitcall.run_capped
 
         def between_writes(cmd, *args, **kwargs):
@@ -981,7 +986,8 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
                 run.git(narrow, "config", "--add", "remote.origin.url", str(origin))
 
         with patch.object(gitcall, "run_capped", side_effect=between_writes):
-            self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
+            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+        self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
 
         run.git(narrow, "remote", "set-url", "origin", "origin")
         fetch = run.git(narrow, "config", "--get", "remote.origin.fetch")
