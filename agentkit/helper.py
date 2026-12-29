@@ -16,6 +16,7 @@ from contextlib import nullcontext
 import fcntl
 import hashlib
 import io
+import locale
 import os
 from pathlib import Path
 import re
@@ -430,6 +431,10 @@ def piece(away, shard, command):
                    command)
 
 
+def _names(text):
+    return list(dict.fromkeys(line for line in text.splitlines() if line.strip()))
+
+
 def failed(away, shard, named="failed"):
     """The tests the ended piece of `shard` named as failed there (`AK_FAILED`), or with `named`
     "flaky" as failed, then passed (`AK_FLAKY`), "ran" as run (`AK_RAN`), or "not-there" as not
@@ -440,12 +445,11 @@ def failed(away, shard, named="failed"):
                         errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return None if reply.returncode else list(dict.fromkeys(
-        line for line in reply.stdout.splitlines() if line.strip()))
+    return None if reply.returncode else _names(reply.stdout)
 
 
 def reports(away, shard):
-    """An ended piece's original ran, failed, flaky and not-there bytes for shadow verification.
+    """An ended piece's original ran, failed, flaky and not-there bytes.
     A missing file is empty. A missing piece or any unreadable or malformed report gives None.
     """
     limit = verification_delta.LIMIT
@@ -459,6 +463,18 @@ def reports(away, shard):
     if len(parts) != 5 or parts[-1] or any(len(part) > limit for part in parts):
         return None
     return tuple(parts[:-1])
+
+
+def report_names(away, shard, keys):
+    """A selected piece's lists in the order requested, None for each unread list."""
+    raw = reports(away, shard)
+    if raw is None:
+        # A complete list may be too large for the bounded reply.
+        return {key: failed(away, shard, "not-there" if key == "absent" else key)
+                for key in keys}
+    files = dict(zip(("ran", "failed", "flaky", "absent"), raw))
+    encoding = locale.getpreferredencoding(False)    # as subprocess text mode does in failed
+    return {key: _names(files[key].decode(encoding, errors="replace")) for key in keys}
 
 
 def finish(away, *, limits=None):
