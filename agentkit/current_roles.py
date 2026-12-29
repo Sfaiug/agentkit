@@ -165,9 +165,10 @@ def noted(cfg, before, after):
     return {**after, GIVEN: [one for one in held if one in given or one in gone]}
 
 
-def differing(cfg, one, other):
-    """The roles two drafts show differently."""
-    return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
+def differing(cfg, one, other, was=None):
+    """The roles two drafts show differently in any order, as Apply gives none; `one` over config `was` if given."""
+    shown = lambda cfg, record, role: [*map(set, _shown(cfg, record, role))]
+    return {role for role in config.ROLE_EFFORTS if shown(was or cfg, one, role) != shown(cfg, other, role)}
 
 
 def either(cfg, original, draft, selected, after=None):

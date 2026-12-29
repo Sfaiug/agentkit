@@ -1,5 +1,5 @@
-"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the role
-last worked in.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
+"""Apply (`a` on new seats' `c`) says what Enter will change and to whom, and starts on the roles
+this visit to `c` changed.  Black-box: `AK_BIN` in a person's terminal over `Sessions`
 (tests/test_key_apply_to_all_lists_its_sessions.py); fails on main, which only counts."""
 
 from pathlib import Path
@@ -107,11 +107,30 @@ class ApplySaysWhatItWillChange(Sessions):
         self.term.wait("■ orchestrates   □ builds   □ reviews")
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
-        self.click("Opus 5.5 ", "□", 2)
-        self.term.wait(lambda screen: next(
-            line for line in lines(screen) if "Opus 5.5 " in line).count("■") == 1)
+        self.opus("□", 2, 1)
         self.term.keys(*["Down"] * 5, "a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def opus(self, mark, nth, ticked):      # click its `nth` `mark`, until its row has `ticked` marks on
+        self.click("Opus 5.5 ", mark, nth)
+        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
+
+    def test_a_starts_on_every_role_this_visit_changed(self):
+        marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
+        akconfig.write(self.home, MODELS, **marks)
+        self.up({"acme-a": {"model": "fable", "record": {**CALM, **marks}}}, own=False)
+        for clicks, builds in (((("■", 0, 0), ("□", 2, 1)), "■"),     # Opus from builds to reviews
+                               ((), "■"),       # still, as an Enter may leave a session out
+                               ((("□", 1, 2), ("■", 1, 1)), "■"),     # put back, but not in the session
+                               ((("□", 1, 2),), "□")):                # and there too
+            for click in clicks:
+                self.opus(*click)
+            self.term.keys("a")
+            self.term.wait(f"□ orchestrates   {builds} builds › ■ reviews")
+            self.term.keys("Enter")
+            self.term.wait(lambda screen: "1 session updated" in screen or "Already up to date" in screen)
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
 
 
 class TheWords(unittest.TestCase):
