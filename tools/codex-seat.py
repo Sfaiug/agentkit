@@ -47,11 +47,12 @@ def seat_home(receipt):
     # the seat's own, in a directory that outlives its home and is the same whichever
     # login it runs on (`seat_conversations`). A home keeps the links it has, made
     # before or on another login. The login, config, extensions and thread names stay
-    # shared.
+    # shared. The directory is made at every start: no thread is saved past a link that
+    # leads nowhere, as in a home that came to this machine without it.
     own = seat_conversations(data["remote"])
     for name in CONVERSATIONS:
+        (own / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         if not (home / name).is_symlink() and not (home / name).exists():
-            (own / name).mkdir(mode=0o700, parents=True, exist_ok=True)
             (home / name).symlink_to(own / name, target_is_directory=True)
     names = {p.name for p in source.iterdir()} if source.exists() else set()
     names.update(("auth.json", "config.toml", "session_index.jsonl"))

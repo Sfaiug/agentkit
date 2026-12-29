@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import sqlite3
 import sys
@@ -183,6 +184,12 @@ class SlowStart(unittest.TestCase):
             self.assertEqual(self.api['seat_home'](self.root / 'receipt.json'), self.home)
         self.assertEqual(rollout.resolve(), kept / 'sessions' / '2026' / 'rollout-acme-seat.jsonl')
         self.assertEqual(list(other.rglob('agentkit-seats')), [])
+
+    def test_a_home_that_came_without_its_conversations_keeps_the_next(self):
+        shutil.rmtree(self.root / '.codex' / 'agentkit-seats')      # as on a machine ak moved to
+        self.api['seat_home'](self.root / 'receipt.json')
+        for name in ('sessions', 'archived_sessions'):
+            (self.home / name / '2026').mkdir()
 
     def test_the_handover_reads_a_removed_seats_last_exchange(self):
         from agentkit.harness import codex

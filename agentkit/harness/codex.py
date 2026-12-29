@@ -213,6 +213,11 @@ def seat_conversations(remote):
     return Path.home() / ".codex" / "agentkit-seats" / remote
 
 
+def seat_stores():
+    """The one folder every seat's are in (`seat_conversations`)."""
+    return [seat_conversations("")]
+
+
 def _valid_launch(token):
     return isinstance(token, str) and re.fullmatch(r"[0-9a-f]{32}", token)
 
