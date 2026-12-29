@@ -1374,7 +1374,7 @@ def _turn_usage(connection, plugin, run_id, out):
     It began when its `harness` receipt was written and ended at `turn_end`.  A killed turn of
     its session is taken by the rows kept for it, not by what it reports now, which a transcript
     coming home later changes.  Turns are counted in whatever order their collectors find them,
-    so the session's next total kept already, which took this turn's share, is counted again.
+    so the session's later totals kept already, which may have taken its share, are counted again.
     """
     reported = plugin.turn_usage(out)
     if reported is None:
@@ -1393,12 +1393,11 @@ def _turn_usage(connection, plugin, run_id, out):
             if (found := plugin.turn_usage(Path(one[1]))) and found[0] == session:
                 turns[one] = found[1], found[2] if found[1] else rows
         counts = _grown(turns, this)
-        later = min((one for one in turns if one > this and turns[one][0]), default=None)
-        if later:
-            connection.executemany(
-                "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
-                "WHERE turn=? AND model IS ?",
-                [(*numbers, later[1], model) for model, numbers in _grown(turns, later).items()])
+        connection.executemany(
+            "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
+            "WHERE turn=? AND model IS ?",
+            [(*numbers, later[1], model) for later in turns if later > this and turns[later][0]
+             for model, numbers in _grown(turns, later).items()])
     try:
         account = (out / "account").read_text()
     except OSError:
@@ -1464,22 +1463,29 @@ def _grown(turns, this):
     """What the turn `this` spent itself, by model, of a session's `turns`: {(began, turn): (its
     own usage where its counts total the session, else False; its counts)}.
 
-    A total goes less the one before it, and less each turn killed between them that it holds.
-    Claude's held such a turn until late December 2026 and leaves it out since: taking off one it
-    leaves out cuts into the turn's own usage, unless the turn's subagents used as much.
+    A total goes less the latest one before it that it holds, and less each turn killed since that
+    it holds.  Claude's leaves out a turn killed after its result but before Claude saved it, and,
+    since late December 2026, one killed without a result: taking off one it leaves out cuts into
+    the turn's own usage, unless the turn's subagents used as much.
     """
     own, counts = turns[this]
     if not own:
         return counts
-    last, killed = {}, []
-    for one in sorted(one for one in turns if one < this):
-        total, spent = turns[one]
-        last, killed = (spent, []) if total else (last, [*killed, spent])
-    counts = _less(counts, last)
-    for spent in killed:
+
+    def without(spent):
         rest = _less(counts, spent)
         if all(left >= used for left, used in zip(map(sum, zip(*rest.values())), own)):
+            return rest
+    killed = []
+    for one in sorted((one for one in turns if one < this), reverse=True):
+        total, spent = turns[one]
+        if not total:
+            killed.append(spent)
+        elif rest := without(spent):
             counts = rest
+            break
+    for spent in killed:
+        counts = without(spent) or counts
     return counts
 
 

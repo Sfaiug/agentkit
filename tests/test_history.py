@@ -849,7 +849,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows, [("anvil", 0, 0), ("chisel", 13, 17)])
 
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
-        def turn(name, began, models):
+        def turn(name, began, own, models):
             out = self.home / "runs" / "fix-api" / "round-1" / name
             out.mkdir(parents=True)
             (out / "harness").write_text("claude")
@@ -857,15 +857,15 @@ class HistoryTests(unittest.TestCase):
             os.utime(out / "harness", (began, began))
             (out / "events.jsonl").write_text(json.dumps({
                 "type": "result", "subtype": "success", "session_id": "session-acme",
-                "usage": {"input_tokens": sum(models.values())},
+                "usage": {"input_tokens": own},
                 "modelUsage": {m: {"inputTokens": n} for m, n in models.items()}}))
             os.utime(out / "events.jsonl", (began + 10, began + 10))
             history.add_turn_tokens("fix-api", "executor", [out], harness="claude")
             return str(out.resolve())
 
         history.start_run("fix-api")
-        later = turn("executor-2", 200, {"anvil-1": 2_000_000, "easel-2": 3_000_000})
-        earlier = turn("executor-1", 100, {"anvil-1": 1_000_000})
+        later = turn("executor-2", 200, 4_000_000, {"anvil-1": 2_000_000, "easel-2": 3_000_000})
+        earlier = turn("executor-1", 100, 1_000_000, {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(earlier), {"anvil-1": 1_000_000})
         self.assertEqual(self.kept(later), {"anvil-1": 1_000_000, "easel-2": 3_000_000})
 
@@ -876,8 +876,9 @@ class HistoryTests(unittest.TestCase):
         # a turn killed between two with results, and one more, whose helper its `usage` leaves out
         spent = ((9, 900, 9000, 90), (28, 2000, 17000, 270), (14, 2300, 14000, 70), (5, 500, 5000, 50))
         helper = (3, 30, 300, 3)
-        for held in (True, False):
-            runs = self.home / "runs" / f"held-{held}"
+        # with the killed turn's result or without; no total holds one killed after its result
+        for held, result in ((True, False), (False, False), (False, True)):
+            runs = self.home / "runs" / f"held-{held}-result-{result}"
             total, turns = (0,) * 4, []
             for n, own in enumerate(spent):
                 out = runs / f"round-{n}" / "reviewer"
@@ -890,21 +891,22 @@ class HistoryTests(unittest.TestCase):
                     kept = self.home / ".claude/projects/-acme/s1.jsonl"
                     kept.parent.mkdir(parents=True, exist_ok=True)
                     kept.write_text(json.dumps(call) + "\n")
-                if n != 1 or held:
-                    total = tuple(map(sum, zip(total, own)))
-                if n != 1:
+                before, total = total, tuple(map(sum, zip(total, own)))
+                if n != 1 or result:
                     events.append({"type": "result", "session_id": "s1", "usage": counts(own), "modelUsage": {
                         model: dict(zip(("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens",
                                          "outputTokens"), used))
                         for model, used in (("anvil", total), *([("chisel", helper)] if n == 3 else []))}})
+                if n == 1 and not held:
+                    total = before
                 (out / "harness").write_text("claude")
                 (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
                 os.utime(out / "harness", (1000 + 100 * n,) * 2)
                 os.utime(out / "events.jsonl", (1090 + 100 * n,) * 2)
                 turns.append(out)
             for order in itertools.permutations(range(4)):
-                with self.subTest(held=held, order=order), patch.dict(os.environ, HOME=str(self.home)):
-                    run_id = f"{held}-{order}"
+                with self.subTest(held=held, result=result, order=order), patch.dict(os.environ, HOME=str(self.home)):
+                    run_id = f"{held}-{result}-{order}"
                     history.start_run(run_id)
                     for n in order:
                         history.add_turn_tokens(run_id, "reviewer", [turns[n]], harness="claude")
