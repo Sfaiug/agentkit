@@ -8,8 +8,8 @@ taken out of it.
 A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
 attribute on one of those spellings of its home's module, as written, names one of that module's
 recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
-A rule with `statements` matches its pattern in each statement of that Python, its lines joined,
-for knowledge named by two words that wrapping a call puts on two lines.
+A rule with `fields` counts each place in that Python that writes one of them into a dictionary,
+however it is spelt and wrapped, and none that reads one.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
 to lower.  Any task may lower a `max` in the area it touches, and no task raises one.
 Existing maxima cannot exceed origin/main's; an unreadable target skips that comparison.
@@ -20,10 +20,8 @@ Offline: `git grep` over the tracked files of this checkout, and Python's parse 
 import ast
 import functools
 import importlib.util
-import io
 import re
 import subprocess
-import tokenize
 import unicodedata
 import unittest
 from pathlib import Path
@@ -278,30 +276,26 @@ RULES = [
      "pattern": r"run_repo_cleanup\(",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
-    # The next three are asked elsewhere and written at home alone.  Each line naming one, or
-    # statement for the third, counts, whatever it does with it: a pattern of the ways to write
-    # one missed more at each review.
+    # The next three are asked elsewhere and written at home alone.
     # A checkout whose work could not be saved is marked, and stays while it is: unmarked
-    # elsewhere, the only copy could go.  gc.py asks three times.
+    # elsewhere, the only copy could go.
     {"name": "kept checkout",
-     "flags": (),
-     "pattern": r"\bcheckout_kept\b",
+     "fields": ("checkout_kept",),
      "home": ("agentkit/worktrees.py",),
-     "max": 3},
+     "max": 0},
     # A job's receipt written past job.py is written past the claim that keeps two schedulers off
-    # one job.  Three lines ask whether a job has that name, and three print where its receipt is.
+    # one job.  Three lines print where its receipt is.
     {"name": "job receipt path",
      "flags": (),
      "pattern": r"\breceipt_path\(",
+     "names": r"\breceipt_path\([^()]*\)\.(exists|is_file|read_text|read_bytes)\(",
      "home": ("agentkit/job.py",),
-     "max": 6},
+     "max": 3},
     # How a seat's `ak wait` ended, and that it was told, is `wait_mark`'s to write, which first
     # makes sure the seat still has that wait.  notify.py clears a wait, and deliver.py copies a
     # mark of a run's own wait for its landing.
     {"name": "how a wait ended",
-     "statements": True,
-     "pattern": r"""\bwait\b.*\b(told|over)(["']|=)|\b(told|over)(["']|=).*\bwait\b|"""
-                r"seat_(write|put)\(.*\bwait\b",
+     "fields": ("told", "over"),
      "home": ("agentkit/watch.py",),
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
@@ -390,16 +384,28 @@ def product_python():
         yield str(path.relative_to(REPO)), importlib.util.decode_source(path.read_bytes())
 
 
-def statements(text):
-    """Each `(line, statement)` of Python's `text`: the line it starts on, and its lines as one."""
-    lines, start = text.split("\n"), None
-    for token in tokenize.generate_tokens(io.StringIO(text).readline):
-        if token.type == tokenize.NEWLINE:     # a line end inside a statement is an NL
-            yield start, " ".join(line.strip() for line in lines[start - 1:token.start[0]])
-            start = None
-        elif start is None and token.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT,
-                                                  tokenize.DEDENT):
-            start = token.start[0]
+def writes(text, fields):
+    """Each `(line, its text)` of Python's `text` that writes one of `fields`; a seat's `wait` is
+    written whole too."""
+    lines, found = text.split("\n"), {}
+    for node in ast.walk(ast.parse(text)):
+        keys, asked, held = [], fields, getattr(node, "value", None)
+        if isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
+            keys = [node.slice]
+        elif isinstance(node, ast.Call):
+            held = getattr(node.func, "value", None)
+            name = getattr(node.func, "attr", getattr(node.func, "id", None))
+            if name in ("seat_write", "_seat_put"):
+                asked = ("wait",) if "told" in fields else ()
+            if name in ("pop", "setdefault"):
+                keys = node.args[:1]
+            elif asked != fields or name == "update" or name == "dict" and node.args:
+                keys = [*node.keywords, *(key for arg in node.args if isinstance(arg, ast.Dict)
+                                          for key in arg.keys)]
+        if (getattr(held, "id", None) != "seen"     # what cores.py told a busy seat
+                and any(getattr(key, "arg", getattr(key, "value", None)) in asked for key in keys)):
+            found[node.lineno] = " ".join(map(str.strip, lines[node.lineno - 1:node.end_lineno]))
+    return sorted(found.items())
 
 
 def references(rules):
@@ -439,10 +445,9 @@ def outside(rule):
     `receivers`."""
     if "receivers" in rule:
         return references([rule])[rule["name"]]
-    if "statements" in rule:
-        return [f"{where}:{line}:{statement}" for where, text in product_python()
-                if where not in rule["home"] for line, statement in statements(text)
-                if re.search(rule["pattern"], statement)]
+    if "fields" in rule:
+        return [f"{where}:{line}:{written}" for where, text in product_python()
+                if where not in rule["home"] for line, written in writes(text, rule["fields"])]
     proc = subprocess.run(["git", "-C", str(REPO), "grep", "-n", "-I", "--no-color", "-E",
                            *rule["flags"], "-e", rule["pattern"], *SCOPE,
                            *(f":!{home}" for home in rule["home"])],
