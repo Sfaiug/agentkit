@@ -481,10 +481,10 @@ def _beside(prov, new, now):
     # A reset can identify the window before its previous reading is discarded.
     if old and len(new) == 1 and (seconds := _number(new[0].get("window_secs"))):
         meter = new[0]
-        _, length = harness_plugin(prov.get("harness")).refusal_meter(
+        window = harness_plugin(prov.get("harness")).refusal_meter(
             meter.get("name"), seconds, _same_reset(old, meter.get("resets_at")))
-        if length != seconds:
-            new = [_normalized({**meter, "window_secs": length}, now)]
+        if window and window[1] != seconds:
+            new = [_normalized({**meter, "window_secs": window[1]}, now)]
     # list, not set: adapter JSON can put unhashable values in window_secs
     named = [m.get("window_secs") for m in new]
     return new, [m for m in old if m.get("window_secs") not in named]
@@ -1051,10 +1051,11 @@ def _fresh_window(prov, mark, now):
     old = _number(ends.get(name)) if isinstance(ends, dict) else None
     at = _number(mark.get("exhausted_at"))
     seconds = _number(mark.get("exhausted_window_secs"))
+    window = None
     if seconds and by in (name, [name, None]):
-        live, _ = harness_plugin(prov.get("harness")).refusal_meter(name, seconds)
-        if live != name:
-            by = [live, None]
+        window = harness_plugin(prov.get("harness")).refusal_meter(name, seconds)
+        if window:
+            by = [window[0], None]
     matched = [m for m in prov.get("meters") or [] if isinstance(m, dict) and _names(by, m)]
     if len({_key(m) for m in matched}) != 1:
         return False
@@ -1070,8 +1071,9 @@ def _fresh_window(prov, mark, now):
             return False
         asked = _number(m.get("asked_at", probed.get(m["name"])))
         fresh = at is not None and asked is not None and asked > at
-        # A different name can be a guess. An older reading may already have a later reset.
-        if m["name"] != name and not fresh:
+        # A refusal and a retained meter can share a name and hence a probe timestamp.
+        # Only a measurement of the inferred window itself can lift the mark.
+        if window and (not fresh or m.get("retained")):
             return False
         end = _number(m.get("resets_at"))
         if old is not None and end is not None and end > old:
@@ -1103,13 +1105,15 @@ def _marks(record):
         end, at = _number(ends.get(name)), _number(mark.get("exhausted_at"))
         if end is None or at is None:
             continue
-        same = {key: None for key, reset in ends.items() if reset == end}
+        # The mark's own name tells us nothing, but a meter of that name with a
+        # recorded length still counts when deciding whether the reset was shared.
+        same = {key: None for key, reset in ends.items() if key != name and reset == end}
         same.update(_same_reset(record.get("meters"), end))
-        seconds = same.pop(name, None) or end - at
-        live, length = harness_plugin(record.get("harness")).refusal_meter(
+        seconds = max(same.get(name) or 0, end - at)
+        window = harness_plugin(record.get("harness")).refusal_meter(
             name, seconds, same.items())
-        if live != name:
-            mark["exhausted_window_secs"] = length
+        if window:
+            mark["exhausted_window_secs"] = window[1]
     return marks
 
 

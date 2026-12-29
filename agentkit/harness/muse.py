@@ -332,13 +332,11 @@ def signed_in(state_dir, account):
 
 
 def refusal_meter(name, seconds, same):
-    """muse.sh guesses five hours for any reset that close. A reset unique to the week
-    identifies it even then. A probe calls a spent week 'window' and a turn calls a spent
-    session 'quota', so only fall back to names for old marks that kept no lengths."""
-    if name == "window" and seconds == 604800:
-        return "weekly", seconds
-    if name != "quota":
-        return name, seconds
+    """Probes call a refusal 'window' and turns call it 'quota'. Both guess five hours
+    for any reset that close, even the week's. Only a reset unique to the week overrides
+    that guess."""
+    if name not in ("window", "quota"):
+        return None
 
     def weekly(meter, length):
         return length == 604800 if length is not None else meter == "weekly"

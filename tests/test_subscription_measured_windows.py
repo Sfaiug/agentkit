@@ -34,7 +34,7 @@ class SubscriptionProbe(Sandbox):
             usage={"capture": False, "strips_timestamp": False, "reset": False, "none": False},
             usage_extra=lambda out, data, state: None,
             usage_recorded=lambda state, now: [],
-            refusal_meter=lambda name, seconds, *_: (name, seconds),
+            refusal_meter=lambda *_: None,
             mode=lambda entry: None,
         )
         self.stack.enter_context(patch.object(usage, "harness_plugin", return_value=self.plugin))
