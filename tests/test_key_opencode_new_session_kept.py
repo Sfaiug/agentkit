@@ -22,7 +22,6 @@ follows and is left where it was the same.
 
 import json
 import os
-import shlex
 import shutil
 import sqlite3
 import sys
@@ -168,11 +167,7 @@ class Rig:
                          " `time_created` integer NOT NULL, `time_updated` integer NOT NULL,"
                          " `data` text NOT NULL)")
         self.checked = self.fake.dir / "checked.md"
-        self.gap = {"sh": f"cp conversation.md {shlex.quote(str(self.checked))}; "
-                          f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- "
-                          f"{shlex.quote(EMAIL)} . | head -n 1):1\" 'no receipt email' "
-                          f"'the owner asked for it' --quote {shlex.quote(EMAIL)}",
-                    "final": "Checked.", "hand_in": [["done"]]}
+        self.gap = fakeadapter.missing_receipt(AK, EMAIL, self.checked)
         opencode = home.root / "opencode"
         opencode.write_text(OPENCODE)
         self.said, self.heard = home.root / "said", home.root / "heard"

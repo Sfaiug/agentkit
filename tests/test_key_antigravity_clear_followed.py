@@ -211,11 +211,7 @@ class AntigravityClearFollowed(unittest.TestCase):
         self.assertEqual(why.code, 0, why.out + why.err)
         self.assertNotEqual(why.out.splitlines()[0], "acme  done")
         checked = self.fake.dir / "checked.md"
-        self.fake.behave({"sh": f"cp conversation.md {shlex.quote(str(checked))}; "
-                                f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- "
-                                f"{shlex.quote(SECOND)} . | head -n 1):1\" 'no receipt email' "
-                                f"'the owner asked for it' --quote {shlex.quote(SECOND)}",
-                          "final": "Checked.", "hand_in": [["done"]]})
+        self.fake.behave(fakeadapter.missing_receipt(AK, SECOND, checked))
         done = self.home.ak("orch", "check", "acme")
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertIn(SECOND, done.out)

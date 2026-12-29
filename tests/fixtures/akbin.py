@@ -262,6 +262,17 @@ class Home:
         _clear(self.root, self.tmux_dir, self.at)
         _end(self._reaper)      # last: a close cut short leaves the rest to it
 
+    def checkpoint(self, case):
+        """Keep a stopped test world's files for each case to start from. A worktree
+        names absolute paths, so put everything back at the very same paths."""
+        self.saved = case.enterClassContext(tempfile.TemporaryDirectory())
+        shutil.copytree(self.root, self.saved, symlinks=True, dirs_exist_ok=True)
+
+    def restore(self):
+        _clear(self.root, self.tmux_dir, self.at)
+        self.tmux_dir.mkdir(mode=0o700)
+        shutil.copytree(self.saved, self.root, symlinks=True)
+
     def log(self, name):
         return self.root / "logs" / f"{name}.log"
 

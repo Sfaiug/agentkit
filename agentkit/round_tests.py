@@ -432,10 +432,11 @@ def chosen(lp):
         # A whole file can replace a scored part. It still owes proof the part ran.
         required = taken.keys() | _files(taken)
         take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
+    fill = taken.keys() - required
     for name, reason in taken.items():
         if "::" not in name or name.partition("::")[0] not in taken:
             tests.append(name)
-            proposals.append((name, reason, times[name]))
+            proposals.append((name, "fill" if name in fill else reason, times[name]))
     if context is not None:
         def observe():
             excluded = (held | moved | origins.keys() | set(tests)
@@ -449,4 +450,4 @@ def chosen(lp):
                 "coedit_matches": _observed(verification_coedit.matches,
                                             lp.wt, lp.base_sha, times, files, excluded)}
         _publish(context, decided_at, repository_id, line, proposals, observe)
-    return (line, _Chosen(tests, taken.keys() - required)) if tests else None
+    return (line, _Chosen(tests, fill)) if tests else None

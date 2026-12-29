@@ -2162,17 +2162,16 @@ def _start_reading(run_id, pid):
 
 
 def _unit_mb(run_id, pid):
-    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in and by the groups that loop
-    runs checks in beside the runs' slice (`roundloop._QuickTests`), None without such a unit."""
+    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in, None without such a unit.
+
+    The groups that loop runs checks in beside the runs' slice (`roundloop._QuickTests`) are left
+    out: chosen tests wait for room of their own (`gate._piece_fits`), all but what an approved
+    change starts with, once its reviewer has ended.  Counted here, they were most of what a run
+    waited for: 1.7 and 6.3 GB in two projects, 0.4 and 2.9 without them (29 Dec 2026)."""
     unit = Path(host.process_cgroup(pid) or "/")
     if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
         return None
-    unit = host.cgroup_path(str(unit))
-    if (mb := host.held_mb(unit, swap=True)) is None:
-        return None
-    # A group can end between its listing and its reading: it holds nothing then.
-    return mb + sum(host.held_mb(group, swap=True) or 0
-                    for group in unit.parent.parent.glob(f"chosen-{pid}-*"))
+    return host.held_mb(host.cgroup_path(str(unit)), swap=True)
 
 
 def sample_rss(run_id, pid=None, *, log=None):

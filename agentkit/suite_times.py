@@ -7,6 +7,7 @@ round's of the tests it chose from this record (`gate.run_done_when`'s `chosen`)
 every piece of a suite gets one copy, taken as the suite starts, in the file AK_TIMES names, so
 all of them cut the same shares (tests/every_file.py)."""
 
+from bisect import bisect_left
 import json
 import math
 from pathlib import Path
@@ -293,11 +294,21 @@ def timed(cwd, versions, command):
     return found
 
 
-def keep(cwd, log):
+def keep(cwd, log, requested=()):
     """Add the times the check whose whole output is the file `log` printed to the record of
     `cwd`, the checkout it ran on, the latest of a test's winning; a test whose file that
     checkout no longer has leaves it."""
     found = measured(log)
+    if requested:
+        # A runner can time a requested case under any enclosing label. The combined log
+        # cannot tell which go timed it whole. No label read by measured can fill LINE.
+        names = sorted(test[:LINE] for test in requested)
+        for label in list(found):
+            for prefix in (label + "::", label + "#"):
+                index = bisect_left(names, prefix)
+                if index < len(names) and names[index].startswith(prefix):
+                    del found[label]
+                    break
     if not found:
         return
     from . import watch

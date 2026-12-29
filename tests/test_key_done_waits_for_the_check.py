@@ -35,10 +35,7 @@ SECOND = "Also email me a receipt after every upload."
 DROP = "Forget the receipt email; the retry button is enough."
 PLANNED = "The upload page has a retry button"
 DONE = "acme  done"
-GAP = {"sh": f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(SECOND)} . | "
-             f"head -n 1):1\" 'no receipt email' 'the owner asked for it' "
-             f"--quote {shlex.quote(SECOND)}",
-       "final": "Checked.", "hand_in": [["done"]]}
+GAP = fakeadapter.missing_receipt(AK, SECOND)
 NONE = {"final": "Checked.", "hand_in": [["done"]]}
 TOKEN = "a" * 32    # an OpenCode or Codex seat's launch receipt
 

@@ -3112,8 +3112,10 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
-    suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    own whole run.  All but that whole run get the recorded times as delivery hands them
+    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Then as one piece with
+    `AK_ONLY` listing named tests (one, and two where the suite holds them), which must pass and
+    name just those as run (`AK_RAN`) with none failed
     (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
     its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
     just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
@@ -3123,6 +3125,7 @@ def check_suite_pieces(_argv=()):
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
     env = suite_env()
+    times = suite_times.handed(Path.cwd())
 
     def reported(path):
         # Each nonblank line as written, byte for byte, as often as written: a line ends at a
@@ -3135,9 +3138,15 @@ def check_suite_pieces(_argv=()):
             errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
+        def timed(label):
+            # A copy each: what one run writes there reaches no other.
+            path = Path(scratch, f"{label}-AK_TIMES")
+            path.write_text(times)
+            return {**env, "AK_TIMES": str(path)}
+
         files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
-            **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
+            **timed(index), "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
         if any([piece.wait() for piece in pieces]):
             raise SystemExit(1)
@@ -3159,7 +3168,8 @@ def check_suite_pieces(_argv=()):
             box["AK_ONLY"].write_bytes(
                 "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
             code = subprocess.run(["bash", "-c", command], env={
-                **env, "AK_SHARD": "1/1", **{key: str(path) for key, path in box.items()}
+                **timed(label), "AK_SHARD": "1/1",
+                **{key: str(path) for key, path in box.items()}
             }).returncode
             return code, {key: set(reported(box[key]))
                           for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
@@ -3210,9 +3220,12 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
             "everything when unset. Use the test runner's own sharding where it has one: "
             "jest, vitest and playwright take `--shard=k/N`; pytest can select by a "
-            "conftest option. Otherwise split the test file list by position. Pieces share "
-            "no temp dir, port, database or other file; together they run every test exactly "
-            "once.\n\n"
+            "conftest option. Otherwise split the test file list by position. Where the runner can "
+            "split by duration, balance the pieces by the file `AK_TIMES` names, ak's frozen "
+            "JSON map of each test's recorded label to its seconds, the same for every piece "
+            "and possibly empty. A test without a time there still runs; where the runner's own "
+            "split is safer, use that. Pieces share no temp dir, port, database or other file; "
+            "together they run every test exactly once.\n\n"
             f"For ak to know its tests, {suite_times.RUNNER}. It names them one a line, in the "
             "names the suite itself writes: each test it ran in the file `AK_RAN` names, "
             "each that failed in the file `AK_FAILED` names, and a test file that cannot be "
@@ -3222,9 +3235,10 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "written only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
-            "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
-            "listing named tests (which must pass), one none of them named, and both together.\n")
+            "`AK_SHARD=1/1` without `AK_TIMES`, which must pass and name each of its tests once: "
+            "the pieces together must name just those, each once. Last, the line as one piece with "
+            "`AK_ONLY` listing named tests (which must pass), one none of them named, and "
+            "both together.\n")
     try:
         handback.start_followups(state, directory, log, split={
             "command": command, "text": text, "check": check, "cost": str(path)})
@@ -3557,7 +3571,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
-              confirmed, flaky=None, named=None, checked=None, asked=None,
+              confirmed, flaky=None, named=None, requested=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
               commit=None, clashed=None, before_replay=None, **kwargs):
@@ -3597,6 +3611,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
     or `shard`) named as failed, confirmed or not.
+    `requested`, a set, collects every name handed in AK_ONLY, including a piece's retries.
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
@@ -3677,6 +3692,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                          .encode())
             code = 1
         if only is not None:
+            if requested is not None:
+                requested.update(only)
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
                                       and not killed and test in ran and test in failed])
@@ -3954,8 +3971,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
                             ended["prepare_seconds"] = prepared.pop(there.key, None)
-                    if used is not None:
-                        with writing:   # its siblings' threads add theirs
+                    with writing:   # its siblings' threads add theirs
+                        if only and requested is not None:
+                            requested.update(only)
+                        if used is not None:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
                     if stops == ["silence"]:
@@ -4841,6 +4860,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False
+    requested = None if chosen else set()    # all commands and their retries share one log
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -4944,7 +4964,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen_go,
+                        chosen=chosen_go, requested=requested,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
@@ -5113,8 +5133,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         if log is not None:
             log(stopped_line)
     text = "\n\n".join(chunks)
-    if not chosen:
-        suite_times.keep(cwd, log_path)
+    if requested is not None:
+        suite_times.keep(cwd, log_path, requested)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
