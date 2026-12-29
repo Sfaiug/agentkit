@@ -22,8 +22,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from bisect import insort
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, InvalidStateError, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from fractions import Fraction
 from pathlib import Path
@@ -902,14 +903,23 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 lp.log(message)
         log_fn = safe_log if lp.log is not None else None
         logs = [log_path.parent / f"chosen-{token[:8]}-{i + 1}.log" for i in range(len(groups))]
-        def try_away(index, group_checked, say):
+        # why each group is not there, and those that ran there once: here decides them
+        reasons, ran_there = ["no place on a suite helper"] * len(groups), set()
+        # since when each group is not waiting here, and what broke on a helper (`helper.start`)
+        gone, prepared = {}, {}
+        def try_away(index, ask, group_checked, say):
             asked, group, path = time.time(), groups[index], logs[index]
-            with gate.selected_piece(lp.wt, command, group, times, cost) as (alias, why, piece):
+            with gate.selected_piece(lp.wt, command, group, times, cost, prepared=prepared,
+                                     useful=lambda _: not ask.cancelled()) as (alias, why, piece):
                 if not alias:
-                    say(f"runs here: {why}")
+                    reasons[index] = why
                     return
+                if not ask.set_running_or_notify_cancel():
+                    return    # it started here meanwhile
+                gone.setdefault(index, clock())
                 who = machines.label(alias)
                 say(f"on {who}")
+                ran_there.add(index)
                 stop_check()
                 with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
                     try:
@@ -918,9 +928,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             activity=path, output=out, silence=lp.turn_limit,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
                     except OSError as exc:
-                        say(f"runs here: {who} could not start it ({exc})")
+                        reasons[index] = f"{who} could not start it ({exc})"
                         return
                     stop_check()
+                    if code == helper.FULL:    # its room went before anything of it ran
+                        ran_there.discard(index)
                     if not killed:
                         ran, failed, absent, flaky = named.values()
                         if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
@@ -929,9 +941,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         ended["exit"] = code or 1
                     why = ("stopped at its limit" if killed else helper.failure(code) if code else
                            "did not report every test cleanly")
-                    say(f"runs here: {who} {why}")
+                    reasons[index] = f"{who} {why}"
 
-        def run_group(index, there=False):
+        def run_group(index, ask=None):
             gitcall._RUN_CONTEXT.state = state
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
             stop_check()
@@ -941,10 +953,9 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             def say(message):
                 if log_fn:
                     log_fn(f"chosen tests {index + 1}/{len(groups)} {message}")
-            if there:
-                return try_away(index, group_checked, say)
-            if not away:
-                say("runs here: no place on a suite helper")
+            if ask:
+                return try_away(index, ask, group_checked, say)
+            say(f"runs here: {reasons[index]}")
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
                 gitcall._RUN_CONTEXT.check = quick
@@ -956,15 +967,28 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             if quick and result[0] is False and not quick.cancelled:
                 quick.reds[index] = result[1]
             return result
+
+        def ask_again(index, ask):
+            """`run_group` there for a group that waits here: it can start here, which cancels
+            `ask`, until a machine has taken it. An answer after that is dropped."""
+            try:
+                result = run_group(index, ask)
+            except BaseException as exc:
+                with suppress(InvalidStateError):
+                    ask.set_exception(exc)
+            else:
+                with suppress(InvalidStateError):
+                    ask.set_result(result)
         pending = deque([] if away else range(len(groups)))
         here, results, next_fit = {}, [None] * len(groups), 0.0
         promotion = quick.promoted if quick else None
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-            running = {}
+            running, asks = {}, {}
             try:
                 if away:
                     for i in range(len(groups)):
-                        running[pool.submit(run_group, i, True)] = i
+                        gone[i] = clock()
+                        running[pool.submit(run_group, i, Future())] = i
                 while pending or running:
                     stop_check()
                     while pending:
@@ -985,8 +1009,22 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
                             next_fit = time.monotonic() + gate.GATE_POLL
+                            # A helper full as the review began has room minutes later: asked only
+                            # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
+                            index = next((i for i in pending
+                                          if i not in ran_there and i not in asks), None)
+                            if index is not None:
+                                ask = asks[index] = Future()
+                                running[ask] = index
+                                # Not the pool's, whose end would wait for a machine asleep.
+                                threading.Thread(target=ask_again, args=(index, ask),
+                                                 daemon=True).start()
                             break
                         index = pending.popleft()
+                        if ask := asks.pop(index, None):
+                            if not ask.cancel():
+                                continue    # a machine took it, or its answer is read below
+                            del running[ask]
                         future = pool.submit(run_group, index)
                         running[future] = index
                         here[future] = time.monotonic()
@@ -995,15 +1033,19 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     done.discard(promotion)
                     for future in done:
                         index = running.pop(future)
+                        asks.pop(index, None)
                         if future in here:
                             del here[future]
                             next_fit = 0.0
                         results[index] = future.result()
+                        # A lost piece can spend its whole limit. Only the local run and
+                        # its wait for room count against the budget for checking it here.
+                        if index in gone:
+                            deadlines[index] += clock() - gone.pop(index)
+                        if index in pending:
+                            pending.remove(index)
                         if results[index] is None:
-                            # A lost piece can spend its whole limit. Only the local run and
-                            # its wait for room count against the budget for checking it here.
-                            deadlines[index] = clock() + budget
-                            pending.append(index)
+                            insort(pending, index)
                 stop_check()
             except BaseException:
                 for future in running:

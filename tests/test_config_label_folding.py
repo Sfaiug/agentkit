@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from agentkit import config, menu, terminal
 from fixtures.sandbox import Sandbox
-from test_config_matrix import RIGHT, SPACE, Screen
+from test_config_matrix import DOWN, RIGHT, SPACE, Screen
 
 
 def cell_slice(line, first, last):
@@ -117,7 +117,7 @@ class ConfigLabelFolding(Sandbox):
                                  ["orchestrates", "builds", "reviews"])
                 self.assertIn(orch_mark, role_lines[0])
                 self.assertIn("experimental", role_lines[1])
-                after = screen.press(RIGHT * 3 + SPACE,
+                after = screen.press(DOWN + RIGHT + SPACE,
                                      lambda shown: any("builds" in line and "low" in line
                                                        for line in shown))
                 self.assertTrue(all(terminal.cells(line) <= 40 for line in after), after)

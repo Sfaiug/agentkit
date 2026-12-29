@@ -26,6 +26,7 @@ else:
 SOURCE = Path(__file__).resolve().parent
 UNITS = tuple(f'browser-bridge-{part}.service'
               for part in ('xvfb', 'openbox', 'chromium', 'x11vnc', 'novnc'))
+TOOL = 'browser-bridge-mcp.service'     # `ak browser`'s own, which starts Chromium with the machine
 STACK = ('chromium', 'xvfb', 'x11vnc', 'novnc', 'websockify', 'openbox')
 DESKTOP = ('xdotool', 'imagemagick')
 PACKAGES = (*STACK, 'fonts-dejavu', 'fonts-noto-core', 'fonts-noto-color-emoji', *DESKTOP)
@@ -63,9 +64,9 @@ def chromium_binary():
     return '/usr/bin/chromium'
 
 
-def installed_units():
+def installed_units(units=UNITS):
     found = {}
-    for unit in UNITS:
+    for unit in units:
         # systemctl cat includes drop-ins and units from /run or the vendor directories,
         # so a foreign stack is not missed just because it is outside /etc.
         result = capture(['systemctl', 'cat', '--no-pager', unit])
@@ -235,6 +236,12 @@ def ensure_packages():
     print(f'Browser packages: all {len(PACKAGES)} present')
 
 
+def switch(state, verb, units):
+    """Have `units` start with the machine and run now, or neither; ones in `state` stay as they are."""
+    if capture(['systemctl', 'is-enabled', *units]).stdout.split() != [state] * len(units):
+        subprocess.run(['sudo', '-n', 'systemctl', verb, '--now', *units], check=True)
+
+
 def check_running():
     down = []
     for unit in UNITS:
@@ -331,8 +338,9 @@ def install(rendered, ports):
 
 
 def main():
-    if len(sys.argv) != 1:
-        raise ValueError('browser/install.sh takes no arguments')
+    client = sys.argv[1:] == ['--client']
+    if len(sys.argv) != 1 and not client:
+        raise ValueError('browser/install.sh takes no argument but --client')
     if platform.system() != 'Linux' or shutil.which('systemctl') is None:
         warn('the shared stack requires Linux with systemd')
         return
@@ -341,8 +349,9 @@ def main():
         warn(f'HOME expected {account.pw_dir!r} for {account.pw_name}; sandbox HOME cannot install system units')
         return
     installed = installed_units()
+    ours = {**installed, **installed_units([TOOL])}     # what a client stops and ak's home starts
     # Ownership is checked before Tailscale, secrets, packages, or any other writes.
-    for unit, text in installed.items():
+    for unit, text in ours.items():
         user = service_values(text).get('User', ())
         if user != (account.pw_name,):
             warn(f'{unit}: User expected {account.pw_name!r}, found {shlex.join(user)!r}; '
@@ -353,6 +362,11 @@ def main():
             warn(f'{unit}: Host expected {socket.gethostname()!r}, found {host[1]!r}; '
                  'the shared browser belongs to another host and was left untouched')
             return
+    if client:
+        # Sessions run on ak's home alone: a browser here would hold memory and logins for none.
+        if ours:
+            switch('disabled', 'disable', ours)
+        return
     try:
         if installed and missing_plaintext():
             print(f'warning: {SECRETS / "browser-bridge-vnc.rfbauth"} exists but its plaintext password is missing; '
@@ -372,12 +386,16 @@ def main():
         if not installed:
             raise
         warn(f'{exc}; existing units and browser sessions left untouched')
-        return
+        matching = False
     if installed:
-        # Only a matching owner stack gets package repair. Foreign units, host/value
-        # mismatches and partial stacks must not trigger an install or restart.
+        # Only a matching stack gets package repair, and none an install or restart. But as the
+        # client step stops whatever is ours, all of it comes on again, even if the repair fails.
+        try:
+            if matching:
+                ensure_packages()
+        finally:
+            switch('enabled', 'enable', ours)
         if matching:
-            ensure_packages()
             check_running()
         return
     install(rendered, ports)

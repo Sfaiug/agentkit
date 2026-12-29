@@ -12,9 +12,9 @@ with `ak orch look` (`look`) of what no checkout shows, such as the drawing its 
 One turn lists what the owner asked for (`asks`); then one of each, or over a long list several,
 answers each line of it (`asks.unanswered`) from what it ran or saw in that code.  The model
 hands in each gap as a finding quoting the owner, and a second turn, shown it, may call it none
-(`WEIGH`).  A quote that is not word for word in one message or answer of the owner's is no
-gap, whatever the model wrote in its workspace, the seat's replies, questions and choices
-included: that is decided here, not by the model.  Exit 1 with a gap, 0 with none, and 2 (an Error)
+(`WEIGH`).  A quote that is not word for word in one message or answer of the owner's is refused,
+whatever the model wrote in its workspace, the seat's replies, questions and choices
+included: `ak hand-in` decides that, not the model.  Exit 1 with a gap, 0 with none, and 2 (an Error)
 where nothing could be checked; each exit 0 or 1 is a row of the history's `done_checks`, for the
 owner to compare orchestrators by.
 
@@ -702,13 +702,13 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         seat_tokens.checked(cfg, launch, model, out)
                 return hand_in.read(out / hand_in.FILE)
 
-            def check_lines(ask, lines, places, look, model):
+            def check_lines(ask, lines, places, look, model, kind=""):
                 """The gaps of a turn that ended in its `done`, each with the lines it says go with
                 it, and what it says of the lines."""
                 # hidden: what each other look, and a model this one stands in for, wrote
                 peers = [path for path in (*look.parent.iterdir(), *look.iterdir()) if path != look]
-                out = look / next(names)
-                asked = {**lines, "holds": str(out / "holds.md")}
+                out = look / (next(names) + kind)
+                asked = {**lines, "holds": str(out / "holds.md"), "words": said}
                 review = run_turn(model, out, ask(holds=asked["holds"]), asked, places, peers,
                                   shared_quote_dir=hand_in.OWNER_DIR)
                 if not review or not review.done:
@@ -725,19 +725,13 @@ def gaps(cfg, name, launch, *, asks_only=False):
                         row["also"] = [n for n, at in asks.goes_with(replies).items() if at == row["line"]]
                 return rows, replies
 
-            def theirs(row):
-                """Whether `row` quotes the owner.  Only an owner file identifies one message or answer,
-                whatever line was cited."""
-                words = [said[row["path"]]] if row["path"] in said else said.values()
-                return any(row["evidence"]["quote"] in each for each in words)
-
             def weighed(team, others, look, ask, weigh):
                 """The gaps a turn of `team` found, less each that a second turn, shown it, calls none:
                 a line with none left has that for an answer.  The second is the first that comes to
                 something: of another lab than the model that found them, another model of its lab, that
                 model itself.  Whatever fails there, each gap stands."""
                 finder, rows, replies = first_of(team, lambda model: (model, *check_lines(*ask, look, model)))
-                if not (rows := [*filter(theirs, rows)]):
+                if not rows:
                     return rows, replies
                 on = [ask_lines[row["line"] - 1] if row["path"] == asks.FILE else
                       f'{row["path"]} | {row["evidence"]["quote"]} | that' for row in rows]
@@ -747,9 +741,9 @@ def gaps(cfg, name, launch, *, asks_only=False):
                 try:
                     order = sorted([*others, *team], key=lambda model: (
                         staffing.same_model(cfg, finder, model), staffing.pair_tier(cfg, finder, model)))
-                    # it answers for gaps, not lines of the list
+                    # it answers for gaps, not lines of the list; its folder says so, which names its usage
                     _, words = first_of(order, partial(check_lines, partial(question, gaps=told), {
-                        "lines": [], "mine": [*range(1, len(on) + 1)]}, places, look))
+                        "lines": [], "mine": [*range(1, len(on) + 1)]}, places, look, kind="-second"))
                 except Exception as exc:
                     print(f"ak orch check: {exc}", file=sys.stderr)
                     return rows, replies
@@ -767,7 +761,7 @@ def gaps(cfg, name, launch, *, asks_only=False):
             if asks_only:
                 return [], None, None
             before, ask_lines, left = asks.again(name, ask_lines, said)
-            todo = left or list(range(1, len(ask_lines) + 1))
+            todo = list(range(1, len(ask_lines) + 1)) if left is None else left
             held = [n for n in range(1, len(ask_lines) + 1) if n not in todo]
             quotes = [asks.quote(line, said) for line in ask_lines]
             write({asks.FILE: "".join(line + "\n" for line in ask_lines),
@@ -783,8 +777,8 @@ def gaps(cfg, name, launch, *, asks_only=False):
                     looks, folders, given[::2], given[1::2]):
                 mine, checked = (numbers[len(numbers) * n // count:len(numbers) * (n + 1) // count]
                                  for numbers in (todo, held))
-                opening, beyond = AGAIN if left else FIRST
-                if left:
+                opening, beyond = AGAIN if before else FIRST
+                if before:
                     missing = []
                     for number in mine:
                         for what, why, at in before["gaps"].get(ask_lines[number - 1], ()):
@@ -793,14 +787,17 @@ def gaps(cfg, name, launch, *, asks_only=False):
                                 gap += "\n  Last known commits: " + (", ".join(
                                     _at(*pair) for pair in at.items()) or "no merged project")
                             missing.append(gap)
+                    # a project first merged into since, or whose fetch failed each time
+                    unseen = [f"- {run_field(project)}: no check had its code yet, so try each held line "
+                              "on it as if it were open" for project in fetched if project not in before["code"]]
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
-                        f"- {_at(*pair)}" for pair in before["code"].items()) or "- none merged")
+                        [f"- {_at(*pair)}" for pair in before["code"].items()] + unseen) or "- none merged")
                     beyond = beyond.format(held=asks.spans(checked) or "none")
                 shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
                 turns.append(partial(
                     weighed, team, others, look,
-                    (partial(ASK.format, **shown, code=code, mine=asks.spans(mine), opening=opening,
-                             beyond=beyond, others=OTHERS if count > 1 else ""),
+                    (partial(ASK.format, **shown, code=code, mine=asks.spans(mine) or "none open",
+                             opening=opening, beyond=beyond, others=OTHERS if count > 1 else ""),
                      {"lines": quotes, "mine": mine}, trees),
                     (partial(WEIGH.format, **shown, code=fresh), places)))
             ended = at_once(turns, lambda: worker.kill_marked(marker))
@@ -822,14 +819,15 @@ def gaps(cfg, name, launch, *, asks_only=False):
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
-        # the older commits to look at, even where other turns found gaps at the newer ones.
+        # the older commits to look at, even where other turns found gaps at the newer ones, and
+        # a project no check had code of as unseen as it was.
         previous = before["code"] if before else {}
         commits = previous | fetched
         replies = [reply for _, given in completed for reply in given.items()]
-        answers = asks.answered(ask_lines, replies, found, said, before, commits)
+        answers = asks.answered(ask_lines, replies, found, said, before, commits, fetched)
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})
-        answers["code"] = fetched | previous if failed or incomplete else commits
+        answers["code"] = previous if before and (failed or incomplete) else commits
         if completed:
             keep(name, json.dumps(answers), launch, "answers")
         if incomplete:

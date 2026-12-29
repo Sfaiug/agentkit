@@ -1,8 +1,8 @@
 """A seat's bar draws its tasks first: line two opens with their squares.
 
 The squares are the only place a task's state shows, so they stand where a narrow client keeps
-them, with only the keys at the line's right end.  A seat that needs you for a reason no chat shows
-draws it three cells after them, cut with one `…` where the squares and the key leave it too little.
+them, with only the buttons at the line's right end.  A seat that needs you for a reason no chat
+shows draws it three cells after them, cut with one `…` where they and `menu` leave it too little.
 Black-box: a person attaches to a seat of tests/fixtures/akseat.py by `AK_BIN`'s `ak orch NAME`
 (tests/fixtures/akterm.py), two runs start in flight, records like those `ak run` writes, and
 `ak orch why` writes its bar, read on a wide client and then on one too narrow for all three;
@@ -24,11 +24,11 @@ from fixtures.akterm import Terminal
 
 OPENS = 60      # a loaded host makes a first draw slow
 GH = "GitHub is logged out: run `gh auth login -p https -w`"
-KEY = "Ctrl-b m  menu"
+KEY = "↑  ↓  menu"
 SQUARES = "■□□  ■■□"    # one building, one in review
-WIDE = re.compile(rf"^ *{SQUARES} +Ctrl-b ↑↓  sessions   {re.escape(KEY)}$")
-REASONED = re.compile(rf"^ *{SQUARES}   {re.escape(GH)} +{re.escape(KEY)}$")
-NARROW = re.compile(rf"^ *{SQUARES}   (.+)… *{re.escape(KEY)}$")
+WIDE = re.compile(rf"^ *{SQUARES} +║ pause  models  □ first  stop   {KEY}$")
+REASONED = re.compile(rf"^ *{SQUARES}   {re.escape(GH)} .*  {KEY}$")
+NARROW = re.compile(rf"^ *{SQUARES}   (.+)… *menu$")
 
 
 def line_two(screen):
@@ -65,7 +65,7 @@ class Attached(unittest.TestCase):
 
 
 class ABarDrawsItsTasksFirst(Attached):
-    def test_a_wide_client_draws_the_squares_then_the_keys(self):
+    def test_a_wide_client_draws_the_squares_then_the_buttons(self):
         self.seat.resize(100, 30)
         self.seat.wait(lambda screen: WIDE.match(line_two(screen)), bound=OPENS)
 
@@ -73,10 +73,10 @@ class ABarDrawsItsTasksFirst(Attached):
 class AReasonNoChatShowsFollowsTheSquares(Attached):
     found = {"gh_out": {"at": time.time() - 300}}
 
-    def test_a_wide_client_draws_the_squares_then_the_reason_then_the_key(self):
+    def test_a_wide_client_draws_the_squares_then_the_reason_then_the_buttons(self):
         self.seat.wait(lambda screen: REASONED.match(line_two(screen)), bound=OPENS)
 
-    def test_then_a_narrow_client_keeps_the_squares_and_the_key_whole_and_cuts_the_reason(self):
+    def test_then_a_narrow_client_keeps_the_squares_and_menu_whole_and_cuts_the_reason(self):
         self.seat.resize(60, 30)
         line = line_two(self.seat.wait(lambda screen: NARROW.match(line_two(screen)), bound=OPENS))
         cut = NARROW.match(line)[1]

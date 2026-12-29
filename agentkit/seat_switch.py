@@ -1,4 +1,5 @@
-"""Ctrl-b Up and Ctrl-b Down: the client to the seat above or below its own on the main screen.
+"""Ctrl-b Up and Ctrl-b Down, and a click on `↑` and `↓` of a bar: the client to the
+seat above or below its own on the main screen.
 
 Known here alone: the option of ak's own tmux server that holds the main screen's order, and how
 tmux picks a seat from it.  It does so itself, so a press starts no process and waits for none.
@@ -21,16 +22,21 @@ _NEAREST = {"Up": rf"s/^.*\[([0-9]+)\][^[]*\[{_ID}\].*$/\1/",
             "Down": rf"s/^.*\[{_ID}\][^[]*\[([0-9]+)\].*$/\1/"}
 
 
-def bindings():
-    """The two keys for `orch.server_conf`.  The switch is the binding's own command: one sent by
-    another process ends the repeat by the arrow alone (`-r`).  In a session the order lacks they
-    do nothing."""
-    lines = ""
+def steps():
+    """{key: the tmux command that takes the client that way}, for the key and for a click on its
+    arrow.  In a session the order lacks it does nothing."""
+    found = {}
     for key, nearest in _NEAREST.items():
         switch = f"switch-client -c #{{q:client_name}} -t '$#{{{_MARK};{nearest}:{ORDER}}}'"
-        lines += (f"bind-key -r {key} if-shell -F '#{{m:*<{_ID}>*,#{{{ORDER}}}}}' "
-                  + orch.tmux_word("run-shell -C " + orch.tmux_word(switch)) + "\n")
-    return lines
+        found[key] = (f"if-shell -F '#{{m:*<{_ID}>*,#{{{ORDER}}}}}' "
+                      + orch.tmux_word("run-shell -C " + orch.tmux_word(switch)))
+    return found
+
+
+def bindings():
+    """The two keys for `orch.server_conf`.  The switch is the binding's own command: one sent by
+    another process ends the repeat by the arrow alone (`-r`)."""
+    return "".join(f"bind-key -r {key} {step}\n" for key, step in steps().items())
 
 
 def keep():

@@ -1,5 +1,5 @@
 """The tests a piece red on the suite helper named run here at once, one piece at a time, taking no
-turn on this host, and one of them failing again settles the suite.  What then runs whole here, a
+turn on this host, and one of them failing twice so settles the suite.  What then runs whole here, a
 piece that named none or one whose named tests passed alone or ran out of memory, waits for a turn.
 Named tests that said busy (exit 75) never ran: they go again alone after a poll, still taking none.
 
@@ -106,16 +106,16 @@ class RedTestsRerunAtOnce(unittest.TestCase):
         line, waiting, _ = self.land({"1/2": ["a.sh"], "2/2": ["b.sh"]},
                                      {"t/a.sh": RED, "t/b.sh": RED})
         self.assertIsNone(waiting, line.runs())
-        # a.sh confirming the stack red, then the target's tip passing it: b.sh never went alone
-        self.assertEqual(line.runs(), [("alone", "a.sh")] * 2)
+        # a.sh confirming the stack red, twice, then the target's tip passing it: b.sh never went
+        self.assertEqual(line.runs(), [("alone", "a.sh")] * 3)
         red = line.verdict(1)["fix"]
         self.assertEqual((red["piece"], red["tests"]), ("1/2", ["a.sh"]))
 
     def test_named_tests_go_before_a_piece_that_named_none_waits_for_a_turn(self):
         line, waiting, _ = self.land({"1/2": [], "2/2": ["b.sh"]},
                                      {"t/a.sh": "true\n", "t/b.sh": RED})
-        self.assertEqual(waiting, [("alone", "b.sh")])
-        self.assertEqual(line.runs()[:2], [("alone", "b.sh"), ("piece", "1/2", "")])
+        self.assertEqual(waiting, [("alone", "b.sh")] * 2)
+        self.assertEqual(line.runs()[:3], [*waiting, ("piece", "1/2", "")])
         red = line.verdict(1)["fix"]
         self.assertEqual((red["piece"], red["tests"]), ("2/2", ["b.sh"]))
 

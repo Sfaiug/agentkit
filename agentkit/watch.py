@@ -837,13 +837,8 @@ def resume_after_boot(cfg, dry_run=False, log=print):
             state["boot_resume"] = {"id": boot, "attempted": attempted}
             _write_state(state)       # a failed or interrupted launch is never repeated this boot
             try:
-                at = time.time()
-                asking_again(name, line)
-                back = orch.resume(cfg, name, log=lambda _: None, detached=True,
-                                   hand_over=False, line=line)
+                orch.reopen(cfg, name, log=lambda _: None, detached=True, boot=boot, line=line)
                 log(f"resumed {name} after reboot")
-                if line and back == "resumed":
-                    relaunched(name, seat_model(cfg, name)[0], line, at, boot)
             except (config.Error, OSError) as exc:
                 log(f"WARN could not resume {name} after reboot: {exc}")
         if not dry_run:
@@ -891,7 +886,7 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     try:
         with seat_lock(name):
             _seat_put(name, seat_read(name), {"midturn": {
-                "boot": boot or boot_id(), "at": at, "back": time.time(), "name": name,
+                "boot": boot or boot_id(), "at": at, "back": time.time(),
                 "line": line, **({"launched": True} if took else {}),
                 **({"account": True} if account else {})}})
     except (OSError, config.Error) as exc:
@@ -1005,8 +1000,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
     A question the seat put to the owner holds no line back: that turn went on after asking.
     The re-ask is a new prompt and waits, sparing its tries, for a quiet one, read under that
     lock too: nothing running, asked or typed there.
-    A seat renamed since loses its mark: its harness stamps prompts under the name it was
-    started with.
+    A rename carries the mark. `prompted_since` reads prompts under every name the seat had.
     A line the relaunch gave its harness as its first prompt is never typed: a harness without
     prompt hooks stamps none, and typing it again would start a second turn.  Its mark holds
     till the prompt is stamped, or for MIDTURN_TRIES passes.
@@ -1016,6 +1010,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
     for name in config.session_records() if names is None else names:
         mark = seat_read(name).get("midturn")
         if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
+            continue
+        if not mark.get("launched") and config.paused(name):
             continue
         mark_key = lambda entry: (name, json.dumps(entry, sort_keys=True, default=repr))
         if _TICK_TRIED is not None and mark_key(mark) in _TICK_TRIED:
@@ -1064,26 +1060,21 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 tries = (mark.get("tries") or 0) + 1
                 quiet, replaced = [], False     # screen read once before typing; mark each lock
 
-                def taken(held):
-                    return held != mark.get("name") or prompted_since(held, at)
-
                 def stale(held):
                     nonlocal replaced
-                    if seat_read(held).get("midturn") != mark:
+                    if held != name or seat_read(held).get("midturn") != mark:
                         replaced = True
                         return True
                     if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return quiet == [False] or taken(held)
+                    return quiet == [False] or prompted_since(held, at)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
-                elif replaced:
-                    continue
-                elif taken(config.resolve_session(name)):
-                    log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif prompted_since(name, at):
+                    log(f"{name} was prompted since it came back: no line")
+                elif replaced or sent is None or quiet == [False]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
@@ -3991,7 +3982,7 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if session is None:
         return None
     if answered_at is not None and card is not None:
-        notify.answered(name, answered_at, replies=card)
+        notify.answered(name, answered_at, replies=card["said"], asked=card["asked"])
     elif answered_at is not None and not notify.ak_prompt(name, said, notify.last(name)):
         if not prompt or notify.answer_written(name, answered_at, notify.PROMPT_WRITTEN) is None:
             notify.answered(name, answered_at)
@@ -10856,6 +10847,7 @@ HEALTH_TIMEOUT = 30  # a project's live probe must leave time for the rest of th
 LIVE_INTERVAL = 15  # seconds after a probe ends, so slow probes never overlap; less while a merge is young
 REVERT_GRACE = 5 * 60  # a release coming up gets at least five minutes after deployment
 REVERT_FAILURES = 3
+DISCOVERY_SECONDS = 5  # a tick starts no question about a late deployment after these
 REVERT_SCHEMA = "Live health fails; no revert: a schema change cannot be undone by a code revert."
 # The spaces str.strip strips beyond ASCII, in UTF-8: those of three bytes, and all of them.
 WIDE_SPACE_3 = rb"\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80"
@@ -11176,10 +11168,10 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     with run_record.record(run_dir) as current:
         if not same_merge(st, current):
             return None
-        current["deployed_passed"] = probes[probe][0]
+        current["deployed_passed"], current["deployed_asked"] = probes[probe][0], now
         if current["deployed_passed"]:
             current.setdefault("deployed_at", probes.get((*probe, "at"), now))
-        st.update({key: current[key] for key in ("deployed_passed", "deployed_at") if key in current})
+        st.update({key: current[key] for key in ("deployed_passed", "deployed_asked", "deployed_at") if key in current})
     return probes[probe][0]
 
 
@@ -11527,8 +11519,11 @@ def broke_after_merge(run_id, log):
 def after_merge_revert(statuses, probes, key, now, dry_run, log):
     """Only the newest merge whose deployment passes now may undo a broken live release, and
     none at or past a merge of unknown health: its record may not be its own, nor its
-    deployment check tell which release is live."""
-    if dry_run:
+    deployment check tell which release is live.  Newer merges are asked only once a release that
+    failed often enough has answered in this tick that it is live: a silent site is asked nothing."""
+    if dry_run or not any(st.get("health_failures", 0) >= REVERT_FAILURES
+                          and probes.get((key, sha, "deployed"), (False,))[0]
+                          for _, _, _, st, sha, *_ in statuses):
         return None
     for release in reversed(statuses):
         _, _, directory, st, sha, pr_url, verdict, _, _ = release
@@ -11576,6 +11571,33 @@ def after_merge_revert(statuses, probes, key, now, dry_run, log):
     if name:
         return release, f"Live health fails; revert run {name}."
     return None
+
+
+def discover_deployments(projects, probes, now, log):
+    """Ask merges past their window whether they are live by now, so a late one is followed again
+    (`after_merge_window`): only those newer than every merge seen deployed.  The project, then the
+    merge, asked longest ago goes first, for DISCOVERY_SECONDS in all: asking every merge on record
+    of a site out of reach held one tick for 4.4 hours."""
+    waiting = []
+    for key, statuses in projects.items():
+        merges = []
+        for _, _, directory, st, sha, _, verdict, _, _ in reversed(statuses):
+            if st.get("deployed_at"):
+                break
+            if sha and st.get("deployed") and verdict != "unknown" and (key, sha, "deployed") not in probes:
+                merges.append((st.get("deployed_asked") or 0, directory, st, sha))
+        if merges:
+            waiting.append((max(asked for asked, *_ in merges), key, merges))
+    until = time.monotonic() + DISCOVERY_SECONDS
+    for _, key, merges in sorted(waiting, key=lambda project: project[:2]):
+        for _, directory, st, sha in sorted(merges, key=lambda merge: merge[0]):
+            if time.monotonic() >= until:
+                return
+            try:
+                if after_merge_deployed(directory, st, key, sha, now, probes):
+                    break
+            except PASS_ERRORS as exc:
+                log(f"WARN run {directory.name}'s deployment could not be asked: {exc}")
 
 
 def undone_line(run_dir, run_state, mark, *, save=True):
@@ -11691,9 +11713,10 @@ def after_merge_checks(state, dry_run, log, now=None):
         key = parsed[3]
         grouped.setdefault(key, []).append(
             (finished, run_dir.name, run_dir, st, pr_url))
+    projects = {}
     for key in sorted(set(grouped) | set(episodes)):
         found = sorted(grouped.get(key, []))
-        statuses = []
+        statuses = projects[key] = []
         expired_health = []
 
         def close_health():
@@ -11868,6 +11891,8 @@ def after_merge_checks(state, dry_run, log, now=None):
         else:
             log(f"run {run_name}'s after-merge notice waits for a live seat at its prompt")
         close_health()
+    if not dry_run:
+        discover_deployments(projects, probes, now + (time.time() - started), log)
 
 
 def runs_health(runs, now):
