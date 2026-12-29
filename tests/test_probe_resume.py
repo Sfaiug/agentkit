@@ -86,6 +86,27 @@ class ProbeResume(unittest.TestCase):
                 self.resume()
                 self.assert_back(b"draft")
 
+    def test_failed_cleanup_stays_on_the_revision_that_can_see_the_output(self):
+        (self.wt / ".gitignore").write_text("build/\n")
+        self.commit("Ignore build products")
+        self.head = run.git(self.wt, "rev-parse", "HEAD")
+        self.interrupted(before_hex=[])
+        build = self.wt / "build"
+        build.mkdir()
+        result = build / "result"
+        result.write_text("from base")
+        build.chmod(0o555)
+        try:
+            with self.assertRaises(config.Error):
+                self.resume()
+            self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.base)
+            self.assertIn("probe_checkout", record.read_state(self.directory))
+        finally:
+            build.chmod(0o755)
+        self.resume()
+        self.assertFalse(result.exists())
+        self.assert_back()
+
     def test_a_listing_git_could_not_finish_is_not_read_as_nothing_left_to_clean(self):
         ask = gitcall.tool_run
         for code, error in ((0, "warning: could not open directory 'output/'"), (None, "timed out")):
