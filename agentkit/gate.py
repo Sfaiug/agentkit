@@ -1600,6 +1600,26 @@ class _Pieces:
             self.cond.notify_all()
         self.give(turn)
 
+    def retry(self, index, ended):
+        """After the last start, give other waiters a full poll on the returned turn.
+        Leave the repeat off the queue so every other turn still goes straight back."""
+        def closed():
+            return self.stopped or not self.out or self.early is not None
+
+        def claim():
+            if closed():
+                return False
+            self.early = index
+            return True
+
+        with self.cond:
+            if self.red != index or self.waiting or self.there:
+                return None
+            if self.cond.wait_for(closed, GATE_POLL):
+                return None
+        return self.hold.take(lambda: closed() or ended(), claim=claim, claims=self.cond,
+                              fresh=True)
+
     def hold_back(self, held):
         with self.cond:
             self.held = held
@@ -1649,9 +1669,10 @@ class _GateHold:
             self.slots += freed
             self.idle += freed
 
-    def take(self, stopped, wanted=None, claim=lambda: True, claims=None):
+    def take(self, stopped, wanted=None, claim=lambda: True, claims=None, *, fresh=False):
         """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
-        `give` it back.
+        `give` it back. With `fresh`, try once for a newly admitted turn, never waiting on
+        an idle turn for room or a claim.
 
         One piece takes at a time, and `claim()`s its turn, under the hold's lock, before the
         next looks: one claimed after read as still waiting, and the next asked the host for a
@@ -1679,12 +1700,15 @@ class _GateHold:
         with self.lock:
             self.waiting += 1
         try:
-            while not self.taking.acquire(timeout=GATE_POLL):
-                if stopped():
+            while not self.taking.acquire(timeout=0 if fresh else GATE_POLL):
+                if fresh or stopped():
                     return None
             try:
+                freed = ()
                 fits = running_at_check = busy = since = None
                 while not stopped():
+                    if fresh and (busy or fits is False):
+                        return None
                     if busy:    # waited for out of `self.lock`, then all is looked at afresh
                         busy()
                     with self.lock:
@@ -1693,6 +1717,8 @@ class _GateHold:
                             return None
                         running, busy = len(self.slots) - len(self.idle), None
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
+                        if fresh and idle and self.idle[-1] not in freed:
+                            return None    # a sibling returned it during admission
                         granted = (_stamp(self.idle[-1])
                                    if idle and cost and self.stamp and _measured(cost)
                                    and self.idle[-1] not in self.looks else None)
@@ -1742,7 +1768,7 @@ class _GateHold:
                         fits = _piece_fits(*cost, self.landing_since,
                                            waited=now - since >= CORE_WAIT)
                         continue
-                    if cost:
+                    if cost and not (fresh and freed):
                         freed = self.more(self.slots, len(self.idle), cost)[0]
                         with self.lock:
                             self.slots += freed
@@ -1751,6 +1777,8 @@ class _GateHold:
                             self.uneven = True
                             self.shed(wanted())
                             continue
+                    if fresh:
+                        return None
                     with self.lock:
                         if stopped():
                             return None
@@ -3869,6 +3897,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         silence = kwargs.pop("silence", None)
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
+        full_landing = _landing_clean_eligible(checked, blamed, chosen, shard, only, known)
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
         home_reason = reason or (
             "no place is left on the suite helper" if away else "a turn here was free first")
@@ -4149,13 +4178,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             raise
                     return run
 
+                def unavailable():
+                    return over() or measure.short() or helper._takers("tests")
+
                 @stops_all
-                def repeat(shard, tests, turn):
+                def repeat(shard, tests, turn, fresh=False):
                     # A test may fail only under the load of the other pieces.
                     def settles():
                         return (blamed and result and stands(result)
                                 and not measure.short() and not cancel.is_set())
                     try:
+                        if fresh and (unavailable() or pieces_left.stopped or not pieces_left.out):
+                            return None
                         result = attempt(shard, tests, turn=turn, speculative=True)
                         pieces_left.hold_back(settles())
                     finally:
@@ -4200,6 +4234,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                            and not killed and bool(set(tests) - set(known)))
                         finally:
                             pieces_left.done(index, back, turn, alias, reserve)
+                        if (reserve and full_landing and hold and not away and not helper_starts
+                                and len(first_shards) == count and pieces_left.early is None
+                                and not unavailable() and (fresh := pieces_left.retry(index, over))):
+                            early = pool.submit(repeat, shard, tests, fresh, True)
                         if there and back == helper.BROKEN and trees is not None:
                             with pieces_left.cond:
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
@@ -4706,8 +4744,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             if clean_timings is not None:
                 began = time.monotonic()
                 try:
-                    if (flaky is not None
-                            and _landing_clean_eligible(checked, blamed, chosen, None, only, known)
+                    if (flaky is not None and full_landing
                             and count >= 2 and starts == count and helper_starts == 0
                             and len(first_shards) == count and away is None and not any(where)
                             and not pieces_left.lost and not unrun and not cancel.is_set()
