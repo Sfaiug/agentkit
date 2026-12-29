@@ -1365,6 +1365,15 @@ class _Reintegrate(Exception):
         self.tip = tip
 
 
+def _merge_step(lp):
+    """Enter the merge step so the bar, status and history count landing, not review."""
+    if hasattr(lp, "step"):
+        lp.step("merge")
+    else:
+        lp.state.update(step="merge", step_at=time.time())
+        lp.write()
+
+
 def join_line(lp, upstream, deliver):
     """Integrate, then deliver in this process or park for the lander."""
     with landing_weight(lp):
@@ -1411,6 +1420,8 @@ def _join(lp, upstream, tip):
         if not roundloop.integrate(lp, upstream, tip=tip):
             return False
     require_review_pass(lp)
+    if lp.state.get("step") != "merge":
+        _merge_step(lp)
     digest = fetch_digest = None
     if not lp.state.get("review_pr") and "delivery_origin_digest" not in lp.state:
         try:
@@ -1604,6 +1615,8 @@ def land_from_line(lp, upstream, deliver):
         if turn is None:
             return roundloop.note(lp, f"saved landing line {saved!r} is not a genuine lock name",
                                   failed=True)
+        if lp.state.get("step") != "merge":
+            _merge_step(lp)
         try:
             weight = nullcontext() if lp.state.get("priority_pid") == os.getpid() else landing_weight(lp)
             with weight, merge_lock(lp, upstream):
@@ -1617,7 +1630,7 @@ def land_from_line(lp, upstream, deliver):
                     code, tree = gitcall.git_out(lp.wt, "merge-tree", "--write-tree", tip, "HEAD")
                     if code in (0, 1) and tree.strip() != wait["land"]:
                         lp.state.update(line_pass=_approval(lp.state), line_head=lp.state["review"]["head_sha"])
-                        lp.step("merge")     # those checked on top of it wait for it (`land.landing_anew`)
+                        lp.write()     # step is already "merge": those checked on top wait (`land.landing_anew`)
                         raise _Reintegrate(f"{upstream} moved to {tip[:12]} since the lander checked it", tip)
                 how = roundloop.how_to_integrate(lp)
                 saved = dict(lp.state["review"])
@@ -1752,6 +1765,8 @@ def land(lp, upstream, verify, deliver):
     with landing_weight(lp), landing_mark(lp):
         if not verify():
             return False
+        if lp.state.get("step") != "merge":
+            _merge_step(lp)
         with merge_lock(lp, upstream):
             gitcall.fetch(lp.wt, "origin", "--prune", check=True)
             tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
@@ -1931,7 +1946,6 @@ def merge(lp):
 
     def deliver():
         require_review_pass(lp)
-        lp.step("merge")        # integration may have spent rounds of its own on the way here
         if not push(lp):
             return False
         url = open_pr(lp, target_branch)
@@ -1951,6 +1965,7 @@ def merge_own_pr(lp, url):
     if lp.state.get("own_pr") and not lp.state.get("own_orchestrator"):
         return roundloop.note(lp, "no recorded writer for this PR; refusing the automatic merge",
                               failed=True)
+    _merge_step(lp)
     upstream = lp.target if lp.target.startswith("origin/") else f"origin/{lp.target}"
 
     def deliver():
