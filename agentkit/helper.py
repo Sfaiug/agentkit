@@ -112,7 +112,7 @@ def _recipe(cwd, repo, ref="HEAD"):
         return int(mode[3:], 8), gitcall.git(cwd, "cat-file", "blob", blob, env=env, decode=bytes)
 
     path = (gitcall.declared(cwd, "suite_image") if ref == "HEAD"
-            else gitcall.front_value(gitcall.agents_text(cwd, ref), "suite_image"))
+            else gitcall.front_value(gitcall.agents_text(cwd, ref, env=env), "suite_image"))
     if not path:
         if gitcall.git_out(cwd, "cat-file", "-e", f"{ref}:{RECIPE}", env=env)[0]:
             return None
