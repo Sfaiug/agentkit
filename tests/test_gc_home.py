@@ -168,24 +168,29 @@ class GcHome(Sandbox):
             self.now += hours * 3600
             with patch.object(gc.host, "disk_use", return_value=((total - free) * 1024, total * 1024)):
                 gc.gc(lambda _: None, automatic=True)
-            return [json.loads(path.read_text())["status"] for path in notify.outbox().glob("*.json")]
+            events = (json.loads(path.read_text()) for path in notify.outbox().glob("*.json"))
+            return [(event["status"], event["text"]) for event in events]
 
         with patch.dict(os.environ, {"AGENTKIT_GC_DISK_PERCENT": "85"}), \
                 patch.object(notify, "post", side_effect=post):
             self.assertEqual(sweep(10), [])
             self.assertEqual(posts, [])
-            self.assertEqual(sweep(4), ["pending"])
-            self.assertIn("nearly full · 4 G free, no run starts below 5 G while over 85% full", posts[0])
-            self.assertEqual(sweep(8), ["pending"])
+            pending = sweep(4)
+            self.assertEqual(pending, [("pending", posts[0])])
+            self.assertEqual(sweep(8), pending)
             self.assertEqual(len(posts), 1)
             with patch.object(notify, "installed_at", return_value=self.now):
-                self.assertEqual(sweep(2, total=20), ["delivered"])
-                self.assertEqual(sweep(1, total=20), ["delivered"])
+                delivered = sweep(2, total=20)
+                self.assertEqual(delivered, [("delivered", posts[1])])
+                self.assertEqual(sweep(1, total=20), delivered)
             self.assertEqual(len(posts), 2)
-            self.assertIn("2 G free, no run starts below 5 G while over 85% full", posts[1])
             # Past local midnight, less than a day since delivery.
-            self.assertEqual(sweep(3, hours=8), ["delivered", "delivered"])
+            both = sweep(3, hours=8)
             self.assertEqual(len(posts), 3)
+            self.assertCountEqual(both, [("delivered", text) for text in posts[1:]])
+            for free, text in zip((4, 2, 3), posts):
+                self.assertIn(f"the disk of this machine is nearly full · {free} G free, "
+                              "no run starts below 5 G while over 85% full", text)
             with patch.object(notify, "page", side_effect=OSError(errno.ENOSPC, "full")) as page:
                 sweep(3)
             page.assert_called_once()
