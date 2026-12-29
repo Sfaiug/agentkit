@@ -1060,7 +1060,7 @@ def mark_delivery(run_dir, state, *, existing_merge=False, **marks):
     def onto(current):
         if existing_merge and (
                 not current or not current.get("merged")
-                or transitions.launched_name(current) != transitions.launched_name(state)
+                or transitions.launched_session(current) != transitions.launched_session(state)
                 or any(current.get(key) != state.get(key) for key in (
                     "run_id", "process_identity", "pr", "delivery_sha", "merge_sha"))):
             return None

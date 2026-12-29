@@ -11,7 +11,7 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 from test_health_after_merge import NOW, PR, HealthAfterMerge
-from agentkit import history, record, watch
+from agentkit import config, handback, history, record, watch
 
 DEPLOYED = "exit 0"
 KEY = watch.after_merge_repo(PR)[3]
@@ -212,6 +212,30 @@ class ExpiredSample(HealthAfterMerge):
                     self.assertEqual(saved["handed_back"], NOW)
                     self.assertTrue(saved["reported"])
                     self.assertNotIn("handback_pending", saved)
+
+    def test_a_pending_notice_settles_the_ending_when_its_seat_is_renamed(self):
+        directory = self.expired("site is down", deployed=None, handed_back=None,
+                                 reported=False, handback_pending=True)
+        with patch.object(watch, "type_at_prompt", return_value=False):
+            self.tick()
+        self.assertIn("pending", self.state["after_merge"][KEY])
+
+        # A rename moves the seat before it rewrites each run's receipt.
+        config.rename_session(self.rows[0]["name"], "fix-web")
+        self.rows[0]["name"] = "fix-web"
+
+        def typing(seat, line, log, **_kw):
+            with record.record(directory) as current:
+                current["launched_session"] = seat["name"]
+            return self.send(seat, line, log)
+
+        with patch.object(watch, "type_at_prompt", typing):
+            self.tick(NOW + 1)
+        self.assertEqual([seat for seat, _ in self.lines], ["fix-web"])
+        saved = record.read_state(directory)
+        self.assertEqual(saved["handed_back"], NOW + 1)
+        self.assertNotIn("handback_pending", saved)
+        self.assertFalse(handback.owes_ending(saved))
 
     def test_a_record_archived_after_its_notice_holds_no_other_repository_back(self):
         for archive in ("run.json", ""):    # the record alone, or its whole directory
