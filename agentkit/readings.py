@@ -155,6 +155,14 @@ def hours(name, until, count, *, home):
             for i in range(count)]
 
 
+def disk_hour(until):
+    """MiB of disk a bad day's worst hour takes here: of the week's seven days, each by the largest
+    fall from one hour's last free space to the next's, the second worst, so no odd day counts."""
+    free = [hour.storage_free_mb for hour in hours(socket.gethostname(), until, 169, home=True)]
+    falls = [0 if None in (was, now) else was - now for was, now in zip(free, free[1:])]
+    return sorted(max(falls[day:day + 24]) for day in range(0, 168, 24))[-2]
+
+
 def _hour(start, count, proc_sum, mem_sum, wait_us, storage, free_mb):
     if not count:
         return Hour(start, None, None, None, (), None, None)

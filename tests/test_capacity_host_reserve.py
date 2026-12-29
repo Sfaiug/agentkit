@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, history, host, record, stuck  # noqa: E402
+from agentkit import config, gate, history, host, machines, readings, record, stuck  # noqa: E402
 
 NOW = 10 * 86400
 SMALL_TOTAL = 2048      # 2 GiB host: 20% reserve is 409.6 MiB (0.4 G)
@@ -168,6 +168,26 @@ class CapacityHostReserve(unittest.TestCase):
             self.assertFalse(admitted)
             self.assertIn("above 0.4 G reserve", state["slot_wait_reason"])
             self.assertTrue(self.claim({**SMALL, "free_mb": 1338.4})[0])
+
+    def test_a_filling_disk_holds_every_start_until_two_hours_of_work_fit(self):
+        def disk(free, total=400):
+            return {**SMALL, "disk_total_mb": total * 1024, "disk_used_mb": (total - free) * 1024,
+                    "disk_free_mb": free * 1024}
+        def reason(readings):
+            admitted, state = self.claim(readings)
+            return None if admitted else (state["slot_wait_reason"], state["slot_wait_kind"])
+        self.stack.enter_context(patch.object(config, "STATE", self.root))
+        self.assertEqual(reason(disk(4)), ("waiting for disk · 4 G free, needs 5 G", "disk"))
+        for hour in range(168):
+            # each day's worst hour is its noon: 1 to 6 G, and an odd day's 90
+            fell = (90, *range(1, 7))[hour // 24] if hour % 24 == 12 else 0
+            readings.keep(NOW - (167 - hour) * 3600 - 60, {machines.HERE: {
+                "load": 1, "cores": 2, "memory_mb": 2048, "free_mb": 1024,
+                "disk_mb": 400 * 1024, "disk_free_mb": (100 - fell) * 1024}})
+        with patch.object(stuck, "slot_stall", return_value="r"):      # not even one stalled first
+            self.assertEqual(reason(disk(11)), ("waiting for disk · 11 G free, needs 12 G", "disk"))
+        self.assertIsNone(reason(disk(12)))
+        self.assertIsNone(reason(disk(11, total=70)))     # no fuller than any disk may be
 
     def test_cold_start_and_independent_limits_unchanged(self):
         # Cold start (no peak history): 21% free admits, then steady-readings poll paces the next.
