@@ -224,15 +224,24 @@ out = pathlib.Path(sys.argv[6])
         self.write('mode = "branch"\nflag = "base"\nextra = 2\n', "Change the extra")
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         self.write('mode = "fixed"\nflag = "base"\nextra = 1\n', "Fix the mode")
-        self.assertEqual(self.review(finding("api.py:3", "extra is as it was", probe("api.extra == 2"))), "FAIL")
-        self.assertEqual(self.records("finding"), [("api.py", 3, "")])
+        back = finding("api.py:3", "extra is as it was", probe("api.extra == 2"))
+        self.assertEqual(self.review(back), "FAIL")
         self.assertIn("which an earlier review judged, so a fix since broke it", self.lp.findings)
+        self.assertNotIn("cannot establish a regression", self.lp.findings)
+        self.dispute("api.py", 3, "extra is as it was", "true")
+        self.assertEqual(self.review(back), "FAIL")     # upheld
+        self.write('mode = "fixed"\nflag = "base"\nextra = 2\n', "Keep the extra")
+        self.assertEqual(self.review(), "PASS")
+        self.assertNotIn("Blocking:", hand_in.item_text(self.lp.state["review_records"][0]))
 
-    def test_a_proof_failing_otherwise_on_base_shows_no_old_defect(self):
+    def test_an_old_defect_fails_alike_on_base_and_came_with_no_fix(self):
         said = 'python3 -c "import api, time; raise SystemExit({})"'.format
-        self.review(finding("api.py:3", "extra is odd", said("api.mode")),
+        self.review(finding("api.py:3", "extra is odd", said("api.mode != 'fixed' and api.mode")),
                     finding("api.py:3", "extra is old", said("f'{api.__file__}: 1 failed in {time.time()}s'")))
         self.assertEqual([len(self.records(kind)) for kind in ("finding", "follow-up")], [1, 1])
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 0\n', "Fix the mode")
+        self.lp.state["base_sha"] = self.head     # taken in with the fix, and what broke the extra
+        self.assertEqual(self.review(finding("api.py:2", "extra is gone", probe("api.extra"))), "PASS")
 
     def test_what_the_change_broke_blocks_in_the_round_that_finds_it(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")

@@ -209,7 +209,7 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     findings = submitted.findings
     sites = dict.fromkeys(
         f"{row['path']}:{row['line']}" for row in findings
-        if "commit" in (proof := row["evidence"]) and "base" in proof
+        if "passed_on" not in row and "commit" in (proof := row["evidence"]) and "base" in proof
         and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
     if sites:
         text += ("\n## For the fixer\n"
@@ -828,7 +828,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 kind = "note"
             elif not lp.scratch and not changed_line(lp, row, head):
                 base = evidence["base"]
-                if hand_in.fails_alike(base, evidence):
+                # one handed in again where an earlier one blocked was weighed against base then
+                if hand_in.fails_alike(base, evidence) and (row["path"], row["line"]) not in earlier:
                     kind = "follow-up"
                 elif not hand_in.proof_failed(base) and (base["returncode"] != 0 or base["killed"]):
                     kind = "note"
@@ -840,8 +841,10 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         outside = (kind == "finding" and since and not broke
                    and (row["path"], row["line"]) not in earlier
                    and not changed_line(lp, row, head, since))
-        # one the base has too may be back: a fix that undid what the change had mended
-        back = since and kind == "follow-up" and "before" not in row and not deferred
+        # one the base has too may be back: a fix that undid what the change had mended, unless
+        # that commit is from before this base, which may have brought it
+        back = (since and kind == "follow-up" and "before" not in row and not deferred
+                and gitcall.git_out(lp.wt, "merge-base", "--is-ancestor", lp.base_sha, since)[0] == 0)
         if outside or back:
             # a proof that cannot run or finish there shows no break, as on base above
             on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",

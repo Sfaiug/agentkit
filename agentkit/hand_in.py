@@ -58,7 +58,7 @@ def fails_as(proof, proven):
 
 
 def fails_alike(proof, proven):
-    """`fails_as`, its last line the same too, paths and numbers aside: equal exits show no equal cause."""
+    """`fails_as`, with the same last line but for paths and words holding a digit: equal exits show no equal cause."""
     return fails_as(proof, proven) and 1 == len({re.sub(r"(/[\w.@+-]+)+|\w*\d\w*", "#", each["output"].rstrip()
                                                         .rpartition("\n")[2]) for each in (proof, proven)})
 
@@ -146,7 +146,7 @@ def item_text(row):
             restored = (" (cited path restored from the reviewed commit)"
                         if base.get("cited_path_restored") else "")
             text += f"\nBase {base['sha']}{restored}:\n" + proof_text(base)
-    if row.get("passed_on"):
+    if row["kind"] == "finding" and row.get("passed_on"):
         text += (f"\nBlocking: its proof passes on {row['passed_on']}, which an earlier review judged, so a "
                  "fix since broke it")
     elif row["kind"] == "finding" and row.get("handed") == "follow-up":
