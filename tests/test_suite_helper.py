@@ -1093,6 +1093,38 @@ class HelperMac(unittest.TestCase):
                 self.assertIsNone(measure(ends=0, **asked))
                 self.assertEqual(self.sent, 0)
 
+    def test_selected_reports_share_one_connection(self):
+        away = helper.Away("acme-mac", "key", *[None] * 9)
+        out = self.root / "key/ak-key-1-1.out"
+        out.mkdir(parents=True)
+        (out / "ran").write_bytes(b"b\r\na\n \t\nb\n x \r\xff")
+        ran = ["b", "a", " x ", "\ufffd"]
+
+        def select(code, flaky=False, killed=False, connections=1):
+            with patch.object(helper, "start", return_value=(away, "")), \
+                    patch.object(helper, "piece"), patch.object(helper, "finish"), \
+                    patch.object(worker, "limited", return_value=(code, "", killed)), \
+                    gate.selected_piece(self.repo, "true", ["a", "b"], "", (1, 100)) as (_, _, run), \
+                    patch.object(machines, "ssh", wraps=machines.ssh) as ssh:
+                status, stopped, named = run(30, {}, flaky=flaky)
+                self.assertEqual((status, stopped, ssh.call_count), (code, killed, connections))
+                return list(named.items())
+
+        self.assertEqual(select(0, flaky=True),
+                         [("ran", ran), ("failed", []), ("absent", []), ("flaky", [])])
+        (out / "failed").write_bytes(b"a\na")
+        (out / "not-there").write_bytes(b"c")
+        (out / "flaky").write_bytes(b"d")
+        probe = [("ran", ran), ("failed", ["a"]), ("absent", ["c"])]
+        chosen = [*probe, ("flaky", ["d"])]
+        self.assertEqual(select(1), probe)
+        self.assertEqual(select(1, flaky=True), chosen)
+        with patch.object(verification_delta, "LIMIT", 4):
+            self.assertEqual(select(1, connections=4), probe)
+            self.assertEqual(select(0, flaky=True, connections=5), chosen)
+        select(0, killed=True, connections=0)
+        select(helper.LOST, connections=0)
+
     def test_shadow_verification_gets_four_original_reports_in_one_connection(self):
         away = helper.Away("acme-mac", "key", *[None] * 9)
         out = self.root / "key/ak-key-1-2.out"
