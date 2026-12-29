@@ -297,7 +297,7 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         # A machine whose role went is sent nothing more, nor granted what it answers after;
         # `sent` stays None while nothing was sent.
         sent, kept = None, trees.get(alias)
-        # One that cannot take this command, or would hand it another's tests, gives way to a fresh one.
+        # One that cannot take this command, or would hand it another's tests, is replaced afresh.
         if kept and (longs[kept] or kept.only != fresh.only):
             kept = None
         if kept and alias in _takers(work):
