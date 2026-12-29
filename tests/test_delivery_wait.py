@@ -299,6 +299,26 @@ class DeliveryWait(unittest.TestCase):
                 self.assertNotIn("review", text)
                 self.assertNotIn("11m", text)
 
+            # 5. Recent resume notice stays visible alongside total run age and distinct activity duration.
+            self.lp.state.update(
+                started_at=100, step="merge", step_at=800, slot_started_at=760,
+                resume_notice={"at": 750, "role": "merge", "restarted": False},
+                transient_wait={"pid": pid, "since": 870, "until": 1100, "reason": "GitHub retry"})
+            self.lp.state["process_identity"] = {**self.lp.state["process_identity"], "started_at": 755}
+            self.lp.write()
+            notice = status.resume_age(self.lp.state, 1000)
+            self.assertTrue(notice.endswith("· continued the merge"), notice)
+            for args in ([], ["--why"], [d.name]):
+                block = self._run_block(args)
+                self.assertIn(terminal.state_text("waiting"), block[0])
+                self.assertTrue(block[0].endswith(" 15m"), block[0])
+                notes = self._status_notes(block)
+                self.assertIn("GitHub retry 2m", notes)
+                self.assertIn(notice, notes)
+            plain_row = self._run_block(["--plain"])[0]
+            self.assertIn("GitHub retry 2m", plain_row)
+            self.assertIn(notice, plain_row)
+
     def test_status_reads_projection_once_while_transitioning_and_handles_missing_reading(self):
         d, pid = self.lp.run_dir, self.lp.state["pid"]
         self.lp.state.update(

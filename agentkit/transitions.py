@@ -20,7 +20,7 @@ from pathlib import Path
 from . import config, gitcall, hand_in, history, host, record as run_record, task as taskfile, turns
 
 
-RESUME_VISIBLE = 3600           # ak run status names a mid-turn resume in the age column for this long
+RESUME_VISIBLE = 3600           # ak run status shows a mid-turn resume notice for this long
 
 
 TURN_ROLES = ("executor", "fixer", "reviewer")   # the steps that are a model's turn to continue

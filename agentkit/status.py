@@ -320,9 +320,9 @@ def workspace_location(state, present):
 def resume_age(state, now=None):
     """`resumed 13:05 · continued the executor's turn` for an hour after a resume, else "".
 
-    The age column carries it, in the same cell the row's age usually occupies, and only
-    while the resume is still the news. `turn restarted` is a session the harness could
-    not continue, so the role went on in a fresh conversation.
+    Printed as a note under the row while the resume is still the news, leaving the
+    row's age column to the run's total age. `turn restarted` is a session the harness
+    could not continue, so the role went on in a fresh conversation.
 
     Only a model turn is a turn: a slot wait, the done-when gate and the merge are steps
     the loop continues itself, and the line names them as what they are.
@@ -485,7 +485,7 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         rows.append([directory.name, state.get("title") or directory.name,
                      status_state_word(state, index, directory in owed, activity=activity),
                      worker, rounds,
-                     resume_age(state) or terminal.format_age(menu.run_age_secs(state))])
+                     terminal.format_age(menu.run_age_secs(state))])
     fixed = [2, 3, 4, 5]
     natural = [max([terminal.cells(row[i]) for row in rows] + [terminal.cells(STATUS_HEADERS[i])])
                for i in fixed]
@@ -641,6 +641,9 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
         _, activity_note = _running_activity(directory, state) if activity is None else activity
         if activity_note:
             lines.append(f"  {activity_note}")
+    resumed = resume_age(state)
+    if resumed:
+        lines.append(f"  {resumed}")
     if state.get("slot_stall"):
         lines.append(f"  {state['slot_stall']}")
     if transitions.needs_recovery(state):
@@ -921,7 +924,7 @@ def cmd_status(argv):
                 line += f"  {step}"
             if staffing.self_reviewed(state, plain_cfg):
                 line += "  self-reviewed"
-            resumed = resume_age(state)
+            resumed = resume_age(state, now)
             if resumed:
                 line += f"  {resumed}"
             waiting = handback_waiting(state)
@@ -1012,6 +1015,9 @@ def cmd_status(argv):
                     print("  " + terminal.styled(handback_waiting(state), "dim"))
                 elif parked:
                     print("  " + terminal.styled(parked, "dim"))
+                resumed = resume_age(state, now)
+                if resumed:
+                    print(f"  {resumed}")
                 if state.get("first"):
                     print("  first")
                 living, ended = alive_line(state), stop_note(state)
