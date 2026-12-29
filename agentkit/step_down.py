@@ -73,8 +73,13 @@ def _asked(alias, *words):
 
 def _kill():
     """Every process in ak's slice ended: `1` written to its `cgroup.kill`, opened without waiting
-    and never made, so a slice with none raises, as does a write that takes no byte."""
-    kill = os.open(orch.slice_cgroup() / "cgroup.kill", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    and never made, so a slice with none raises, as does a write that takes no byte.  There is
+    nothing to end where the user's manager runs and has no such slice, which it makes with the
+    slice's first process: as after a restart, before anything of ak's has run."""
+    group = orch.slice_cgroup()
+    if not group.exists() and orch.manager_cgroup().exists():
+        return
+    kill = os.open(group / "cgroup.kill", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not os.write(kill, b"1"):
             raise OSError("cgroup.kill took no byte")

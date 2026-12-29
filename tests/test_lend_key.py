@@ -4,8 +4,8 @@ Muse's login, Antigravity's and OpenCode's are keys that stay valid after use, s
 the login itself, where a turn run with HOME=<home> reads it, 0600, and says no expiry: OpenCode's
 is its config with each key it saved itself in it.  The real adapters run on a temporary HOME
 holding fixture logins of fake values, with a fake of every harness program recording any call
-but OpenCode's reads: `auth export` answers fixture keys, `config.get` the documents it merges
-and its catalog one provider needing no login.  The harnesses whose renewal retires the login are tests/test_lend_login.py's.
+but OpenCode's reads: `auth export` answers fixture keys, `config.get` the documents it merges.
+The harnesses whose renewal retires the login are tests/test_lend_login.py's.
 """
 
 import itertools
@@ -46,14 +46,11 @@ LOGINS = {
                            "provider": {"mimo": {"options": {"apiKey": key}}}}),
 }
 
-# OpenCode's reads, each answered: a saved login of its own, the config documents it merges
-# (none unless a test lists them), and its catalog, where the `opencode` provider runs with no
-# login and no config document names any
+# OpenCode's reads, each answered: a saved login of its own, and the config documents it merges
+# (none unless a test lists them)
 READS = """case "$*" in
   "auth export --standalone") exec cat "{saved}" ;;
-  "api integration.list") echo '{{"data": []}}'; exit 0 ;;
-  "api provider.list") echo '{{"data": [{{"id": "opencode", "activation": "enabled"}}]}}'; exit 0 ;;
-  "api config.get"|"api --standalone config.get") exec cat "{docs}" ;;
+  "api --standalone config.get") exec cat "{docs}" ;;
 esac
 """
 
