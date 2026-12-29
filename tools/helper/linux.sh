@@ -35,27 +35,68 @@ linux() {
   # half what it is given for its bursts (36 given two each kept 72 cores 48% busy, on a machine
   # that keeps their files in memory, with nothing waiting on a disk).
   cpus() { echo $(( $(nproc) * 2 )); }
-  # spare: the CPUs nothing holds: `cpus` less those its running containers were given, but no
-  # more than twice the cores the last minute left idle, as a turn is given no CPUs and what it runs
-  # may take most of the machine (one took 47 of 72 cores beside 45 pieces, 31 Oct 2026); less
-  # those each `reserved` says it holds, of what was admitted in the last two minutes and has not
-  # started, which neither counts yet. Read claims before `given` so a handoff between readings
-  # cannot hide both the claim and the container; a counted test piece replaces its suite's claim.
+  # Unlimited turns can fill the machine. Sample across the inventory read to see cores
+  # they have just freed, without waiting for the minute average to catch up.
+  sample() {
+    local data line
+    # Stop on NUL before a line read can silently drop it and change a count.
+    IFS= read -r -d '' data 2>/dev/null </proc/stat && return 1
+    [[ $data == *$'\n' ]] || return 1
+    while IFS= read -r line; do
+      case $line in
+        [[:space:]]*) return 1 ;;
+        cpu*|procs_running*) printf '%s\n' "$line" ;;
+      esac
+    done <<<"$data"
+  }
+  # Read claims first so a handoff cannot hide both the claim and the container.
+  # A counted test piece replaces its suite's claim.
   spare() (
     set -o pipefail
-    claims=$(reservations) && given NanoCpus &&
-      idle=$(uptime | awk -v cores="$(nproc)" '{print 2 * (cores - $(NF - 2))}') &&
+    claims=$(reservations) || return
+    before=$(sample) || before=
+    given NanoCpus || return
+    after=$(sample) || after=
+    limit=$(cpus) && idle=$(uptime | awk -v limit="$limit" '{print limit - 2 * $(NF - 2)}') &&
       [ -n "$idle" ] && held=$(unstarted 1 "$names" "$claims") || return
-    awk -v cpus="$(cpus)" -v given="$given" -v idle="$idle" -v held="$held" 'BEGIN {
-      spare = cpus - given / 1e9; if (idle < spare) spare = idle
-      spare -= held; print (spare > 0 ? spare : 0) }'
+    printf '%s\n\n%s\n' "$before" "$after" |
+      awk -v limit="$limit" -v given="$given" -v idle="$idle" -v held="$held" '
+      BEGIN {n = limit / 2; s = 1}
+      !NF {s = 2; next}
+      seen[s,$1]++ || (s == 2 && !seen[1,$1]) {bad = 1}
+      $1 == "procs_running" {
+        if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 > n) bad = 1
+        next
+      }
+      {
+        if (!width) width = NF
+        if ($1 !~ /^cpu(0|[1-9][0-9]*)?$/ || NF < 9 || NF != width) bad = 1
+        if ($1 != "cpu") count[s]++
+        for (i = 2; i <= NF; i++) {
+          if ($i !~ /^[0-9]+$/ || $i >= 2^53 || $i < tick[$1,i]) bad = 1
+          # Only idle is free. Fields after steal repeat guest ticks.
+          if (s == 2 && $1 == "cpu" && i <= 9) {
+            total += $i - tick[$1,i]
+            if (i == 5) free = $i - tick[$1,i]
+          }
+          tick[$1,i] = $i
+        }
+      }
+      END {
+        if (!bad && seen[2,"procs_running"] && count[1] == n && count[2] == n && total >= 2 * n) {
+          measured = n * (10 * free - total) / (10 * total)
+          if (measured > idle) idle = measured
+        }
+        spare = limit - given / 1e9; if (idle < spare) spare = idle
+        spare -= held; printf "%.15g\n", (spare > 0 ? spare : 0)
+      }'
   )
   # probe: docker answers; half of `cpus`, what one suite takes at most, and a load that leaves
   # what is spare of them.
   probe() {
     docker info >/dev/null 2>&1 && spare=$(spare) || return
     awk -v half="$(cpus)" -v spare="$spare" 'BEGIN {
-      half /= 2; print "cpus " half; print "load " (spare < half ? half - spare : 0) }'
+      half /= 2; print "cpus " half; printf "load %.15g\n", (spare < half ? half - spare : 0) }'
     echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
   # hold_cpus [CPUS [quote|warm]], from `admit` under the suites lock. A suite normally needs a

@@ -1,7 +1,6 @@
 """A Linux suite helper admits a suite at its `prepare` while a quarter of the machine is spare,
-counting half of it for each suite admitted whose first piece does not run yet, and no more than
-twice the cores the last minute left idle, and gives one suite at most half of it; one image's
-build holds up no other's.
+counting half of it for each suite admitted whose first piece does not run yet. Idle cores can
+return before the minute average falls. One image's build holds up no other's.
 
 Black-box, as tests/test_key_helper_on_linux.py: tools/helper's script runs here as ak sends it,
 in a HOME of its own, with the machine's programs first on PATH: four CPUs, each counting twice
@@ -74,6 +73,12 @@ MACHINE = {"docker": DOCKER, "nproc": "#!/bin/sh\necho 4\n",
            "uptime": '#!/bin/sh\necho " 05:00:00 up 1 day,  load average: $(cat "${0%/*}/../load")"\n'}
 
 
+def stat(user=100, idle=100, wait=0, running=2, cpus=(0, 1, 2, 3)):
+    return (f"cpu  {user} 0 0 {idle} {wait} 0 0 0 0 0\n"
+            + "".join(f"cpu{i} 25 0 0 25 0 0 0 0 0 0\n" for i in cpus)
+            + f"intr 123 0 0\nprocs_running {running}\nprocs_blocked 0\n")
+
+
 class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-linux-helper-")
@@ -106,6 +111,7 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         script = ((TOOLS.parent / "machine.sh").read_text()
                   + (TOOLS / "linux.sh").read_text() + (TOOLS / "mac.sh").read_text())
         script = script.replace("/sys/class/power_supply", str(self.machine / "power_supply"))
+        script = script.replace("/proc/stat", str(self.machine / "stat"))
         return subprocess.run(
             ["bash", "-c", script, "mac.sh", verb, *args], input=self.parcel.getvalue(),
             capture_output=True, timeout=60,
@@ -128,6 +134,16 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
     def running(self, name, cpus, gib=1):
         """A piece of another suite runs there, given `cpus` CPUs and `gib` GiB."""
         (self.machine / "docker/containers" / name).write_text(f"{cpus}000000000 {gib << 30}\n")
+
+    def arm(self, hook, script):
+        path = self.machine / "docker" / hook
+        path.write_text("#!/bin/bash\n" + script)
+        path.chmod(0o755)
+
+    def interval(self, before=stat(), after=stat(140, 460)):
+        (self.machine / "stat").write_text(before)
+        (self.machine / "next").write_text(after)
+        self.arm("on-ps", "mv ../next ../stat\n")
 
     def test_two_suites_keep_memory_for_their_first_pieces(self):
         def together(second):
@@ -317,6 +333,93 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
             os.utime(path, (then, then), follow_symlinks=False)
         self.assertEqual(self.prepare("c"), 0)
 
+    def test_an_idle_helper_recovers_before_the_minute_average(self):
+        (self.machine / "load").write_text("8.50, 1.00, 0.50")
+        self.assertEqual(self.probe(), (0, 4))
+        self.interval()
+        self.assertEqual(self.probe(), (3.2, 4))
+        self.interval()
+        self.assertEqual(self.prepare("a", "2"), 0)
+        self.interval()
+        self.assertAlmostEqual(self.probe()[0], 1.2)
+        self.interval()
+        self.assertEqual(self.prepare("b", "2"), 252)
+        self.running("ak-a-1-1", 7)    # replaces a's claim, leaving just one CPU
+        self.interval()
+        self.assertEqual(self.probe(), (1, 4))
+        self.interval()
+        self.assertEqual(self.prepare("b", "2"), 252)
+        # Rounding to six digits would give away two whole CPUs.
+        nano = self.machine / "docker/NanoCpus"
+        nano.write_text("6000000001\n")
+        self.interval()
+        self.assertLess(self.probe()[0], 2)
+        self.interval()
+        self.assertEqual(self.prepare("b", "2"), 252)
+        nano.write_text("?\n")
+        self.interval()
+        self.assertEqual(self.helper("probe").returncode, 253)
+        self.interval()
+        self.assertEqual(self.prepare("b", "1"), 253)
+
+    def test_only_idle_ticks_buy_extra_room(self):
+        self.running("ak-a-turn", 0)
+        (self.machine / "load").write_text("8.50, 1.00, 0.50")
+        for after in (stat(500), stat(140, wait=360), stat(460, 140)):
+            with self.subTest(after=after):
+                self.interval(after=after)
+                self.assertEqual(self.probe(), (0, 4))
+                self.interval(after=after)
+                self.assertEqual(self.prepare("a", "2"), 252)
+        # All eight fields advance. The last two repeat guest time already in user and nice.
+        self.interval(after=stat().replace("100 0 0 100 0 0 0 0 0 0", "120 10 2 460 2 2 2 2 20 10"))
+        self.assertEqual(self.probe(), (3.2, 4))
+        (self.machine / "load").write_text("2.00, 1.00, 0.50")
+        self.interval(after=stat(500))
+        self.assertEqual(self.probe(), (4, 4))
+
+    def test_an_exact_fit_after_the_idle_reserve_and_a_claim(self):
+        (self.machine / "bin/nproc").write_text("#!/bin/sh\necho 96\n")
+        self.assertEqual(self.prepare("a", "54", "quote"), 0)
+        (self.machine / "load").write_text("100.00, 1.00, 0.50")
+        # 328 idle ticks out of 480 leave exactly 56 CPUs after the 9.6 reserve.
+        before, after = stat(cpus=range(96)), stat(252, 428, cpus=range(96))
+        self.interval(before, after)
+        self.assertEqual(self.probe(), (2, 96))
+        self.interval(before, after)
+        self.assertEqual(self.prepare("b", "2"), 0)
+
+    def test_thin_or_broken_readings_leave_the_minute_quote_alone(self):
+        (self.machine / "load").write_text("3.50, 1.00, 0.50")
+        self.assertEqual(self.probe(), (1, 4))
+        for bad in ("", stat(running=5), stat(running="?"), stat(cpus=(0, 1, 2)),
+                    stat(idle="\0" + "100"), stat(running="\0" + "2"),
+                    stat(cpus=(0, 1, 1, 3)), stat(cpus=(0, 1, 2, 4)),
+                    stat(running=1).split("\nprocs_blocked")[0],
+                    stat() + "  procs_running 12\n", stat() + "  cpu4 25 0 0 25 0 0 0 0 0 0\n",
+                    stat().split("procs_running")[0], stat() + "procs_running 2\n",
+                    stat().replace("100 0 0", "100 ? 0"), stat().replace(" 0 0 0 0 0 0", ""),
+                    stat().replace("cpu0 25", "cpu0 ?"), stat().split("\n", 1)[1]):
+            for before, after in ((bad, stat(idle=500)), (stat(idle=0), bad)):
+                with self.subTest(before=before, after=after):
+                    self.interval(before, after)
+                    self.assertEqual(self.probe(), (1, 4))
+
+        def shifted(wait):
+            # A missing nice field in both aggregate rows shifts iowait into idle.
+            return stat(wait=wait).replace(" 0 0 100 ", " 0 100 ", 1)
+
+        for before, after in ((stat(), stat()), (stat(), stat(idle=107)), (stat(), stat(99, 500)),
+                              (shifted(0), shifted(360)), (stat(), stat(idle=2**64)),
+                              (stat(wait=2**53 + 1), stat(140, 460, wait=2**53)),
+                              (stat(idle=2**53), stat(idle=2**53 + 7))):
+            with self.subTest(before=before, after=after):
+                self.interval(before, after)
+                self.assertEqual(self.probe(), (1, 4))
+        cpus = (0, 2, 4, 6)
+        self.interval(stat(running=4, cpus=cpus), stat(idle=108, running=4, cpus=cpus))
+        self.assertEqual(self.probe(), (3.6, 4))
+
     def test_cores_the_last_minute_kept_busy_are_not_spare(self):
         (self.machine / "load").write_text("3.50, 1.00, 0.50")    # a turn's tests, given nothing
         self.assertEqual(self.probe(), (1, 4))
@@ -357,11 +460,6 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                          *state.glob("on-*")):
                 path.unlink()
 
-        def arm(hook, script):
-            path = state / hook
-            path.write_text("#!/bin/bash\n" + script)
-            path.chmod(0o755)
-
         handoff = ('echo "4000000000 1073741824" >containers/ak-first-1-2\n'
                    'rm -f "$ROOT/first/reserved"\n')
 
@@ -380,14 +478,14 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
         with self.subTest("handoff during docker ps"):
             reset()
             self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
-            arm("on-ps", handoff)
+            self.arm("on-ps", handoff)
             self.assertEqual(self.probe(), (2, 4))
             self.assertTrue((containers / "ak-first-1-2").exists())
             self.assertFalse((self.root / "first/reserved").exists())
             self.assertEqual(self.probe(), (2, 4))
             reset()
             self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
-            arm("on-ps", handoff)
+            self.arm("on-ps", handoff)
             self.assertEqual(self.prepare("third", "3"), 252)
 
         with self.subTest("quota replaces reservation and multiple pieces add"):
@@ -418,7 +516,7 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
             reset()
             self.assertEqual((self.prepare("first"), self.prepare("second", "2")), (0, 0))
             self.running("ak-first-1-2", 4)
-            arm("on-inspect", 'rm -f containers/ak-first-1-2\n')
+            self.arm("on-inspect", 'rm -f containers/ak-first-1-2\n')
             self.assertEqual(self.probe(), (2, 4))
 
         with self.subTest("failed reservation read fails probe and admission"):

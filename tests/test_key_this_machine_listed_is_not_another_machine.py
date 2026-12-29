@@ -32,7 +32,9 @@ if not os.path.isdir(machine):
     sys.exit(255)
 with open(os.path.join(machine, "asked"), "a") as asked:
     asked.write(sys.argv[-1].replace("\\n", " ") + "\\n")
-os.execve("/bin/bash", ["bash", "-c", sys.argv[-1].replace("/run/", f"{{machine}}/run/").replace("/sys/class/power_supply", f"{{machine}}/power_supply")],
+cmd = sys.argv[-1].replace("/run/", f"{{machine}}/run/")
+cmd = cmd.replace("/sys/class/power_supply", f"{{machine}}/power_supply")
+os.execve("/bin/bash", ["bash", "-c", cmd.replace("/proc/stat", f"{{machine}}/stat")],
           {{"HOME": f"{{machine}}/home", "PATH": f"{{machine}}/bin:/usr/bin:/bin"}})
 """
 

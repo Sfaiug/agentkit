@@ -543,7 +543,10 @@ class HelperMac(unittest.TestCase):
         self.git("init", "-q", "-b", "main", str(self.repo))
         self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "start")
         self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
-        for context in (patch.object(machines, "ssh",
+        line = helper._line
+        for context in (patch.object(helper, "_line", lambda *args:
+                                     line(*args).replace("/proc/stat", "/dev/null")),
+                        patch.object(machines, "ssh",
                                      lambda name: [str(self.fake / "ssh"), name]), patch.dict(
                 os.environ, {"PATH": f"{self.fake}:{os.environ['PATH']}", "HOME": str(self.fake),
                              "FAKE": str(self.fake), "FAKE_AC_CALLS": "99"})):
