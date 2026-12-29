@@ -6,7 +6,7 @@ whatever the reviewer hands in, one fixed, failing otherwise or unable to run or
 note; disputed ones are left to the reviewer, and a
 quote, a note in every round, is no earlier finding at all. The reviewer is given the diff since the commit the last review judged, and a new finding that
 would block outside that delta is a follow-up, unless its proof passes on that commit or on
-base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) never judges the
+base: the fix or the change broke it.  A review of the same commit again (a fixer turn that left no commit) judges the
 whole change.  A replayed proof still failing blocks where the fix left its line, even on one
 put back as base has it.  Offline: a real git repository, a reviewer scripted to hand in.
 """
@@ -209,6 +209,30 @@ out = pathlib.Path(sys.argv[6])
         self.assertEqual(self.records("note"), [("api.py", 1, "fixed; its proof passes now")])
         self.assertEqual(self.lp.state["round_summaries"][-1]["finding_count"], 0)
 
+    def test_a_line_the_fix_put_back_to_its_old_fault_blocks(self):
+        self.write('mode = "branch"\nflag = "branch"\nextra = 2\n', "Raise extra to two")
+        self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
+        # the fix mends the mode and puts line 3 back to base's old value: no diff against base,
+        # yet the proof passed on the commit round one judged and fails now
+        self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode, revert extra")
+        self.assertEqual(self.review(finding("api.py:3", "extra went back to one",
+                                             probe("api.extra == 2"))), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 3, "")])
+        self.assertEqual(self.records("follow-up"), [])
+
+    def test_a_resolved_finding_anchored_onto_an_unchanged_line_does_not_promote_an_old_defect(self):
+        original = (self.wt / "api.py").read_text()
+        self.write(original + "flag = None\n", "Accidentally clear the flag")
+        self.assertEqual(self.review(finding("api.py:4", "flag lost",
+                                             probe("api.flag is not None"))), "FAIL")
+        # removing line 4 resolves that finding and anchors it onto unchanged line 3: an
+        # unrelated pre-existing defect there is still a follow-up, not a blocker
+        self.write(original, "Remove the bad assignment")
+        self.assertEqual(self.review(finding("api.py:3", "missing second retry",
+                                             probe("api.extra == 2"))), "PASS")
+        self.assertEqual(self.records("finding"), [])
+        self.assertEqual(self.records("follow-up"), [("api.py", 3, "")])
+
     def test_a_line_the_fix_broke_blocks_outside_the_fix_delta(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
         # the fix mends the mode and clobbers lines 2 (the change's) and 3 (never touched) below:
@@ -294,15 +318,24 @@ out = pathlib.Path(sys.argv[6])
         self.assertNotIn("## Fix delta", prompt)
         self.assertEqual(prompt.count("## Diff ("), 1)
 
-    def test_a_review_of_the_same_commit_again_only_replays_the_earlier_findings(self):
+    def test_a_review_of_the_same_commit_again_still_replays_the_earlier_findings(self):
         self.assertEqual(self.review(finding("api.py:1", "mode is wrong", self.mode_fixed)), "FAIL")
-        # nothing fixed: what was found blocks, and nothing it could have found then
-        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed)), "FAIL")
-        self.assertEqual([row[:2] for row in self.records("follow-up")], [("api.py", 2)])
+        self.assertEqual(self.review(), "FAIL")           # nothing fixed, nothing handed in: it blocks
         prompt = self.prompt()
+        self.assertNotIn("## Fix delta", prompt)
         self.assertIn("## Earlier findings, re-proven by ak on this commit\n- api.py:1 - mode is wrong - still fails", prompt)
-        self.assertIn("A new finding blocks only inside the fix delta", prompt)
+        self.assertIn("A new finding blocks wherever it is in the change.", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
+        # conceding a dispute with no new commit still allows a verified omission on the change to block
+        ask = "Set the flag to fixed."
+        (self.directory / "task.md").write_text(
+            f"# Fix the API\n\n## Goal\n{ask}\n\n## Done when\n```bash\ntrue\n```\n")
+        self.dispute("api.py", 1, "mode is right", probe('api.mode == "branch"'))
+        self.assertEqual(self.review(
+            ["concede", "api.py:1", "Mode is correct"],
+            finding("api.py:2", "flag still wrong", self.flag_fixed) + ["--requirement", ask]), "FAIL")
+        self.assertEqual(self.records("finding"), [("api.py", 2, "")])
+        self.assertEqual(self.records("follow-up"), [])
 
     def disputed(self, *others):
         self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")

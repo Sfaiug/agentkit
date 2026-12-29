@@ -116,6 +116,19 @@ class Cited(unittest.TestCase):
             del again["requirement"]
             submitted = prompts.weigh_review(self.lp, hand_in.Review([again]), self.head, self.head)
             self.assertEqual(submitted.records[0]["kind"], kind, passage)
+        # a passage present only in ## Decided keeps its mark, without granting the blocking exception
+        self.lp.state.pop("review_records", None)
+        self.task(TASK.replace(ASKED, "Change the mode.\n\n## Decided\nNot wanted: add a second retry."))
+        excluded = {**hand_in.checked(finding("--requirement", "add a second retry.", proof="exit 7"),
+                                      self.wt), "path": ".gitignore"}
+        submitted = prompts.weigh_review(self.lp, hand_in.Review([excluded, {"kind": "done"}]), self.head)
+        self.assertEqual((submitted.verdict, submitted.records[0]["kind"], submitted.records[0]["cited"]),
+                         ("PASS", "follow-up", "present"))
+        # an independently proven regression still blocks even with an excluded citation
+        regression = {**hand_in.checked(finding("--requirement", "add a second retry."), self.wt),
+                      "path": ".gitignore"}
+        submitted = prompts.weigh_review(self.lp, hand_in.Review([regression, {"kind": "done"}]), self.head)
+        self.assertEqual((submitted.verdict, submitted.records[0]["kind"]), ("FAIL", "finding"))
 
     def test_words_on_no_line_of_the_task_are_flagged_and_weigh_as_none(self):
         self.task(TASK)
@@ -252,6 +265,14 @@ class Cited(unittest.TestCase):
                                          replayed=replayed)
         [copy] = submitted.findings
         self.assertEqual((copy["requirement"], copy["cited"]), (ASKED, "present"))
+        # if the task drops that line before a later round, the replay still blocks but is UNVERIFIED
+        self.task(TASK.replace(ASKED, "Keep the branch mode."))
+        submitted = prompts.weigh_review(self.lp, hand_in.Review([{"kind": "done"}]), self.head,
+                                         self.head, replayed=replayed)
+        [copy] = submitted.findings
+        self.assertEqual(copy["cited"], "no line of the task holds these exact characters")
+        self.assertIn("UNVERIFIED", hand_in.item_text(copy))
+        self.task(TASK)
         # the reviewer's own hand-in of that proof is the finding, with its citation or none
         for cited, expected in (((), None), (("--requirement", "base has the mode"),
                                              "no line of the task holds these exact characters")):

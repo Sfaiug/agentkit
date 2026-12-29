@@ -92,7 +92,6 @@ class FixerReport(unittest.TestCase):
                 (["true"], "api.py", (1, 0), False)):
             with self.subTest(cmds=cmds, path=path):
                 self.lp.cmds = cmds
-                self.lp.state.pop("review_records", None)     # a first review each
                 self.review(proof.finding(f"{path}:1", "mode changed", check))
                 state = record.read_state(self.directory)
                 evidence = state["review_records"][0]["evidence"]

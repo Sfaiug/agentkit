@@ -1909,7 +1909,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         # in findings for a fix to answer: after a FAIL on the checks alone, and in a landing
         # re-review (`record` off: the repair that brought it here is nobody's fix round),
         # the whole change is judged again
-        delta = delta_from if record and earlier else None
+        delta = prompts.reviewed_before(lp, delta_from, at) if record and earlier else None
         if record and earlier:
             disputed = prompts.disputed_proofs(earlier, prompts.dispute_rows(lp))
             proven, left = [], []

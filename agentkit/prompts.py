@@ -632,6 +632,13 @@ def before_at_base(lp, row):
     return code == 0 and before in content
 
 
+def reviewed_before(lp, before, head):
+    """The commit the last review of this run judged (`before`), when `head` is a later one:
+    the delta from it is what a later round reviews.  None in round 1, in a scratch run, and
+    for a review of that same commit again."""
+    return before if before and not lp.scratch and before != head else None
+
+
 def earlier_findings(lp):
     """The blocking findings the last review handed in, as weighed then: the copy this review
     took when it started (`review_pending`), which no dying attempt overwrites, else the records."""
@@ -718,6 +725,35 @@ def earlier_sites(lp, head, since):
             for at in moved_lines(lp, row["path"], row["line"], since, head)[0]}
 
 
+def upheld_findings(lp, head, since, records, replayed):
+    """(sites, proofs) of earlier blocking findings a hand-in can uphold: sites of disputed
+    ones not conceded here, and (path, line, command) of non-disputed ones not resolved by
+    ak's replay.  A resolved, conceded or unrelated earlier finding anchored onto an unchanged
+    line never exempts a pre-existing defect from the base check."""
+    rows = earlier_findings(lp)
+    if not rows:
+        return set(), set()
+    disputes = dispute_rows(lp)
+    conceded = {(row["path"], row["line"]) for row in records if row["kind"] == "concede"}
+    all_disputed = disputed_proofs(rows, disputes)
+    disputed = disputed_proofs(rows, [row for row in disputes
+                                      if (row["path"], row["line"]) not in conceded])
+    resolved = {hand_in.site_proof(row) for row, _, failing in replayed if not failing}
+    sites, proofs = set(), set()
+    for row in rows:
+        proof = hand_in.site_proof(row)
+        moved = moved_lines(lp, row["path"], row["line"], since, head)[0]
+        if proof in disputed:
+            sites.update((row["path"], at) for at in moved)
+        elif proof not in all_disputed and proof not in resolved and proof[2]:
+            proofs.update((row["path"], at, proof[2]) for at in moved)
+    return sites, proofs
+
+
+def _proof_passed(proof):
+    return bool(proof) and proof["returncode"] == 0 and not proof["killed"]
+
+
 def replay_findings(lp, rows, head):
     """Each earlier `--run` finding proven again on `head`: (the row, its evidence now, whether
     it blocks).  A proof failing as it was proven (`hand_in.fails_as`) blocks whatever the
@@ -783,6 +819,17 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         return submitted
     head = None if lp.scratch else head or gitcall.git(lp.wt, "rev-parse", "HEAD")
     earlier = earlier_sites(lp, head, since)
+    upheld_sites, upheld_proofs = upheld_findings(lp, head, since, submitted.records, replayed)
+    asked = None
+
+    def asked_requirement(row):
+        nonlocal asked
+        if row.get("cited") != "present":
+            return False
+        if asked is None:
+            asked = _task_lines(lp)[1]
+        return any(row["requirement"] in line for line in asked)
+
     records = []
     for index, row in enumerate(cite(lp, submitted.records), 1):
         if row["kind"] not in ("finding", "follow-up"):
@@ -790,6 +837,18 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             continue
         evidence = row["evidence"]
         kind = was = row["kind"]
+        on_since = None
+
+        def broke_since():
+            nonlocal on_since
+            if not since or since == head or lp.scratch:
+                return False
+            if on_since is None:
+                # a proof that cannot run or finish there shows no break, as on base
+                on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
+                                    since, head)
+            return _proof_passed(on_since)
+
         # Without --before, prove it on both commits: passing on base and failing here
         # shows the change caused it, wherever the reviewer placed its site.
         deferred = kind == "follow-up" and "before" not in row
@@ -803,7 +862,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                         lp, command, lp.round_dir / f"proof-{index}-commit.log", head),
                         "base": {"sha": lp.base_sha, **base}}
                     failing = hand_in.fails_as(evidence, row["evidence"])
-                    if failing and base["returncode"] == 0 and not base["killed"]:
+                    if failing and _proof_passed(base):
                         kind = "finding"
                     deferred = not (failing and hand_in.proof_failed(base))
         elif "quote" in evidence:
@@ -820,27 +879,28 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if not hand_in.fails_as(evidence, row["evidence"]):
                 kind = "note"
             # Base lacks what the task asks for as well: where that is missing, it is no old defect.
-            # One handed in again where an earlier one blocked was weighed against base then.
-            elif not (lp.scratch or row.get("cited") == "present" or (row["path"], row["line"]) in earlier
-                      or changed_line(lp, row, head)):
+            # One upheld from an earlier review was weighed against base then, and one passing on
+            # `since` is an old fault the fix brought back.
+            elif not (lp.scratch
+                      or _proof_passed(evidence["base"])
+                      or asked_requirement(row)
+                      or (row["path"], row["line"]) in upheld_sites
+                      or (row["path"], row["line"], command) in upheld_proofs
+                      or changed_line(lp, row, head)
+                      or broke_since()):
                 base = evidence["base"]
                 if hand_in.proof_failed(base):
                     kind = "follow-up"
-                elif base["returncode"] != 0 or base["killed"]:
+                else:
                     kind = "note"
         # a defect from before the task is a follow-up above, whichever round finds it: only
         # what would still block is held to the fix delta, and a proof passing on base or on the
         # commit the last review judged shows what the change or its fix broke, wherever it is
-        on_base = evidence.get("base")
-        broke = on_base and on_base["returncode"] == 0 and not on_base["killed"]
+        broke = _proof_passed(evidence.get("base"))
         outside = (kind == "finding" and since and not broke
                    and (row["path"], row["line"]) not in earlier
-                   and not changed_line(lp, row, head, since))
-        if outside:
-            # a proof that cannot run or finish there shows no break, as on base above
-            on_since = proof_on(lp, evidence["run"], lp.round_dir / f"proof-{index}-since.log",
-                                since, head)
-            outside = on_since["returncode"] != 0 or on_since["killed"]
+                   and not changed_line(lp, row, head, since)
+                   and not broke_since())
         if outside:
             # too late to hold the change up, yet proven: a fix run of its own mends it once merged
             # (`handback.start_followups`).  As a note it was lost, 5 times in 6,055 runs (Dec 2026)
@@ -890,10 +950,20 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 + ("; the fix changed its line" if touched else ""))})
             lp.log(f"Earlier finding {row['path']}:{row['line']} still fails on this commit")
         closing = records.pop() if records and records[-1]["kind"] in hand_in.CLOSING else None
-        records.extend(extra)
+        records.extend(cite(lp, extra))
         if closing is not None:
             records.append(closing)
     return hand_in.Review(records)
+
+
+def _task_lines(lp):
+    """(all lines, lines outside `## Decided`, absent reason) of the task the loop saved."""
+    try:
+        body = taskfile.parse_task(lp.run_dir / "task.md")[1]
+        return (body.splitlines(), taskfile.without_decided(body).splitlines(),
+                "no line of the task holds these exact characters")
+    except (OSError, ValueError, config.Error):
+        return [], [], "ak could not read the task"
 
 
 def cite(lp, records):
@@ -903,11 +973,7 @@ def cite(lp, records):
     words, whatever an earlier record of its finding cited."""
     if not any("requirement" in row for row in records):
         return records
-    try:
-        lines = taskfile.parse_task(lp.run_dir / "task.md")[1].splitlines()
-        absent = "no line of the task holds these exact characters"
-    except (OSError, ValueError, config.Error):
-        lines, absent = [], "ak could not read the task"
+    lines, _, absent = _task_lines(lp)
     return [{**row, "cited": "present" if row["requirement"].strip() and any(
         row["requirement"] in line for line in lines) else absent}
         if "requirement" in row else row for row in records]

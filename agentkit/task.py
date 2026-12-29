@@ -152,6 +152,12 @@ def decided(body):
     return lines
 
 
+def without_decided(body):
+    """The task body without its `## Decided` section's lines: what counts as asked-for."""
+    start, end = next(_spans(body, "Decided"), (None, None))
+    return body if start is None else body[:start] + body[end:]
+
+
 def _checks(body):
     """The first real `## Done when`'s command block, as a match on body: False without a
     block, None without the section.  The block is a backtick fence, so it starts on a line
