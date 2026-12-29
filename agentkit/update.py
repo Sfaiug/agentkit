@@ -708,6 +708,14 @@ def startup():
     return failed
 
 
+def restoring():
+    """The commit being put back, saved before the exchange until its install passes."""
+    try:
+        return (config.STATE / PENDING).read_text()
+    except FileNotFoundError:
+        return ""
+
+
 def update_agentkit(progress=None, pull=True, *, locked=False):
     """Move ~/agentkit forward and reinstall from it; the exit code.
 
@@ -743,7 +751,11 @@ def update_agentkit(progress=None, pull=True, *, locked=False):
             say("update: agentkit: moves once the harness upgrade running now ends")
             return 0
         pending = config.STATE / PENDING
-        if config.server_alias() and pending.exists() and not versions.kept():
+        if restoring():
+            if versions.kept():
+                return back.put_back("")
+            pull = False
+        elif config.server_alias() and pending.exists() and not versions.kept():
             # before a move on from it, whose tidy would remove the version to put back
             versions.relink(directory)
         if pull and config.server_alias() and versions.kept() and versions.keeper():
@@ -1016,6 +1028,9 @@ def go_live(log, now=None):
 def _live_passes(lock, log, now=None, previous=None):
     config.migrate_policy()     # `ak watch --go-live` comes here without bin/ak's or the tick's
     versions.finish(agentkit_dir())
+    if restoring() and versions.kept():
+        lock.truncate(0)
+        return    # leave both the install and the hand-back to the keeper
     pushes = may_push()
     _tell_put_back(log)
     while True:
@@ -1698,16 +1713,21 @@ def put_back_hand_back(commit, said, titles=(), output=""):
     (`first_place`), and which holds moves until that fix (`_hold`).  Its caller
     holds `MOVING`, as the delivery does.  A record that cannot be written costs its hand-back,
     never the put-back.  One of that commit stands: a put-back finished later hands back once."""
-    if (_handed(config.TMP / PUT_BACK) or {}).get("commit") == commit:
+    record = _handed(config.TMP / PUT_BACK) or {}
+    if record.get("commit") != commit:
+        record = dict(commit=commit, back_at=time.time(), typed=None, told=False)
+    elif not output or record.get("regression"):
         return
     try:
         (config.TMP / PUT_BACK).mkdir(exist_ok=True)
         where = f"Output: {config.tilde(output)}. " if output else ""
         line = _fitted(f"ak {said}", titles, f"{where}Fix main: your next agentkit run goes "
                        "first in line, so make it the fix.")
-        _put(config.TMP / PUT_BACK / "handed", json.dumps(dict(
-            commit=commit, back_at=time.time(), regression=bool(output),
-            typed=None, told=False, line=line)))
+        # A composer receipt only matches the exact line already typed.
+        if not record["typed"]:
+            record["line"] = line
+        record["regression"] = bool(output)
+        _put(config.TMP / PUT_BACK / "handed", json.dumps(record))
     except OSError:
         pass
 

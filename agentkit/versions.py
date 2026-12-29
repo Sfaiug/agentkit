@@ -495,8 +495,6 @@ def switch(live, commit, *, rollback=False):
             keep.unlink(missing_ok=True)
         remove(new)
         return f"{new} could not be swapped in for {live}: {exc}"
-    if rollback:
-        keep.unlink(missing_ok=True)
     if intermediate:
         tidy(live)
     else:

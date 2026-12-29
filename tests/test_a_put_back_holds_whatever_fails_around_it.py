@@ -83,6 +83,13 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
                 with patch.object(module, name, cut(getattr(module, name))), \
                         self.assertRaises(KeyboardInterrupt):
                     back.main(argv)
+                if name == "exchange":
+                    with patch.object(config, "BEGAN", os.stat(self.clone)):
+                        update.go_live(self.fail)
+                        versions.final(time.time())
+                    with patch.object(versions, "git", return_value=(128, "read error")):
+                        self.assertEqual(back.main(["--when-broken"]), 1)
+                    self.assertEqual(self.head(), before)
             told = {**json.loads(handed.read_text()), "told": True}
             handed.write_text(json.dumps(told))     # and a seat told meanwhile is told once
             self.assertEqual(back.main(["--when-broken"]), 0)
@@ -90,6 +97,19 @@ class APutBackHoldsWhateverFailsAroundIt(unittest.TestCase):
         failed = retries.git(self.clone, "for-each-ref", "--format=%(objectname)", update.FAILED)
         self.assertEqual((failed, told["commit"], json.loads(handed.read_text())),
                          (self.new, self.new, told))
+
+    def test_a_confirmed_regression_holds_even_after_a_manual_put_back_without_a_seat(self):
+        before = self.moved()
+        with patch.dict(os.environ, QUIET):
+            self.assertEqual(back.main([]), 0)
+        self.assertIsNone(update._hold())
+        update.put_back_hand_back(self.new, "went back", ["FAIL  3: smoke"], config.STATE / "output")
+        self.assertIn("FAIL  3: smoke", update._hold()["line"])
+        seed = self.root / "seed"
+        retries.git(seed, "commit", "--allow-empty", "-m", "notes only")
+        retries.git(seed, "push", "origin", "main")
+        self.assertEqual(self.move(), 0)
+        self.assertEqual(self.head(), before)
 
     def test_a_kept_version_whose_own_put_back_failed_replaces_a_newer_one(self):
         before = self.moved()

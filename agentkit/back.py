@@ -20,7 +20,7 @@ import sys
 import time
 
 import agentkit
-from . import config, history, machines, notify, terminal, update, versions, watch
+from . import config, history, machines, notify, orch, terminal, update, versions, watch
 
 WAIT = 2 * watch.TICK_HUNG      # where ak pages that ticks stopped ending: 36 min ones were healthy
 
@@ -46,39 +46,57 @@ def put_back(why, wait=0):
     """The last move of ~/agentkit put back once `wait` has passed from the link's time, said and
     paged with `why`; the exit code.  Its caller holds `update.MOVING`."""
     live, link = update.agentkit_dir().resolve(), versions.keep_link()
-    if kept := versions.kept():
-        now, was = (versions.git(path, "rev-parse", "HEAD")[1] for path in (live, kept))
-        # Only a put back cut off after its exchange keeps a version marked failed ahead of the
-        # one live: what is left of it is done now.
-        if not (versions.git(live, "show-ref", "--verify", "--quiet", update.FAILED + was)[0]
-                or versions.git(live, "merge-base", "--is-ancestor", now, was)[0]):
-            return _restored(live, was, f"went back from {was[:12]} to {now[:12]}", kept=kept)
     with versions.holding():    # as a tick making the move final holds it
         kept = versions.kept()
         if not kept:
             print("ak back: nothing to put back: no move of ak waits to be final", file=sys.stderr)
             return 1
-        if wait and time.time() - os.lstat(link).st_mtime < wait:
-            return 0
+        code, now = versions.git(live, "rev-parse", "--verify", "HEAD")
+        error, back = versions.git(kept, "rev-parse", "--verify", "HEAD")
+        if code or error:
+            print(f"ak back: {now if code else back}", file=sys.stderr)
+            return 1
+        moved = update.restoring()
+        code, base = versions.git(live, "merge-base", now, back)
+        if code or base not in (now, back):
+            print(f"ak back: cannot tell which of {now[:12]} and {back[:12]} is older", file=sys.stderr)
+            return 1
+        if base == now and now != back:
+            # Older keepers swapped with the link's own folder, leaving the failed commit there.
+            if back not in (update._failed(strict=True) or ()):
+                print(f"ak back: cannot confirm {back[:12]} was put back", file=sys.stderr)
+                return 1
+            moved, back = back, now
+        if moved:
+            if now not in (moved, back):
+                print("ak back: the install changed during the put-back", file=sys.stderr)
+                return 1
+            why = ""
+        else:
+            if wait and time.time() - os.lstat(link).st_mtime < wait:
+                return 0
+            if now == back:
+                print("ak back: already at the kept version", file=sys.stderr)
+                return 1
+            moved = now
+            failed, said = versions.git(live, "update-ref", update.FAILED + moved, moved)
+            if failed:
+                print(f"ak back: {moved[:12]} could not be marked failed: {said}", file=sys.stderr)
+                return 1
+        # The tick that follows even a killed keeper may neither make the move final nor
+        # install a later merge. Keep the keeper runnable by swapping in a fresh checkout.
+        orch.replace_file(config.STATE / update.PENDING, moved.encode())
+    if now == moved:
         if not update.code_moved():
-            # the exchange puts the other version where this process's code is, so all of it
-            # loads first; where that code moved already, as under the tick that made the move,
-            # the exchange puts this process's own back there
+            # A manual put-back can swap out this process's own code. Load it all first.
             for module in pkgutil.walk_packages(agentkit.__path__, "agentkit."):
                 importlib.import_module(module.name)
-        moved, back = (versions.git(path, "rev-parse", "HEAD")[1] for path in (live, kept))
-        # before anything sees the version put back: a move chosen before it looks again
-        # under the lock this holds (update_agentkit)
-        failed, said = versions.git(live, "update-ref", update.FAILED + moved, moved)
-        if failed:
-            print(f"ak back: {moved[:12]} could not be marked failed: {said}", file=sys.stderr)
+        if error := versions.switch(live, back, rollback=True):
+            print(f"ak back: {error}", file=sys.stderr)
             return 1
-        try:
-            versions.exchange(live, kept)
-        except OSError as exc:
-            print(f"ak back: {kept} could not be swapped in for {live}: {exc}", file=sys.stderr)
-            return 1
-    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}", kept=kept)
+    else:
+        versions.tidy(live)    # repair the worktree records a cut after the exchange left crossed
+    return _restored(live, moved, f"went back from {moved[:12]} to {back[:12]}{why}")
 
 
 def regression(commit, target, titles, output, log):
@@ -104,19 +122,15 @@ def regression(commit, target, titles, output, log):
     return True
 
 
-def _restored(live, moved, said, titles=(), output="", kept=None):
+def _restored(live, moved, said, titles=(), output=""):
     # its version is at ~/agentkit now: the adapters every child's environment is made from
     config.REPO = live
     pending = config.STATE / update.PENDING     # each tick runs install.sh until it passes
-    pending.touch()
-    if kept:
-        versions.repair(live, kept)
     print(f"ak back: {said}")
     notify.page(f"back:{moved}", "ak", f"🔴 ak {said}", line=f"🔴 ak {said}", happened=True)
     if not config.server_alias():   # a client has no seat to fix it, nor a tick to tell one
         update.put_back_hand_back(moved, said, titles, output)
-    if kept:        # until it is said and handed back, one cut off is finished by the next
-        versions.keep_link().unlink(missing_ok=True)
+    versions.keep_link().unlink(missing_ok=True)
     code, output = versions.run([str(live / "install.sh")], live, **update.PINS)
     if code:
         print(f"{output}\nak back: {live / 'install.sh'} exited {code}", file=sys.stderr)

@@ -11,7 +11,7 @@ from fixtures.akbin import Home, REPO
 from fixtures.akinstall import Install, INSTALL
 
 sys.path.insert(0, str(REPO))
-from agentkit import back, config, orch, record, versions, watch
+from agentkit import back, config, orch, record, update, versions, watch
 
 
 class LiveAtMerge(unittest.TestCase):
@@ -94,6 +94,33 @@ class LiveAtMerge(unittest.TestCase):
         with patch.object(back, "put_back", during):
             self.assertEqual(back.main(["--when-broken"]), 0)
         self.assertEqual(self.install.head(), tip)
+
+    def test_a_merge_cannot_take_the_keeper_from_an_interrupted_put_back(self):
+        before, exchange = self.install.head(), versions.exchange
+        ak = self.install.seed / "bin" / "ak"
+        ak.write_text('#!/bin/sh\n[ "$1" = doctor ]\n')
+        bad = self.install.advance()
+        self.merge("broken")
+        self.finish()
+        self.assertEqual(self.install.head(), bad)
+        link = versions.keep_link()
+        os.utime(link, (1, 1), follow_symlinks=False)
+
+        def cut(*paths):
+            exchange(*paths)
+            raise KeyboardInterrupt
+
+        with patch.object(versions, "exchange", cut), self.assertRaises(KeyboardInterrupt):
+            back.main(["--when-broken"])
+        self.assertEqual(self.install.head(), before)
+        self.install.advance()
+        self.merge("next")
+        self.finish()
+        done = self.home.run(str(link), "back", "--when-broken", timeout=60)
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual((self.install.head(), self.install.installs()), (before, 2))
+        self.assertEqual(update._handed(config.TMP / update.PUT_BACK)["commit"], bad)
+        self.assertFalse(os.path.lexists(link))
 
     def test_a_merge_during_the_menu_update_goes_live_before_the_menu_finishes(self):
         self.overlap(menu=True)
