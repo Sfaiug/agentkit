@@ -1694,6 +1694,9 @@ def land_from_line(lp, upstream, deliver):
     if lp.state.get("review_pr"):
         # a head the seat pushed past its review is new work, reviewed as a round: no landing red
         return fail_pr_landing(lp, failure, landing=not failure.get("moved"))
+    if lp.state.get("verdict") == "FAIL":       # its resume had no round left to spend (`rounds`)
+        lp.state.pop("waiting_on", None)
+        return roundloop.note(lp, "done-when or review after landing fixes did not pass")
     if not _origin_ready(lp, fetch_only=True):
         return False
     count = landing_count(failure)
