@@ -515,6 +515,10 @@ def _read_named_hints(path, root):
                         compact = {key: (shared.setdefault(word, word)
                                          if isinstance(word := value[key], str) else word)
                                    for key in _NAMED_FIELDS if key in value}
+                        followup = compact.get("followup")
+                        if isinstance(followup, dict) and isinstance(parent := followup.get("run"), str):
+                            followup["run"] = shared.setdefault(parent, parent)
+                        stamp[0] = shared.setdefault(stamp[0], stamp[0])
                         if stamp[2] == stamp[3]:
                             stamp[3] = stamp[2]
                         entries[name] = (tuple(stamp), compact)
