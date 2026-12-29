@@ -18,6 +18,25 @@ def _row(at, who, load, cores=4, free=500, stall=None, disk=1000, dfree=400):
 
 
 class AMonthOfReadingsIsParsedOnce(unittest.TestCase):
+    def test_guest_room_tracks_the_host_without_a_false_drop_for_admission(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)):
+            folder = Path(tmp) / "readings"
+            folder.mkdir()
+            for d in range(3):
+                lines = []
+                for i, room in enumerate((None, 90, 0, 900, False, -1, "bad")):
+                    row = json.loads(_row(BASE + d * DAY + i * H, ("acme",), 1, dfree=600))
+                    if room is not None:
+                        row["host_free_mb"] = room
+                    lines.append(json.dumps(row))
+                (folder / f"2026-11-{d + 1:02d}.jsonl").write_text("\n".join(lines) + "\n")
+            # The same lines while the day is open, as it is packed, and from the saved sum.
+            with patch.object(socket, "gethostname", return_value="acme"):
+                for count in (7, 72, 72):
+                    hours = readings.hours("acme", BASE + count * H, count, home=True)
+                    self.assertEqual([h.storage_free_mb for h in hours[:7]], [600, 90, 0, 600, 600, 600, 600])
+                self.assertEqual(readings.disk_hour(BASE + 3 * DAY), 0)
+
     def test_month_cached_invalidated_recovered_and_pruned(self):
         with tempfile.TemporaryDirectory(prefix="ak-month-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):
             folder = Path(tmp) / "state/readings"

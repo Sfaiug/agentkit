@@ -41,7 +41,7 @@ HOUR = 3600
 _US = 1_000_000
 _HOUR_US = HOUR * _US
 _DAY, _EPOCH, _SUM = 86400, datetime.date(1970, 1, 1), ".sum"
-_MAGIC, _HEAD, _REC = b"AKRD0001", struct.Struct("<8sI"), struct.Struct("<dqqddqd")
+_MAGIC, _HEAD, _REC = b"AKRD0002", struct.Struct("<8sI"), struct.Struct("<dqqddqdd")
 _I64_MAX, _F64_INT = 1 << 63, 1 << 53
 _NONBLOCK = lambda path, flags: os.open(path, flags | os.O_NONBLOCK)  # noqa: E731
 _STAMP = lambda st: [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]  # noqa: E731
@@ -54,7 +54,7 @@ MEMORY_WAIT_SHORT = Fraction(1, 10)
 
 class Hour(namedtuple("Hour", "start processors memory memory_wait short_of storage storage_free_mb")):
     """One hour over `[start, start + 3600)`: means `processors`, `memory`, `storage` (None if no
-    reading gives both disk sizes), `memory_wait`, last `storage_free_mb`, and `short_of`."""
+    reading gives both disk sizes), `memory_wait`, last usable `storage_free_mb`, and `short_of`."""
 
 
 def keep(at, said):
@@ -84,9 +84,10 @@ def keep(at, said):
                     os.unlink(folder / entry)
 
 
-def hours(name, until, count, *, home):
+def hours(name, until, count, *, home, include_host=True):
     """The `count` hours ending at `until`, oldest first, for `name`: this host's `home` lines
-    when `home` is true, or a listed machine's `machine` lines when false.
+    when `home` is true, or a listed machine's `machine` lines when false. The disk's own
+    percent used stays its own. By default the backing volume limits its free space.
 
     Each entry is an `Hour` covering `[start, start + 3600)`.  Reads every day file in the
     readings folder and places each usable line by its own `at`, computing no calendar date.
@@ -114,9 +115,10 @@ def hours(name, until, count, *, home):
         packed = hit[0] == "packed"
         if packed:
             packed_bufs.append(hit[1])
-        rows = (((at, pn / pd, mem, None if st < 0 else st, None if sr < 0.0 else sr, None if df < 0.0 else df)
-                 for at, pn, pd, mem, sr, st, df in _REC.iter_unpack(hit[1][2])) if packed else hit[1])
-        for at, proc, mem, stall, stor, dfree in rows:
+        rows = (((at, pn / pd, mem, None if st < 0 else st, None if sr < 0.0 else sr,
+                  None if df < 0.0 else df, None if hf < 0.0 else hf)
+                 for at, pn, pd, mem, sr, st, df, hf in _REC.iter_unpack(hit[1][2])) if packed else hit[1])
+        for at, proc, mem, stall, stor, dfree, host_free in rows:
             # against the very edges the hours start at, so no rounding moves a line
             index = bisect.bisect_right(edges, at) - 1
             if not 0 <= index < count:
@@ -132,7 +134,8 @@ def hours(name, until, count, *, home):
             if stor is not None:
                 storage[index], storage_n[index] = storage[index] + stor, storage_n[index] + 1
             if dfree is not None and (free_at[index] is None or at >= free_at[index]):
-                free_at[index], free_last[index] = at, dfree
+                free_at[index] = at
+                free_last[index] = min(dfree, host_free) if include_host and host_free is not None else dfree
             ordered.append((at, stall, index))
     wait_us = [None] * count
     ordered.sort(key=lambda item: item[0])
@@ -158,7 +161,8 @@ def hours(name, until, count, *, home):
 def disk_hour(until):
     """MiB of disk a bad day's worst hour takes here: of the week's seven days, each by the largest
     fall from one hour's last free space to the next's, the second worst, so no odd day counts."""
-    free = [hour.storage_free_mb for hour in hours(socket.gethostname(), until, 169, home=True)]
+    # Compare like with like. The first reading of a tighter backing disk is not a burst of writes.
+    free = [hour.storage_free_mb for hour in hours(socket.gethostname(), until, 169, home=True, include_host=False)]
     falls = [0 if None in (was, now) else was - now for was, now in zip(free, free[1:])]
     return sorted(max(falls[day:day + 24]) for day in range(0, 168, 24))[-2]
 
@@ -198,12 +202,14 @@ def _write_sum(sum_path, stamp, groups):
     payload, packed = bytearray(), {}
     for tag, rows in groups.items():
         off = len(payload)
-        for at, proc, mem, stall, storage, dfree in rows:
+        for at, proc, mem, stall, storage, dfree, host_free in rows:
             if (isinstance(at, int) and at >= _F64_INT or isinstance(dfree, int) and dfree >= _F64_INT
+                    or isinstance(host_free, int) and host_free >= _F64_INT
                     or max(proc.numerator, proc.denominator, stall or 0) >= _I64_MAX):
                 return
             payload += _REC.pack(float(at), proc.numerator, proc.denominator, mem,
-                                 -1.0 if storage is None else storage, -1 if stall is None else stall, -1.0 if dfree is None else float(dfree))
+                                 -1.0 if storage is None else storage, -1 if stall is None else stall,
+                                 -1.0 if dfree is None else float(dfree), -1.0 if host_free is None else float(host_free))
         packed[tag] = [float(rows[0][0]), float(rows[-1][0]), rows[-1][3], off, len(payload) - off, zlib.crc32(memoryview(payload)[off:])]
     with suppress(OSError, ValueError):
         hdr = json.dumps({"s": stamp, "n": len(payload), "m": packed}, separators=(",", ":"), allow_nan=False).encode()
@@ -266,7 +272,9 @@ def _usable(raw, slot=None):
     dfree = None if dfree is None or dfree < 0 else dfree
     storage = (disk_mb - dfree) / disk_mb if disk_mb is not None and dfree is not None and disk_mb >= 1 and dfree <= disk_mb else None
     proc = Fraction(load, cores) if type(load) is int and type(cores) is int else Fraction(load) / Fraction(cores)
-    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, stall, storage, dfree)
+    host_free = _finite(line.get("host_free_mb"))
+    host_free = None if host_free is None or host_free < 0 else host_free
+    return tag, (at, proc, (memory_mb - free_mb) / memory_mb, stall, storage, dfree, host_free)
 
 
 def _finite(value, *, exact=False):
