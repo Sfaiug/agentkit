@@ -183,6 +183,9 @@ class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
             with patch.dict(os.environ, {"AK_HOST_READINGS": json.dumps({k: v for k, v in (snap | patch_s).items() if v is not ...})}), patch.object(host, "kept_cpu", return_value=kept):
                 self.assertEqual(self.slots(since=since), want)
         self.assertEqual([self.slots(since=s) for s in (None, 0, -5, True, "900", float("nan"), 1600)], [20] * 7)
+        # Only the queue changes. Reuse one CPU sample without taking every turn on each read.
+        limit = functools.partial(gate.derived_heavy_limit, gate._room_readings(), 0, *COST,
+                                  unit=True, check=True, landing_since=900)
         (target := self.root / "outside.json").write_text(json.dumps({"run_id": "r1", "state": "queued", "slot_waiting": True, "queued_at": 900}))
         old, exp, q, rj, pid, me, live = self.now - 4.5 * gate.SLOT_POLL, self.now - 4 * gate.SLOT_POLL, config.RUNS / ".slots.queue", config.RUNS / "r1/run.json", 4242, {"boot": "b1", "ticks": 7}, [True]
         long_name = "r" * (os.pathconf(config.RUNS, "PC_NAME_MAX") + 1)
@@ -200,7 +203,8 @@ class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
                           *(lambda p=p, k=k: (self.write_waiter(), p.unlink(), p.symlink_to(target) if k == "s" else os.mkfifo(p)) for p in (rj, q) for k in ("s", "f")),
                           lambda: (self.write_waiter(queue=["r1", "r2"]), tail.unlink(missing_ok=True), tail.symlink_to(self.root, target_is_directory=True)),
                           lambda: (tail.unlink(missing_ok=True), self.write_waiter(), shutil.rmtree(config.RUNS / "r1"), (config.RUNS / "r1").symlink_to(self.root, target_is_directory=True))):
-                self.assertEqual((setup(), self.slots())[1], 20)
+                setup()
+                self.assertEqual(limit(), 20)
             orig, rw = config.read_regular, lambda p, d: ((t := p.with_suffix(".tmp")).write_text(json.dumps(json.loads(p.read_text()) | d)), t.replace(p))
             head_muts = (*(lambda d=d: rw(rj, d) for d in ({"state": "running", "slot_waiting": False}, {"state": "passed"}, {"queued_at": 950.0}, {"run_id": "other"}, {"slot_waiting": 1})),
                          rj.unlink, lambda: rj.write_text("{"), lambda: (rj.unlink(), rj.symlink_to(target)), lambda: (rj.unlink(), os.mkfifo(rj)))
@@ -217,9 +221,9 @@ class SharedDemandAdmission(SharedDemandFixture, unittest.TestCase):
                         act()
                     return data
                 with patch.object(config, "read_regular", side_effect=mutate):
-                    self.assertEqual((self.slots(), seen[0] >= n), (20, True))
+                    self.assertEqual((limit(), seen[0] >= n), (20, True))
             self.now, live[0] = 1000.0, True
-            self.assertEqual([self.write_waiter(**ok) or self.slots() for ok in (
+            self.assertEqual([self.write_waiter(**ok) or limit() for ok in (
                 {"drop": ("run_depth",)}, {"run_depth": None}, {"pid": 12345}, {"pid": pid, "process_identity": me})], [9, 9, 9, 9])
         (self.worker_dir / "cpu.weight").write_text("1\n")
         self.assertEqual(self.slots(), 14)
