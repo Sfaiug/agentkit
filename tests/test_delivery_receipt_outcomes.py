@@ -301,6 +301,24 @@ class DeliveryReceipts(Sandbox):
             self.assertEqual(verification_selection.compare(1),
                              dict(expected, extra=dict.fromkeys(extra, 0)))
 
+    def test_a_damaged_case_suffix_cannot_turn_into_a_file_match(self):
+        self.failed_tip()
+        self.approve("older")
+        self.propose(["bad.t::good"], "older")
+        self.approve()
+        for suffix in ("\0tail", "\nworker.t", "\ufffd", "\ud800", "é" * 2048):
+            for key in ("tests", "path_matches", "reference_matches"):
+                with self.subTest(key=key, suffix=suffix[:10]):
+                    name = "fee.t#case" + suffix
+                    entry = name if key == "reference_matches" else {"name": name}
+                    self.propose(["worker.t"], **{key: [entry]})
+                    found = verification_selection.compare(1)
+                    self.assertEqual((found["observed"], found["selected"], found["choices"]), (1, 1, 1))
+                    self.assertFalse(any(found["extra"].values()))
+        self.propose(["fee.t#café", "./worker.t"])
+        found = verification_selection.compare(1)
+        self.assertEqual((found["observed"], found["selected"], found["choices"]), (2, 2, 3))
+
     def test_a_receipt_or_check_that_does_not_match_leaves_its_run_unknown(self):
         self.failed_tip()
         self.approve()

@@ -113,4 +113,14 @@ def _files(items, objects):
     """Digests of the files `items` name, each spelled as recorded and folded as an alert's is."""
     if type(items) is not list:
         raise ValueError("not a list of names")
-    return landing_history._digests(land._file(item["name"] if objects else item) for item in items)
+
+    def file(name):
+        # Folding a case can hide the only sign of a damaged or oversized label.
+        if "\ufffd" in name or name.splitlines() != [name]:
+            raise ValueError("invalid test name")
+        path = land._file(name)
+        if path != name:
+            landing_history._digests([name])
+        return path
+
+    return landing_history._digests(file(item["name"] if objects else item) for item in items)
