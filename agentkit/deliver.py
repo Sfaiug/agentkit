@@ -1769,7 +1769,7 @@ def land(lp, upstream, verify, deliver):
             _merge_step(lp)
         with merge_lock(lp, upstream):
             gitcall.fetch(lp.wt, "origin", "--prune", check=True)
-            tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
+            tip = gitcall.upstream_tip(lp.wt, upstream)
             if tip != lp.base_sha:
                 return roundloop.park_waiting(lp, f"{upstream} changed since verification",
                                     upstream, lp.base_sha)

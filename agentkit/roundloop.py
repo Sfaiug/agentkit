@@ -2962,11 +2962,10 @@ def integrate(lp, upstream, *, tip=None):
         rc, out = gitcall.fetch(lp.wt, "origin", "--prune")
         if rc != 0:
             return note(lp, f"git fetch origin failed: {out[-400:]}", failed=True)
-        if not gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{upstream}^{{commit}}",
-                   check=False):
+        tip = gitcall.upstream_tip(lp.wt, upstream, check=False)
+        if not tip:
             return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
                         failed=True)
-        tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
     how = lp.integration_how = how_to_integrate(lp)
     try:
         pre_identity = gitcall.commit_identity(lp.wt)
@@ -3210,7 +3209,7 @@ def final_check(lp, upstream):
     """
     from . import gate  # here, not at the top: it reaches run
     if not lp.state.get("target_sha"):
-        lp.state["target_sha"] = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}", check=False) or None
+        lp.state["target_sha"] = gitcall.upstream_tip(lp.wt, upstream, check=False) or None
     try:
         now = gitcall.git(lp.wt, "rev-parse", "HEAD")
     except (gitcall.Stopped, config.Error):
@@ -3268,7 +3267,9 @@ def final_check(lp, upstream):
         ok = ok_every and ok_once
         text = "\n\n".join(part.strip() for part in (text_every, text_once) if part.strip())
         if ok and (failure := suite_times.refusal(
-                lp.wt, lp.state.get("target_sha") or upstream, suite, timings)):
+                lp.wt,
+                lp.state.get("target_sha") or (lambda: gitcall.upstream_tip(lp.wt, upstream)),
+                suite, timings)):
             ok = False
             text += "\n\n" + failure
         if (not clean or gitcall.commit_identity(lp.wt) != identity
