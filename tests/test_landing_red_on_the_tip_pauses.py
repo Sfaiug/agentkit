@@ -637,6 +637,23 @@ class RedOnTheTip(unittest.TestCase):
                 recheck()
         self.assert_cleaned()
 
+    def test_a_same_named_tag_does_not_shadow_the_fetched_target_branch(self):
+        self.declare(NAMING)
+        first = self.member()
+        run.git(self.repo, "tag", "origin/main", self.base)
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        with patch.object(gate, "derived_heavy_limit", return_value=2), patch.object(land, "_blame_tip"):
+            land.check_line(self.turn)
+        branch = run.git(self.repo, "show-ref", "--verify", "--hash", "refs/remotes/origin/main")
+        self.assertNotEqual(branch, self.base)
+        self.assertNotIn("land", self.wait(first))
+        self.assertEqual(len(self.prepared), 1)
+        self.assertEqual(record.read_state(self.prepared[0][0])["repair_tip"], branch)
+        state = record.read_state(first)
+        self.assertEqual(land._fetch_target(state)[2], branch)
+        self.assertEqual(land._fetch_target(state, merged=True)[2], branch)
+        self.assert_cleaned()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

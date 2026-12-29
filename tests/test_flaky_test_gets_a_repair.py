@@ -196,5 +196,29 @@ class FlakyTestGetsARepair(test_lander.LanderFixture, unittest.TestCase):
         self.seen("one", flaky=[f"{TEST}::test_a"])
         self.assertEqual(self.launch.call_count, 1)
 
+    def test_a_same_named_tag_does_not_shadow_flaky_repair_tip_or_hold(self):
+        tag = run.git(self.repo, "rev-parse", "HEAD")
+        run.git(self.repo, "tag", "origin/main", tag)
+        self.merge("docs.md")
+        branch = run.git(self.repo, "show-ref", "--verify", "--hash", "refs/remotes/origin/main")
+        self.assertNotEqual(branch, tag)
+        self.seen("one")
+        self.seen("two")
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual(self.launch.call_args.args[2]["repair_tip"], branch)
+        # An edit to TEST on origin/main releases the hold even though the tag still matches branch.
+        self.merge(TEST)
+        edited = run.git(self.repo, "show-ref", "--verify", "--hash", "refs/remotes/origin/main")
+        self.now += 1
+        self.seen("three")
+        self.seen("four")
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(self.launch.call_args.args[2]["repair_tip"], edited)
+        # With no further edit on origin/main, a tag differing on TEST does not release the hold.
+        self.now += 1
+        self.seen("five")
+        self.seen("six")
+        self.assertEqual(self.launch.call_count, 2)
+
 if __name__ == "__main__":
     unittest.main()
