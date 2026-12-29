@@ -15,6 +15,7 @@ is written (`writing`, `connect`) among it.
 import contextlib
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -30,7 +31,7 @@ SLOT_LAUNCH_ENV = "AK_SLOT_LAUNCH"
 # How far history.db's WAL grows before the tick moves it into the database (`checkpoint`), and
 # what a commit beginning it anew cuts its file back to: a file past it holds that much unmoved.
 WAL_MAX = 4 * 1024 * 1024
-# Waiters with 0 < r < PROBE_PARTS runs ahead look after r steps, capping added reads per poll.
+# Ordinary probes divide a poll into five steps. Only a moving line gets more.
 PROBE_PARTS = 5
 _KEPT = {}      # the history.db this process writes -> its connection there (`_keep`)
 
@@ -80,15 +81,58 @@ def places_ahead(queue, run_id, now, poll):
 def offset(queue, run_id, poll):
     """How far into each interval on the clock the run polls, its place's share of the line: runs
     at different places in it poll at different moments.  None when the queue does not list it."""
-    return _position(queue, run_id, poll)[0]
+    return _position(_load(queue), run_id, poll)[0]
 
 
-def _position(queue, run_id, poll):
+def _position(saved, run_id, poll):
     try:
-        waiting = list(map(str, _load(queue)["queue"]))
-        return poll * waiting.index(run_id) / len(waiting), waiting.index(run_id)
+        waiting = saved["queue"]
+        place = list(map(str, waiting)).index(run_id)
     except (ValueError, KeyError, TypeError):
         return None, None
+    return poll * place / len(waiting), place
+
+
+class _Integer(str):
+    """Keep arbitrary integer digits for offsets, distinct from quoted numbers for timing."""
+
+
+def _schedule_fields(pairs):
+    saved = dict(pairs)
+    if len(saved) != len(pairs):
+        saved.pop("took", None)  # Keep the ordinary offset even when the hint is ambiguous.
+    return saved
+
+
+def _schedule(queue, run_id, poll):
+    saved = _load(queue, parse_int=_Integer, object_pairs_hook=_schedule_fields)
+    at, place = _position(saved, run_id, poll)
+    if at is None:
+        return poll, None, PROBE_PARTS
+    now = time.time()
+    return poll - (now - at) % poll, place, _probe_parts(saved, place, now, poll)
+
+
+def _valid_ids(waiting):
+    return all(type(each) is str and each for each in waiting) and len(set(waiting)) == len(waiting)
+
+
+def _probe_parts(saved, place, now, poll):
+    # Across a fixed line, p parts cost at most (p - 1) + ... + 1 extra reads.
+    waiting = saved["queue"]
+    parts = math.isqrt(2 * len(waiting))
+    if parts <= PROBE_PARTS or not 0 < place < parts:
+        return PROBE_PARTS
+    took = saved.get("took")
+    if not isinstance(waiting, list) or not isinstance(took, list) or not took:
+        return PROBE_PARTS
+    timing = saved.get("at"), saved.get("last_in"), took[-1]
+    if not all(type(value) in (float, _Integer) for value in timing):
+        return PROBE_PARTS
+    at, last_in, latest = map(float, timing)
+    if 0 <= now - last_in < poll and last_in <= at <= now and 0 <= latest < poll and _valid_ids(waiting):
+        return parts
+    return PROBE_PARTS
 
 
 def _strict(pairs):
@@ -106,19 +150,17 @@ def _promoted(queue, run_id, poll):
     try:
         at, waiting = saved["at"], saved["queue"]
         return (type(at) in (int, float) and 0 <= time.time() - at < stale_after(0, poll)
-                and isinstance(waiting, list) and waiting[:1] == [run_id]
-                and all(isinstance(each, str) and each for each in waiting)
-                and len(set(waiting)) == len(waiting))
+                and isinstance(waiting, list) and waiting[:1] == [run_id] and _valid_ids(waiting))
     except (KeyError, TypeError, OverflowError):
         return False
 
 
-def sleep_poll(queue, run_id, poll, delay, place):
-    """Sleep `delay` until the scheduled poll; with `0 < place < PROBE_PARTS` runs ahead at that
-    read, look first after `place` steps of `poll / PROBE_PARTS` and then each step strictly
+def sleep_poll(queue, run_id, poll, delay, place, parts=PROBE_PARTS):
+    """Sleep `delay` until the scheduled poll. With `0 < place < parts` runs ahead at that
+    read, look first after `place` steps of `poll / parts` and then each step strictly
     before the deadline, returning that deadline once one finds it `_promoted`."""
-    step, deadline = poll / PROBE_PARTS, time.monotonic() + delay
-    for look in range(PROBE_PARTS - place if place and 0 < place < PROBE_PARTS else 0):
+    step, deadline = poll / parts, time.monotonic() + delay
+    for look in range(parts - place if place and 0 < place < parts else 0):
         wait = step if look else place * step
         if deadline - time.monotonic() <= wait:
             break
@@ -309,9 +351,8 @@ def main(argv):
     while True:
         # Polled from when each came back, the waiters one install move brought back together
         # all saw the next at one poll: 62 came back within five seconds, 1.7 G (29 Oct 2026).
-        at, place = _position(queue, run_id, poll)
-        delay = poll if at is None else poll - (time.time() - at) % poll
-        deadline = sleep_poll(queue, run_id, poll, delay, place)
+        delay, place, parts = _schedule(queue, run_id, poll)
+        deadline = sleep_poll(queue, run_id, poll, delay, place, parts)
         wake = deadline is not None or not behind_first(queue, run_id, time.time, poll)
         if not wake and version:
             # Git can take seconds. Never hold recovery across it or trust a read from before it.

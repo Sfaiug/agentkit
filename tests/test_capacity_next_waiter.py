@@ -1,8 +1,9 @@
-"""Lightweight waiters within PROBE_PARTS of the front look after their place's steps and then each
+"""Lightweight waiters near the front look after their place's steps and then each
 step before their ordinary poll, bounding extra reads across static lines while keeping normal
 polls and accounting unchanged.  Offline: injected clocks, temporary queue and history files, no
 real-time assertions."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -46,8 +47,8 @@ class NextLightweightWaiter(unittest.TestCase):
         self.enterContext(patch.object(config, "HOME", self.root))
         self.enterContext(patch.dict(os.environ, {}))
 
-    def write_queue(self, at, line):
-        self.queue.write_text(json.dumps({"at": at, "queue": line}), encoding="utf-8")
+    def write_queue(self, at, line, **timing):
+        self.queue.write_text(json.dumps({"at": at, "queue": line, **timing}), encoding="utf-8")
 
     def pair(self, tag, start):
         run_id = f"20990101-0001-acme-{tag}"
@@ -87,6 +88,51 @@ class NextLightweightWaiter(unittest.TestCase):
                 self.assertEqual((clock.sleeps, heads), ([interval / 5] * probes, []))
                 self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], waited, places=6)
                 self.assertEqual(execs, [(LAUNCH[0], list(LAUNCH), f"{BASE} {clock.mono}")])
+
+    def test_moving_burst_notice(self):
+        line = [f"20990101-00{n:02d}-acme-burst" for n in range(100)]
+        for place in (1, 2, 4, 6):
+            run_id, start = line[place], BASE + 30.0 * place / len(line)
+            history.start_run(run_id, repo="acme", started_at=start)
+            self.write_queue(start, line, last_in=int(start), took=[35, 0])
+            clock = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, line[place:])))
+            execs = self.run_waiter(run_id, 30, clock, since=start)
+            waited = place * (30.0 / 14)
+            self.assertEqual(clock.sleeps, [waited])
+            self.assertAlmostEqual(history.get(run_id)["slot_wait_seconds"], waited)
+            self.assertEqual(execs[0][2], f"{BASE} {start + waited}")
+
+        # All start at their offsets within one poll of the same admission. Each has one
+        # position read and one ordinary poll, plus 13 + 12 + ... + 1 probes across the line.
+        self.write_queue(BASE, line, last_in=BASE, took=[0.7])
+        extra = 0
+        for place, run_id in enumerate(line[1:], 1):
+            start = BASE + 30.0 * place / len(line)
+            clock = FakeClock(start, FakeClock.advance)
+            with patch("builtins.open", wraps=open) as opened, patch.object(waiter, "count", return_value=start):
+                self.run_waiter(run_id, 30, clock, since=start, version="old", head_fn=lambda _: "new")
+            self.assertAlmostEqual(clock.mono, start + 30)
+            self.assertEqual(opened.call_count - 2, max(0, 14 - place))
+            extra += opened.call_count - 2
+        self.assertEqual(extra, 91)
+
+        start = BASE + 30.0 / len(line)
+
+        def ordinary(at=start, **timing):
+            with self.subTest(at=at, timing=timing):
+                self.write_queue(at, line, **timing)
+                clock = FakeClock(start, lambda c, s: (c.advance(s), self.write_queue(c.wall, line[1:])))
+                self.run_waiter(line[1], 30, clock, since=start)
+                self.assertEqual(clock.sleeps, [6.0])
+
+        ordinary()
+        ordinary(last_in=start)
+        ordinary(took=[0])
+        for stamp in (start - 30, start + 1, str(start)):
+            ordinary(at=stamp, last_in=start, took=[1])
+            ordinary(last_in=stamp, took=[1])
+        for took in ([], [1, 30], [-1], [True], ["1"], "1", [float("nan")]):
+            ordinary(last_in=start, took=took)
 
     def test_several_promotions_in_one_poll(self):
         line = [f"20990101-000{n}-acme-fast" for n in range(6)]
@@ -146,13 +192,14 @@ class NextLightweightWaiter(unittest.TestCase):
                                   waited, [str(self.queue)] * opens))
 
     def test_bounded_cheap_probes_for_short_and_long_lines(self):
-        for size, expected_extra in ((2, 4), (5, 10), (12, 10)):
+        timings = ({}, {"last_in": BASE, "took": [0.7]})
+        for (size, expected_extra), timing in itertools.product(((2, 4), (5, 10), (12, 10)), timings):
             line = [f"20990101-00{n:02d}-acme-line{size}" for n in range(size)]
             extra = 0
             for idx in range(1, size):
-                with self.subTest(size=size, place=idx):
+                with self.subTest(size=size, place=idx, timing=timing):
                     run_id, start = line[idx], BASE + 30.0 * idx / size
-                    self.write_queue(start, line)
+                    self.write_queue(start, line, **timing)
                     counts, heads, connects = [], [], []
                     clock = FakeClock(start, lambda clk, s: (clk.advance(s), self.write_queue(clk.wall, line)))
                     with patch("builtins.open", wraps=open) as opened, \
