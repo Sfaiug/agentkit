@@ -6,6 +6,8 @@ flake note naming the helper. One that names none runs whole here. Offline: the 
 import io
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -125,6 +127,35 @@ class MacHandsBackTheNames(unittest.TestCase):
         named.unlink()
         named.symlink_to(self.fake / "sysctl")    # a file of the Mac's own
         self.assertEqual(helper.failed(away, "1/1"), [])
+
+    def test_read_error_cannot_supply_a_test_list(self):
+        away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
+        out = self.root / "key" / "ak-key-1-1.out"
+        out.mkdir(parents=True)
+        real_cat = shutil.which("cat")
+        self.assertIsNotNone(real_cat)
+        cat = self.fake / "cat"
+        cat.write_text(
+            "#!/bin/bash\n"
+            'case "$1" in\n'
+            '  */flaky) exit 1 ;;\n'
+            '  */failed) printf "partial\\n"; exit 1 ;;\n'
+            f'  *) exec {shlex.quote(real_cat)} "$@" ;;\n'
+            "esac\n"
+        )
+        cat.chmod(0o755)
+        (out / "flaky").write_text("tests/test_b.py\n")
+        (out / "failed").write_text("tests/test_a.py\n")
+        (out / "ran").write_text("tests/test_a.py\n\ntests/test_a.py\n")
+        self.assertIsNone(helper.failed(away, "1/1", "flaky"))
+        self.assertIsNone(helper.failed(away, "1/1"))
+        self.assertEqual(helper.failed(away, "1/1", "ran"), ["tests/test_a.py"])
+        (out / "ran").write_text("")
+        self.assertEqual(helper.failed(away, "1/1", "ran"), [])
+        self.assertEqual(helper.failed(away, "1/1", "not-there"), [])
+        (out / "flaky").unlink()
+        (out / "flaky").symlink_to(self.fake / "sysctl")
+        self.assertEqual(helper.failed(away, "1/1", "flaky"), [])
 
     def test_each_piece_starts_with_no_names_and_a_folder_the_vm_writes(self):
         away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
