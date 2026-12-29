@@ -1569,6 +1569,134 @@ def add_worktree(repo, path, *args, mark=None):
     return code, out
 
 
+def _read_regular(path):
+    """Bytes of the regular file at `path` (never following a link or blocking on a FIFO)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            data = fh.read(METADATA_CAP + 1)
+        if len(data) > METADATA_CAP:
+            raise ValueError(f"oversized metadata file: {path}")
+        return data
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _clear_interrupted_worktree(common, wt):
+    """Remove a checkout and registration left at `wt` when an earlier start was cut off while
+    git made it: still locked as `MAKING`/`initializing`, or zeroed by a crash.  Completed
+    checkouts, user locks and registrations naming another path are left untouched."""
+    if wt.is_symlink():
+        return
+    wt_real = os.path.realpath(wt)
+    dot = wt / ".git"
+    def _empty_file(path, *, missing=False):
+        try:
+            return _read_regular(path) == b""
+        except FileNotFoundError:
+            return missing
+        except (OSError, ValueError):
+            return False
+
+    dot_empty = _empty_file(dot)
+
+    def _numbered(name):
+        if not name.startswith(wt.name):
+            return False
+        suffix = name[len(wt.name):]
+        return not suffix or (suffix.isascii() and suffix.isdigit())
+
+    def _interrupted_admin(admin):
+        """'named' if this interrupted registration explicitly names `wt`, 'crashed' if zeroed
+        under `wt.name` (or a numbered suffix), else ''."""
+        try:
+            gitdir = _read_regular(admin / "gitdir")
+        except (OSError, ValueError):
+            return ""
+        try:
+            lock = _read_regular(admin / "locked").removesuffix(b"\n").removesuffix(b"\r")
+        except FileNotFoundError:
+            lock = None
+        except (OSError, ValueError):
+            return ""
+        if lock not in (None, b"", MAKING.encode(), b"initializing"):
+            return ""
+        if gitdir == b"":
+            # Power loss before flush can leave every new admin file zero-length.  Live git
+            # writes "initializing" to `locked` before opening `gitdir`, and writes `gitdir`
+            # before changing `locked` to `MAKING` or creating `HEAD`/`commondir`.
+            if not _numbered(admin.name):
+                return ""
+            if lock in (b"", MAKING.encode()) or any(_empty_file(admin / name) for name in ("HEAD", "commondir")):
+                return "crashed"
+            return ""
+        parent, slash, name = os.fsdecode(gitdir.removesuffix(b"\n").removesuffix(b"\r")).rpartition("/")
+        if not slash or name != ".git" or os.path.realpath(os.path.join(admin, parent + slash)) != wt_real:
+            return ""
+        if lock in (MAKING.encode(), b"initializing"):
+            return "named"
+        # Empty `locked` can be `git worktree lock` with no reason; only treat as crashed when
+        # essential metadata is also missing or zeroed.
+        if lock == b"" and (dot_empty or _empty_file(admin / "HEAD", missing=True)
+                            or _empty_file(admin / "commondir", missing=True)):
+            return "named"
+        return ""
+
+    stale, named_wt = [], False
+    try:
+        with os.scandir(common / "worktrees") as it:
+            entries = list(it)
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        admin = Path(entry.path)
+        kind = _interrupted_admin(admin)
+        if kind:
+            stale.append(admin)
+            if kind == "named":
+                named_wt = True
+
+    stale_reals = {os.path.realpath(admin) for admin in stale}
+    # Remove `wt` before its registration so a cut-off cleanup stays identifiable on retry.
+    if not wt.is_symlink() and wt.is_dir():
+        remove_wt = False
+        if not os.path.lexists(dot):
+            if named_wt:
+                remove_wt = True
+            else:
+                try:
+                    with os.scandir(wt) as it:
+                        remove_wt = next(it, None) is None
+                except OSError:
+                    remove_wt = False
+        elif dot_empty:
+            remove_wt = True
+        else:
+            try:
+                raw = _read_regular(dot).removesuffix(b"\n").removesuffix(b"\r")
+            except (OSError, ValueError):
+                raw = b""
+            if raw.startswith(b"gitdir: "):
+                target = os.fsdecode(raw[len(b"gitdir: "):])
+                if target and os.path.realpath(os.path.join(wt, target)) in stale_reals:
+                    remove_wt = True
+        if remove_wt:
+            shutil.rmtree(wt, ignore_errors=True)
+
+    if not os.path.lexists(wt):
+        for admin in stale:
+            shutil.rmtree(admin, ignore_errors=True)
+
+
 def make_worktree(repo, run_id, slug, base):
     # The name has to be free on the remote too: two runs that picked the same one locally both
     # push it, and the second is rejected with `stale info` after its work has passed -- a PASS
@@ -1590,10 +1718,11 @@ def make_worktree(repo, run_id, slug, base):
         pass
     # Every run's record read before the lock, so that under it only one changed since is opened.
     run_record.branches(repo)
+    common = common_dir(repo, env=env)
     # One run names a branch at a time, the repository's `refs` locked from the look to the
     # branch made: two runs of one title started together would both find a name free, and the
     # second fail to make it.  Its checkout comes after, so a slow one holds no other run.
-    refs = os.open(common_dir(repo, env=env) / "refs", os.O_RDONLY | os.O_DIRECTORY)
+    refs = os.open(common / "refs", os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(refs, fcntl.LOCK_EX)
         # A name a run's record holds stays that run's once its branch is gone: an ending takes
@@ -1609,10 +1738,7 @@ def make_worktree(repo, run_id, slug, base):
     finally:
         os.close(refs)
     wt = config.WT / run_id
-    # Left where an earlier start of this run was cut off while git made its checkout: no record
-    # named it, so nobody worked in it, and git makes none where one is or is still registered.
-    for left in (wt, common_dir(repo, env=env) / "worktrees" / run_id):
-        shutil.rmtree(left, ignore_errors=True)
+    _clear_interrupted_worktree(common, wt)
     code, out = add_worktree(repo, wt, branch)
     if code:
         raise config.Error(f"git worktree add {wt} failed in {repo}: {out}")

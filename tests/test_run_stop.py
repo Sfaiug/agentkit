@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -999,9 +1000,9 @@ class RunStop(Sandbox):
         self.assertEqual(left, "", "the unrecorded branch survived its abort")
 
     def test_a_start_cut_off_while_git_made_its_checkout_hinders_no_later_one(self):
-        repo, run_id = self.repo(), "20260101-0900-stop-cut"
         for crashed in (False, True):
             with self.subTest(crashed=crashed):
+                repo, run_id = self.repo(), f"20260101-0900-stop-cut-{int(crashed)}"
                 wt, _ = run.make_worktree(repo, run_id, "cut", "main")
                 (wt / "half").touch()
                 admin = repo / ".git/worktrees" / run_id
@@ -1012,6 +1013,50 @@ class RunStop(Sandbox):
                 again, branch = run.make_worktree(repo, run_id, "cut", "main")
                 self.assertEqual((again, run.git(wt, "status", "--short", "--branch")), (wt, f"## {branch}"))
                 self.assertEqual([path.name for path in admin.parent.iterdir()], [run_id])
+
+    def test_interrupted_checkout_cleanup_leaves_other_and_completed_checkouts_intact(self):
+        repo, run_id = self.repo(), "20260101-0900-stop-keep"
+        # A moved checkout keeps the old registration name; making a new checkout at the old path
+        # must leave the moved checkout's branch and staged-only files untouched.
+        wt, _ = run.make_worktree(repo, run_id, "keep", "main")
+        moved = self.root / "saved"
+        run.git(repo, "worktree", "move", str(wt), str(moved))
+        (moved / "notes").write_text("staged only")
+        run.git(moved, "add", "notes")
+        (moved / "notes").unlink()
+        before = (run.git(moved, "branch", "--show-current"), run.git(moved, "ls-files", "--stage"))
+        again, _ = run.make_worktree(repo, run_id, "keep", "main")
+        self.assertEqual((run.git(moved, "branch", "--show-current"),
+                          run.git(moved, "ls-files", "--stage")), before)
+        # A completed checkout (unlocked, locked with no reason, or locked with a user reason) is
+        # never overwritten even when no run record names it.
+        (again / "draft").write_text("keep me")
+        for lock_args in (None, (), ("--reason", "keep for inspection")):
+            with self.subTest(lock_args=lock_args):
+                if lock_args is not None:
+                    run.git(repo, "worktree", "lock", *lock_args, str(again))
+                with self.assertRaises(config.Error):
+                    run.make_worktree(repo, run_id, "keep", "main")
+                self.assertEqual((again / "draft").read_text(), "keep me")
+                if lock_args is not None:
+                    run.git(repo, "worktree", "unlock", str(again))
+
+    def test_interrupted_checkout_with_numbered_registration_recovers(self):
+        for missing_wt in (False, True):
+            with self.subTest(missing_wt=missing_wt):
+                repo, run_id = self.repo(), f"20260101-0900-stop-num-{int(missing_wt)}"
+                other = self.root / f"other-{int(missing_wt)}" / run_id
+                run.git(repo, "worktree", "add", "-b", "draft", str(other), "main")
+                wt = config.WT / run_id
+                run.git(repo, "worktree", "add", "--no-checkout", "--lock", "--reason", gitcall.MAKING,
+                        "-b", "ak/num", str(wt), "main")
+                self.assertIn(f"/worktrees/{run_id}1", (wt / ".git").read_text())
+                run.git(repo, "worktree", "remove", str(other))
+                if missing_wt:
+                    shutil.rmtree(wt)
+                again, branch = run.make_worktree(repo, run_id, "num", "main")
+                self.assertEqual((again, run.git(again, "branch", "--show-current")), (wt, branch))
+                self.assertEqual([path.name for path in (repo / ".git/worktrees").iterdir()], [run_id])
 
     def test_settled_treats_a_stopped_review_as_done(self):
         from agentkit import watch as watch_mod
