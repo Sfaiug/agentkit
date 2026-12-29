@@ -319,7 +319,9 @@ def costs(root, paths, times):
     return {name: times.get(name, size * rate) for name, size in sizes.items()}
 
 
-def main(root, others=None):
+def main(root, others=None, *, early=()):
+    """Run this piece's files. `early`, the same test IDs in every piece's process, have a whole
+    run's first pieces to themselves (`shares`) once the record holds any file's seconds."""
     try:
         number, total = shard()
     except ValueError as exc:
@@ -348,7 +350,8 @@ def main(root, others=None):
                               and (only is None or str(path.relative_to(root)) in only)), times)
     if only is None:
         # Exclude everything smoke runs before dividing the rest, regardless of its piece.
-        owners = shares(cost, total)
+        # With no file measured the costs are bytes, no work to divide pieces by.
+        owners = shares(cost, total, early=early if cost.keys() & times.keys() else ())
         cost = {test: seconds for test, seconds in cost.items() if owners[test] == number}
     todo = sorted(cost, key=lambda name: -cost[name])
     # One bytecode cache for the piece: each file compiling all of agentkit again cost
