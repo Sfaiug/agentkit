@@ -160,7 +160,7 @@ def from_refusal(task_path, from_branch, repo, no_worktree):
     if no_worktree:
         return (f"{task_path}: from: needs a worktree; "
                 "drop --no-worktree so the run gets its own checkout")
-    if not git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{from_branch}", check=False):
+    if not gitcall.base_tip(repo, f"refs/heads/{from_branch}", check=False, env=gitcall.base_env(repo)):
         return f"{task_path}: from: {from_branch!r} is not a local branch"
     return None
 
@@ -334,17 +334,20 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 code, out = fetch_branches(repo)
             except Stopped as stop:
                 code, out = None, str(stop)
-            spelled = meta.get("base") or default_base(repo, log)
+            if spelled := meta.get("base"):
+                ref = spelled
+            else:
+                spelled, ref = gitcall.default_branch(repo, log)
             # where the PR goes: a run cut from `dev` can still be meant for `main`.  Every later
             # step reads both as `<b>` or `origin/<b>`, so a full ref name is kept as the latter
             base, target = (re.sub(r"^refs/(heads|remotes/origin)/", "origin/", spelling)
                             for spelling in (spelled, meta.get("target") or spelled))
-            name = base.removeprefix("origin/")
-            # the tracking ref named in full, as `origin/main` could be a tag
-            ref = f"refs/remotes/origin/{name}"
+            name = gitcall.branch_name(ref)
             env = gitcall.base_env(repo)
-            if code == 0 and git_out(repo, "show-ref", "--verify", "--quiet", ref, env=env)[0] != 0:
-                code, out = 1, f"origin has no branch {name}"
+            if code == 0:
+                base_sha = gitcall.upstream_tip(repo, f"origin/{name}", check=False, env=env)
+                if not base_sha:
+                    code, out = 1, f"origin has no branch {name}"
             fetched = code == 0
             if code != 0:
                 # git's reason is its first line; the rest is advice
@@ -357,9 +360,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                   f"only on origin's tip: {why}")
                 log(f"WARN could not fetch {name} from origin; basing this run on the local "
                     f"{spelled}: {why}")
-                ref = spelled
-            # a branch name moves with the executor's commits, so pin the diff to the commit it names
-            base_sha = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
+                base_sha = gitcall.base_tip(repo, ref, local_fallback=True, env=env)
             if from_branch:
                 # the change continues on that branch: the run the branch belongs to names it,
                 # and the rounds earlier runs spent on it are spent
@@ -371,14 +372,14 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     if why:
                         raise config.Error(f"{task_path}: {why}")
             if opts["--no-worktree"]:
-                wt, branch = repo, git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=env)
+                wt, branch = repo, gitcall.current_branch(repo, env)
                 log(f"no worktree: working directly in {wt} on {branch}")
-            elif from_branch:
+            else:
                 # A relaunch from a stopped or blocked run's committed work: the new
                 # checkout starts where that branch left off before taking in `target`.
-                wt, branch = make_worktree(repo, run_dir.name, slugify(title), from_branch)
-            else:
-                wt, branch = make_worktree(repo, run_dir.name, slugify(title), base_sha)
+                start = (gitcall.base_tip(repo, f"refs/heads/{from_branch}", env=env)
+                         if from_branch else base_sha)
+                wt, branch = make_worktree(repo, run_dir.name, slugify(title), start)
         # run.json names the worktree before anything else can fail: a step that ends the run here
         # -- exclude_junk does -- would otherwise leave a worktree `ak run clean` cannot find
         state = stamp_origin({**receipt, "run_id": run_dir.name, "title": title, "task": str(task_path),
@@ -422,30 +423,29 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
             worktrees.drop_unrecorded_checkout(repo, wt, branch, log)
         raise
     if prior is None and state.get("from"):
-        upstream = target if target.startswith("origin/") else f"origin/{target}"
+        name = gitcall.branch_name(meta.get("target") or ref)
+        upstream = f"origin/{name}"
         source = upstream
         # Pin the commit so another worktree's fetch cannot move what this run takes in.
-        tip = git(wt, "rev-parse", "--verify", "--quiet",
-                  f"refs/remotes/{upstream}^{{commit}}", check=False)
+        env = gitcall.base_env(wt)
+        tip = gitcall.base_tip(wt, f"refs/remotes/{upstream}", check=False, env=env)
         if not tip:
-            name = upstream.removeprefix("origin/")
             source = f"local {name}"
-            tip = git(wt, "rev-parse", "--verify", "--quiet",
-                      f"refs/heads/{name}^{{commit}}", check=False)
+            tip = gitcall.base_tip(wt, f"refs/heads/{name}", check=False, env=env)
         if not tip:
             log(f"from: {upstream} unavailable; branch unchanged; "
                 f"{upstream} will be taken in at landing")
         else:
             log(f"from: merging {source} ({tip[:12]}) into {state['branch']} before round 1")
             try:
-                rc, out = git_out(wt, "merge", "--no-edit", tip)
+                rc, out = git_out(wt, "merge", "--no-edit", tip, env=env)
             except Stopped:
-                git(wt, "merge", "--abort", check=False)
+                git(wt, "merge", "--abort", check=False, env=env)
                 raise
             if rc != 0:
-                if not git(wt, "diff", "--name-only", "--diff-filter=U"):
+                if not git(wt, "diff", "--name-only", "--diff-filter=U", env=env):
                     raise config.Error(f"could not merge {source} before round 1: {out}")
-                git(wt, "merge", "--abort")
+                git(wt, "merge", "--abort", env=env)
                 log(f"from: {source} conflicts; merge aborted, branch unchanged; "
                     f"{upstream} will be taken in at landing")
             else:
@@ -1998,7 +1998,7 @@ def preflight(run_dir, opts, log, *, contract_checked=False, inherit_cwd=True, v
         if once:
             commands += f"{' ; ' if commands else ''}once: {' ; '.join(once)}"
         join_session_project(state.get("launched_session"))
-        branch = (git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=gitcall.base_env(repo))
+        branch = (gitcall.current_branch(repo, gitcall.base_env(repo))
                   if repo and opts["--no-worktree"]
                   else f"new ak/{slugify(title)} branch (unique suffix if needed)")
         action = (f"push {branch} to origin (fork if needed); PR into {target}; merge after PASS"

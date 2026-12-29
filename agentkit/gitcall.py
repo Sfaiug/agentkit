@@ -603,23 +603,34 @@ def base_env(repo):
 
 
 def default_base(repo, log):
-    """The repository's default branch -- what `origin/HEAD` points at -- as `origin/<branch>`.
+    """The default as `origin/<branch>`, or the current branch when there is no remote default."""
+    return default_branch(repo, log)[0]
 
-    Not the current branch: a run started while something else is checked out still belongs on,
-    and merges into, the branch the repo calls default.
-    """
+
+def branch_name(ref):
+    """Strip one namespace so `refs/heads/origin/main` keeps its full name `origin/main`."""
+    return re.sub(r"^(refs/heads/|(?:refs/remotes/)?origin/)", "", ref)
+
+
+def current_branch(repo, env):
+    return branch_name(head_branch(repo, env=env)) or "HEAD"
+
+
+def default_branch(repo, log):
+    """(Base name, exact ref). Git's --short changes the name when a tag looks like the branch."""
     env = base_env(repo)
     for attempt in (1, 2):
-        head = git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
+        head = git(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD",
                    check=False, env=env)
-        if head:
-            return head
+        if head.startswith("refs/remotes/origin/"):
+            return head.removeprefix("refs/remotes/"), head
         if attempt == 1:
             # a clone made before origin had a HEAD, or a remote added by hand: ask origin once
             git(repo, "remote", "set-head", "origin", "--auto", check=False, env=env)
-    current = git(repo, "rev-parse", "--abbrev-ref", "HEAD", env=env)
-    log(f"WARN {repo} has no origin/HEAD; basing this run on the current branch {current}")
-    return current
+    current = head_branch(repo, env=env) or "HEAD"
+    name = branch_name(current)
+    log(f"WARN {repo} has no origin/HEAD; basing this run on the current branch {name}")
+    return name, current
 
 
 def origin_default(repo):
@@ -631,12 +642,39 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def upstream_tip(repo, upstream, *, check=True):
+def upstream_tip(repo, upstream, *, check=True, env=None):
     """Exact commit at `upstream`'s remote-tracking ref, never a same-named tag."""
-    oid = git(repo, "show-ref", "--verify", "--hash", f"refs/remotes/{upstream}", check=check)
+    return ref_tip(repo, f"refs/remotes/{upstream}", check=check, env=env)
+
+
+def ref_tip(repo, ref, *, check=True, env=None):
+    oid = git(repo, "show-ref", "--verify", "--hash", ref, check=check, env=env)
     if not oid:
         return ""
-    return git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}", check=check)
+    return git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}", check=check, env=env)
+
+
+def base_tip(repo, spelling, *, local_fallback=False, check=True, env=None):
+    """Resolve literal branch names exactly, leaving revision expressions to Git."""
+    ref = f"refs/remotes/{spelling}" if spelling.startswith("origin/") else spelling
+    if local_fallback and not ref.startswith("refs/"):
+        local = f"refs/heads/{spelling}"
+        tip = ref_tip(repo, local, check=False, env=env)
+        if tip and not (len(spelling) == len(tip) and re.fullmatch("[0-9a-fA-F]+", spelling)):
+            # With ambiguity warnings on, Git prints no symbolic name for a tag and branch
+            # pair. Let Git distinguish that pair from a qualified revision like tags/v1.
+            chosen = git(repo, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify",
+                         "--symbolic-full-name", "--end-of-options", spelling, check=False, env=env)
+            if chosen in (local, f"refs/tags/{spelling}"):
+                return tip
+    if (not ref.startswith(("refs/remotes/origin/", "refs/heads/"))
+            or git_out(repo, "check-ref-format", ref, env=env)[0]):
+        return git(repo, "rev-parse", "--verify", f"{spelling}^{{commit}}", check=check, env=env)
+    # Only a run's short base can also name a local branch literally called origin/b.
+    if local_fallback and spelling.startswith("origin/"):
+        return (upstream_tip(repo, spelling, check=False, env=env)
+                or ref_tip(repo, f"refs/heads/{spelling}", check=check, env=env))
+    return ref_tip(repo, ref, check=check, env=env)
 
 
 def _listing(wt, *args, check=False, env=None):
@@ -732,14 +770,14 @@ def artifact_paths(labels, *listings):
     return set(exact.values())
 
 
-def head_branch(wt):
+def head_branch(wt, *, env=None):
     """The checked-out branch's full ref, or `""` when detached.
 
     `symbolic-ref --quiet` exits 0 at a symbolic ref, 1 with no output when detached, and
     another code when Git could not read HEAD: a failed read never reads as detached.
     """
     args = ("symbolic-ref", "--quiet", "HEAD")
-    code, out, err = tool_run(["git", "-C", str(wt), *args])
+    code, out, err = tool_run(["git", "-C", str(wt), *args], env=env)
     halted = stopped(code, err)
     if halted or code not in (0, 1) or (code == 0) != bool(out.strip()):
         raise (Stopped if halted else config.Error)(
@@ -1785,7 +1823,8 @@ def make_worktree(repo, run_id, slug, base):
                                      f"refs/heads/{branch}", check=False, env=env):
             suffix += 1
             branch = f"ak/{slug}-{suffix}"
-        git(repo, "branch", branch, base, env=env)
+        # A bare object ID lets git branch pick a tag named for that ID as the start point.
+        git(repo, "branch", branch, f"{base}^{{commit}}", env=env)
     finally:
         os.close(refs)
     wt = config.WT / run_id

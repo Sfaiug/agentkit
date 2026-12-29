@@ -437,6 +437,57 @@ class TidyRun(unittest.TestCase):
             self.start(0)
         tidied.assert_not_called()
 
+    def cheaper(self, *argv, **env):
+        return subprocess.run(
+            [REPO / "bin" / "ak", "cheaper", *argv], cwd=self.repo, text=True, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "STARTED": tempfile.mkdtemp(dir=self.root), **env})
+
+    def timed_cart(self, seconds):
+        self.commit({"runner.py": RUNNER, CART: str(seconds), "AGENTS.md":
+                     "---\ntests: python3 runner.py\n---\n"}, "main")
+
+    def test_the_branch_sets_the_time_even_when_a_tag_would_pass(self):
+        self.timed_cart(300)
+        for tag in ("origin/main", "refs/remotes/origin/main", "origin/team/dev"):
+            run.git(self.repo, "tag", tag)
+        self.commit({CART: "90"}, "main", "team/dev")
+        for seconds, code in ((72, 1), (60, 0)):
+            self.commit({CART: str(seconds)})
+            for name in (None, "main", "team/dev"):
+                with self.subTest(seconds=seconds, target=name):
+                    args = ("--target", name) if name else ()
+                    done = self.cheaper(*args, CART)
+                    self.assertEqual(done.returncode, code, done.stdout)
+                    self.assertIn(f"90 s on {name or 'main'}, {seconds} s here", done.stdout)
+        run.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        run.git(self.repo, "branch", "origin/main")
+        for args in ((), ("--target", "main")):
+            done = self.cheaper(*args, CART)
+            self.assertEqual(done.returncode, 2, done.stdout)
+
+    def test_a_target_expression_uses_origins_reflog(self):
+        self.timed_cart(240)
+        self.commit({CART: "45"}, "main")
+        self.commit({CART: "36"})
+        done = self.cheaper("--target", "HEAD@{0}", CART)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("45 s on HEAD@{0}, 36 s here", done.stdout)
+
+    def test_without_a_default_the_current_branch_can_be_named_origin_main(self):
+        run.git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        self.timed_cart(300)
+        run.git(self.repo, "switch", "-qc", "origin/main")
+        run.git(self.repo, "tag", "origin/main")
+        self.commit({CART: "90"})
+        run.git(self.repo, "tag", "HEAD", "HEAD^")
+        (self.repo / CART).write_text("72")
+        sibling = self.root / "other"
+        run.git(self.repo, "init", "-q", str(sibling))
+        done = self.cheaper(CART, GIT_DIR=str(sibling / ".git"))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("90 s on origin/main, 72 s here", done.stdout)
+
     def test_its_check_compares_both_sides_at_once(self):
         a, b, new = "tests/test_a.py", "tests/test_b.py", "tests/test_set up é.py"
         self.commit({"runner.py": RUNNER, a: "300", b: "180", "AGENTS.md":
@@ -456,10 +507,7 @@ class TidyRun(unittest.TestCase):
             with self.subTest(files):
                 run.git(self.repo, "checkout", "-qB", "fix-api", "origin/main")
                 self.commit(files)
-                done = subprocess.run(
-                    [REPO / "bin" / "ak", "cheaper", *argv], cwd=self.repo, text=True, timeout=60,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    env={**os.environ, "STARTED": tempfile.mkdtemp(dir=self.root)})
+                done = self.cheaper(*argv)
                 self.assertEqual(done.returncode, code, done.stdout)
                 self.assertIn(said, done.stdout)
                 self.assertNotRegex(done.stdout, r"(?m)^PASS  ")    # kept as no time of the suite's
