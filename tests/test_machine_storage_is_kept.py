@@ -4,7 +4,7 @@ accepting older probes without it, and `Hour` carries `storage` and `storage_fre
 import calendar, json, os, signal, socket, subprocess, sys, tempfile, unittest
 from contextlib import ExitStack, chdir
 from pathlib import Path
-from unittest.mock import ANY, patch
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -71,6 +71,7 @@ class MachineStorageIsKept(unittest.TestCase):
                 kw["stdin"] = subprocess.PIPE
                 super().__init__([sys.executable, "-ISB", "-c", "import sys; sys.stdin.read()"], **kw)
                 children.enter_context(self)
+                Stuck.spawned_pid = self.pid
 
             def communicate(self, timeout):
                 clock.return_value += timeout
@@ -100,7 +101,7 @@ class MachineStorageIsKept(unittest.TestCase):
                         patch.object(machines.time, "monotonic", return_value=0) as clock:
                     self.assertIsNone(machines._backing(machines.TIMEOUT))
                     self.assertEqual(clock.return_value, machines.TIMEOUT)
-                    kill.assert_called_once_with(ANY, signal.SIGKILL)
+                    kill.assert_called_once_with(Stuck.spawned_pid, signal.SIGKILL)
                 tick(None)
             tick(42)
 
