@@ -2,7 +2,7 @@
 
 Offline: /tmp, /proc and HOME are fixture-owned and the clock is injected.  A seat is named
 by its pid record, a headless turn by its stdout, the event stream ak launched it writing to,
-and a client neither names keeps only its own working directory's project.
+and a client neither names keeps only its own working directory's project and the numbered folders.
 """
 
 import json
@@ -111,6 +111,21 @@ class ScratchWithWorkers(Sandbox):
         self.assertEqual(self.collect(), {str(elsewhere)})
         self.assertFalse(elsewhere.exists())
         self.assertTrue(own.is_dir())
+
+    def test_an_open_sessions_numbered_scratch_stays(self):
+        seat = "7c0ffee0-0000-4000-8000-00000000acfe"
+        kept = self.scratch(None, "575448493178", "s")       # as Claude Code 2.1.358 names it
+        gone = [self.scratch(None, str(number) * 12, "s") for number in (1, 2)]
+        self.seat(seat)
+        self.now += DAY + 3600
+        self.assertEqual(self.collect(), set(map(str, gone)))
+        self.assertTrue(kept.is_dir())
+        # a client not named yet may have any of them
+        ended = self.scratch(None, "3" * 12, "s")
+        self.worker()
+        self.now += DAY + 3600
+        self.assertEqual(self.collect(), set())
+        self.assertTrue(ended.is_dir())
 
     def test_a_stream_a_client_only_reads_names_nothing(self):
         own = self.scratch(self.worker_cwd, "sess-resumed")
