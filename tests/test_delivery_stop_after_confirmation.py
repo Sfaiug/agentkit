@@ -22,10 +22,9 @@ from fixtures.akline import Line
 
 READINGS = json.dumps({"cpus": 64, "free_mb": 1100, "mem_total_mb": 1100})
 RAN = 'storage=$(git rev-parse --git-common-dir)\ntouch "$storage/ran-$(basename "$0")"\n'
-TESTS = {"t/1": RAN + 'until [ -e "$storage/ran-2" ]; do sleep 0.1; done\n'
-                     'test ! -f api.txt || { test -f retry.txt && test -f "$storage/ended-2"; }\n',
+TESTS = {"t/1": RAN + 'until [ -e "$storage/ran-2" ]; do sleep 0.1; done\ntest ! -f api.txt\n',
          "t/2": RAN + 'until [ -e "$storage/release" ] || { [ -e "$storage/ran-3" ] &&\n'
-                      '[ -e "$storage/ran-4" ]; }; do sleep 0.1; done\ntouch "$storage/ended-2"\n',
+                      '[ -e "$storage/ran-4" ]; }; do sleep 0.1; done\n',
          "t/3": RAN, "t/4": RAN}
 
 
@@ -57,8 +56,8 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"never {what}")
             time.sleep(0.1)
 
-    def red_beside_a_piece(self, files):
-        self.line.member({"api.txt": "x\n", **files})
+    def test_a_red_confirmed_alone_ends_the_pieces_started_and_starts_none_waiting(self):
+        self.line.member({"api.txt": "x\n"})
         lander = self.home.spawn("run", "--lander", self.line.line,
                                  env={"AK_HOST_READINGS": READINGS})
         self.until(lander, lambda: ("alone", "") in self.line.runs(), "test 1 run alone")
@@ -67,15 +66,6 @@ class AConfirmedRedStartsNoWaitingPiece(unittest.TestCase):
         self.assertEqual(sorted(self.started()), ["1/4", "2/4"])
         (self.line.rig.path / ".git" / "release").touch()
         self.assertEqual(lander.wait(timeout=300), 0, self.home.log("spawn-1.err").read_text())
-
-    def test_a_red_gone_once_the_started_pieces_ended_starts_those_held_back_and_lands(self):
-        self.red_beside_a_piece({"retry.txt": "x\n"})
-        self.assertIn("land", self.line.verdict(1))
-        self.assertEqual(self.line.runs().count(("alone", "")), 2)
-        self.assertEqual(sorted(self.started()), ["1/4", "1/4", "2/4", "3/4", "4/4"])
-
-    def test_a_red_confirmed_alone_ends_the_pieces_started_and_starts_none_waiting(self):
-        self.red_beside_a_piece({})
         fix = self.line.verdict(1)["fix"]
         self.assertEqual((fix["piece"], fix["tests"]), ("1/4", ["1"]), fix)
         # the member's two goes of test 1 alone, then the target tip's, which passes it

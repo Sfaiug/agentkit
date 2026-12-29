@@ -406,6 +406,9 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual((left.waiting, left.out, left.there), ([], {}, 0))
 
     def test_passing_alone_still_owes_the_whole_piece_after_its_siblings(self):
+        code, text = self.local_split(2, blamed=True)    # early failure, then a pass
+        self.assertEqual(self.raw["1/4"], [1, 2, 0, 0])
+        self.assertEqual(code, 0, text)
         code, text = self.local_split(0)
         self.assertEqual(self.calls[2], "alone")
         self.assertEqual(self.calls[-1], "1/4")

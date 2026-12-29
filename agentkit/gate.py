@@ -3809,7 +3809,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool:
             early = None
-            failed_alone, passed_alone = Counter(), set()
+            failed_alone, passed_alone = Counter(), []
             starts, helper_starts, first_shards = 0, 0, set()
 
             def over():
@@ -3969,10 +3969,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         starved.discard(shard)
                     if only and not killed and ran_to_end(code):
                         if code:
-                            failed_alone.update(tests or [(shard,)])
+                            failed_alone.update(tests)
                         passed = [test for test in only if test in ran and (
                             not code or tests and not _shown_run([test], [test], tests))]
-                        passed_alone.update(passed)
+                        passed_alone.extend(passed)
                         if flaky is not None:
                             flaky.extend(test for test in passed if test not in flaky)
                 except BaseException:
@@ -3986,7 +3986,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 return code, piece, killed, tests, ran
 
             def steady(tests):
-                return [test for test in tests if test not in passed_alone]
+                return [test for test in tests if not _in_tests(test, passed_alone)]
 
             def stands(result):
                 code, _, killed, tests, _ = result
@@ -3994,13 +3994,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             and set(steady(tests)) - set(known))
 
             def run_alone(shard, only):
-                """Repeat immediately while a new failure has been seen only once."""
-                while True:
-                    code, _, killed, tests, _ = result = attempt(shard, only, turn=True)
-                    if not code or killed or not ran_to_end(code) or not any(
-                            failed_alone[test] == 1 and test not in known
-                            for test in steady(tests or [(shard,)])):
+                # A runner may stop on a different test each time. Allow one repeat per
+                # requested name, never one per name it invents (e.g. a temporary path).
+                for go in range(len(only) + 1):
+                    code, piece, killed, tests, ran = result = attempt(shard, only, turn=True)
+                    if not code or killed or not ran_to_end(code):
                         return result
+                    new = [t for t in steady(tests) if t not in known and failed_alone[t] == 1]
+                    if not new and (tests or go):
+                        return result
+                return code, piece, killed, [t for t in steady(tests) if t not in new], ran
 
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
@@ -4388,7 +4391,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             break
                         # Only tests named in `AK_RAN` actually passed alone: a runner may skip
                         # an unknown or unloadable name and exit 0 (`unnamed`).
-                        ran_alone = [test for test in only if test in passed_alone]
+                        ran_alone = [test for test in only if _in_tests(test, passed_alone)]
                         if ran_alone:
                             # passing alone, they failed, then passed, whatever the piece does next
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
@@ -4396,7 +4399,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                        how))
                             passed = ran_alone
                         # one it did not run alone may fail there too: no go after the next
-                        only, left = None, left - 1 if set(only) <= passed_alone else 0
+                        only, left = None, left - 1 if len(ran_alone) == len(only) else 0
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
@@ -4518,6 +4521,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             last = [index for index in ours if f"{index + 1}/{count}" in silenced | starved]
             go_again([index for index in ours if index not in last])
             for index in last:
+                go_again([index])
+            # A sibling may have passed the test that stopped the helper repeats.
+            for index in sorted(set(named) - retried):
+                if sure() or over():
+                    break
+                results[index] = run_alone(f"{index + 1}/{count}", named[index][1])
                 go_again([index])
             started = {f"{index}/{count}": result
                        for index, result in enumerate(results, 1) if result}

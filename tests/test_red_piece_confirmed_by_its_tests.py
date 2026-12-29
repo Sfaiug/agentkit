@@ -154,16 +154,18 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual(flaky, NAMED[:1])
 
     def test_a_test_that_passed_alone_once_is_a_flake_whatever_it_does_later(self):
-        one, other = NAMED[:1], NAMED[1:]
-        # Failures by whole go of each piece, then (ran, failed) by go alone.
+        file, one, other = ["tests/test_acme.py"], NAMED[:1], NAMED[1:]
+        # Whole failures per piece, (ran, failed) per go alone, then confirmed red and flakes.
         cases = [
-            ([one] * 3, [], [(one, []), (one, one), (one, one)], []),
-            ([NAMED], [], [(NAMED, one), (NAMED, other)], []),
-            ([one], [one], [(one, one), (one, one), (one, [])], []),
+            ([one] * 3, [], [(one, []), (one, one), (one, one)], None, one),
+            ([NAMED], [], [(NAMED, one), (NAMED, other)], None, NAMED),
+            ([one], [one], [(one, one), (one, one), (one, [])], None, one),
+            ([file, one], [], [(file, one), (file, []), (one, one)], None, file),
+            ([file], [], [(file, one), (file, other)], [], []),    # changing name, red unnamed
             # stopped at its first failure, it told nothing of the other, which then failed once
-            ([NAMED], [], [(one, one), (NAMED, other), (NAMED, other)], other),
+            ([NAMED], [], [(one, one), (NAMED, other), (NAMED, other)], other, one),
         ]
-        for wholes, sibling, alone, blamed in cases:
+        for wholes, sibling, alone, red, flakes in cases:
             with self.subTest(wholes=wholes, alone=alone):
                 left = {"1/2": iter(wholes), "2/2": iter(sibling)}
                 goes, ran, flaky, confirmed = iter(alone), [], [], {}
@@ -178,9 +180,9 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 with patch.object(gate.host, "cpu_room", return_value=0):
                     code, _, killed, retries = self.suite(piece, ran_on_only=ran, flaky=flaky,
                                                           confirmed=confirmed)
-                self.assertEqual((code, killed), (int(bool(blamed)), False))
-                self.assertEqual(confirmed, {"1/2": blamed} if blamed else {})
-                self.assertEqual(sorted(flaky), sorted(set(sum(wholes, [])) - set(blamed)))
+                self.assertEqual((code, killed), (int(red is not None), False))
+                self.assertEqual(confirmed, {} if red is None else {"1/2": red})
+                self.assertCountEqual(flaky, flakes)
                 self.assertEqual(sum(bool(only) for _, only in retries), len(alone))
 
     def test_a_red_confirmed_beside_it_ends_a_pieces_repeats(self):
