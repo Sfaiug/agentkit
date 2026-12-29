@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agentkit import config, notify, orch, watch
+from agentkit import config, menu, notify, orch, transitions, watch
 
 # a line of a seat's plan it owes: a seat that went on its own is the owner's only while it
 # owes work
@@ -381,6 +381,96 @@ class Cards(unittest.TestCase):
             self.assertEqual(notify.main(["needs", "Which one?", "--session", "fresh"]), 0)
         self.assertEqual([post["content"] for post in self.posts],
                          ["🙋 Needs you · seat", "🙋 Needs you · fresh"])
+
+    def run_file(self, name, seat, *, field="launched_session", at=0, **state):
+        """A run's record, ended `at` seconds after the ones a test starts from."""
+        ended = self.began + at
+        (config.RUNS / name).mkdir(exist_ok=True)
+        (config.RUNS / name / "run.json").write_text(json.dumps({
+            "run_id": name, field: seat, "title": name, "state": "exhausted",
+            "repo": str(self.root / "acme"), "task": str(self.root / f"{name}.md"),
+            "started_at": ended - 1, "finished_at": ended, **state}))
+
+    def tick_decision(self, seat, read):
+        """What the tick's card pass decides for that seat, its runs read by `read`: the word, the
+        reason, and each run of its own with what replaced it."""
+        config.card_path(seat).unlink(missing_ok=True)
+        found, state = [], watch.session_state
+
+        def decide(name, **facts):
+            answer = state(name, **facts)
+            index = transitions.supersession_index(facts["records"])
+            found.append((answer["word"], answer["reason"], [
+                (run_dir.name, transitions.superseded_by(run, index=index),
+                 transitions.superseded_by(run, index=index, merged_only=True))
+                for run_dir, run in watch.own_runs(name, facts["records"])]))
+            return answer
+        with patch.object(watch, "session_state", side_effect=decide), \
+                patch.object(menu, "run_records", side_effect=read):
+            self.assertEqual(notify.transition(seat, now=self.began + 100, seat={"name": seat}), 0)
+        self.assertEqual(json.loads(config.card_path(seat).read_text())["word"], found[0][0])
+        return found[0]
+
+    def decided(self, seat="seat"):
+        """(its word, its runs with what replaced each, the runs whose paths were checked), the
+        same decision a read of every run comes to."""
+        read = menu.run_records
+        with patch.object(menu, "smoke_run", wraps=menu.smoke_run) as checked:
+            word, reason, runs = self.tick_decision(seat, read)
+        self.assertEqual(self.tick_decision(seat, lambda **_kw: read()), (word, reason, runs))
+        return word, runs, [call.args[0]["run_id"] for call in checked.call_args_list]
+
+    def test_a_tick_checks_the_paths_of_only_the_runs_that_decide_for_its_seat(self):
+        self.began = time.time() - 200
+        config.session_path("old").write_text(json.dumps({"renamed": "seat"}))
+        self.run_file("fix-api", "old", field="session", branch="ak/fix-api")
+        self.run_file("unrelated", "other", at=9, merged=True)
+        (config.RUNS / "torn").mkdir()
+        (config.RUNS / "torn" / "run.json").write_text("{")
+        self.run_file("odd", 7, at=9, title=["fix-api"], repo=3, **{"from": {}})
+        with patch.object(menu, "_RUN_RECORDS", None):
+            self.tick_decision("seat", menu.run_records)
+            self.assertIsNone(menu._RUN_RECORDS)      # no screen's census opened for a card
+        self.assertEqual(self.decided(), ("needs you", [("fix-api", None, None)], ["fix-api"]))
+        self.assertEqual(self.decided("other")[2], ["unrelated"])
+
+        # another seat's relaunch from its branch, in another repository, then in its own
+        self.run_file("again", "other", at=5, repo=str(self.root / "else"),
+                      **{"from": "ak/fix-api"})
+        self.assertEqual(self.decided(), ("needs you", [("fix-api", None, None)],
+                                          ["again", "fix-api"]))
+        self.run_file("again", "other", at=5, **{"from": "ak/fix-api"})
+        self.assertEqual(self.decided()[1], [("fix-api", "again", None)])
+        self.run_file("again", "other", at=5, merged=True, **{"from": "ak/fix-api"})
+        self.assertEqual(self.decided()[1], [("fix-api", "again", "again")])
+        (config.RUNS / "again" / "run.json").unlink()
+
+        # another seat's merge of its title; one nobody attends to or the suite's replaces nothing
+        for extra, by in (({}, "twin"), ({"unattended": True}, None),
+                          ({"repo": str(config.TMP / "smoke-1" / "acme")}, None)):
+            with self.subTest(extra):
+                self.run_file("twin", "other", at=6, title="fix-api", merged=True, **extra)
+                self.assertEqual(self.decided()[:2], ("needs you" if by is None else "idle",
+                                                      [("fix-api", by, by)]))
+
+    def test_a_seat_later_in_a_tick_decides_on_what_its_runs_are_by_then(self):
+        self.began = time.time() - 200
+        link, smoke = self.root / "link", config.TMP / "smoke-1"
+        smoke.mkdir()
+        link.symlink_to(self.root)
+        for seat in ("first", "second"):
+            self.run_file(f"{seat}-run", seat, title="fix-api")
+        self.run_file("twin", "other", at=5, title="fix-api", merged=True, repo=str(link))
+        self.assertEqual(self.decided("first")[1], [("first-run", "twin", "twin")])
+        link.unlink()
+        link.symlink_to(smoke)
+        self.assertEqual(self.decided("second")[1], [("second-run", None, None)])
+        link.unlink()
+        link.symlink_to(self.root)
+        self.assertEqual(self.decided("first")[1], [("first-run", "twin", "twin")])
+        self.run_file("twin", "other", at=5, title="fix-api", state="fail", repo=str(link))
+        self.assertEqual(self.decided("second")[1], [("second-run", None, None)])
+
 
 if __name__ == "__main__":
     unittest.main()

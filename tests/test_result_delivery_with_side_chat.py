@@ -40,7 +40,10 @@ class SideChat(MainResult):
         self.enterContext(patch.dict(os.environ, AK_RUN_ROLE="orchestrator"))    # a worker's tells nobody
 
     def connect(self, _family):
+        own = []        # what it said and got: one asked meanwhile, for a look, has its own
+
         def sendall(data):
+            self.sent, self.chunks, self.peer = own[:] or own.extend([self.sent, self.chunks, self.peer]) or own
             send(data)
             if not data.startswith(b"GET ") and (result := self.answer(**unframe(self.sent[-1]))):
                 self.chunks.append(frame({"id": unframe(self.sent[-1])["id"], "result": result}))
@@ -193,6 +196,21 @@ class SideChat(MainResult):
                         send()
             self.assertEqual((told(), len(self.queued)), (True, 1))
             self.queued.clear()
+
+    def test_a_side_chat_s_turn_or_draft_holds_no_go_on_line(self):
+        works = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text()
+        config.plan_path("acme").write_text("- [ ] it parses · check: `false` · acme · written 2026-01-01 12:00\n")
+        self.enterContext(patch.object(notify, "shaped", return_value=0))   # a card taken reads as told
+        self.goal = None
+        for sent, self.pane in enumerate((works, works.split("\n")[0] + "\n" + self.pane), 1):
+            for line, account in (watch.ACCOUNT_LINE, True), (watch.ASKED_LINE, False):
+                watch.relaunched("acme", "codex", line, 9950, account=account, launched=False)
+                watch.continue_turns(self.cfg, QUIET, accounts=account)
+                self.assertIsNone(watch.seat_read("acme").get("midturn"))
+            config.record_hook_fact("acme", {"event": "Stop", "at": 9960 + sent})
+            watch.live_state(self.seats[0], "codex", self.pane, self.cfg)
+            watch.stop_nudge(self.seats[0], "codex", self.pane, None, [], False, QUIET)
+            self.assertEqual(self.queued, ["main"] * 3 * sent)
 
     def test_a_stop_is_answered_once_whatever_a_side_chat_shows(self):
         covered, alone = ((REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text() for name in ("covered", "prompt"))
