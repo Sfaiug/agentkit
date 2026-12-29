@@ -79,6 +79,30 @@ class APassCopiesCheckouts(unittest.TestCase):
         self.standby()
         self.assertEqual(checkouts(here), checkouts(home))
 
+    def test_a_checkout_of_ak_itself_is_one_here_too_and_goes_with_the_home_s(self):
+        home, here = self.home, self.here
+        own, run, root = ".agentkit/agentkit.git", ".agentkit/wt/20261116-1000-fix-ak", home.env["HOME"]
+        version = ".agentkit/versions/0123456789ab.acme"      # each machine's own
+        self.standby()
+        for machine in (home, here):
+            self.git(machine, "clone", "-q", "--bare", REPO, own)
+            self.git(machine, "-C", own, "worktree", "add", "-q", f"{root}/{version}{machine.name}")
+            self.git(machine, "-C", own, "config", "gc.auto", "0")
+        here.run("sh", "-c", f"cd {own} && for n in $(seq 51); do echo $n | git hash-object -w --stdin | "
+                             "git pack-objects -q objects/pack/pack; done")
+        self.git(home, "-C", own, "worktree", "add", "-q", f"{root}/{run}")
+        home.write(f"{run}/fix.py", "draft")
+        self.standby()
+        for checkout in (run, f"{version}{here.name}"):
+            self.git(here, "-C", checkout, "commit", "-qm", "goes on", "--allow-empty")
+        self.git(home, "-C", own, "worktree", "remove", "--force", f"{root}/{run}")
+        self.standby()
+        self.assertLess(len(list((here.path / own / "objects/pack").glob("*.pack"))), 5)
+        listed = here.run("git", "-C", own, "worktree", "list").out
+        self.assertNotIn(run, listed)
+        self.assertIn(version + here.name, listed)
+        self.assertNotIn(version + home.name, listed)
+
     def test_a_checkout_gone_from_the_home_goes_from_the_copy(self):
         home, here = self.home, self.here
         self.standby()

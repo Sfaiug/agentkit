@@ -20,7 +20,8 @@ runs: on 17 Nov the home's runs but their scratch were 440 000 files, which rsyn
 the copy in 52 s at the home's busiest.  Ended runs copied hourly would hold the pass's lock as
 long as that took, or, beside the pass, write in the runs' folder while it does.  After the copy,
 ak here moves as every client's does (`update.follow`), to the commit ak is at on the home once
-the home's move there is final, so the ak that takes over is the one that was live.
+the home's move there is final, so the ak that takes over is the one that was live.  Last it takes
+what the home's runs on ak itself keep in ak's own repository (`_branches`); neither fails the pass.
 
 rsync writes straight into the copy, sending what changed within each file, compressed, over the
 owner's line; each file lands whole, the old one or the new one.  A pass cut short leaves some
@@ -305,7 +306,7 @@ def _keep_job(alias):
 
 
 def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
-    """Run rsync as `cmd`, with `given` on its input from a file where given, in this pass's own
+    """Run `cmd`, rsync or git, with `given` on its input from a file where given, in this pass's own
     process group and on its terminal where it has one.  Read `host.work_ticks` of it once a
     second: a transfer whose reading stays the same for `TIMEOUT` seconds is sent SIGTERM, then
     SIGKILL where it has not exited `worker.KILL_GRACE` seconds later, and fails the pass.  Why
@@ -326,7 +327,7 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
         # still there crossed, and what this machine held of the file goes with the next pass.
         # A home at work deletes in its checkouts all the time: on 17 Nov a second and a third
         # go each met more, and the passes failed for it.
-        return None if code in ok else f"rsync exited {code}"
+        return None if code in ok else f"{cmd[0]} exited {code}"
 
     last, idle = None, 0
     while True:
@@ -350,7 +351,7 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
                 proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=worker.KILL_GRACE)
-            return f"rsync did nothing for {TIMEOUT} seconds"
+            return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
 def _copy(alias, home, copied):
@@ -443,6 +444,25 @@ def _copy(alias, home, copied):
                        f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
+
+
+def _branches(alias):
+    """Take into ak's own repository, which stays each machine's as the versions it runs are
+    worktrees of it, every branch of `alias`'s and git's data on each checkout but a version's.
+    Without them a takeover ended each run on ak itself, its checkout none to git (28 Dec 2026).
+    The fetch packs it when due, though its settings say never (`gitcall.no_auto_gc`): no turn
+    works here, and the daily pass that packs a home's (`gc.pack_repositories`) runs on none else.
+    Why it still lacks them, or None."""
+    own = versions.repository()
+    why = own.is_dir() and (
+        _rsync(["git", "-C", str(own), "-c", "gc.auto=6700", "-c", "maintenance.auto=true",
+                "-c", "gc.autoDetach=false", "fetch", "--quiet", "--prune", "--no-tags",
+                "--no-write-fetch-head", "--update-head-ok", f"{alias}:{own}",
+                "+refs/heads/*:refs/heads/*"], None)
+        or _rsync(["rsync", "-a", "--delete", f"--timeout={TIMEOUT}",
+                   f"--exclude=/{'[0-9a-f]' * 12}.*/",      # a version's, as `versions` names it
+                   f"{alias}:{own}/worktrees/", f"{own}/worktrees/"], None))
+    return f"its branches of ak itself did not cross: {why}" if why else None
 
 
 def _wal(db):
@@ -977,8 +997,8 @@ def main(argv):
             _page(alias, why)
             return 1
         _stamp(own / COPIED, began.line(), alias)
-        if why := update.follow(alias)[1]:
-            _stamp(own / COPIED, began.line(), alias, why)
+        if stayed := [why for why in (update.follow(alias)[1], _branches(alias)) if why]:
+            _stamp(own / COPIED, began.line(), alias, *stayed)
         versions.final(time.time())
         if held:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
