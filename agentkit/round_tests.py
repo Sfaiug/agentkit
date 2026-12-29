@@ -446,6 +446,12 @@ def chosen(lp):
         edited = [name for name in edited_in_place if origins.get(name) == name
                   and record.finite_number(times.get(name)) and landing_history._label(name)]
 
+        @cache
+        def trees():
+            # The target supplied the candidates. Compare their contents in the round's own commits.
+            before = verification_history.root(lp.wt, lp.base_sha)
+            return before, before and verification_history.root(lp.wt, context[-1])
+
         # A retry needs fresh evidence even when the first proposal is already on disk.
         @cache
         def patterns():
@@ -459,9 +465,7 @@ def chosen(lp):
                 readers = [name for name in references if name not in excluded and landing_history._label(name)]
                 if not readers:
                     return
-                # The target supplied the candidates. Only the round's own commits can show a loss.
-                before = verification_history.root(lp.wt, lp.base_sha)
-                after = before and verification_history.root(lp.wt, context[-1])
+                before, after = trees()
                 if after:
                     return verification_patterns.removed_references(lp.wt, before, after, edited, readers)
 
@@ -500,9 +504,34 @@ def chosen(lp):
             proposals.append((name, "removed_reference", times[name]))
             excluded.add(name)
 
+        def calls(references):
+            if not edited or not references:
+                return
+            readers = {}
+            for name in references:
+                path = verification_coedit._target(name)
+                if landing_history._label(path):
+                    readers.setdefault(path, name)
+            if len(readers) < 2:
+                return
+            priced = set(map(verification_coedit._target, times))
+            modules = [path for path, old in origins.items()
+                       if path == old and path not in priced and landing_history._label(path)]
+            if not modules:
+                return
+            before, after = trees()
+            if not after:
+                return
+            # Already chosen readers still contribute calls and can tie the winner.
+            found = verification_patterns.call_references(lp.wt, before, after, edited, modules, list(readers))
+            if found and found[0] not in map(verification_coedit._target, excluded):
+                return [readers[found[0]]]
+
         def observe():
+            found = patterns()
             return {
-                **patterns(),
+                **found,
+                "call_matches": _observed(calls, found["reference_matches"]),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
