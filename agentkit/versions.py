@@ -17,10 +17,9 @@ or on a standby a pass of it ends well (`final`), on any other client, which run
 that version starts after it (`update.update_agentkit`): until then the last final version is kept
 (`kept`) for the way back (`back`), however many moves follow.
 
-A clone at ~/agentkit is adopted at its first move, once it is main as origin left it
-(`update.left_as_is`): its repository goes to `REPOSITORY`, a link left in its place, and each
-worktree added from it is pointed there, so none breaks when the clone is swapped out.  Each
-step is one rename or one write, and one cut off is done again by the next move.
+A clone at ~/agentkit is adopted at its first move, run or standby fetch.  Its repository
+goes to `REPOSITORY`, a link left in its place, and each worktree points there so the swap
+breaks none.  The next move repeats any step cut short.
 """
 
 import ctypes
@@ -39,6 +38,7 @@ import tempfile
 from . import config, retention
 
 REPOSITORY = "agentkit.git"     # in config.OWN: ak's repository, each version a worktree of it
+WORKTREE_FILES = ("HEAD", "gitdir", "commondir")     # enough to restore a checkout
 VERSIONS = "versions"           # in config.OWN: a version checked out to go live, or swapped out
 CAP = 30 * 60                   # one git step or install.sh, as update.STEP_CAP
 AT_FDCWD = -100                 # Linux's, for renameat2
@@ -337,6 +337,26 @@ def adopt(live):
         except OSError:
             continue        # gone, or none of this repository's: `git worktree prune`'s
     return ""
+
+
+def restore_checkout(saved, branches):
+    """Restore a detached checkout or one on a branch the takeover restored.
+    Build its index out of git's sight, two levels below the repository so the record's
+    commondir (../..) works.  A missing commit leaves nothing for git to trip over."""
+    own = repository()
+    target = own / "worktrees" / saved.name
+    head = (saved / "HEAD").read_text().strip()
+    if head.startswith("ref: ") and head[5:] not in branches:
+        return
+    with tempfile.TemporaryDirectory(dir=own) as fresh:
+        new = Path(fresh, saved.name)
+        new.mkdir()
+        for name in WORKTREE_FILES:
+            shutil.copyfile(saved / name, new / name)
+        if git(new, "--git-dir=.", "read-tree", "HEAD^{commit}")[0]:
+            return
+        target.mkdir(parents=True, exist_ok=True)
+        exchange(new, target)
 
 
 def exchange(one, other):
