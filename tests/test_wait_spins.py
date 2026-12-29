@@ -6,6 +6,7 @@ drawn and the clock it waits on are read, the fetch is a thread held until the t
 and nothing reaches a harness or a terminal.
 """
 
+import io
 import os
 from pathlib import Path
 import pty
@@ -15,7 +16,7 @@ import sys
 import termios
 import threading
 import tty
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,6 +76,27 @@ class Spins(unittest.TestCase):
         self.assertEqual({row for row, _ in clock.cells}, {2})     # the rule glides alone
         lines, clock = self.wait(lambda: body, rows=19)
         self.assertEqual(len(lines), len(body) + 2)                 # with room, it is said
+
+    def test_a_save_leaves_its_page_up_only_where_it_fits(self):
+        size, held = {"wide": 60, "high": 24}, threading.Event()
+        self.addCleanup(held.set)
+
+        def resized_at_once():
+            size["wide"] = 50
+            held.wait(5)
+
+        with patch.object(terminal, "layout_width", lambda *_: size["wide"]), \
+                patch.object(terminal, "height", lambda: size["high"]), \
+                patch.object(menu, "_wait_job", lambda *_, body, **_kw: body()), \
+                redirect_stdout(io.StringIO()):
+            terminal.frame("config · machines", ["  studio", "", "  asking example"], waits=2)
+            self.assertEqual(terminal.page_up()(), ["  studio"])     # an earlier wait's words go
+            terminal.frame("config · machines", ["  studio", "  example"])
+            page = terminal.page_up()
+            for high, wide, left in ((7, 60, 2), (6, 60, 0), (24, 50, 0), (24, 60, 2)):
+                size.update(high=high, wide=wide)
+                self.assertEqual(len(page()), left)
+            self.assertEqual(menu._saving(resized_at_once, "saving config"), [])
 
     def test_back_false_draws_no_key_line_drops_keys_redraws_on_resize_and_waits_past_eof(self):
         held, drawn = threading.Event(), []

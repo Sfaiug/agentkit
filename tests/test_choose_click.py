@@ -37,7 +37,7 @@ def keyboard():
             patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()), \
             patch.multiple(terminal, _TAKEN=types.SimpleNamespace(again=(None, None)),
                            _KEYED=b"", _POINTER=None, _SPOTS={},
-                           _POINTED=terminal.Spot(), _NEXT=None, _HELD=None,
+                           _POINTED=terminal.Spot(), _NEXT=None, _HELD=None, _RESTS=None, _ROWS={},
                            _MOVED=0.0, _AWAY=False, _UNSEEN=False, _ASKED=False), \
             patch.object(terminal, "width", return_value=100), \
             patch.object(terminal, "colour_depth", return_value=0), \
@@ -93,19 +93,31 @@ class ChooseClick(unittest.TestCase):
         looking, found = [(1, 7, "address")], [(1, 6, "studio"), (8, 14, "address")]
 
         def answers(*steps):
-            """The name of the key read for each press on column 2, or the one a number names; the
-            cells drawn between."""
-            terminal._POINTER, said = None, []
+            """The name of the key read for each press on column 2, or the one a number names, and
+            for what else is sent; the cells drawn, or what is called, between."""
+            terminal._RESTS, said = None, []
             for step in steps:
                 if isinstance(step, list):
                     terminal.frame("acme", ["", ""], places={0: ("acme", step)} if step else {})
                 elif isinstance(step, float):
                     now[0] += step
+                elif callable(step):
+                    step()
                 else:
-                    writer.write(b"\x1b[<35;2;3M" if step == "point" else
-                                 click(2 if step == "click" else step, 3))
+                    writer.write(step if isinstance(step, bytes) else to(2) if step == "point"
+                                 else click(2 if step == "click" else step, 3))
                     said.append(terminal.read_key(1).name)
             return said
+
+        def to(col):
+            return f"\x1b[<35;{col};3M".encode()
+
+        def waited():
+            """A save's wait over the page, the pointer trembling in it (`menu._saving`)."""
+            with terminal.put_back():
+                terminal.frame("acme · saving", ["", ""], "")
+                writer.write(to(3))
+                terminal.read_key(1)
 
         with keyboard() as writer, patch.object(terminal.motion, "moment", lambda: now[0]):
             self.assertEqual(answers(remove, "click", asked, "click", "click", terminal.MEANT,
@@ -114,10 +126,37 @@ class ChooseClick(unittest.TestCase):
             # what was there before a draw that had nothing there
             self.assertEqual(answers(looking, "point", looking, 9.0, found, "click"),
                              ["point", "point"])
-            self.assertEqual(answers(row, "point", remove, "click"), ["point", "click"])
-            # gone to another meanwhile, it is meant
+            for came in "point", "click":
+                self.assertEqual(answers(row, came, remove, "click"), [came, "click"])
+            self.assertEqual(answers(row, "point", "click", asked, "click"),
+                             ["point", "click", "point"])
+            # gone to another meanwhile, or a key pressed, it is meant; a tremble is neither
             self.assertEqual(answers(remove, "click", asked, 5, "click"), ["click"] * 3)
-            self.assertEqual(answers(remove, "click", [], remove, "click"), ["click", "click"])
+            for between, name in ((to(5), "point"), (b"\x1b[B", "down")):
+                self.assertEqual(answers(remove, "click", asked, between, "point", "click"),
+                                 ["click", name, "point", "click"])
+            self.assertEqual(answers(remove, "click", asked, to(3), "click"),
+                             ["click", "point", "point"])
+            # the same thing after a draw without it or a save's wait, or wider, or saying another
+            # state, is no other; a row in another's place is, on a page that numbers its rows
+            for between in ([[], remove], [waited], [[(1, 9, "remove")]]):
+                self.assertEqual(answers(remove, "click", *between, "click"), ["click", "click"])
+            state = [[(1, 6, ("state", word))] for word in ("working", "done")]
+            self.assertEqual(answers(state[0], "click", state[1], "click"), ["click", "click"])
+            self.assertEqual(answers(lambda: terminal.rows_are({"acme": "studio"}), row, "click",
+                                     lambda: terminal.rows_are({"acme": "example"}), row, "click"),
+                             ["click", "point"])
+
+    def test_a_list_a_click_opened_takes_no_second_press_of_it(self):
+        def around(lines, _):
+            terminal.frame("acme", lines)
+            return 3
+
+        with keyboard() as writer:
+            terminal.frame("acme", [""], places={0: (0, [(1, 6, None)])})
+            writer.write(click(2, 3) * 2 + b"\x1b[B\r")
+            self.assertEqual(terminal.read_key(1).name, "click")
+            self.assertEqual(terminal.choose(["studio", "example"], around=around), "example")
 
 
 if __name__ == "__main__":

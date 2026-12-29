@@ -1103,7 +1103,8 @@ def spinner_lines(doing, began, above, keys):
     said = [*([""] if above else []), "  " + motion.spinning(began)(motion.moment()) + " "
             + terminal.styled(terminal.cut(doing, terminal.layout_width() - 4), "dim")
             ] if doing else []
-    return said if 3 + above + len(said) + keys < terminal.height() else []
+    below = keys + 1 if keys or not above else 0     # none in a key line's place (terminal.frame)
+    return said if 2 + above + len(said) + below < terminal.height() else []
 
 
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
@@ -1148,7 +1149,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                                          len(terminal.key_line(keys)))
                     lines = [*lines, *said]
                     clock = motion.Clock()
-                    spots = terminal.frame(title, lines, keys,
+                    spots = terminal.frame(title, lines, keys, waits=len(said),
                                            drawn=lambda: clock.drawn((), None, began=fetch.began))
                     if said:              # under the header and its rule
                         clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
@@ -4853,9 +4854,9 @@ def _saving(work, doing):
     place, and hands it back as the press found it (terminal.put_back): what the press changed
     flashes there as after a save had at once."""
     with terminal.put_back():
-        fetch = Fetch(work)
+        page, fetch = terminal.page_up(), Fetch(work)
         fetch.join(motion.WAIT)
-        return _wait_job(fetch, "saving", doing, after=0, body=terminal.page_up()) if (
+        return _wait_job(fetch, "saving", doing, after=0, body=page) if (
             fetch.is_alive()) else fetch.answer()
 
 
@@ -6476,6 +6477,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
             mine = dict(enumerate(map(subscription, usage_rows(was)), 1)).get(here[1])
             here = ("sub", metered(mine, usage_rows(cfg)) or here[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
+        terminal.rows_are({("sub", number): subscription(sub) for number, sub in enumerate(subs, 1)})
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
         # a subscription's line, whichever row it is on now, opens lit as SUBSCRIPTION_ACTS says
@@ -6899,6 +6901,7 @@ def _config_page(name, page, move, hub):
         if _held[0] is not reading:   # config.toml read again (_reread): a list of the read before
             opened = None             # closes, its marks and picks with it
         now, now_seen = who(rows), seen(rows)
+        terminal.rows_are({("row", number): row for number, row in enumerate(now)})
         if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
             if gone := alone(now_seen, was_seen):
                 fade_placed(clock, placed, ("row", was_seen.index(gone)))
