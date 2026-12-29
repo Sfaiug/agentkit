@@ -494,6 +494,179 @@ class LanderWakes(Sandbox):
             watch.resume_waiting(run=self.directory)
         self.assertEqual(record.read_state(self.directory), state)
 
+    def assert_abandoned_integration_gets_remaining_rounds(self, stuck):
+        self.verdicts = iter(["FAIL", "PASS"])
+        red = [stuck == "checks"]
+        if stuck == "rebase":
+            conflict(self.owner, self.wt)
+            wait = self.park(spent=1)
+        else:
+            wait = self.park(spent=1, broken=True)
+            (self.owner / "tip.txt").write_text("moved\n")
+            self.commit(self.owner, "move target")
+            run.git(self.owner, "push", "origin", "main")
+        real = gate.run_done_when
+
+        def checks(cmds, cwd, out, *args, **kw):
+            if red[0] and Path(cwd) == self.wt:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("$ true\n[exit 1]\nFAIL still red\n")
+                return False, "$ true\n[exit 1]\nFAIL still red\n"
+            return real(cmds, cwd, out, *args, **kw)
+
+        def fixer(lp, role, text, name, **_kw):
+            lp.state.update(verdict=None, review=None)
+            lp.round_dir.mkdir(parents=True, exist_ok=True)
+            self.fixer_inputs.append((name, text))
+            self.events.append((name, lp.rnd))
+            if name == "executor":
+                red[0] = False
+                (self.wt / "work.txt").write_text("fixed\n")
+                self.commit(self.wt, "fix the finding")
+            elif name == "rebase-fixer" and lp.rnd > 1:
+                return resolve(self.wt)
+            elif name == "rerun-fixer":
+                (self.wt / "try.txt").write_text(f"{len(self.events)}\n")
+                self.commit(self.wt, "try")
+            return "## Summary\nTried."
+
+        with patch.object(roundloop, "execute", side_effect=fixer), \
+                patch.object(gate, "run_done_when", side_effect=checks), \
+                patch.object(roundloop, "how_to_integrate",
+                             wraps=roundloop.how_to_integrate) as how:
+            self.assertEqual(run.cmd_resume([self.directory.name]), 0)
+        self.assertEqual(how.call_count, 1 if stuck == "checks" else 2)
+        state = record.read_state(self.directory)
+        self.assertEqual((state["state"], state["verdict"]), ("waiting", "PASS"))
+        self.assertEqual(state["waiting_on"]["joined"], wait["joined"])
+        self.assertNotIn("fix", state["waiting_on"])
+        self.assertEqual([entry["round"] for entry in state["round_summaries"]], [1, 2])
+        executor_prompts = [text for name, text in self.fixer_inputs if name == "executor"]
+        self.assertEqual(len(executor_prompts), 1)
+        self.assertIn("the repair drops intent", executor_prompts[0])
+        expected = ([("rerun-fixer", 1)] * 3 + [("reviewer", "round-1"), ("executor", 2),
+                                                ("reviewer", "round-2")]
+                    if stuck == "checks"
+                    else [("rebase-fixer", 1)] * 3 + [("reviewer", "round-1"), ("executor", 2),
+                                                      ("rebase-fixer", 2), ("reviewer", "round-2")])
+        self.assertEqual(self.events, expected)
+
+    def test_failed_review_after_abandoned_checks_gets_remaining_rounds(self):
+        self.assert_abandoned_integration_gets_remaining_rounds("checks")
+
+    def test_failed_review_after_abandoned_rebase_gets_remaining_rounds(self):
+        self.assert_abandoned_integration_gets_remaining_rounds("rebase")
+
+    def test_failed_review_after_abandoned_integration_without_rounds_ends_fail(self):
+        self.verdicts = iter(["FAIL"])
+        self.lp.state["policy"] = {**config.policy(), "extra_rounds": 0}
+        self.park(spent=3, broken=True)
+        (self.owner / "tip.txt").write_text("moved\n")
+        self.commit(self.owner, "move target")
+        run.git(self.owner, "push", "origin", "main")
+        real = gate.run_done_when
+
+        def checks(cmds, cwd, out, *args, **kw):
+            if Path(cwd) == self.wt:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("$ true\n[exit 1]\nFAIL still red\n")
+                return False, "$ true\n[exit 1]\nFAIL still red\n"
+            return real(cmds, cwd, out, *args, **kw)
+
+        def fixer(lp, role, text, name, **_kw):
+            self.events.append((name, lp.rnd))
+            (self.wt / "try.txt").write_text(f"{len(self.events)}\n")
+            self.commit(self.wt, "try")
+            return "## Summary\nTried."
+
+        with patch.object(roundloop, "execute", side_effect=fixer), \
+                patch.object(gate, "run_done_when", side_effect=checks):
+            self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        state = record.read_state(self.directory)
+        self.assertEqual((state["state"], state["verdict"]), ("fail", "FAIL"))
+        self.assertNotIn("waiting_on", state)
+        self.assertIn("the repair drops intent", state["findings"])
+        self.assertEqual(state["merge_note"],
+                         "done-when or review after the rebase of origin/main did not pass")
+        self.assertEqual(self.events, [("rerun-fixer", 3)] * 3 + [("reviewer", "round-3")])
+        self.assert_rounds(state)
+
+    def test_failed_review_after_abandoned_integration_with_review_off_ends_fail(self):
+        state = self.lp.state
+        state.update(rounds=0, policy={**config.policy(), "review_rounds": 0}, reviewer=None,
+                     round_summaries=[], verdict=None, review=None)
+        record.save_state(self.directory, state)
+        self.lp = run.Loop(self.lp.cfg, self.directory, state, {}, self.lp.log, self.wt,
+                           "body", ["true"], "context")
+
+        def attempt(lp, role, text, name, **_kw):
+            self.events.append((name, lp.rnd))
+            lp.state.update(verdict=None, review=None)
+            lp.round_dir.mkdir(parents=True, exist_ok=True)
+            (self.wt / ("broken.txt" if role == "executor" else "try.txt")).write_text(
+                f"{len(self.events)}\n")
+            self.commit(self.wt, "work")
+            return "## Summary\nTried."
+
+        def check(*_args, **_kw):
+            if (self.wt / "tip.txt").exists():
+                return False, "$ check\n[exit 1]\nFAIL still red\n"
+            return True, "$ check\n[exit 0]\n"
+
+        with patch.object(roundloop, "execute", side_effect=attempt), \
+                patch.object(gate, "run_round", side_effect=check):
+            run.rounds(self.lp)
+            self.assertIn("fix", self.park(spent=0))
+            (self.owner / "tip.txt").write_text("moved\n")
+            self.commit(self.owner, "move target")
+            run.git(self.owner, "push", "origin", "main")
+            self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        saved = record.read_state(self.directory)
+        self.assertEqual((saved["state"], saved["verdict"]), ("fail", "FAIL"))
+        self.assertNotIn("waiting_on", saved)
+        self.assertIn("FAIL still red", saved["error"])
+        self.assertEqual(self.events, [("executor", 1)] + [("rerun-fixer", 0)] * 3)
+
+    def test_fixer_round_after_abandoned_integration_clears_stale_waiting_error(self):
+        self.verdicts = iter(["FAIL", "FAIL"])
+        self.lp.state["policy"] = {**config.policy(), "extra_rounds": 0}
+        self.park(spent=2, broken=True)
+        (self.owner / "tip.txt").write_text("moved\n")
+        self.commit(self.owner, "move target")
+        run.git(self.owner, "push", "origin", "main")
+        red = [True]
+        real = gate.run_done_when
+
+        def checks(cmds, cwd, out, *args, **kw):
+            if red[0] and Path(cwd) == self.wt:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("$ true\n[exit 1]\nFAIL still red\n")
+                return False, "$ true\n[exit 1]\nFAIL still red\n"
+            return real(cmds, cwd, out, *args, **kw)
+
+        def fixer(lp, role, text, name, **_kw):
+            lp.state.update(verdict=None, review=None)
+            lp.round_dir.mkdir(parents=True, exist_ok=True)
+            self.events.append((name, lp.rnd))
+            if name == "executor":
+                red[0] = False
+                (self.wt / "work.txt").write_text("still has review finding\n")
+            else:
+                (self.wt / "try.txt").write_text(f"{len(self.events)}\n")
+            self.commit(self.wt, "try")
+            return "## Summary\nTried."
+
+        with patch.object(roundloop, "execute", side_effect=fixer), \
+                patch.object(gate, "run_done_when", side_effect=checks):
+            self.assertEqual(run.cmd_resume([self.directory.name]), 1)
+        state = record.read_state(self.directory)
+        self.assertEqual((state["state"], state["verdict"]), ("fail", "FAIL"))
+        self.assertIsNone(state["error"])
+        self.assertTrue(state["review"]["done_when"])
+        report = (self.directory / "result.md").read_text()
+        self.assertNotIn("FAIL still red", report)
+        self.assertIn("the repair drops intent", report)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
