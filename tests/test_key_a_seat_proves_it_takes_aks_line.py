@@ -18,6 +18,34 @@ TESTS = Path(__file__).resolve().parent
 REPO, PROBE = TESTS.parent, TESTS / "probe_seat.py"
 PROMPT, WORKING = "claude-prompt-pane.txt", "claude-working-pane.txt"
 
+# Replay one frame per capture and report every offer, even one the seat would put off.
+REPLAY = """
+import json, sys
+from types import SimpleNamespace
+import probe_seat as probe
+
+frames = iter(json.load(sys.stdin))
+now = 0
+
+def sleep(seconds):
+    global now
+    now += seconds
+
+def capture(seat, **_kw):
+    global pane
+    pane = next(frames)
+    return pane
+
+def offer(seat, line, log, **_kw):
+    print(json.dumps([pane, line]))
+    return True
+
+probe.time = SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+probe.watch.pane_capture = capture
+probe.watch.type_checked = offer
+sys.exit(probe.main())
+"""
+
 sys.path.insert(0, str(TESTS))
 from fixtures.akbin import REAL_TMUX, Home  # noqa: E402
 from fixtures.akseat import Seat  # noqa: E402
@@ -57,6 +85,36 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
         self.assertEqual(len(line), length)
         self.assertIn("OK and nothing else", line)
         self.assertFalse("sleep" in line or "\n" in line or "\r" in line, repr(line))
+
+    def test_only_a_composer_that_clears_while_working_gets_the_second_line(self):
+        bar = "─" * 150
+        prompt = f"{bar}\n> \n{bar}"
+        spinner = "⠦ Generating...\n"
+        ready = spinner + prompt
+        bare = spinner + "esc to cancel"
+        busy = ready.replace("> ", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")
+        with Home() as home:
+            Seat(home, model="gemini")
+            for name, frames, wait, code in (
+                    ("empty", [ready], 0, 0),
+                    ("clears", [busy, busy, ready], 1, 0),
+                    ("turn ended", [busy, prompt, ready], 1, 75),
+                    ("composer lost", [busy, bare, ready], 1, 75),
+                    ("capture lost", [busy, None, ready], 1, 75),
+                    ("no composer", [bare, ready], 1, 75),
+                    ("no wait", [busy, ready], 0, 75),
+                    ("expired", [busy] * 8 + [ready], 1, 75)):
+                with self.subTest(name):
+                    done = home.run(sys.executable, "-c", REPLAY, "acme", "--wait", str(wait),
+                                    cwd=TESTS, input=json.dumps([prompt, *frames, prompt]))
+                    offers = [json.loads(row) for row in done.out.splitlines()]
+                    self.assertEqual(done.code, code, done.err)
+                    self.assertEqual([pane for pane, line in offers], [prompt] if code else [prompt, ready])
+                    self.assertProbeLine(offers[0][1], longest())
+                    if code:
+                        self.assertIn("step 4:", done.err)
+                    else:
+                        self.assertSecondLine(offers[1][1], longest())
 
     def test_a_second_line_is_typed_while_the_turn_runs(self):
         with self.subTest("seat takes both lines"), Home() as home:
