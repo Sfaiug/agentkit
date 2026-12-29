@@ -809,6 +809,33 @@ class SelectionEvidence(Selection):
         lost.unlink()
         self.assertIsNone(verification_coedit.matches(self.wt, self.base, {"cost.t": 1}, {"src"}))
 
+    def test_reintroduced_edit_is_observed_only_when_writing_the_proposal(self):
+        src, test = "client/page.style", "checks/header.t"
+        broad = "a > * {\nb > * {\n"
+        self._commit({src: broad}, "old")
+        self._commit({src: "a > .ok {\nb > .ok {\n", test: "check\n"}, "fix")
+        self.base = self.head()
+        self._commit({src: broad}, "reintroduce")
+        head = self.head()
+        path = self.round_dir / f"selection-{head}.json"
+        self.times = {"limit.py": round_tests.LONGEST, test: 2}
+        with patch.object(round_tests, "_ranked", return_value=["limit.py"]):
+            with patch.object(verification_coedit, "reintroduced", wraps=verification_coedit.reintroduced) as read:
+                chosen, data = self._receipt(head)
+                self.assertEqual(self._receipt(head), (chosen, data))
+                read.assert_called_once()
+            self.assertEqual(chosen, ["limit.py"])
+            self.assertEqual([item["name"] for item in data["tests"]], chosen)
+            self.assertEqual(data.pop("reintroduced_matches"), [test])
+            path.unlink()
+            with patch.object(verification_coedit, "reintroduced", side_effect=RuntimeError):
+                self.assertEqual(self._receipt(head), (chosen, data))
+        path.unlink()
+        self.times = {test: 2}
+        chosen, data = self._receipt(head)
+        self.assertEqual(chosen, [test])
+        self.assertNotIn("reintroduced_matches", data)
+
     def test_reintroduced_matches_sole_two_file_fix_and_ignores_checkout_state(self):
         src, t1, t2, t3 = "client/page.style", "checks/one.t", "checks/two.t", "checks/merge.t"
         broad, fixed, probe = "a > * + * {\nb > * + * {\n", "a > .ok {\nb > .ok {\n", verification_coedit.reintroduced
