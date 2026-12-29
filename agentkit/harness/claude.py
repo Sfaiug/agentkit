@@ -761,14 +761,19 @@ def tmp_claude_live(table):
         return None
 
 
+def is_scratch_root(path):
+    from .. import retention
+    return (path.name == f"claude-{os.getuid()}" and retention.safe(path)
+            and os.path.isdir(path))
+
+
 def tmp_claude_session_stale(path, now, paths, live):
     """Why that Claude session folder goes, or None when it stays.
 
     Its session is gone, untouched for a day, and held by nobody.
     """
     from .. import gc, retention
-    if (retention.busy(path, paths) or live is None or path.name in live[0]
-            or path.parent.name in live[1]):
+    if retention.busy(path, paths) or path.name in live[0] or path.parent.name in live[1]:
         return None
     newest = gc.tmp_tree_newest(path)
     if newest is None or not retention.expired(newest, now, TMP_CLAUDE_AGE):
@@ -783,25 +788,21 @@ def tmp_top_stale(path, now, paths, live):
     The same live-client protection covers both whole trees and session folders.
     """
     from .. import gc
-    name = path.name
-    if name.startswith("claude-") and name[7:].isdigit():
-        if live is None:
+    sessions, projects = live
+    try:
+        if any(folder in projects
+               or any((path / folder / session).is_dir() for session in sessions)
+               for folder in gc.tmp_listdir(path)):
             return None
-        sessions, projects = live
-        try:
-            if any(folder in projects
-                   or any((path / folder / session).is_dir() for session in sessions)
-                   for folder in gc.tmp_listdir(path)):
-                return None
-        except OSError:
-            return None
+    except OSError:
+        return None
     return gc.tmp_entry_stale(path, now, paths)
 
 
 def tmp_session_entries(path, now, paths, live):
     """Gone session folders inside this user's scratch tree, unless the whole tree goes."""
-    from .. import gc, retention
-    if path.name != f"claude-{os.getuid()}" or live is None or not retention.safe(path):
+    from .. import gc
+    if not is_scratch_root(path):     # The planner consumes these entries later.
         return
     try:
         projects = gc.tmp_listdir(path)
@@ -837,14 +838,15 @@ def tmp_rule(table):
     live = tmp_claude_live(table)
 
     def rule(path, now, paths, *, top):
+        root = path if top else path.parents[1]
+        if not (root.name.startswith("claude-") and root.name[7:].isdigit()):
+            return None
+        if live is None or not is_scratch_root(root):
+            return None, ()     # Unclaimed names fall through to generic manual removal.
         if top:
-            if not (path.name.startswith("claude-") and path.name[7:].isdigit()):
-                return None
             return (tmp_top_stale(path, now, paths, live),
                     tmp_session_entries(path, now, paths, live))
-        if path.parents[1].name == f"claude-{os.getuid()}":
-            return tmp_claude_session_stale(path, now, paths, live), ()
-        return None
+        return tmp_claude_session_stale(path, now, paths, live), ()
 
     return rule
 
