@@ -1,6 +1,7 @@
 """The release kit releases only commits ak stamped and puts the live release back by itself."""
 
 from contextlib import redirect_stdout
+import errno
 import importlib.util
 import io
 import os
@@ -225,19 +226,103 @@ class ReleaseKit(unittest.TestCase):
                 raise release.Failed("git update-ref: No space left on device")
             return git(repo, *args)
         with patch.object(release, "write", full(release.write)), \
+                patch.object(Path, "symlink_to", full(Path.symlink_to)), \
                 patch.object(tempfile, "TemporaryFile", full(tempfile.TemporaryFile)), \
                 patch.object(release, "git", ungit):
             self.assertEqual([self.tick()[0] for _ in range(3)], [1, 1, 1])
+        self.assertEqual(self.current(), f"releases/{self.first}")
         self.assertEqual(self.restarted(), [broken, self.first])    # once, however long it is full
         self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", self.tick()[1])
+        self.assertFalse((self.root / "current.back").exists())
+        self.assertEqual(self.tick(), (0, ""))
+
+    def test_a_copy_on_write_full_disk_still_restores_without_appending_attempt(self):
+        self.tick("--adopt")
+        broken, real_open, git = self.commit(healthy=False), open, release.git
+        self.cut_off(broken, switched=True)
+
+        def cow_full(path, mode="r", *args, **kwargs):
+            if "a" in mode and Path(path) == self.root / "attempt":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(path, mode, *args, **kwargs)
+
+        def ungit(repo, *args):
+            if args[0] == "update-ref":
+                raise release.Failed("git update-ref: No space left on device")
+            return git(repo, *args)
+        with patch("builtins.open", cow_full), patch.object(release, "git", ungit):
+            self.assertEqual([self.tick()[0] for _ in range(2)], [1, 1])
+        self.assertEqual(self.current(), f"releases/{self.first}")
+        self.assertEqual(self.restarted(), [self.first])
+        self.assertIn(f"{broken[:12]} failed and {self.first[:12]} is back live", self.tick()[1])
+        self.assertEqual([p.name for p in self.root.glob("attempt*")], [])
         self.assertEqual(self.tick(), (0, ""))
 
     def test_a_file_s_text_is_on_the_disk_before_its_name_is(self):
         path, synced = self.root / "attempt", []
         with patch.object(release.os, "fsync", lambda fd: synced.append(
-                (os.fstat(fd).st_size, path.exists()))):
+                (os.path.samestat(os.fstat(fd), self.root.stat()), os.fstat(fd).st_size,
+                 path.exists()))):
             release.write(path, "one two\n")
-        self.assertEqual((synced, path.read_text()), ([(8, False)], "one two\n"))
+        self.assertEqual(synced[0], (False, 8, False))
+        self.assertEqual((synced[1][0], synced[1][2], path.read_text()), (True, True, "one two\n"))
+
+    def test_a_power_cut_during_restore_keeps_transitions_ordered_and_checks_current(self):
+        class Cut(BaseException):
+            pass
+
+        def crash(drop):
+            self.setUp()
+            self.first = self.commit(keep=0)
+            self.git(self.root / "repo", "pull", "-q", "origin", "main")
+            self.assertEqual(self.tick("--adopt")[0], 0)
+            bad = self.commit(healthy=False)
+            marker, link = self.root / "attempt", self.root / "current"
+            sync, start, git, saved = os.fsync, release.start, release.git, {}
+
+            def checkpoint(fd):
+                sync(fd)
+                if saved and os.path.samestat(os.fstat(fd), self.root.stat()):
+                    saved["link"] = self.current()
+                if saved and os.path.samestat(os.fstat(fd), saved["inode"]):
+                    saved["text"] = marker.read_bytes()
+
+            def restart(root, sha):
+                if sha == bad:
+                    saved.update(link=self.current(), inode=marker.stat(), text=marker.read_bytes())
+                elif drop == "append":
+                    raise Cut
+                return start(root, sha)
+
+            def record(repo, *args):
+                if args[0] == "update-ref":
+                    raise Cut
+                return git(repo, *args)
+            with patch.object(release, "start", restart), patch.object(release, "git", record), \
+                    patch.object(os, "fsync", checkpoint):
+                with self.assertRaises(Cut):
+                    self.tick()
+            if drop == "append" and os.path.samestat(marker.stat(), saved["inode"]):
+                marker.write_bytes(saved["text"])
+            if drop == "rename" and saved["link"] != self.current():
+                link.unlink()
+                link.symlink_to(saved["link"])
+            self.assertEqual(self.tick()[0], 1)
+            self.assertEqual(self.tick(), (0, ""))
+            self.assertEqual(self.restarted(), [bad, self.first])
+            self.assertEqual(self.current(), f"releases/{self.first}")
+            self.assertTrue(link.exists())
+
+        for drop in ("append", "rename"):
+            crash(drop)
+        # even if restored is recorded while current still points at the failed release, restore it
+        bad, before = self.commit(healthy=False), len(self.restarted())
+        self.cut_off(bad, switched=True)
+        (self.root / "attempt").write_text(f"{bad} {self.first}\nrestoring\nrestored\n")
+        self.assertEqual(self.tick()[0], 1)
+        self.assertEqual(self.current(), f"releases/{self.first}")
+        self.assertEqual(self.restarted()[before:], [self.first])
+        self.assertEqual(self.tick(), (0, ""))
 
     def test_a_tick_cut_off_after_the_switch_is_restored_by_the_next(self):
         self.tick("--adopt")

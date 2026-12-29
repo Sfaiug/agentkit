@@ -48,6 +48,7 @@ Commands run from the release directory with `bash -c`, each in its own process 
 ends with it. Python 3.11 standard library.
 """
 
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -224,11 +225,38 @@ def start(root, sha):
         time.sleep(HEALTH_PAUSE_SECONDS)
 
 
-def switch(root, sha):
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def link_target(path):
+    try:
+        return os.readlink(path)
+    except FileNotFoundError:
+        return None
+
+
+def place_link(root, name, target):
     link = root / "current.new"
     link.unlink(missing_ok=True)
-    link.symlink_to(Path("releases") / sha)
-    link.replace(root / "current")
+    link.symlink_to(target)
+    link.replace(root / name)
+    sync_dir(root)
+
+
+def switch(root, sha):
+    target, current, back = f"releases/{sha}", root / "current", root / "current.back"
+    if link_target(current) == target:
+        sync_dir(root)
+    elif link_target(back) == target:   # ready before the switch, so rollback needs no free inode
+        back.replace(current)
+        sync_dir(root)
+    else:
+        place_link(root, "current", target)
 
 
 def write(path, text):
@@ -238,6 +266,7 @@ def write(path, text):
         out.flush()
         os.fsync(out.fileno())      # else the new name can outlive a power cut without its text
     fresh.replace(path)
+    sync_dir(path.parent)
 
 
 def read_words(path):
@@ -253,34 +282,59 @@ def live(root):
 
 
 def step(root, word):
-    with open(root / "attempt", "a") as attempt:
-        attempt.write(f"{word}\n")
+    # a word in attempt uses no block or inode on a full disk; on copy-on-write, an empty file
+    # uses no block; either way, a full disk never stops rollback
+    try:
+        with open(root / "attempt", "a") as attempt:
+            attempt.write(f"{word}\n")
+            attempt.flush()
+            os.fsync(attempt.fileno())
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+    try:
+        with open(root / f"attempt.{word}", "a") as marker:
+            os.fsync(marker.fileno())
+        sync_dir(root)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+
+
+def clear_attempt(root):
+    (root / "attempt").unlink(missing_ok=True)
+    sync_dir(root)
+    for name in ("attempt.restoring", "attempt.restored", "current.back"):
+        (root / name).unlink(missing_ok=True)
 
 
 def finish_attempt(root, failure):
     """An attempt that did not finish. Done when its release went live; dropped when its
     switch never happened; else the live release is restored and the attempt's commit
     remembered as failed."""
-    sha, previous, *steps = read_words(root / "attempt")
+    sha, previous, *recorded = read_words(root / "attempt")
     if live(root) == sha:
-        (root / "attempt").unlink()     # it had finished before a cut-off
+        clear_attempt(root)             # it had finished before a cut-off
         return 0
-    if not steps and os.readlink(root / "current") != f"releases/{sha}":
-        (root / "attempt").unlink()     # the next tick tries it again
+    steps = set(recorded) | {w for w in ("restoring", "restored")
+                             if (root / f"attempt.{w}").exists()}
+    if not steps and link_target(root / "current") != f"releases/{sha}":
+        clear_attempt(root)             # the next tick tries it again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {failure}")
-    # each step a word more in the room the attempt's line has, as the disk may be full
     if not steps:
         step(root, "restoring")
-    if "restored" not in steps:
+    if "restored" not in steps or link_target(root / "current") != f"releases/{previous}":
         try:
             switch(root, previous)
             start(root, previous)
         except Exception as exc:  # noqa: BLE001 - the next tick tries again
             raise Failed(f"{sha[:12]} failed ({failure}); restoring {previous[:12]} failed too, "
                          f"the next tick tries again: {why(exc)}") from exc
-        step(root, "restored")
+        if "restored" not in steps:
+            step(root, "restored")
     git(root / "repo", "update-ref", FAILED + sha, sha)
-    (root / "attempt").unlink()
+    clear_attempt(root)
     raise Failed(f"{sha[:12]} failed and {previous[:12]} is back live: {failure}")
 
 
@@ -317,6 +371,8 @@ def tick(root):
         prepare(root, sha)
     except Exception as exc:  # noqa: BLE001 - nothing live changed: the next tick tries again
         raise Failed(f"{sha[:12]} not released, nothing live changed: {why(exc)}") from exc
+    clear_attempt(root)
+    place_link(root, "current.back", f"releases/{previous}")
     write(root / "attempt", f"{sha} {previous}\n")
     try:
         switch(root, sha)
@@ -324,7 +380,7 @@ def tick(root):
         write(root / "released", f"{sha} {time.strftime('%Y-%m-%dT%H:%M:%S%z')} {previous}\n")
     except Exception as exc:  # noqa: BLE001 - finish_attempt restores whatever changed
         return finish_attempt(root, why(exc))
-    (root / "attempt").unlink()
+    clear_attempt(root)
     say(f"live: {sha[:12]}")
     return 0
 
