@@ -2561,6 +2561,12 @@ def replace_config(path, text, mode=0o600):
         raise
 
 
+def harness_lock_path(path):
+    """The file `harness_lock(path)` locks."""
+    state = Path.home() / ".agentkit" / PLACES["STATE"]
+    return record_lock_path(state / f"harness-{Path(path).name}")
+
+
 def harness_lock(path):
     """Keep the lock across config replacements, even with no write access beside the file.
     Follow the same HOME as the harness, including when a seat runs in a temporary home.
@@ -2570,7 +2576,7 @@ def harness_lock(path):
     if not os.access(state, os.W_OK | os.X_OK):   # standalone adapters can run before install.sh
         _ensure_dir(home)
         _ensure_dir(state)
-    record = state / f"harness-{path.name}"
+    record = state / f"harness-{Path(path).name}"
     lock = record_lock_path(record)
     with suppress(FileExistsError):
         lock.touch(mode=0o600, exist_ok=False)

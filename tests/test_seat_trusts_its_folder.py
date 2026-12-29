@@ -4,8 +4,9 @@ Offline: a temporary HOME and working directory, invented names, the plugins' re
 `account_config` and `main`.
 """
 
-from contextlib import chdir
+from contextlib import chdir, redirect_stderr
 import fcntl
+import io
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -22,6 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, retention
 from agentkit.harness import antigravity, claude, codex
+from tools import stage_login
 from test_capacity_reserve_before_slots import nfs_flock
 
 
@@ -167,6 +170,115 @@ class SeatTrustsItsFolder(unittest.TestCase):
         with patch.object(fcntl, "flock", side_effect=OSError), self.assertRaises(OSError):
             claude.account_config()
         self.assertEqual(path.read_text(), "{}")
+
+    def test_staged_claude_profile_commits_coordinate_with_claude_writers(self):
+        cfg = self.root / ".claude.json"
+        creds = self.root / ".claude/.credentials.json"
+        src_a, src_b = self.root / "src-a.json", self.root / "src-b.json"
+        src_a.write_text('{"tok": {"key": "fresh"}}')
+        src_b.write_text('{"oauthAccount": {"displayName": "Harbor"}}')
+        servers = {"browser": {"url": "http://localhost:8931/mcp"}}
+        real_replace, real_flock = os.replace, fcntl.flock
+
+        def run_racing(commit_fn, target, writer, *, expect_rc=0):
+            waiting, errors, started = threading.Event(), [], []
+
+            def track_flock(fd, op):
+                try:
+                    return real_flock(fd, op | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if op & fcntl.LOCK_NB:
+                        raise
+                    waiting.set()
+                    return real_flock(fd, op)
+
+            def on_replace(src, dst, *a, **kw):
+                if Path(dst).resolve() == target.resolve() and not started:
+                    t = threading.Thread(target=lambda: _run(writer))
+                    started.append(t)
+                    t.start()
+                    self.assertTrue(waiting.wait(5))
+                return real_replace(src, dst, *a, **kw)
+
+            def _run(fn):
+                try:
+                    fn()
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with (patch.object(fcntl, "flock", track_flock),
+                  patch.object(os, "replace", on_replace),
+                  patch.object(stage_login, "_kc_lock_dir_path", lambda: str(self.root / "kc")),
+                  redirect_stderr(io.StringIO())):
+                rc = commit_fn()
+            for t in started:
+                t.join(5)
+            self.assertEqual((rc, len(started), errors), (expect_rc, 1, []))
+
+        # commit_pair racing with account_config (trust) and register_mcp on ~/.claude.json
+        cfg.write_text('{"theme": "dark"}')
+        run_racing(lambda: stage_login.commit_pair(str(src_a), str(creds), "tok.key",
+                                                   str(src_b), str(cfg), "oauthAccount"),
+                   cfg, claude.account_config)
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["oauthAccount"], {"displayName": "Harbor"})
+        self.assertIs(data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
+        src_b.write_text('{"oauthAccount": {"displayName": "Cove"}}')
+        run_racing(lambda: stage_login.commit_pair(str(src_a), str(creds), "tok.key",
+                                                   str(src_b), str(cfg), "oauthAccount"),
+                   cfg, lambda: claude.register_mcp(servers))
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["oauthAccount"], {"displayName": "Cove"})
+        self.assertIn("browser", data["mcpServers"])
+
+        # Named account (~/.claude-harbor/.claude.json) shares the same harness lock
+        named = self.root / ".claude-harbor/.claude.json"
+        named.parent.mkdir()
+        named.write_text('{"theme": "dark"}')
+        with patch.dict(os.environ, {"AGENTKIT_ACCOUNT": "harbor"}):
+            run_racing(lambda: stage_login.commit_pair(str(src_a), str(named.parent / ".credentials.json"),
+                                                       "tok.key", str(src_b), str(named), "oauthAccount"),
+                       named, claude.account_config)
+        named_data = json.loads(named.read_text())
+        self.assertEqual(named_data["oauthAccount"], {"displayName": "Cove"})
+        self.assertIs(named_data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
+        # commit_keychain racing with account_config
+        cfg.write_text('{"theme": "dark"}')
+        src_b.write_text('{"oauthAccount": {"displayName": "Pier"}}')
+        with (patch.object(stage_login, "_kc_read",
+                           side_effect=lambda svc, acct=None: (True, "me", src_a.read_bytes()) if svc == "stage" else (False, None, None)),
+              patch.object(stage_login, "_kc_write")):
+            run_racing(lambda: stage_login.commit_keychain("stage", "live", "me", str(creds.parent),
+                                                           "tok.key", str(src_b), str(cfg), "oauthAccount"),
+                       cfg, claude.account_config)
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["oauthAccount"], {"displayName": "Pier"})
+        self.assertIs(data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
+        # Rollback holds the harness lock until target_b is restored; writer then sees restored cfg
+        cfg.write_text('{"theme": "dark", "oauthAccount": {"displayName": "Old"}}')
+        src_b.write_text('{"oauthAccount": {"displayName": "RolledBack"}}')
+        with (patch.object(stage_login, "_kc_read", return_value=(True, "me", b"old-kc")),
+              patch.object(stage_login, "_kc_delete", side_effect=OSError("denied")),
+              patch.object(stage_login, "_kc_write")):
+            run_racing(lambda: stage_login.commit_pair(str(src_a), str(creds), "tok.key",
+                                                       str(src_b), str(cfg), "oauthAccount", "live", "me"),
+                       cfg, claude.account_config, expect_rc=1)
+        data = json.loads(cfg.read_text())
+        self.assertEqual(data["oauthAccount"], {"displayName": "Old"})
+        self.assertIs(data["projects"][self.here]["hasTrustDialogAccepted"], True)
+
+        # Unsearchable state dir (0600 from umask 0177) is repaired; lock overlap is refused
+        state = self.root / ".agentkit/state"
+        state.chmod(0o600)
+        self.addCleanup(state.chmod, 0o700)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(stage_login.commit_pair(str(src_a), str(creds), "tok.key",
+                                                     str(src_b), str(cfg), "oauthAccount"), 0)
+            self.assertEqual(stage_login.commit_pair(str(src_a), str(config.harness_lock_path(cfg)),
+                                                     "tok.key", str(src_b), str(cfg), "oauthAccount"), 1)
 
     def test_codex_opens_on_a_config_it_cannot_read_or_write(self):
         if os.geteuid() == 0:
