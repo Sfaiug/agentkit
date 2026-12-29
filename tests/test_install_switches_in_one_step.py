@@ -107,7 +107,7 @@ class InstallSwitchesInOneStep(unittest.TestCase):
 
     def test_a_new_run_version_prepares_the_watch_bytecode_once(self):
         commit = self.watch_commit()
-        self.enterContext(patch.dict(os.environ, {"PYTHONOPTIMIZE": str(sys.flags.optimize)}))
+        self.enterContext(patch.dict(os.environ, {"PYTHONOPTIMIZE": f" +{sys.flags.optimize}"}))
         with versions.checkout() as first:
             self.assertEqual(first, config.HOME / versions.VERSIONS / commit)
             spec = importlib.util.spec_from_file_location("agentkit.watch", first / "agentkit" / "watch.py")
@@ -125,7 +125,7 @@ class InstallSwitchesInOneStep(unittest.TestCase):
 
     def test_watch_cache_uses_the_optimization_enter_inherits(self):
         self.watch_commit()
-        level = "1" if sys.flags.optimize == 2 else "2"
+        level = "2" if sys.flags.optimize == 3 else "3"
         with patch.dict(os.environ, {"PYTHONOPTIMIZE": level}), versions.checkout() as path:
             watch = path / "agentkit" / "watch.py"
             self.assertTrue(Path(importlib.util.cache_from_source(str(watch), optimization=level)).is_file())
