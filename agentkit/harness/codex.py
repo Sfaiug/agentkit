@@ -2136,6 +2136,32 @@ def holds(record):
     return _asked(record, lambda client, thread: [task["type"] for task in in_flight(client, thread)])
 
 
+def framed_draft(pane):
+    """A draft between plain rules, without whitespace. A picker's key hint
+    in place of the closing rule leaves no such draft."""
+    from .. import watch
+    chrome = watch.screen("codex")
+    raws = watch._content_rows(pane)
+    rows = [watch.strip_sgr(row).rstrip() for row in raws]
+    at = next(iter(watch.prompt_rows(rows)), None)
+    if not at or rows[at][0] not in watch.PROMPT or not re.fullmatch("─+", rows[at - 1]):
+        return None
+    # Only below the closing rule can a status or a key hint be chrome. Inside the
+    # frame even a row that looks like another prompt is part of the owner's draft.
+    end = len(rows) - 1
+    if chrome["footer"].fullmatch(rows[end].lstrip()):
+        end -= 1
+    status = chrome["composer"].fullmatch(rows[end].lstrip())
+    if status and status.lastgroup == "status":
+        end -= 1
+    if (end <= at or not re.fullmatch("─+", rows[end])
+            or any(not row[0].isspace() for row in rows[at + 1:end])
+            or any(watch.dim_rows(raws, chrome["faint"])[at:end])):
+        return None
+    first = watch._draft_text(rows[at], chrome["composer"])
+    return re.sub(r"\s+", "", first + "".join(rows[at + 1:end])) if first else None
+
+
 def side_chat_open(record):
     """Whether its server has a side chat loaded: one open, shown or not, or closed within a minute (0.180.0)."""
     def source(client, thread):

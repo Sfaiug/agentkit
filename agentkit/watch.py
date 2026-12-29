@@ -5424,12 +5424,36 @@ def _shown(text):
     return " ".join(text[:60].splitlines())
 
 
-def _wait_alone(alone, held, text, log):
-    """`_wait_ready` on a typed line reading alone in its composer, which its Enter waits for;
-    where it never does, said, because a screen ak cannot read looks like this too: on 26 Nov
-    2026 a line sat four minutes over a row its adapter did not know, and the log held nothing."""
-    if _wait_ready(alone, held):
-        return True
+def _wait_framed(session, held, harness, pane, text):
+    """Wait once more while the last prefix holds or grows. Return the check a newer
+    capture must pass too. A wrapped prefix can already match the line's ending."""
+    read = harness_load(harness)._hook("framed_draft")
+    if not read:
+        return None
+
+    def draft(pane):
+        if not pane or side_chat(harness, pane) or _decided_state(held, harness, pane) != "draft":
+            return None
+        return read(pane)
+
+    whole = re.sub(r"\s+", "", text)
+    prefix = draft(pane)
+    if not prefix or prefix == whole or not whole.startswith(prefix):
+        return None
+    for _ in range(int(SENT_WAIT / SENT_POLL)):
+        shown = draft(pane_text(session))
+        if not shown or not shown.startswith(prefix) or not whole.startswith(shown):
+            return None
+        if shown == whole:
+            return lambda pane: draft(pane) == whole
+        prefix = shown
+        time.sleep(SENT_POLL)
+    return None
+
+
+def _no_enter(held, text, log):
+    """A screen ak cannot read looks like this too: on 26 Nov 2026 a line sat four
+    minutes over a row its adapter did not know, and the log held nothing."""
     log(f"WARN {held}: its composer does not read as the line typed, so no Enter: {_shown(text)}")
     return False
 
@@ -5503,7 +5527,7 @@ def pane_cursor(session):
     return rows[:-1], read[1] == "1", row, column
 
 
-def off_composer(session):
+def off_composer(session, *, confirm=None):
     """Is that seat's terminal cursor outside its composer's box, of a harness keeping it there
     while keys go there (`[screen] cursor`): one opening a dialog moves it into the dialog, and
     a key sent then goes into the dialog's search, Enter picking one of its rows.  The box is
@@ -5511,7 +5535,8 @@ def off_composer(session):
     a dialog drawn inside that box itself, in a pane too short for it to clear the box, is not
     told apart.  A cursor or pane that cannot be read is outside, and so is a hidden cursor,
     which shows no field taking keys, wherever it stands.  So is every key while a side chat shows
-    (`side_chat`): whichever chat has them, a line for the seat is not for that one."""
+    (`side_chat`): whichever chat has them, a line for the seat is not for that one.
+    That newer capture must also pass `confirm` where an Enter depends on the visible draft."""
     try:
         harness = seat_model(config.load(), session["name"])[0]
         chrome = screen(harness) if harness else {}
@@ -5519,7 +5544,7 @@ def off_composer(session):
         return False
     if chrome.get("side"):
         pane = pane_text(session)
-        if side_chat(harness, pane) or not pane.strip():    # a capture that failed shows no chat
+        if side_chat(harness, pane) or not pane.strip() or confirm and not confirm(pane):
             return True
     if not chrome.get("cursor") or not chrome["composer"]:
         return False
@@ -5533,11 +5558,11 @@ def off_composer(session):
     return not top <= at <= bottom
 
 
-def _send_enter(session, log):
+def _send_enter(session, log, *, confirm=None):
     """One Enter completing a line already begun, its moment kept for `_unprompted`; False where
     the send failed or the seat's cursor is off its composer (`off_composer`)."""
     name = session["name"]
-    if off_composer(session):
+    if off_composer(session, confirm=confirm):
         return False
     rc, out = orch.tmux_out("send-keys", "-t", _pane(session), "Enter",
                             socket=orch.seat_socket(session))
@@ -5644,7 +5669,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     The owner can type in the seat: each Enter goes only while `composer_lines`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
-    first waits up to SENT_WAIT for that.  Read as anything else, the line gets no Enter and
+    first waits up to SENT_WAIT for that, once more for a visibly unfinished line
+    (`_wait_framed`). Read as anything else, the line gets no Enter and
     stays in the composer with what joined it, none of it removed, and this answers False as
     for any line not sent: only a later pass that knows the line sends it (`finish_own_lines`),
     and any other is the owner's to send or delete.
@@ -5666,10 +5692,12 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             harness = None
 
     lines = None        # what the composer held at the check an Enter goes on
+    last = ""
 
     def alone(held):
-        nonlocal lines
-        lines = composer_lines(held, seat, text, exact=pending, harness=harness)
+        nonlocal lines, last
+        last = pane_text(seat)
+        lines = composer_lines(held, seat, text, exact=pending, harness=harness, pane=last)
         return bool(lines)
 
     with guard() as held:
@@ -5694,8 +5722,14 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
                     return sent
         if not pending:
             time.sleep(KEY_GAP)
-        if (not _wait_alone(alone, who, text, log)
-                or not _send_enter(seat, log)):
+        confirm = None
+        if not _wait_ready(alone, who):
+            if not pending:
+                confirm = _wait_framed(seat, who, harness, last, text)
+            if not confirm:
+                return _no_enter(who, text, log)
+            lines = [text]
+        if not _send_enter(seat, log, confirm=confirm):
             return False
         entered(lines)
     if _wait_sent(seat, harness, lines):
@@ -6458,12 +6492,12 @@ def _line_through(session, where, held, mark, log, receipt, cfg=None, *, source=
     put up there, whose own field the editor's keys open too.  `receipt` has the mark, with the
     pane, once the line is in; what is left undone is that mark's pass's (`_line_left`)."""
     text = mark["line"]
-    if not (_send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
-                       source=source, put=lambda: _edit(session, where, "line", text) == "line",
-                       receipt_fields=receipt_fields)
-            and _wait_alone(lambda name: composer_holds(name, session, text, cfg) == "line",
-                            held, text, log)):
+    if not _send_line(session, text, log, lambda: receipt(dict(mark, pane=where["id"])),
+                      source=source, put=lambda: _edit(session, where, "line", text) == "line",
+                      receipt_fields=receipt_fields):
         return False
+    if not _wait_ready(lambda name: composer_holds(name, session, text, cfg) == "line", held):
+        return _no_enter(held, text, log)
     _send_enter(session, log)
     return (_wait_ready(lambda name: composer_holds(name, session, text, cfg) == "empty", held)
             and _editor_read(session, where, cfg)

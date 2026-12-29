@@ -34,7 +34,7 @@ class TypedLineHasNoControlCode(unittest.TestCase):
             typed()
             return True
 
-        def send_enter(session, log):
+        def send_enter(session, log, **_kw):
             self.entered = True
             return True
 

@@ -52,8 +52,8 @@ class NoLineOverADraft(Seats):
         watch.seat_write(SEAT, midturn={"boot": watch.boot_id(), "at": NOW - 100,
                                        "name": SEAT, "line": line})
         enter, failed = watch._send_enter, []
-        with mock.patch.object(watch, "_send_enter", side_effect=lambda session, log: (
-                enter(session, log) if failed else failed.append(1))):
+        with mock.patch.object(watch, "_send_enter", side_effect=lambda session, log, **kw: (
+                enter(session, log, **kw) if failed else failed.append(1))):
             watch.continue_turns(self.cfg, lambda _: None)
             watch.finish_own_lines(self.cfg, lambda _: None)
         self.assertEqual(self.typed, [line])

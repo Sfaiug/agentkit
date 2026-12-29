@@ -32,6 +32,11 @@ def fixture(harness, kind):
     return (REPO / f"tests/fixtures/{harness}-{kind}-pane.txt").read_text()
 
 
+def framed(text):
+    edge = "─" * 60
+    return f"{edge}\n› {text}\n{edge}"
+
+
 def held(harness):
     """That harness's stall capture with `continue` sitting unsent in its composer."""
     pane = fixture(harness, "stall")
@@ -107,6 +112,85 @@ class V5p(unittest.TestCase):
                                               "claude"))
         self.assertEqual(len(self.sends("-l")), 1)
         self.assertEqual(len(self.sends("Enter")), 1)
+
+    def test_a_late_wrapped_prefix_can_already_be_the_ending(self):
+        config.ensure_dirs()
+        config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Check the build. Check the build."
+        footer = "\n  acme low · project\n  ⚠ 1 warning · f2 to view"
+        empty, part = framed(""), framed("Check")
+        repeated = framed("Check the\n  build.") + footer
+        full = framed("Check the\n  build. Check the\n  build.") + footer
+        # Two captures at each key on a configured seat. After Enter the line
+        # stays for one poll before the composer clears.
+        panes = [empty, empty] + [part] * (polls - 1) + [part, repeated, full, full, full, empty]
+        entered = []
+        with self.fake_tmux(panes, typed=part):
+            self.assertTrue(watch.type_checked(self.session, line, self.logs.append, "codex",
+                                              entered=entered.append))
+        self.assertEqual(entered, [[line]])
+        self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
+        self.assertEqual([event[0] for event in self.events if event[0] != "capture"],
+                         ["send"] + ["sleep"] * (polls + 3) + ["send", "sleep"])
+
+    def test_a_late_draft_lost_even_on_the_side_chat_check_gets_no_enter(self):
+        config.ensure_dirs()
+        config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        empty, part, full = map(framed, ("", "Review", line))
+        tabs = fixture("codex", "covered").splitlines()[0]
+        joined = [framed(f"{line}\n  {row}\n  Owner notes") for row in (
+            "tab to queue message", "⏎ send", "acme low · project", "› Ask Codex to do anything")]
+        for bad in ("", framed("Rev"), framed(line + " owner"), fixture("codex", "dialog"),
+                    fixture("codex", "model-picker"), tabs + "\n" + full, full + "\n$ ",
+                    "Working (esc to interrupt)\n" + full + "\n$ ", full.split("\n", 1)[1],
+                    full.rsplit("\n", 1)[0], framed("[Pasted Content 1190 chars]"), *joined):
+            for before in ([], [full]):
+                with self.subTest(bad=bad, before=before):
+                    self.events.clear()
+                    panes = [empty, empty] + [part] * (polls - 1) + before + [bad, full, full, empty]
+                    with self.fake_tmux(panes, typed=part):
+                        self.assertFalse(watch.type_checked(self.session, line, self.logs.append, "codex"))
+                    self.assertEqual([args[-1] for args in self.sends()], [line])
+                    self.assertEqual(self.panes, [full, full, empty])
+
+    def test_only_a_fresh_framed_prefix_on_the_last_poll_gets_one_more_wait(self):
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        empty, part, full = map(framed, ("", "Review", line))
+        for last in ("", empty, part + "\n$ ", "› Review\n  acme low · project",
+                     framed("Other"), framed("Review\n  ⏎ send\n  owner"), part):
+            with self.subTest(last=last):
+                tail = [part] * polls if last == part else []
+                panes = [empty] + [part] * (polls - 2) + [last] + tail + [full, empty]
+                with self.fake_tmux(panes, typed=part):
+                    self.assertFalse(watch.type_checked(self.session, line, self.logs.append, "codex"))
+                self.assertEqual(self.panes, [full, empty])
+        self.assertEqual(self.sends("Enter"), [])
+
+    def test_no_extra_poll_on_a_pending_line_or_another_harness(self):
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        part, full = framed("Review"), framed(line)
+        with self.fake_tmux([part] * polls + [full, framed("")]):
+            self.assertFalse(watch.type_checked(self.session, line, self.logs.append, "codex",
+                                               pending=True))
+        self.assertEqual(self.panes, [full, framed("")])
+        self.assertEqual(self.sends(), [])
+        clipped = watch.strip_sgr(fixture("muse", "question-asked")).splitlines()[-8:]
+        for harness, pane, text, prefix in (
+                ("claude", framed("Review").replace("›", "❯"), line, "Review"),
+                ("grokbuild", fixture("grokbuild", "slash"), "/model acme", "/model"),
+                ("muse", "\n".join(clipped).replace("❯ ", "❯ Review"), line, "Review")):
+            with self.subTest(harness=harness):
+                empty, full = pane.replace(prefix, ""), pane.replace(prefix, text)
+                self.assertEqual(watch.composer_draft(harness, pane), prefix)
+                with self.fake_tmux([empty] + [pane] * (polls - 1) + [full, empty], typed=pane):
+                    self.assertFalse(watch.type_checked(self.session, text, self.logs.append, harness))
+                self.assertEqual(self.panes, [full, empty])
+        self.assertEqual(self.sends("Enter"), [])
 
     def test_v5p_holding_composer_gets_one_more_enter_then_true(self):
         panes = [SENT] + [UNSENT] * (int(watch.SENT_WAIT / watch.SENT_POLL) + 1) + [SENT]
