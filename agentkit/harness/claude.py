@@ -7,6 +7,7 @@ login's settings through a link (adapters/claude.sh's `share`).
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 import codecs
+import hashlib
 import json
 import math
 import os
@@ -716,6 +717,13 @@ def is_process(words):
             or program.endswith("/@anthropic-ai/claude-code/cli.js"))
 
 
+def numbered(session):
+    """The folder under `s` in /tmp/claude-<uid> that Claude Code 2.1.358 keeps an interactive
+    session's scratch in, where 2.1.319 took one of its id under its project's: 12 digits of the
+    id's SHA-256."""
+    return f"{int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], 'big') % 10**12:012d}"
+
+
 def tmp_claude_live(table):
     """What live clients may still use, as (sessions, projects), or None without an inventory.
 
@@ -723,7 +731,7 @@ def tmp_claude_live(table):
     match too, so a reused pid or a stale record in another account cannot stand in for the
     live client.  A headless turn writes none; it is named by its stdout, the event stream ak
     launched it writing to.  A client neither names, or a process of an unknown program, keeps
-    its working directory's project, the only one its scratch can be under.
+    its working directory's project and every numbered folder, all its scratch can be under.
     """
     from .. import retention, worker
     if table is None:
@@ -746,9 +754,9 @@ def tmp_claude_live(table):
             found = {session for session in found
                      if isinstance(session, str) and re.fullmatch(r"[A-Za-z0-9_-]+", session)}
             if found:
-                sessions |= found
+                sessions |= found | set(map(numbered, found))
             else:
-                projects.add(project(row["cwd"]))
+                projects |= {project(row["cwd"]), "s"}
         return sessions, projects
     except (OSError, ValueError, TypeError, AttributeError):
         return None
