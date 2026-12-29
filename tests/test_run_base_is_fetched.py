@@ -155,6 +155,18 @@ class RunBaseIsFetched(unittest.TestCase):
         state = self.start("origin/main")
         self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.seed)
 
+    def test_a_default_branch_that_looks_like_a_full_ref_keeps_its_name(self):
+        self.git(self.repo, "remote", "remove", "origin")
+        self.git(self.repo, "branch", "team/dev", self.stale)
+        label = "refs/heads/team/dev"
+        self.git(self.repo, "switch", "-qc", label, self.seed)
+        state = self.start(direct=True)
+        self.assertEqual((state["base"], state["target"], state["branch"]), (label,) * 3)
+        self.assertEqual(state["base_sha"], self.seed)
+        state = self.start(label, label)
+        self.assertEqual((state["base"], state["target"]), ("origin/team/dev",) * 2)
+        self.assertEqual(state["base_sha"], self.stale)
+
     def test_a_short_local_branch_and_the_default_both_win_over_a_tag(self):
         self.git(self.repo, "remote", "remove", "origin")
         self.git(self.repo, "switch", "-qc", "team/dev")
