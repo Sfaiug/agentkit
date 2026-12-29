@@ -706,15 +706,8 @@ def run_wait(run_dir, delay, *, during=None):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
-    wait = None
     try:
-        if (run_dir / "run.json").is_file():
-            with run_record.record(run_dir) as state:
-                if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
-                    state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
-                    wait = during(state) if during else None
-    except OSError:
-        pass            # an unwritten mark costs a stall rung, never the wait itself
+        wait = mark_wait(run_dir, delay, during=during)
     finally:
         step = history.close_step(run_dir.name)     # the wait is no step's work
     if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
@@ -722,6 +715,22 @@ def run_wait(run_dir, delay, *, during=None):
     with wait or nullcontext():
         time.sleep(delay)
     history.open_step(run_dir.name, step)
+
+
+def mark_wait(run_dir, delay, reason="retry", *, during=None):
+    """Only this loop's sleep counts, until its deadline or the next whole save."""
+    wait = None
+    try:
+        if (run_dir / "run.json").is_file():
+            with run_record.record(run_dir) as state:
+                if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
+                    now = time.time()
+                    state["transient_wait"] = {"since": now, "until": now + delay,
+                                               "pid": os.getpid(), "reason": reason}
+                    wait = during(state) if during else None
+    except OSError:
+        pass            # an unwritten mark costs a stall rung, never the wait itself
+    return wait
 
 
 def shell_foreground_note():
