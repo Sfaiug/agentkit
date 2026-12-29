@@ -1521,9 +1521,8 @@ def _worker_wait(state, now):
 
 def _working_step(state, born):
     step, at = record.text(state, "step"), state.get("step_at")
+    # spawn_bg can transfer a slot the launcher claimed before this worker was born.
     slot = transitions.slot_started(state)
-    if slot < born:
-        slot = 0
     if record.finite_number(at) and 0 < at < born:
         return "preparing", slot
     if slot and not (record.finite_number(at) and at >= slot):

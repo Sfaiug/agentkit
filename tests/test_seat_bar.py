@@ -119,6 +119,8 @@ class SeatBar(Sandbox):
             for old in (None, dict(retry, pid=owner["pid"] + 1), dict(retry, since=[])):
                 self.assertTask(dict(state, transient_wait=old), (1, "moving"), "preparing", NOW - 80)
             state["process_identity"]["started_at"] = NOW - 100
+            child = dict(state="running", run_depth=1, slot_started_at=NOW - 105, **owner)
+            self.assertTask(child, (0, "moving"), "preparing", NOW - 105)
             self.assertTask(state, (1, "moving"), "preparing", NOW - 80)
             self.assertTask(dict(state, gate_turn=retry), (1, "waiting"), "waiting")
             self.assertTask(dict(state, transient_wait=dict(retry, until=NOW + 20)),
