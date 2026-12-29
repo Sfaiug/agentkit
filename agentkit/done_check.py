@@ -787,8 +787,11 @@ def gaps(cfg, name, launch, *, asks_only=False):
                                 gap += "\n  Last known commits: " + (", ".join(
                                     _at(*pair) for pair in at.items()) or "no merged project")
                             missing.append(gap)
+                    # a project first merged into since, or whose fetch failed each time
+                    unseen = [f"- {run_field(project)}: no check had its code yet, so try each held line "
+                              "on it as if it were open" for project in fetched if project not in before["code"]]
                     opening = opening.format(gaps="\n".join(missing) or "- none", code="\n".join(
-                        f"- {_at(*pair)}" for pair in before["code"].items()) or "- none merged")
+                        [f"- {_at(*pair)}" for pair in before["code"].items()] + unseen) or "- none merged")
                     beyond = beyond.format(held=asks.spans(checked) or "none")
                 shown = {"name": name, "workspace": workspace, "pictures": pictures_text}
                 turns.append(partial(
@@ -816,14 +819,15 @@ def gaps(cfg, name, launch, *, asks_only=False):
         # what both labs found on a line, side by side
         found.sort(key=lambda row: row["line"] if row["path"] == asks.FILE else math.inf)
         # A failed fetch keeps that project's last commit. A failed turn leaves changes since
-        # the older commits to look at, even where other turns found gaps at the newer ones.
+        # the older commits to look at, even where other turns found gaps at the newer ones, and
+        # a project no check had code of as unseen as it was.
         previous = before["code"] if before else {}
         commits = previous | fetched
         replies = [reply for _, given in completed for reply in given.items()]
         answers = asks.answered(ask_lines, replies, found, said, before, commits, fetched)
         # where one lab's turn came to nothing the other's word stands, as where only one can run
         incomplete = not found and (answers["gaps"] or not completed or {*todo} - {n for n, _ in replies})
-        answers["code"] = fetched | previous if failed or incomplete else commits
+        answers["code"] = previous if before and (failed or incomplete) else commits
         if completed:
             keep(name, json.dumps(answers), launch, "answers")
         if incomplete:

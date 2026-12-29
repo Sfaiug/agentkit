@@ -227,6 +227,24 @@ class EveryAskIsAnswered(unittest.TestCase):
         self.assertIn(f"{mail.path} at {second[:12]}", told)
         self.assertIn("line by line, 2,", told)
 
+    def test_a_project_no_check_had_code_of_is_named_until_one_did(self):
+        app, mail = Rig(self.home), Rig(self.home, "mail")
+        for rig in (app, mail):
+            self.home.write(f".agentkit/runs/{rig.name}/run.json", {
+                "run_id": rig.name, "launched_session": "acme", "merged": True,
+                "merge_sha": rig.head(), "project": str(rig.path)})
+        app.git("remote", "set-url", "origin", str(app.bare) + "-away")
+        done = self.check("Retry.", [("Retry.", "a button")],
+                          f"""echo '1 | read it' > "$holds"; {HAND_IN} done""")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        app.git("remote", "set-url", "origin", str(app.bare))
+        unseen = f"{app.path}: no check had its code yet"
+        for sh, code, named in (("exit", 2, True), ("true", 0, True), ("true", 0, False)):
+            done, told = self.again(sh)
+            self.assertEqual(done.code, code, done.out + done.err)
+            self.assertIn("line by line, none open,", told)
+            self.assertEqual(unseen in told, named, told)
+
     def test_a_line_holds_once_a_model_of_each_of_two_labs_says_so(self):
         akconfig.write(self.home, {"opus": "claude", "astra": "codex", "sol": "codex"},
                        orchestrator="opus", workers=["opus"])
