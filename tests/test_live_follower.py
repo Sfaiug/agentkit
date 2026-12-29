@@ -77,11 +77,11 @@ class LiveFollower(Sandbox):
         self.stack.enter_context(patch.object(watch.Census, "_read", observed))
 
     def test_a_slow_probe_moves_no_other_runs_times(self):
-        """`live` and `red` keep the times each has followed alone: probed 15 s after its own
-        last probe ends, `live` up at T0 + 40 and `red` until its window ends."""
+        """`live` and `red` keep the times each has followed alone: probed again as long after its
+        own last look as that took, 3 to 15 s, `live` up at T0 + 40 and `red` until its window ends."""
         for name, fields in (("slow", {"finished_at": T0 - WINDOW + 100}),
                              ("live", {"deployed": "probe"}),
-                             ("red", {"finished_at": T0 - WINDOW + 50})):
+                             ("red", {"finished_at": T0 - WINDOW + 20})):
             (config.RUNS / name).mkdir()
             record.save_state(config.RUNS / name, {
                 "run_id": name, "state": "pass", "merged": True, "merge_sha": "a" * 40,
@@ -92,9 +92,9 @@ class LiveFollower(Sandbox):
         self.assertEqual(watch.live_follower("slow"), 0)    # which this process is, until it ends
         self.assertEqual(threading.active_count(), 1)
         self.assertEqual(self.began["slow"], [("health", T0 + at) for at in (0, 45, 90)])
-        self.assertEqual(self.began["live"], [(kind, T0 + at) for at in (0, 20, 40)
+        self.assertEqual(self.began["live"], [(kind, T0 + at) for at in range(0, 41, 10)
                                               for kind in ("health", "deployed")])
-        self.assertEqual(self.began["red"], [("health", T0 + at) for at in (0, 15, 30, 45)])
+        self.assertEqual(self.began["red"], [("health", T0 + at) for at in range(0, 20, 3)])
         live = record.read_state(config.RUNS / "live")
         self.assertEqual((live["live_at"], live["deployed_at"]), (T0 + 40, T0 + 5))
 
