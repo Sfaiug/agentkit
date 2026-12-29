@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_capacity_resume_owner import BASE, REPO, Replaced, ResumeSandbox, TASK
-from fixtures import sandbox
 from fixtures.akbin import rerun_on_tmpfs
 from fixtures.clock import Clock
 from fixtures.hand_in import submitting
@@ -20,8 +19,11 @@ PR = {"title": "Acme", "author": "bravo", "baseRefName": "main", "headRefOid": "
 
 
 class WorkingResume(ResumeSandbox):
+    # A scratch run must have no checkout above it, even with TMPDIR in the repo.
+    directory = SHM or Path("/tmp")
+
     def setUp(self):
-        super().setUp(directory=SHM)
+        super().setUp(directory=self.directory)
         self.enterContext(patch.dict(os.environ, AGENTKIT_RUN="", AK_PARENT_RUN="", AK_RUN_LOG=""))
         self.enterContext(patch.object(host, "alive", side_effect=lambda pid: pid in (os.getpid(), self.other_pid)))
         for obj, attr, value in ((host, "process_cgroup", None), (run.jobs, "forget_owner_words", None), (run, "collect_usage", {}),
@@ -796,6 +798,6 @@ class RestoredWaiter(WorkingResume):
 
 
 if __name__ == "__main__":
-    # A scratch run must have no checkout above it, even with TMPDIR in the repo.
-    sandbox.REPO = rerun_on_tmpfs(Path("/tmp"))
+    if not SHM:
+        WorkingResume.directory = rerun_on_tmpfs(WorkingResume.directory)
     unittest.main(verbosity=2)
