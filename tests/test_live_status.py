@@ -9,6 +9,7 @@ ever started.
 """
 
 from contextlib import ExitStack, redirect_stdout
+import errno
 import fcntl
 import io
 import json
@@ -31,7 +32,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agentkit import config, menu, orch, record, run, statusbar, terminal, turn_end, watch  # noqa: E402
+from agentkit import config, looker, menu, orch, record, run, statusbar, terminal, turn_end, watch  # noqa: E402
 from agentkit.guard import commands  # noqa: E402
 
 # The hook's own process asks tmux through PATH, so this stands in for the server: one marked
@@ -576,18 +577,29 @@ class LiveStatus(unittest.TestCase):
         if not shutil.which("jq"):
             self.skipTest("the hook needs jq")
         write = config._write_json
-        for i, case in enumerate(("bare Stop", "StopFailure", "judged Stop")):
-            with self.subTest(case=case):
+        cases = (
+            ("bare Stop", "{", False),
+            ("StopFailure", "{", False),
+            ("judged Stop", "{", False),
+            ("bare Stop", json.dumps({"renamed": ""}), False),
+            ("StopFailure", json.dumps({"renamed": "fix/api"}), False),
+            ("judged Stop", json.dumps({"renamed": ""}), True),
+        )
+        for i, (case, damaged, back) in enumerate(cases):
+            with self.subTest(case=case, damaged=damaged, back=back):
                 old, new = f"acme{i}", f"build{i}"
                 config.session_path(old).write_text(json.dumps({
                     "orchestrator": "opus", "workers": ["opus"]}))
                 config.record_hook_fact(old, {"session": old, "event": "UserPromptSubmit",
                                               "at": 1.0})
-                at = config.heard_at(old) if case == "judged Stop" else None
                 config.rename_session(old, new)
+                at = config.heard_at(old) if case == "judged Stop" else None
+                if back:
+                    config.rename_session(new, old)
+                    new = old
                 target = config.session_path(new)
                 selection = target.read_bytes()
-                target.write_text("{")
+                target.write_text(damaged)
                 payload = {"hook_event_name": "Stop"}
                 if case == "judged Stop":
                     locked = []
@@ -618,6 +630,49 @@ class LiveStatus(unittest.TestCase):
                 self.assertEqual(state, "at_prompt")
                 self.assertEqual(fact["event"], payload["hook_event_name"])
                 self.assertEqual(fact.get("error"), payload.get("error"))
+
+    def test_a_failed_alias_read_leaves_no_stale_prompt_across_rename_back(self):
+        config.save_session(self.cfg, "acme", "opus", ["opus"])
+        config.rename_session("acme", "build")
+        read = config.read_regular
+
+        def flaky(path, *args, **kwargs):
+            if path == config.session_path("acme") and config.stop_path("acme").exists():
+                raise OSError(errno.EIO, "temporary read error")
+            return read(path, *args, **kwargs)
+
+        with patch.object(config, "read_regular", flaky), self.assertRaises(config.Error):
+            looker.prompted("acme", "go", "", "", "", json.dumps({"prompt": "go"}), lambda *_: None)
+        self.assertEqual(watch.hook_facts("acme"), {})
+        turn_end.written("acme", {"hook_event_name": "Stop", "background_tasks": []}, False)
+        before = watch.hook_facts("build")
+        self.assertEqual(before["event"], "Stop")
+        config.rename_session("build", "acme")
+        after = watch.hook_facts("acme")
+        self.assertEqual(after, before)
+        self.assertEqual(watch.classify("claude", "$ ", after, None, {}, time.time())["state"],
+                         "at_prompt")
+
+        # Even if a stale prompt was written under a former name while its alias was damaged,
+        # returning to that name keeps the newer Stop.
+        config.rename_session("acme", "build")
+        at = config.heard_at("acme")
+        alias = config.session_path("acme")
+        pointer = alias.read_bytes()
+        alias.write_text("{")
+        config.record_hook_fact("acme", {"session": "acme", "event": "UserPromptSubmit",
+                                         "kind": "", "text": "go", "at": at})
+        self.assertEqual(watch.hook_facts("acme")["event"], "UserPromptSubmit")
+        alias.write_bytes(pointer)
+        turn_end.written("acme", {"hook_event_name": "Stop", "background_tasks": []}, False)
+        before = watch.hook_facts("build")
+        self.assertEqual(before["event"], "Stop")
+        config.rename_session("build", "acme")
+        after = watch.hook_facts("acme")
+        self.assertEqual(after, before)
+        self.assertEqual(watch.hook_facts("build"), {})
+        self.assertEqual(watch.classify("claude", "$ ", after, None, {}, time.time())["state"],
+                         "at_prompt")
 
     def test_the_row_and_the_bar_say_the_same_after_a_flip(self):
         self.plan(4, 8)

@@ -2136,10 +2136,16 @@ SEAT_FILES = {
 }
 
 
+def _valid_seat_name(name):
+    name = normalize_session(name)
+    return (isinstance(name, str) and bool(name) and name not in (".", "..")
+            and "/" not in name and "\x00" not in name
+            and (os.name == "posix" or Path(name).name == name))
+
+
 def _seat_name(name):
     name = normalize_session(name)
-    if (not isinstance(name, str) or not name or name in (".", "..")
-            or "/" in name or (os.name != "posix" and Path(name).name != name)):
+    if not _valid_seat_name(name):
         raise Error(f"invalid {SESSION_ENV} name {name!r}")
     return name
 
@@ -2302,7 +2308,8 @@ def _session_read(path):
 
 
 def _rename_pointer(data):
-    return isinstance(data, dict) and len(data) == 1 and isinstance(data.get("renamed"), str)
+    return (isinstance(data, dict) and len(data) == 1
+            and isinstance(data.get("renamed"), str) and _valid_seat_name(data["renamed"]))
 
 
 def _strict_session_json(path):
@@ -2397,8 +2404,18 @@ def _followed(name, read):
     raise _RenameChainError(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
 
 
+def _readable_rename(path):
+    try:
+        data = _session_json(path)
+    except Error as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise       # transient read failure: never mistake an unreadable alias for the end
+        return None
+    return data if _rename_pointer(data) else None
+
+
 def _follow_readable_renames(name):
-    return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
+    return _lookup_session(name, _readable_rename)[0]
 
 
 def current_session():
@@ -3105,6 +3122,8 @@ def _move_seat_files(old, new, back):
     # the seat had, the newest one winning.  The verification lock always moves: the one held is
     # the one the seat's name reaches (`plan.verifying`), and one under the old name is a
     # contender's that resolved that name before the last move and opened it after: none keeps it.
+    # A hook fact already under a former name is merged with the one moving back so the newest
+    # event and work win.
     for kind in SEAT_FILES.keys() - {"session", "rulebook", "stop", "live", "launch"}:
         was, now = seat_file(kind, old), seat_file(kind, new)
         if kind == "handover" and was.exists():
@@ -3113,6 +3132,15 @@ def _move_seat_files(old, new, back):
             copied = now.with_name(f"{now.name}.{os.getpid()}.tmp")
             copied.write_bytes(was.read_bytes())
             copied.replace(now)
+        elif kind == "hook" and back and was.exists() and now.exists():
+            from . import lifecycle     # here: it reads this module's paths
+            try:
+                moving = _read_json(was)
+            except Error:
+                moving = None
+            if isinstance(moving, dict) and lifecycle._is_num(moving.get("at")):
+                _merge_hook_file(now, moving)
+            was.unlink(missing_ok=True)
         elif was.exists() and (kind == "verify" or not (back and now.exists())):
             was.replace(now)
 
@@ -3635,14 +3663,9 @@ def heard_at(name):
     return at
 
 
-def record_hook_fact(name, fact, keep=lambda standing: False):
-    """Merge the event and work a hook of the seat launched as `name` heard, under one lock. A
-    hook the harness does not wait on can finish after a newer event, yet still have the latest
-    list of background tasks.  Written under the name the seat goes by, which its row reads: a
-    rename comes whole before it or after it, and a damaged destination record does not drop it."""
+def _merge_hook_file(path, fact, keep=lambda standing: False):
     from . import lifecycle     # here: it reads this module's paths
-    with (locked_session_name(name, allow_unreadable=True) as name,
-          _record_lock(path := hook_facts_path(name))):
+    with _record_lock(path):
         try:
             standing = _read_json(path)
         except Error:
@@ -3651,6 +3674,15 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
         written = lifecycle.merge(standing, fact, keep)
         if written is not None:
             _write_json(path, written, prepare=False)
+
+
+def record_hook_fact(name, fact, keep=lambda standing: False):
+    """Merge the event and work a hook of the seat launched as `name` heard, under one lock. A
+    hook the harness does not wait on can finish after a newer event, yet still have the latest
+    list of background tasks.  Written under the name the seat goes by, which its row reads: a
+    rename comes whole before it or after it, and a damaged destination record does not drop it."""
+    with locked_session_name(name, allow_unreadable=True) as name:
+        _merge_hook_file(hook_facts_path(name), fact, keep)
 
 
 def plan_path(name):
