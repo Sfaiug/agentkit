@@ -754,7 +754,7 @@ def reset_checkout(wt, head, before):
     # a path `before` named.
     new = sorted(p for p in set(dirty_paths(wt, check=True)) - before if not nested_holds(p, before))
     if new:
-        git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=False)
+        git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new))
 
 
 def writable_review_dirs(path, log):
