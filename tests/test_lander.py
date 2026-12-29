@@ -696,6 +696,51 @@ class Lander(LanderFixture, unittest.TestCase):
         gc.clear_tree(scratch, lambda _: None)
         self.assert_cleaned()
 
+    def test_timing_borrows_the_requested_checkout_under_a_siblings_git_environment(self):
+        other = self.root / "sibling"
+        run.git(self.root, "clone", str(self.repo), str(other))
+        run.git(self.repo, "config", "ak.repository", "aaaaaaaaaaaa")
+        run.git(self.repo, "config", "ak.suiteRepository", "bbbbbbbbbbbb")
+        suite_times._path("bbbbbbbbbbbb").write_text('{"base.txt":7}')
+        (self.repo / "base.txt").write_text("tip")
+        self.commit("tip")
+        for repo in (self.repo, other):
+            (repo / "base.txt").write_text("staged")
+            run.git(repo, "add", "base.txt")
+            (repo / "base.txt").write_text("unstaged")
+            (repo / "draft").write_text("draft")
+
+        def state():
+            paths = (".git/HEAD", ".git/config", ".git/index", "base.txt", "draft")
+            return [(run.git(repo, "show-ref"), [(repo / path).read_bytes() for path in paths])
+                    for repo in (self.repo, other)]
+
+        command = """
+            set -e
+            test -s .git/objects/info/alternates
+            test "$(git config --local ak.repository)" = aaaaaaaaaaaa
+            test "$(git config --local ak.suiteRepository)" = bbbbbbbbbbbb
+            test "$(cat "$AK_TIMES")" = '{"base.txt":7}'
+            test "$(git show HEAD:base.txt)" = "$(cat base.txt)"
+            test -z "$(git status --porcelain)"
+            echo "PASS  $(cat base.txt) (2s)"
+            case $(cat "$AK_ONLY") in
+                move) git reset --hard HEAD^ ;;
+                edit) echo changed >base.txt ;;
+                add) touch draft ;;
+            esac
+        """
+        before = state()
+        env = dict(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                   GIT_INDEX_FILE=str(other / ".git/index"))
+        with patch.dict(os.environ, env):
+            versions = [(self.base, ["base"]), ("HEAD", ["move"]), ("HEAD", ["edit"]),
+                        ("HEAD", ["add"]), ("HEAD", ["tip"])]
+            self.assertEqual(suite_times.timed(self.repo, versions, command),
+                             [{"base": 2}, {}, {}, {}, {"tip": 2}])
+            self.assertEqual({key: os.environ[key] for key in env}, env)
+        self.assertEqual(state(), before)
+
     def test_timing_refusal_uses_checked_target_or_exact_tracking_ref(self):
         older = self.base
         run.git(self.repo, "tag", "origin/main", older)

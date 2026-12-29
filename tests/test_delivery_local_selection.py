@@ -13,7 +13,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.live_runs import LiveRuns  # noqa: E402
-from agentkit import config, deliver, record, round_tests, suite_times  # noqa: E402
+from agentkit import config, deliver, land, record, round_tests, suite_times  # noqa: E402
 
 LINE = "sh suite.sh"
 ACCENTED = ".merge-de0f8495f88f7d1d9755b9aea1df1ff226f0884fd7526aee637a686718cdc5d4.lock"
@@ -29,6 +29,48 @@ print(sys.getfilesystemencoding(), deliver.turn_path(lp, "origin/main").name)
 
 
 class LocalSelection(LiveRuns):
+    def test_a_rename_uses_its_own_suite_times_and_target_under_a_siblings_git_environment(self):
+        other = self.root / "other"
+        self.git(self.root, "clone", "-q", self.repo, other)
+        self.git(self.repo, "remote", "add", "origin", "https://example.invalid/acme.git")
+        for repo, line in ((self.repo, LINE), (other, "sh other.sh")):
+            (repo / "AGENTS.md").write_text(f"---\ntests: {line}\n---\n")
+            self.git(repo, "add", ".")
+            self.git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                     "commit", "-qm", "declare suite")
+            self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        base = self.git(self.repo, "rev-parse", "HEAD")
+        tree = self.git(self.repo, "rev-parse", "HEAD^{tree}")
+        new = " test_\ufffd.py"
+        (self.repo / "api.py").rename(self.repo / os.fsdecode(new.encode()))
+        (self.repo / "AGENTS.md").unlink()
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "rename")
+        lp = SimpleNamespace(wt=self.repo, scratch=False, upstream="origin/main", base_sha=base,
+                             state={"repo": str(self.repo), "worktree": str(self.repo)})
+        turn = deliver.turn_path(lp, lp.upstream)
+        times = suite_times._path(suite_times.snapshot(self.repo)[0])
+        suite_times._path(suite_times.snapshot(other)[0]).write_text('{"api.py":1}')
+        with patch.dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                        GIT_INDEX_FILE=str(other / ".git/index")):
+            for target in (base, None):
+                lp.state["target_sha"] = target
+                times.unlink(missing_ok=True)
+                self.assertIsNone(round_tests.chosen(lp))
+                times.write_text('{"api.py":1}')
+                with patch.object(land, "red_tests", return_value=[]) as red:
+                    self.assertEqual(round_tests.chosen(lp), (LINE, [new]))
+                    red.assert_called_once_with(turn, tree)
+
+    def test_diff_keeps_distinct_byte_names_beside_a_literal_replacement_character(self):
+        paths = (b"test_\xff.py", b"test_\xfe.py", b"test_\xef\xbf\xbd.py", b"a\rb", b"a\nb")
+        for raw in paths:
+            (self.repo / os.fsdecode(raw)).touch()
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "new tests")
+        changed = suite_times.origins(self.repo, self.base)
+        self.assertEqual({name.encode("utf-8", "surrogateescape") for name in changed}, set(paths))
+
     def test_exact_lock_names(self):
         for url, upstream, name in (
                 ("/srv/acmé", "origin/main", ACCENTED),

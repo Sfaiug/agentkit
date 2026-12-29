@@ -368,8 +368,9 @@ def chosen(lp):
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
         return None
-    line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"))
-    repository_id, raw_times = suite_times.snapshot(lp.wt) if line else (None, "")
+    env = gitcall.base_env(lp.wt)
+    line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"), env=env)
+    repository_id, raw_times = suite_times.snapshot(lp.wt, env=env) if line else (None, "")
     times = suite_times.read(raw_times)
     if not times:
         return None
@@ -384,9 +385,12 @@ def chosen(lp):
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
     commit = lp.state.get("target_sha") or gitcall.git(
-        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
-    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
-    red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
+        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own, env=env)
+    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}", env=env)
+    red = ()
+    if tree:
+        url = gitcall.git(lp.wt, "remote", "get-url", "origin", check=False, env=env) or str(lp.state["repo"])
+        red = land.red_tests(deliver.merge_lock_path(url, lp.upstream), tree)
     red_files = _files(red)
     held = red_files.union(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the

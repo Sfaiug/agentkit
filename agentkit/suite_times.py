@@ -302,8 +302,9 @@ def refusal(cwd, base, command, timings):
 
 def origins(cwd, base):
     """{each file the change adds or edits: its path on `base`, None for one it adds}."""
-    fields, found = iter(gitcall.git(cwd, "diff", "--find-renames", "--name-status", "-z",
-                                     f"{base}...HEAD").split("\0")), {}
+    diff = gitcall.git_bytes(cwd, "diff", "--find-renames", "--name-status", "-z",
+                             f"{base}...HEAD", "--", env=gitcall.base_env(cwd))
+    fields, found = iter(diff.split("\0")), {}
     for status in fields:
         if not status:
             break       # the NUL ending the last record
@@ -323,25 +324,29 @@ def timed(cwd, versions, command):
     change adds, and would drop their times from the record."""
     from . import gate, record, worker
     found = []
-    times = handed(cwd)
+    cwd = Path(cwd).absolute()
+    source_env = gitcall.base_env(cwd)
+    _, times = snapshot(cwd, env=source_env)
     config.ensure_dirs()
     with tempfile.TemporaryDirectory(prefix="timing-", dir=config.TMP) as tmp:
         checkout, log = Path(tmp) / "checkout", Path(tmp) / "timed.log"
-        gitcall.clone_borrowing(cwd, checkout, "--no-checkout")
+        gitcall.clone_borrowing(cwd, checkout, "--no-checkout", env=source_env)
+        env = gitcall.base_env(checkout)
         for ref, files in versions:
-            sha = gitcall.git(cwd, "rev-parse", f"{ref}^{{commit}}")
-            gitcall.git(checkout, "checkout", "--quiet", "--force", "--detach", sha)
-            gitcall.git(checkout, "clean", "-fdqx")
+            sha = gitcall.git(cwd, "rev-parse", "--verify", f"{ref}^{{commit}}", env=source_env)
+            gitcall.git(checkout, "checkout", "--quiet", "--force", "--detach", sha, env=env)
+            gitcall.git(checkout, "clean", "-fdqx", env=env)
             with log.open("wb") as output:
                 # `ran`: a runner given AK_ONLY may name what it ran in AK_RAN, as every other
                 # run of named tests lets it.
                 worker.boxed(["bash", "-c", command], 3600 * record.CEILING_HOURS,
-                             cwd=str(checkout), env={**gate.suite_env(), "AK_SHARD": "1/1"},
+                             cwd=str(checkout), env={**gate.suite_env(env), "AK_SHARD": "1/1"},
                              times=times, only=list(files), ran=[], activity=log, output=output,
                              silence=60 * record.SILENCE_MINUTES, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL)
-            kept = (gitcall.git(checkout, "rev-parse", "HEAD", check=False) == sha
-                    and gitcall.git_out(checkout, "diff", "--quiet", "HEAD")[0] == 0)
+            kept = (gitcall.git(checkout, "rev-parse", "--verify", "HEAD", check=False, env=env) == sha
+                    and gitcall.git_out(checkout, "status", "--porcelain", "--untracked-files=normal",
+                                        env=env) == (0, ""))
             found.append(measured(log) if kept else {})
     return found
 
