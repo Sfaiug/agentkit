@@ -3923,7 +3923,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool, ExitStack() as done:
             done.callback(cancel.set)    # a guard raising must also drain a running replay
-            early = replay = None
+            early = replay = retries = None
             failed_alone, passed_alone = Counter(), []
             starts, helper_starts, first_shards = 0, 0, set()
             doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
@@ -4141,15 +4141,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         return result
                 return code, piece, killed, twice, ran
 
-            retries = _Pieces([])
-
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
                 (`_Pieces`): once none waits to start, a turn one ends on goes back to the host."""
                 nonlocal doubtful
                 doubtful = True
-                left, futures = retries, []
-                left.waiting = list(which)
+                left, futures = retries or _Pieces(which), []
+                if retries is not None:
+                    left.waiting = list(which)
                 left.hold = hold
 
                 def place():
@@ -4201,7 +4200,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     return over() or measure.short() or helper._takers("tests")
 
                 def fresh(index=None):
-                    nonlocal early, replay
+                    nonlocal early, replay, retries
                     if (not full_landing or not hold or away or helper_starts
                             or len(first_shards) != count or unavailable()
                             or not (turn := pieces_left.retry(index, over))):
@@ -4212,6 +4211,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not pieces_left.out:
                                 return
                             if index is None:
+                                retries = _Pieces([])
                                 retries.hold = hold
                                 replay = pool.submit(repeat, shard, None, turn, True)
                             else:
@@ -4241,8 +4241,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if result and not result[0]:
                             with pieces_left.cond:
                                 pieces_left.green = True
-                        else:
-                            pieces_left.hold_back(settles())
+                        pieces_left.hold_back(settles())
                     finally:
                         (pieces_left if tests else retries).give(turn)
                     if pieces_left.green:
