@@ -167,7 +167,7 @@ class CodexQueueSkip(Sandbox):
         words or other numbers than it was asked in is `unknown`."""
         self.enterContext(patch.dict(os.environ, {config.SESSION_ENV: SEAT}))
         line = lambda title, *options: codex.question_line({"title": title, "options": list(options)})
-        calls = iter(range(999))
+        calls = iter(range(100, 999))       # one call's are in order by their ids
 
         def keep(*texts):
             ids = [codex.question_id(f"call-{next(calls)}", 0) for _ in texts]
@@ -198,10 +198,11 @@ class CodexQueueSkip(Sandbox):
                     continue
                 # those taken back stay drawn, ahead of the same one asked since
                 watch.seat_write(SEAT, unasked=None)
-                keep(near[0], asked), notify.settled()
+                _, old = keep(near[0], asked)
+                notify.settled()
                 new = keep(asked, *near)[0]
-                self.assertEqual(skip(placed(2, len(near) + 3))[1], [asked, *near])
-                self.assertEqual(skip(placed(3, len(near) + 3)), ([new], near))
+                self.assertEqual(skip(placed(2, len(near) + 3)), ([old], [asked, *near]))
+                self.assertEqual(skip(placed(2, len(near) + 2)), ([old, new], near))
         shape, color = line("Which shape?", "Circle", "Square"), line("Which color?", "Red", "Blue")
         alone = [FULL[0], *FULL[2:8], FULL[8].split("   \x1b[1mshift+←")[0]]
         for texts, pane, gone in (
@@ -214,6 +215,27 @@ class CodexQueueSkip(Sandbox):
             self.assertEqual(skip(pane), (ids[:gone] or None, texts[gone:]))
         watch.seat_write(SEAT, unasked={"questions": [{"text": shape, "id": "[" * 200_000}]})     # an id nothing can read
         self.assertEqual(skip(alone)[1], [])
+
+    def test_one_taken_back_is_skipped_for_itself(self):
+        """Four rows draw no place, so of two that read alike the one taken back, drawn first, counts first."""
+        self.enterContext(patch.dict(os.environ, {config.SESSION_ENV: SEAT}))
+        bare, native = "› Ask Codex to do anything\n  GPT-6.3-Astra medium · ~/code\n", ["acme", "one"]
+
+        def ask(call):
+            watch.keep_questions(SEAT, [(UNASKED["questions"][0]["text"], codex.question_id(call, 0))], ask_origin=(native, True))
+            return codex.question_id(call, 0)
+
+        for turn, over in enumerate((       # its card is drawn no more once that turn has ended, or a look finds no queue
+                None, lambda: watch.turn_ended(SEAT),
+                lambda: watch._queue_cards(SEAT, "codex", bare, watch.seat_read(SEAT), [], 0, lambda: (24, bare)))):
+            config.write_latch(config.stop_path(SEAT), {"session": SEAT, "turn": turn, "native_turn": native})
+            self.receipt = codex.prepare(SEAT, self.root, None)
+            with redirect_stdout(io.StringIO()):
+                _, _, _, new = ask("a"), notify.settled(), over and over(), ask("b")
+            for left in ([],) if over else ([new], []):
+                self.observe(CLIP_SPLIT)
+                self.assertEqual([q["id"] for q in watch._turn_questions(SEAT)], left, turn)
+            watch.seat_write(SEAT, unasked=None, taken_back=None)
 
     def test_stop_skip(self):
         shape, color, size = (q["text"] for q in UNASKED["questions"])

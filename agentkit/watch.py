@@ -2928,10 +2928,11 @@ def _prompt_turn(name):
     return turn, config.native_turn(data.get("native_turn"))
 
 
-def _turn_questions(name, data=None):
+def _turn_questions(name, data=None, *, quick=False):
     """Kept native questions owned by the current turn (native id when available, else `prompted_at`),
     not yet answered, by a reply to its card or any message the owner typed since (`notify.AGAIN`),
-    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp."""
+    nor explicitly skipped.  A goal's own next turn has the last prompt's stamp.  `quick` for a key press:
+    it waits for a long conversation only where a prompt, as each answer is one, came since."""
     turn, native = _prompt_turn(name)
     current = native if native is not None else turn
     unasked = (seat_read(name) if data is None else data).get("unasked")
@@ -2943,8 +2944,8 @@ def _turn_questions(name, data=None):
         record = config.session_record(name)
         skipped = {qid for plugin in _plugins("skipped") for qid in plugin.skipped(record, unasked)}
         kept = [q for q in kept if q["id"] not in skipped]
-    if not kept:
-        return []
+    if not kept or quick and all(q.get("prompted_at") == turn for q in kept):
+        return kept
     try:
         messages = notify.owner_messages(name)
     except config.Error:
@@ -2957,7 +2958,7 @@ def _turn_questions(name, data=None):
 def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
     """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
     side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
-    own chat, tall enough for the queue, draws its composer and no queue."""
+    own chat, tall enough for the queue, draws its composer and no queue.  So is each `taken_back`."""
     limit = screen(harness)["queue_rows"]
     if limit is None:       # moved off the harness whose queue it was
         return None
@@ -2968,12 +2969,14 @@ def _queue_cards(name, harness, pane, previous, pending, drawn, frame):
         return {qid: back or qid not in gone for qid in pending}
     hidden = _question_ids(previous.get("clipped_questions")) + AskOrigins.reading(name, previous)[1]
     cards = dict.fromkeys(hidden, True) | cards
-    waits = {qid for qid, waiting in cards.items() if waiting}
-    if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
+    waits, old = {qid for qid, waiting in cards.items() if waiting}, previous.get("taken_back")
+    if ((old or waits and waits.intersection(q["id"] for q in _turn_questions(name))) and not side_chat(harness, pane)
             and (launch := frame()) and launch[0] >= limit
             and not side_chat(harness, launch[1]) and composer_draft(harness, launch[1]) is not None
-            and screen_state(harness, launch[1])[1] != notify.QUEUED_RULE):
+            and all(screen_state(harness, seen)[1] != notify.QUEUED_RULE for seen in (pane, launch[1]))):
         cards = dict.fromkeys(cards, False)
+        if old:         # gone with them
+            seat_write(name, taken_back=None)
     return cards or None
 
 
@@ -3615,6 +3618,8 @@ def turn_ended(name):
     """Write down that the turn that seat asked in has ended, on each question it kept back in
     that turn: by its stop hook as the stop stands, or by a look that finds it over.  The
     record's own lock is all it takes, so it is on record whoever holds the notice then."""
+    if seat_read(name).get("taken_back"):
+        seat_write(name, taken_back=None)
     if not isinstance(seat_read(name).get("unasked"), dict):
         return      # nothing kept: a stop writes nothing
     try:

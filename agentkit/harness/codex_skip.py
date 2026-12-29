@@ -172,10 +172,12 @@ def observer(seat, capture, receipt=None):
         except (OSError, config.Error):
             return None
         unasked = (state := watch.seat_read(name)).get("unasked")
-        kept = [q for q in watch.questions_kept(unasked) if isinstance(q.get("id"), str) and q["id"]]
+        back = watch._turn_questions(name, {"unasked": state.get("taken_back")}, quick=True)       # drawn on, each in its place
+        kept = [q for q in sorted([*back, *watch.questions_kept(unasked)], key=lambda q: (q.get("at", 0), str(q.get("id"))))
+                if isinstance(q.get("id"), str) and q["id"]]
         if not kept:
             return None
-        kept_ids, launch = {q["id"] for q in kept}, record["codex_launch"]
+        kept_ids, launch = {q["id"] for q in [*kept, *watch.questions_kept(state.get("taken_back"))] if isinstance(q["id"], str)}, record["codex_launch"]
         def save(qid):
             with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
                 with codex._locked_receipt(receipt_path, blocking=False) as data:
@@ -218,6 +220,9 @@ def observer(seat, capture, receipt=None):
         matches = {q["id"] for q in matched}
         if len(matches) > 1 and clipped and option:
             matches = _match_option(matched, title, option)
+        # Of two that read alike the one taken back is drawn first: an unsure skip is its, and the other's is the next.
+        if old := [q for q in back if q in matched and (not matches or q["id"] in matches)]:
+            return functools.partial(save, old[0]["id"])
         if len(matches) != 1:
             return None
         qid = matches.pop()
