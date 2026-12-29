@@ -3157,9 +3157,13 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         # carrying no earlier launch's untyped mark, running none of the background work the
         # last one's screen showed (`watch.screen_holds`), and sent back by nothing yet:
         # whatever refused the last one's `continue` says nothing of it.  Cleared under the
-        # typing lock so a stop that waits for this launch wins over it.
-        watch.seat_write(current, midturn=None, stopped_at=None, closed_by_owner=None,
-                         usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
+        # typing lock so a stop that waits for this launch wins over it; retried once if a
+        # transient write failure left the old seat file on disk.
+        clear = dict(midturn=None, stopped_at=None, closed_by_owner=None,
+                     usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
+        for _ in range(2):
+            if watch.seat_write(current, **clear) or not config.seat_state_path(current).exists():
+                break
     plugin.retire(before)   # its harness is gone now, replaced by this one
     if plugin.title_command(name):
         # A held rename survives a relaunch on the same conversation: our own last
@@ -4537,10 +4541,7 @@ def mark_owner_closed(name):
     from . import watch
     written = watch.seat_write(name, stopped_at=time.time(), closed_by_owner=True,
                                usage_wait=None, usage_refusal=None, midturn=None, owed_lines=None)
-    if not (written.get("closed_by_owner") and written.get("stopped_at")):
-        return False
-    saved = watch.seat_read(name)
-    return bool(saved.get("closed_by_owner") and saved.get("stopped_at"))
+    return bool(written.get("closed_by_owner") and written.get("stopped_at"))
 
 
 def session_owned_files(name):

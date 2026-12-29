@@ -247,6 +247,34 @@ class UnwritableStopMark(unittest.TestCase):
                 self.assertEqual(why.code, 0, why.err)
                 self.assertIn("reopen it from past sessions", why.out)
 
+    def test_a_transient_read_error_on_first_stop_keeps_the_record_and_plan(self):
+        with Home() as home:
+            seat = Seat(home, "acme", alive=False, planned=True)
+            state = seat.state_file.parent
+            plan, record = state / "plan-acme.md", state / "session-acme.json"
+            before = plan.read_bytes()
+            home.write("sitecustomize.py", """
+import errno, os
+real_open = os.open
+def transient(path, flags, *args, **kw):
+    if (str(path).endswith("/seat-acme.json") and os.path.exists(path)
+            and flags & os.O_ACCMODE == os.O_RDONLY):
+        os.open = real_open
+        raise OSError(errno.EIO, "temporary read failure")
+    return real_open(path, flags, *args, **kw)
+os.open = transient
+""")
+            first = home.ak("orch", "stop", "acme", env={"PYTHONPATH": str(home.path)})
+            if first.code:
+                retry = home.ak("orch", "stop", "acme")
+                self.assertEqual(retry.code, 0, retry.err)
+                self.assertEqual(retry.out, "stopped acme; reopen it from past sessions\n")
+            else:
+                self.assertEqual(first.out, "stopped acme; reopen it from past sessions\n")
+            self.assertTrue(record.exists())
+            self.assertTrue(plan.exists())
+            self.assertEqual(plan.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

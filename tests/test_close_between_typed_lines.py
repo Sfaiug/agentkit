@@ -9,6 +9,7 @@ files.  Offline: fake HOME, fake tmux, no real seat.
 Locks survive the close so senders into a reopened seat still wait on the same inode.
 """
 
+import errno
 import fcntl
 import os
 import threading
@@ -188,6 +189,50 @@ class CloseBetweenTypedLines(Sandbox):
             self.assertFalse(errors, errors)
         self.assertTrue(watch.seat_closed_by_owner(SEAT))
         self.assertIsNotNone(watch.seat_stopped_at(SEAT))
+
+    def test_reopening_clears_the_old_stop_mark_through_transient_seat_file_errors(self):
+        seat_file = config.seat_state_path(SEAT)
+        plan = config.plan_path(SEAT)
+        plan.write_text("- [ ] keep this plan\n")
+        wait_mark = {"on": "run-1", "kind": "run", "at": 50.0}
+
+        def start(name, cwd, cmd, started):
+            self.seat = {"name": name, "path": str(cwd), "created": 200, "attached": False,
+                         "exited": False, "legacy": False}
+            started()
+
+        for fault in ("read_eio", "write_eio"):
+            with self.subTest(fault=fault):
+                watch.seat_write(SEAT, stopped_at=100.0, closed_by_owner=True, wait=wait_mark)
+                self.seat = None
+                reads, writes = [], []
+                real_open, real_put = os.open, watch._seat_put
+
+                def flaky_open(path, flags, *args, **kw):
+                    if str(path) == str(seat_file) and flags & os.O_ACCMODE == os.O_RDONLY:
+                        reads.append(path)
+                        if fault == "read_eio" and len(reads) == 2:
+                            raise OSError(errno.EIO, "temporary read failure")
+                    return real_open(path, flags, *args, **kw)
+
+                def flaky_put(name, data, fields):
+                    writes.append(fields)
+                    if fault == "write_eio" and len(writes) == 1:
+                        raise OSError(errno.EIO, "temporary write failure")
+                    return real_put(name, data, fields)
+
+                with (patch.object(orch, "start", side_effect=start),
+                      patch.object(os, "open", flaky_open),
+                      patch.object(watch, "_seat_put", flaky_put)):
+                    orch.launch(SEAT, "opus", self.root, ["fake-harness"], "conv-next")
+
+                self.assertFalse(watch.seat_closed_by_owner(SEAT))
+                self.assertIsNone(watch.seat_stopped_at(SEAT))
+                self.assertEqual(watch.seat_read(SEAT).get("wait"), wait_mark)
+                self.seat = None
+                self.assertEqual(orch.cmd_stop([SEAT]), 0)
+                self.assertTrue(plan.exists())
+                self.assertTrue(config.session_path(SEAT).exists())
 
 
 if __name__ == "__main__":

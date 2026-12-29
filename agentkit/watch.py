@@ -3165,11 +3165,32 @@ def announcing(name):
     return config.seat_file_lock(config.seat_state_path(name).with_suffix(".announce"))
 
 
+def _seat_read_for_write(name):
+    """Read `name`'s seat file under `seat_lock`: dict if read or absent, None if present yet
+    unreadable or corrupt, retrying a transient read error once so other fields stay."""
+    path = config.seat_file_str("seat", name)
+    for _ in range(2):
+        got = config.read_regular_stat(path)
+        if got is not None:
+            try:
+                data = json.loads(got[1].decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                return None
+            return data if isinstance(data, dict) else None
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            pass
+    return None
+
+
 def seat_write(name, **fields):
     """Merge fields into that seat's live-state record; a renamed seat is written under its name."""
     try:
         with seat_lock(name):
-            return _seat_put(name, seat_read(name), fields)
+            return _seat_put(name, _seat_read_for_write(name), fields)
     except (OSError, config.Error) as exc:
         if not terminal_mod.taken():
             print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
@@ -3178,9 +3199,9 @@ def seat_write(name, **fields):
 
 def _seat_put(name, data, fields):
     """The write under `seat_lock`: merge fields into the record as it was just read."""
-    if all(data.get(key) == value for key, value in fields.items()):
+    if data is not None and all(data.get(key) == value for key, value in fields.items()):
         return data
-    data = {**data, **fields, "session": name}
+    data = {**(data or {}), **fields, "session": name}
     path = config.seat_state_path(name)
     tmp = path.with_suffix(".tmp")
     # Publish 0600 so an unusual umask or a write-only `.tmp` never leaves an unreadable file.
