@@ -365,7 +365,7 @@ class Bar(Sandbox):
         key = "#[fg=#868d97]Ctrl-b m#[fg=#acb4bd]  menu #[default]"
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(statusbar.lines("herdr", "working", "tasks x 2/5"),
-                             (" #[fg=#000000,bg=#4da3ff] ● working      #[default]   #[bold]herdr#[nobold]   tasks x 2/5",
+                             (" #[fg=#000000,bg=#4da3ff] ● working #[default]        #[bold]herdr#[nobold]   tasks x 2/5",
                               "", key, "herdr · working"))
             self.assertEqual(statusbar.lines("herdr"),
                              (" #[bold]herdr#[nobold]", "", key, "herdr"))

@@ -190,11 +190,12 @@ def layout():
 
 def chip(word, room=WORD):
     """The state as its bar opens with it, on `room` cells: its glyph and word on its colour in the
-    text that reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar."""
+    text that reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar --
+    and the blanks that fill its cells after it, on no colour."""
     ink, rgb = terminal.colour("on-accent", tmux=True), terminal.colour(word, tmux=True)
     bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
-    said = terminal.state_text(word, beside=True).ljust(room)
-    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]"
+    said = terminal.state_text(word, beside=True)
+    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]" + " " * (room - len(said))
 
 
 def lines(name, word=None, last="", why="", room=WORD):
