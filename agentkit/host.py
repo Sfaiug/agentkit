@@ -831,9 +831,11 @@ def _cpu_identity(group, fd=None):
     return info.st_dev, info.st_ino
 
 
-def _direct_group(path, root=None):
+def _direct_group(path, root=None, identities=None):
     root = root or cgroup_path()
     for group, fd, _ in _cpu_path(root, path.relative_to(root).parts):
+        if identities is not None and group in identities and _cpu_identity(group, fd) != identities[group]:
+            return
         if group == path:
             yield fd
 
@@ -994,7 +996,7 @@ def _group_text(file, verify=False, *, identities=None, within=None, root=None, 
     if isinstance(within, Path):    # a direct walk without a sibling weight comparison
         root = within
     if root is not None:
-        for fd in _direct_group(file.parent, root):
+        for fd in _direct_group(file.parent, root, identities):
             return _stamp(_read_cgroup_file(fd, file.name), stamped), _cpu_identity(file.parent, fd)
         return None, None
     if not verify and identities is None:
@@ -1393,7 +1395,8 @@ def _priority_layout(cgroup_file, whole, slice_dir, runs):
             if path in weights and identities[path] != weights[path][1]:
                 return lower, None
         chosen = {}
-        # The caller names the verified runs slice through whole, even when runs is resolved.
+        # The peer walk uses the caller's spelling through whole, even for resolved slices.
+        identities[whole / parent.relative_to(root)] = identities[slice_dir]
         idle = _idle_peers(caller.parent, whole, chosen=chosen if _top_weight(caller) == CPU_WEIGHT_MAX else None)
         return lower, (identities | (idle or {}) | chosen, idle, chosen, root, parent, home, caller, weights)
     except (OSError, ValueError, RuntimeError):
@@ -1971,10 +1974,11 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         paths = lower
         if layout is not None:
             identities, idle, chosen = layout[:3]
-            paths = lower | dict.fromkeys(chosen, whole)
+            siblings = (*(idle or ()), *chosen)
+            paths = lower | dict.fromkeys(siblings, whole)
             scopes = lower
         else:
-            idle = chosen = ()
+            siblings = ()
             observed = {} if priority else None
             scopes = (_building(cpu_dir, observed) if cpu_dir != slice_dir else None) or []
             identities = {} if priority else None
@@ -1984,7 +1988,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         stalls = [scope / "cpu.pressure" for scope in scopes]
         targets = [*dict.fromkeys((
             *(path for path in (cpu_dir, slice_dir, whole) if path is not None),
-            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *(idle or ()), *chosen))]
+            *(walked if sample_path else ()), *(lower or ()), *scopes, *stalls, *siblings))]
         if cpu_peers is not None:
             root = Path(os.path.realpath(whole))
             peers = {Path(os.path.realpath(path)) for path in cpu_peers}
@@ -2004,11 +2008,11 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
         if scopes and all(path in rates for path in (*scopes, *stalls)):
             building = (_combine_rates(rates, scopes), _combine_rates(rates, stalls))
         same_layout = False
-        # A missing chosen counter cannot hide a final promotion inside the runs slice.
+        # Peers outside the runs slice affect only the shared budget, never a run's promotion.
         steady = getattr(rates, "steady", set())
-        if layout is not None and set(targets).difference(chosen) <= steady:
+        if layout is not None and set(targets).difference(siblings) <= steady:
             _, final = _priority_layout(cgroup_file, whole, slice_dir, cpu_dir)
-            same_layout = idle is not None and layout == final and chosen.keys() <= steady
+            same_layout = idle is not None and layout == final and steady.issuperset(siblings)
             if final is not None and not same_layout:
                 # Only a confirmed promotion cancels a deduction, even across a rename.
                 top = {identity for weight, identity in final[-1].values() if weight >= CPU_WEIGHT_MAX}
@@ -2021,7 +2025,7 @@ def _cpu_usage(cgroup_file, cgroup_root, slice_dir, cpu_dir, priority, pressure_
                 # The runs' own deduction stops at zero, even when their counters disagree.
                 kept = (_combine_rates(rates, (cpu_dir, *chosen), lower) if cpu_used
                         else _combine_rates(rates, chosen))
-            shared = kept, _combine_rates(rates, (slice_dir,), (cpu_dir, *idle, *chosen), clamp=True)
+            shared = kept, _combine_rates(rates, (slice_dir,), (cpu_dir, *siblings), clamp=True)
         # Before its first launch a child has no cgroup and holds no CPU.
         if (cpu_dir != slice_dir and slice_dir is not None and slice_dir.is_dir()
                 and not cpu_dir.exists()):

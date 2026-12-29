@@ -162,23 +162,58 @@ class PrioritySample(unittest.TestCase):
             chosen.unlink()
             old.rename(chosen)
 
-        with self.after_last_read(restore):
-            self.assertEqual(self.facts(during=lambda: chosen.symlink_to(chosen.rename(old))),
-                             (None, None))
+        for idle in (1, 0):
+            (chosen / "cpu.idle").write_text(str(idle))
+            with self.after_last_read(restore):
+                self.assertEqual(self.facts(during=lambda: chosen.symlink_to(chosen.rename(old)),
+                                            cgroup_root=Path(os.path.relpath(self.cg))), (None, None))
         self.assertEqual(self.facts(during=lambda: shutil.copytree(chosen.rename(old), chosen)),
                          (None, None))
         self.assertEqual(self.facts(during=lambda: shutil.rmtree(chosen)), (None, None))
         chosen.symlink_to(old)
         self.assertEqual(self.facts(), (4, 2))
 
-    def test_missing_chosen_counter_does_not_hide_a_run_promotion(self):
+    def test_missing_peer_counter_does_not_hide_a_run_promotion(self):
         chosen = self.slice / ("chosen-4151-" + "b" * 24)
-        self.weigh(chosen, 1000)
-        (chosen / "cpu.idle").write_text("0")
-        with self.after_last_read(lambda: self.weigh(self.run, MAX)):
-            readings = self.sample()
-        self.assertEqual(self.older(readings), (6, 2, 2, 1))
-        self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+        alias = self.root / "alias"
+        alias.symlink_to(self.cg)
+        for idle in (0, 1):
+            self.tree()
+            self.weigh(chosen, 1 if idle else 1000)
+            (chosen / "cpu.idle").write_text(str(idle))
+            if idle:
+                self.rates[chosen] = 1
+            with self.after_last_read(lambda: self.weigh(self.run, MAX)):
+                readings = self.sample(cgroup_root=alias, during=(lambda: shutil.rmtree(chosen)) if idle else None)
+            self.assertEqual(self.older(readings), (6, 2, 2, 1))
+            self.assertEqual((readings["kept_cpu"], readings["seats_cpu_used"]), (None, None))
+
+    def test_idle_counter_must_stay_under_the_measured_root_and_slice(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.cg)
+        idle = self.slice / "idle"
+        self.weigh(idle, 1)
+        (idle / "cpu.idle").write_text("1")
+        self.rates[idle] = 1
+        read = host._usec_read
+
+        def moved(path, *args, **kw):
+            if path.name != idle.name:
+                return read(path, *args, **kw)
+            # Keep the peer's inode and restore the tree before the closing layout.
+            saved = parent.rename(self.root / "saved")
+            parent.mkdir()
+            (saved / child.name).rename(child)
+            try:
+                return read(path, *args, **kw)
+            finally:
+                child.rename(saved / child.name)
+                parent.rmdir()
+                saved.rename(parent)
+
+        for parent, child in ((self.cg, self.slice), (self.slice, idle)):
+            with self.subTest(parent=parent), patch.object(host, "_usec_read", moved):
+                self.assertEqual(self.facts(cgroup_root=alias), (None, None))
 
     def test_failed_peer_listing_only_loses_the_shared_budget(self):
         iterdir = Path.iterdir
