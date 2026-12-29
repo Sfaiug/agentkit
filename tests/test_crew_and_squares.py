@@ -24,7 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from test_capacity_reserve_before_slots import descriptors  # noqa: E402
-from agentkit import activity, config, menu, record, terminal, watch  # noqa: E402
+from agentkit import activity, config, host, menu, record, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -70,9 +70,38 @@ class CrewAndSquares(Sandbox):
                 gate_turn={"pid": 42, "of": "acme", "since": NOW}),
             run("g4-delivery", state="running", step="merge", pid=42, delivery_wait=42),
         ]
-        with patch.object(record, "process_active", return_value=True):
+        with patch.object(record, "process_active", return_value=True), \
+                patch.object(host, "frozen_cgroup", return_value=None):
             self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
                              [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+        with patch.object(record, "process_active", side_effect=[True, False]):
+            self.assertEqual(menu.own_tasks([records[-1]], NOW), [(2, "waiting")])
+
+    def test_only_the_current_worker_moves_even_after_a_stall(self):
+        owner = record.process_owner()
+        old = dict(owner["process_identity"], ticks=owner["process_identity"]["ticks"] + 1)
+
+        def tasks(**changes):
+            worker = run("worker", state="running", step="reviewer", **{**owner, **changes})
+            return menu.own_tasks([worker], NOW)
+
+        with patch.object(host, "frozen_cgroup", return_value=None) as frozen:
+            for wait in (dict(launch_pending=True, launch_owner=owner), dict(slot_waiting=True),
+                         dict(frozen_since=NOW - 60), dict(pid=None), dict(pid=2 ** 30),
+                         dict(process_identity=old)):
+                with self.subTest(wait=wait):
+                    self.assertEqual(tasks(**wait), [(1, "waiting")])
+            frozen.assert_not_called()
+            self.assertEqual(tasks(stalls=[{"time": NOW - 60, "step": "reviewer"}]),
+                             [(1, "moving")])
+            frozen.assert_called_once_with(owner["pid"])
+            frozen.return_value = "/acme.slice"
+            self.assertEqual(tasks(), [(1, "waiting")])
+            frozen.side_effect = OSError
+            self.assertEqual(tasks(), [(1, "waiting")])
+            frozen.side_effect = record.StopRequested
+            with self.assertRaises(record.StopRequested):
+                tasks()
 
     def test_landing_moves_only_during_its_own_health_and_deployment_commands(self):
         sha = "a" * 40
