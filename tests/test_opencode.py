@@ -39,15 +39,18 @@ STUB = """#!/usr/bin/env bash
 # canned opencode for tests/test_opencode.py: run cats $STUB_EVENTS and exits $STUB_RC,
 # session export cats $STUB_EXPORT, auth list prints $STUB_AUTH_LIST and exits $STUB_AUTH_RC,
 # `api model.list` cats $STUB_MODEL_LIST and exits $STUB_LIST_RC (and fails without one), `api
-# integration.list` prints $STUB_INTEGRATION_LIST.  Every argv lands in $STUB_ARGV_LOG, and
-# run's OPENCODE_CONFIG_CONTENT in $STUB_ARGV_LOG.content.
+# integration.list` prints $STUB_INTEGRATION_LIST, after $STUB_COLD empty lists, as a service just
+# started does.  Every argv lands in $STUB_ARGV_LOG, and run's OPENCODE_CONFIG_CONTENT in
+# $STUB_ARGV_LOG.content.
 [ -n "${STUB_ARGV_LOG:-}" ] && printf '%s\\n' "$*" >>"$STUB_ARGV_LOG"
 [ "$1" = api ] && [ "${STUB_API_RC:-0}" -ne 0 ] && exit "$STUB_API_RC"
 case "$1 ${2:-}" in
   run*) [ -n "${STUB_ARGV_LOG:-}" ] && printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" >"$STUB_ARGV_LOG.content"
         cat -- "$STUB_EVENTS"; exit "${STUB_RC:-0}" ;;
   "api model.list") cat -- "$STUB_MODEL_LIST" && exit "${STUB_LIST_RC:-0}" ;;
-  "api integration.list") printf '%s' "${STUB_INTEGRATION_LIST:-}" ;;
+  "api integration.list")
+        [ -n "${STUB_COLD:-}" ] && [ "$(grep -cx "$*" "$STUB_ARGV_LOG")" -le "$STUB_COLD" ] \\
+          && echo '{"data":[]}' || printf '%s' "${STUB_INTEGRATION_LIST:-}" ;;
   session*) cat -- "$STUB_EXPORT" ;;
   "auth export"*) printf '%s' "${STUB_AUTH_EXPORT:-[]}" ;;
   auth*) printf '%s' "${STUB_AUTH_LIST:-[]}"; exit "${STUB_AUTH_RC:-0}" ;;
@@ -609,6 +612,12 @@ class OpenCode(OpenCodeFixture):
             ["vega", "Vega", "payg", ""], ["opencode", "Opencode", "free", ""],
             ["nova", "Nova", "", "sign-in"], ["coda", "Coda", "", "key"]])
         self.assertNotIn("dummy", proc.stdout + proc.stderr)
+        # the same from a service just started, whose first lists are empty
+        env["STUB_ARGV_LOG"] = str(self.argv_log)
+        self.assertEqual(self.adapter("providers", env={**env, "STUB_COLD": "2"}).stdout, proc.stdout)
+        # OpenCode's own needs no login, listed or not
+        proc = self.adapter("providers", env={**env, "STUB_COLD": "99"})
+        self.assertIn("opencode\topencode\tfree\t\n", proc.stdout)
         proc = self.adapter("providers", env={**env, "STUB_INTEGRATION_LIST": ""})
         self.assertEqual((proc.returncode, proc.stdout), (1, ""))
         self.assertIn("did not list its providers", proc.stderr)
@@ -987,10 +996,13 @@ class OpenCode(OpenCodeFixture):
         proc, logins = login()
         self.assertEqual((proc.returncode, logins),
                          (0, [["auth", "login", "--method", "mimo-account", "mimo"]]), proc.stderr)
-        # a list that does not answer starts no login, never the key prompt in its place
-        proc, logins = login(STUB_API_RC="7")
-        self.assertEqual((proc.returncode, logins), (1, []))
-        self.assertIn("did not list how mimo signs in", proc.stderr)
+        # a service just started answers an empty list first, and is asked again
+        self.assertEqual(login(STUB_COLD="2")[1], logins)
+        # a list that does not answer, or stays empty, starts no login, never the key prompt
+        for silent in ({"STUB_API_RC": "7"}, {"STUB_COLD": "99"}):
+            proc, logins = login(**silent)
+            self.assertEqual((proc.returncode, logins), (1, []))
+            self.assertIn("did not list how mimo signs in", proc.stderr)
 
     # --- accounts ------------------------------------------------------------
     def test_a_named_account_is_refused_by_every_other_verb(self):

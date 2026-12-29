@@ -171,10 +171,20 @@ cmd=${1:-}; shift 2>/dev/null || true
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
-# each is asked alone, within 20 seconds where `timeout` is here.  For a named account it runs
-# `--standalone` so the shared service never opens the account's database.
+# each is asked alone, each call within 20 seconds where `timeout` is here.  A service that has
+# just started answers an empty list until it has filled it in the background, a second or two
+# later (2.6.6), so an empty one is asked again, five times in all.  For a named account it runs
+# `--standalone` so the shared service never opens the account's database; that private server
+# is always one just started, its list always empty, and asked once.
 bound=""; command -v timeout >/dev/null && bound="timeout -k 1 20"
-ask() { $bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null; }
+ask() {
+  local list
+  for _ in 1 2 3 4 5; do
+    list=$($bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null) || return 1
+    [ "$list" = "[]" ] && [ -z "$ACCOUNT" ] || break
+  done
+  printf '%s\n' "$list"
+}
 # The sign-in an integration.list entry offers (2.2.7): the id of its first method that takes an
 # account's own login -- `oauth`, or `external`, one held elsewhere (an AWS profile) -- else null,
 # where its methods are a key's alone (`key`, `env`).  `login` names it to `opencode auth login`,
@@ -881,11 +891,13 @@ login)
   [ -t 0 ] || { [ -n "$ACCOUNT" ] \
     && echo "opencode: account $ACCOUNT is not logged in${p:+ to $p}; a terminal is required" >&2 \
     || echo "opencode: not logged in${p:+ to $p}; run \`opencode auth login${p:+ $p}\` in a terminal" >&2; exit 1; }
-  # A list that does not answer cannot say the provider takes only a key: no login rather
-  # than the key prompt for a provider offered as a sign-in.
+  # A list that does not answer, or stays empty, cannot say the provider takes only a key: no
+  # login rather than the key prompt for a provider offered as a sign-in.  A named account's is
+  # always empty (see ask), and its login is OpenCode's key prompt.
   method=""
   [ -z "$p" ] || method=$(ask integration.list "{id, method: $SIGN_IN}" \
-    | jq -er --arg p "$p" '[.[] | select(.id == $p) | .method][0] // ""') || {
+    | jq -er --arg p "$p" --arg account "$ACCOUNT" 'select(. != [] or $account != "")
+        | [.[] | select(.id == $p) | .method][0] // ""') || {
     echo "opencode: OpenCode did not list how $p signs in; no login started" >&2; exit 1; }
   opencode auth login ${ACCOUNT:+--standalone} ${method:+--method "$method"} ${p:+"$p"} ;;
 logout)
@@ -1073,9 +1085,8 @@ providers)
     keyed=$(jq -c '[(.provider, .providers) | objects | to_entries[]
         | select([.value | .. | objects | .apiKey? | strings | select(length > 0)] != []) | .key]' \
         "$CFG" 2>/dev/null)
-    own=$(jq -c --arg own "$OWN" '[.[].id | select(. == $own)]' <<<"$all")
     costs=$(ask model.list '{id: .providerID, cost}') || costs='[]'
-    jq -rn --argjson all "$all" --argjson in "[${keyed:-[]}, ${saved:-[]}, ${own:-[]}]" --argjson costs "$costs" '
+    jq -rn --argjson all "$all" --argjson in "[${keyed:-[]}, ${saved:-[]}, [\"$OWN\"]]" --argjson costs "$costs" '
       ($in[0] + $in[1]) as $login
       | (reduce ($in | add // [])[] as $p ([]; if index([$p]) then . else . + [$p] end)) as $in
       | ([$all[] | {(.id): .name}] | add // {}) as $names

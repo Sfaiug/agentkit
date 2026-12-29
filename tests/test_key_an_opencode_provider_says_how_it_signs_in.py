@@ -99,10 +99,11 @@ class OpenCodeProviderSaysHowItSignsIn(unittest.TestCase):
         return [call.split()[2:] for call in said if call.startswith("auth login")]
 
     def test_a_provider_says_sign_in_or_api_key_and_a_sign_in_starts_its_first(self):
-        shown = self.term.wait(lambda screen: len(offered(screen)) == 2)
-        self.assertEqual(offered(shown), [["Acme Cloud", "acme", "sign in"],
-                                          ["Zeta Cloud", "zeta", "API key"]])
-        self.assertTrue(any(line.startswith("›   Acme Cloud") for line in lines(shown)), shown)
+        shown = self.term.wait("Zeta Cloud")
+        # after the free models OpenCode runs with no login
+        self.assertEqual(offered(shown)[-2:], [["Acme Cloud", "acme", "sign in"],
+                                               ["Zeta Cloud", "zeta", "API key"]])
+        self.to("  Acme Cloud")                       # this list sets its rows in by two
         self.term.keys("Enter")
         self.term.wait(lambda _: self.logins())
         [login] = self.logins()
