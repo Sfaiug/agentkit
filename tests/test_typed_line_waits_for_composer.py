@@ -26,6 +26,8 @@ SENT = "API Error: 500\n\u276f"
 UNSENT = "API Error: 500\n\u276f continue"
 WORKING = "thinking\nesc to interrupt\nworking on it"
 HARNESSES = ("claude", "codex", "muse")
+STATUS = "\n  acme blue xhigh · /tmp/acme"
+QUEUE = "\n  tab to queue message"
 
 
 def fixture(harness, kind):
@@ -118,10 +120,9 @@ class V5p(unittest.TestCase):
         config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
         polls = int(watch.SENT_WAIT / watch.SENT_POLL)
         line = "Check the build. Check the build."
-        footer = "\n  acme low · project\n  ⚠ 1 warning · f2 to view"
         empty, part = framed(""), framed("Check")
-        repeated = framed("Check the\n  build.") + footer
-        full = framed("Check the\n  build. Check the\n  build.") + footer
+        repeated = framed("Check the\n  build.") + STATUS + QUEUE
+        full = framed("Check the\n  build. Check the\n  build.") + STATUS + "\n  ⚠ 1 warning · f2 to view"
         # Two captures at each key on a configured seat. After Enter the line
         # stays for one poll before the composer clears.
         panes = [empty, empty] + [part] * (polls - 1) + [part, repeated, full, full, full, empty]
@@ -134,6 +135,16 @@ class V5p(unittest.TestCase):
         self.assertEqual([event[0] for event in self.events if event[0] != "capture"],
                          ["send"] + ["sleep"] * (polls + 3) + ["send", "sleep"])
 
+    def test_queue_hint_can_stay_from_the_last_poll_through_enter(self):
+        polls = int(watch.SENT_WAIT / watch.SENT_POLL)
+        line = "Review the build."
+        empty = framed("")
+        part = framed("Review") + STATUS + QUEUE
+        full = framed(line) + STATUS + QUEUE
+        with self.fake_tmux([empty] + [part] * (polls - 1) + [full, empty], typed=part):
+            self.assertTrue(watch.type_checked(self.session, line, self.logs.append, "codex"))
+        self.assertEqual([args[-1] for args in self.sends()], [line, "Enter"])
+
     def test_a_late_draft_lost_even_on_the_side_chat_check_gets_no_enter(self):
         config.ensure_dirs()
         config.save_session(config.load(), "seat", "astra", ["astra"], {"cwd": str(self.root)})
@@ -142,11 +153,13 @@ class V5p(unittest.TestCase):
         empty, part, full = map(framed, ("", "Review", line))
         tabs = fixture("codex", "covered").splitlines()[0]
         joined = [framed(f"{line}\n  {row}\n  Owner notes") for row in (
-            "tab to queue message", "⏎ send", "acme low · project", "› Ask Codex to do anything")]
+            QUEUE.strip(), "⏎ send", STATUS.strip(), "› Ask Codex to do anything")]
+        stray = [full + STATUS + QUEUE + extra for extra in (" draft", "\n  other", "\n$ ")]
         for bad in ("", framed("Rev"), framed(line + " owner"), fixture("codex", "dialog"),
                     fixture("codex", "model-picker"), tabs + "\n" + full, full + "\n$ ",
                     "Working (esc to interrupt)\n" + full + "\n$ ", full.split("\n", 1)[1],
-                    full.rsplit("\n", 1)[0], framed("[Pasted Content 1190 chars]"), *joined):
+                    full.rsplit("\n", 1)[0], framed("[Pasted Content 1190 chars]"), *joined,
+                    framed(line + STATUS + QUEUE), full + QUEUE, *stray):
             for before in ([], [full]):
                 with self.subTest(bad=bad, before=before):
                     self.events.clear()

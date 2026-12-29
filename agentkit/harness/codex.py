@@ -2149,11 +2149,16 @@ def framed_draft(pane):
     # Only below the closing rule can a status or a key hint be chrome. Inside the
     # frame even a row that looks like another prompt is part of the owner's draft.
     end = len(rows) - 1
-    if chrome["footer"].fullmatch(rows[end].lstrip()):
+    bottom = rows[end].lstrip()
+    hint = chrome["composer"].fullmatch(bottom)
+    queued = hint and hint["queue"] == bottom
+    if queued or chrome["footer"].fullmatch(bottom):
         end -= 1
     status = chrome["composer"].fullmatch(rows[end].lstrip())
-    if status and status.lastgroup == "status":
+    if status and status["status"]:
         end -= 1
+    elif queued:
+        return None
     if (end <= at or not re.fullmatch("─+", rows[end])
             or any(not row[0].isspace() for row in rows[at + 1:end])
             or any(watch.dim_rows(raws, chrome["faint"])[at:end])):
