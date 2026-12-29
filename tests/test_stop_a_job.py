@@ -148,6 +148,40 @@ class StopAJob(Sandbox):
             self.assertEqual(path.read_bytes(), contents, path)
         self.kill.assert_not_called()
 
+    def test_a_write_only_log_does_not_leave_a_child_running(self):
+        log = self.job_dir / "log.txt"
+        log.touch()
+        self.alive.add(4241)
+        log.chmod(0o200)
+        self.addCleanup(lambda: log.exists() and log.chmod(0o600))
+        self.ak("stop", JOB)
+        self.assertTrue(jobs.read_job(self.job_dir)["finished_at"])
+        self.assertEqual(record.read_state(self.running)["state"], "stopped")
+        self.kill.assert_called_once()
+        self.assertEqual(self.kill.call_args.args[0], 4241)
+
+    def test_a_stop_interrupted_at_its_save_still_logs_every_verdict(self):
+        log = self.job_dir / "log.txt"
+        log.touch()
+        save = jobs.save_job
+
+        def cut_off(directory, job):
+            save(directory, job)
+            if job.get("finished_at"):
+                raise KeyboardInterrupt
+
+        with patch.object(jobs, "save_job", cut_off), self.assertRaises(KeyboardInterrupt):
+            self.ak("stop", JOB)
+        text = log.read_text()
+        for task in jobs.read_job(self.job_dir)["tasks"]:
+            self.assertIn(task["verdict_line"], text)
+        # a retry on an already-stopped job also repairs a log that lost its verdicts
+        log.write_text("")
+        self.ak("stop", JOB)
+        text = log.read_text()
+        for task in jobs.read_job(self.job_dir)["tasks"]:
+            self.assertIn(task["verdict_line"], text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

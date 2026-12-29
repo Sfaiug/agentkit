@@ -504,8 +504,9 @@ def stop_job(job_dir, keep, *, why, owner_check=False, only_if=None, say=print):
                     task.update(state="stopped", finished_at=time.time(),
                                 verdict_line=f"{task['name']}: stopped")
             job["finished_at"] = time.time()
+        jobs.say_verdicts(job_dir, job, log)
+        if not stopped:
             jobs.save_job(job_dir, job)
-            jobs.say_verdicts(job_dir, job, log)
     for run_dir, state in jobs.job_runs(job_dir, job):
         if not state:
             # left as it is, as `cmd_stop` leaves one: a stop written over it loses what it held

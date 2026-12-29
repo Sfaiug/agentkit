@@ -9,6 +9,7 @@ itself is `run`'s, called through the module so a test that patches the loop pat
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -127,11 +128,25 @@ def job_logger(job_dir):
 def say_verdicts(job_dir, job, log):
     """Say each task's verdict that job's log does not hold: a launcher that ended between a task's
     last save and its line left that line unsaid."""
-    written = Path(job_dir, "log.txt")
-    rows = written.read_text(errors="replace").splitlines() if written.exists() else ()
-    said = {row.partition(" ")[2] for row in rows}      # each begins with its time
-    for line in filter(None, (task.get("verdict_line") for task in job["tasks"])):
-        if gitcall.shown(line).splitlines()[0] not in said:
+    try:
+        text = Path(job_dir, "log.txt").read_text(errors="replace")
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return
+    if text and not text.endswith("\n"):
+        text += "\n"
+    stamp = r"(?:\[\d\d:\d\d:\d\d\]|\d\d:\d\d:\d\d) "
+    for task in job["tasks"]:
+        line = task.get("verdict_line")
+        if not line and task.get("state") in JOB_TERMINAL:
+            run_state = (record.read_state(config.RUNS / task["run_id"])
+                         if task.get("run_id") else None)
+            line = task["verdict_line"] = job_verdict_line(task, run_state)
+        if not line:
+            continue
+        shown = gitcall.shown(line).replace("\r\n", "\n").replace("\r", "\n")
+        if not re.search(rf"(?:\A|\n){stamp}{re.escape(shown)}\n(?={stamp}|\Z)", text):
             log(line)
 
 
@@ -1164,8 +1179,10 @@ def job_end_legacy_run(cfg, task, run_dir):
         except (config.Error, OSError) as exc:
             # its record says what it got to; the task still goes back with the run and its branch
             ended = {**(record.read_state(run_dir) or state), "error": f"{why}; ending it: {exc}"}
-    task.update(state="blocked", finished_at=time.time(), findings=ended.get("error") or "")
-    task["verdict_line"] = job_verdict_line(task, ended)
+    findings = ended.get("error") or ""
+    task.update(state="blocked", finished_at=time.time(), findings=findings,
+                verdict_line=job_verdict_line({**task, "state": "blocked", "findings": findings},
+                                              ended))
     return ended
 
 
@@ -1311,11 +1328,12 @@ def job_exit_line(task, run_dir, run_state, rc):
 def job_settle(cfg, job_dir, job, task, run_dir, run_state, log, lock):
     """A terminal attempt becomes the task's result; the receipt is current before returning."""
     outcome = job_classify(run_state, cfg)
-    task.update(state=outcome, finished_at=time.time(), verdict_line=job_verdict_line(
-        {**task, "state": outcome}, run_state))
+    fields = dict(state=outcome, finished_at=time.time(),
+                  verdict_line=job_verdict_line({**task, "state": outcome}, run_state))
     if outcome == "failed":
-        task["findings"] = run_state.get("findings") or run_state.get("error") or ""
+        fields["findings"] = run_state.get("findings") or run_state.get("error") or ""
     with lock:
+        task.update(fields)
         save_job(job_dir, job)
     log(task["verdict_line"])
 
@@ -1416,12 +1434,13 @@ def job_ladder(cfg, job_dir, job, task, run_dir, run_state, rc, log, lock):
             job_settle(cfg, job_dir, job, task, run_dir, run_state, log, lock)
             return
         blocked = run_state.get("state") == "blocked"
-        task["state"] = "blocked" if blocked else "failed"
-        task.update(finished_at=time.time(),
-                    verdict_line=(job_verdict_line(task, run_state) if blocked else
-                                  f"{task['name']}: PASS, delivery failed: needs you"),
-                    findings=(run_state.get("merge_note") or run_state.get("error") or ""))
+        state = "blocked" if blocked else "failed"
+        findings = run_state.get("merge_note") or run_state.get("error") or ""
+        verdict = (job_verdict_line({**task, "state": state, "findings": findings}, run_state)
+                   if blocked else f"{task['name']}: PASS, delivery failed: needs you")
         with lock:
+            task.update(state=state, finished_at=time.time(), verdict_line=verdict,
+                        findings=findings)
             save_job(job_dir, job)
         log(task["verdict_line"])
         return
@@ -1493,13 +1512,12 @@ def job_ladder(cfg, job_dir, job, task, run_dir, run_state, rc, log, lock):
     # a blocked run keeps its own word here: nothing above it resumed or reran one, and
     # nothing below it should read it as a FAIL that another round might have carried.
     # A stopped run keeps its word the same way.
-    if run_state.get("state") == "stopped":
-        task["state"] = "stopped"
-    else:
-        task["state"] = "blocked" if run_state.get("state") == "blocked" else "failed"
-    task.update(finished_at=time.time(), verdict_line=job_verdict_line(task, run_state),
-                findings=(run_state.get("findings") or run_state.get("error") or ""))
+    state = ("stopped" if run_state.get("state") == "stopped" else
+             "blocked" if run_state.get("state") == "blocked" else "failed")
+    findings = run_state.get("findings") or run_state.get("error") or ""
+    verdict = job_verdict_line({**task, "state": state, "findings": findings}, run_state)
     with lock:
+        task.update(state=state, finished_at=time.time(), verdict_line=verdict, findings=findings)
         save_job(job_dir, job)
     log(task["verdict_line"])
 
@@ -1827,9 +1845,10 @@ def run_job_loop(cfg, job_dir, job):
             if (opts.get("--in-order") and before != "merged"
                     and not job_merged_ahead(job_dir, ahead, threads.get(ahead["name"]))):
                 if before in JOB_TERMINAL:
-                    task.update(state="skipped", finished_at=time.time())
-                    task["verdict_line"] = job_verdict_line(task)
-                    save()
+                    verdict = job_verdict_line({**task, "state": "skipped"})
+                    with lock:
+                        task.update(state="skipped", finished_at=time.time(), verdict_line=verdict)
+                        save_job(job_dir, job)
                     log(task["verdict_line"])
                 continue
             if parallel is not None and running >= parallel:
