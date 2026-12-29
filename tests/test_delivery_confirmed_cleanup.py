@@ -218,7 +218,7 @@ class CleanupNeedsTheDeliveryMerged(unittest.TestCase):
 
                     with patch.multiple(deliver, join_line=lambda _lp, _u, fn: fn(), wait_checks=lambda *_a: True,
                                         require_review_pass=lambda *_a: None, merge_body=lambda *_a: [],
-                                        remote_tip=lambda *_a: (0, DELIVERY, ""), git_push=lambda *_a: (0, "")), \
+                                        remote_tip=lambda *_a, **_kw: (0, DELIVERY, ""), git_push=lambda *_a: (0, "")), \
                             patch.multiple(gitcall, git=fake_git, fetch=lambda *_a: (0, ""), gh=fake_gh), \
                             patch.object(deliver.time, "sleep"), \
                             patch.object(roundloop, "integrate", return_value=True), \

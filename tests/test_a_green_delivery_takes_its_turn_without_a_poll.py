@@ -940,8 +940,8 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
             self.assertEqual([c.args[0] for c in self.wake.call_args_list], [next_name])
             return saved
 
-        def switch_during_lookup(cwd, source, ref):
-            res = real_tip(cwd, source, ref)
+        def switch_during_lookup(cwd, source, ref, **kw):
+            res = real_tip(cwd, source, ref, **kw)
             run.git(cwd, "remote", "set-url", "origin", str(other))
             return res
 
@@ -1041,8 +1041,8 @@ class GreenDeliveryTurn(LanderFixture, unittest.TestCase):
         advanced_tip = self.advance_release()
         run.git(single, "update-ref", "refs/remotes/origin/release", release_tip)
 
-        def rewind_after_lookup(cwd, source, ref):
-            res = real_tip(cwd, source, ref)
+        def rewind_after_lookup(cwd, source, ref, **kw):
+            res = real_tip(cwd, source, ref, **kw)
             run.git(self.remote, "update-ref", ref, release_tip, advanced_tip)
             return res
 

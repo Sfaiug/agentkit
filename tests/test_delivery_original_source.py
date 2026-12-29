@@ -59,7 +59,7 @@ class OriginalSource(unittest.TestCase):
         self.assertEqual(args, ("rev-parse", "HEAD"))
         return SHA
 
-    def remote_tip(self, cwd, source, ref):
+    def remote_tip(self, cwd, source, ref, **_kw):
         self.assertEqual(source, self.head["repo"]["clone_url"])
         self.assertEqual(ref, "refs/heads/" + self.head["ref"])
         return 0, self.head["sha"], ""
