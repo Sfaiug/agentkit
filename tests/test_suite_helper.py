@@ -793,6 +793,50 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(self.git("-C", str(other), "rev-parse", "origin/main"), wrong)
         self.assertEqual(self.git(*repo, "rev-parse", "HEAD"), head)
 
+    def test_blobless_clone_reads_older_suite_image_through_caller_url_rewrite(self):
+        self.startable(1)
+        source = self.fake / "source"
+        self.git("init", "-q", "-b", "main", str(source))
+        self.git("-C", str(source), "config", "uploadpack.allowFilter", "true")
+        (source / helper.RECIPE).parent.mkdir(parents=True)
+        (source / helper.RECIPE).write_text("FROM acme/default\n")
+        (source / "Custom").write_text("FROM acme/custom\n")
+        (source / "AGENTS.md").write_text("---\nsuite_image: Custom\n---\n")
+        self.git("-C", str(source), "add", ".")
+        self.git("-C", str(source), "commit", "-qm", "custom")
+        older = self.git("-C", str(source), "rev-parse", "HEAD")
+        (source / "AGENTS.md").write_text("New rules\n")
+        self.git("-C", str(source), "commit", "-qam", "default")
+        missing = str(self.fake / "missing")
+        rewrites = (
+            {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{source}.insteadOf",
+             "GIT_CONFIG_VALUE_0": missing},
+            {"GIT_CONFIG_PARAMETERS": f"'url.{source}.insteadOf={missing}'"},
+        )
+        for index, rewrite in enumerate(rewrites):
+            with self.subTest(rewrite=rewrite):
+                clone = self.fake / f"blobless-{index}"
+                self.git("clone", "-q", "--filter=blob:none", source.as_uri(), str(clone))
+                self.git("-C", str(clone), "remote", "set-url", "origin", missing)
+                env = {**rewrite, "GIT_ALLOW_PROTOCOL": "file", "GIT_DIR": str(self.repo / ".git")}
+                with patch.dict(os.environ, env):
+                    repo_id = gitcall.repository_id(clone, env=gitcall.base_env(clone))
+                    expected, _ = helper._recipe(source, repo_id, older)
+                    mirror = self.root / "mirrors" / repo_id
+                    if not mirror.exists():
+                        self.git("clone", "--bare", "--no-hardlinks", "-q", str(source), str(mirror))
+                    (self.fake / f"has-{expected}-{os.getuid()}-{os.getgid()}").touch()
+                    image, files = helper._recipe(clone, repo_id, older)
+                    self.assertEqual((image, files["image/Containerfile"][1]),
+                                     (expected, b"FROM acme/custom\n"))
+                    away, why = helper.start(1, 512, clone, lambda _: None, "true", one=True,
+                                             commit=older, warm=True)
+                self.assertIsNotNone(away, why)
+                self.assertEqual(away.image, expected)
+                self.assertEqual((self.root / away.key / "image/Containerfile").read_bytes(),
+                                 b"FROM acme/custom\n")
+                helper.finish(away)
+
     def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
         self.startable(1)
         known, logs = helper._known, []

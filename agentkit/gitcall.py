@@ -451,7 +451,7 @@ def tracked_file(cwd, path, ref="HEAD"):
                                             capture_output=True, check=True).stdout
 
 
-def agents_text(repo, ref):
+def agents_text(repo, ref, env=None):
     """The AGENTS.md committed at `ref` in `repo`, whole: its body (`agents_body`) is what each
     worker's prompt carries of its repository, and a seat's rulebook takes its project's numbers
     and text from one read of it, so no fetch between two reads can pair two revisions.
@@ -462,7 +462,7 @@ def agents_text(repo, ref):
     """
     if not repo or not ref:
         return ""
-    env = project_env(repo)
+    env = base_env(repo) if env is None else env
     try:
         # the top tree listed whole, never through a pathspec: ls-tree refuses every one under
         # an inherited GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS, `--literal-pathspecs` too
