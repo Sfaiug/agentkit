@@ -31,7 +31,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agentkit import config, menu, orch, record, run, statusbar, terminal, watch  # noqa: E402
+from agentkit import config, menu, orch, record, run, statusbar, terminal, turn_end, watch  # noqa: E402
 from agentkit.guard import commands  # noqa: E402
 
 # The hook's own process asks tmux through PATH, so this stands in for the server: one marked
@@ -571,6 +571,53 @@ class LiveStatus(unittest.TestCase):
             config.record_hook_fact("herdr", {"session": "herdr", "event": "UserPromptSubmit",
                                               "kind": "", "text": "go", "at": time.time()})
         self.assertEqual(watch.hook_facts("tern")["event"], "UserPromptSubmit")
+
+    def test_a_renamed_seat_with_a_damaged_record_still_saves_its_turn_endings(self):
+        if not shutil.which("jq"):
+            self.skipTest("the hook needs jq")
+        write = config._write_json
+        for i, case in enumerate(("bare Stop", "StopFailure", "judged Stop")):
+            with self.subTest(case=case):
+                old, new = f"acme{i}", f"build{i}"
+                config.session_path(old).write_text(json.dumps({
+                    "orchestrator": "opus", "workers": ["opus"]}))
+                config.record_hook_fact(old, {"session": old, "event": "UserPromptSubmit",
+                                              "at": 1.0})
+                at = config.heard_at(old) if case == "judged Stop" else None
+                config.rename_session(old, new)
+                target = config.session_path(new)
+                selection = target.read_bytes()
+                target.write_text("{")
+                payload = {"hook_event_name": "Stop"}
+                if case == "judged Stop":
+                    locked = []
+
+                    def written(path, *args, **kwargs):
+                        with self.assertRaises(config.RecordBusy), \
+                                config._record_lock(target, wait=False):
+                            pass
+                        locked.append(path)
+                        write(path, *args, **kwargs)
+
+                    with patch.object(config, "_write_json", written):
+                        turn_end.written(old, {**payload, "background_tasks": []}, False, at)
+                    self.assertEqual(locked, [config.hook_facts_path(new)])
+                else:
+                    if case == "StopFailure":
+                        payload = {"hook_event_name": case, "background_tasks": [],
+                                   "error": "billing_error",
+                                   "last_assistant_message": "Payment failed"}
+                    env = {"PATH": os.environ["PATH"], "HOME": str(self.root),
+                           "AGENTKIT_SESSION": old, "AK_RUN_ROLE": "orchestrator"}
+                    subprocess.run(["bash", str(REPO / "hooks/seat-state.sh")],
+                                   input=json.dumps(payload), env=env, text=True,
+                                   capture_output=True, timeout=30, check=True)
+                target.write_bytes(selection)
+                fact = watch.hook_facts(new)
+                state = watch.classify("claude", "$ ", fact, None, {}, time.time())["state"]
+                self.assertEqual(state, "at_prompt")
+                self.assertEqual(fact["event"], payload["hook_event_name"])
+                self.assertEqual(fact.get("error"), payload.get("error"))
 
     def test_the_row_and_the_bar_say_the_same_after_a_flip(self):
         self.plan(4, 8)

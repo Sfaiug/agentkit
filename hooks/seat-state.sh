@@ -134,8 +134,7 @@ from agentkit import config, lifecycle, watch
 seat, at, sub = sys.argv[2:]
 payload = json.load(sys.stdin)
 failed = payload.get("hook_event_name") == "StopFailure"
-if not failed and not watch.stop_enforced(
-        watch.seat_model(config.load(), config.resolve_session(seat))[0]):
+if not failed and not watch.stop_enforced(watch.seat_model(config.load(), seat)[0]):
     sys.exit(1)
 try:
     config.record_hook_fact(seat, lifecycle.stop_fact(seat, payload, float(at), sub=sub == "true"))

@@ -2557,13 +2557,15 @@ def _record_lock(path, *, wait=True):
 
 
 @contextmanager
-def locked_session_name(name, *, wait=True):
+def locked_session_name(name, *, wait=True, allow_unreadable=False):
     """Keep the seat's name fixed while matching it to other names. A rename holds both
-    records' locks from publishing the new record until the old name points to it."""
+    records' locks from publishing the new record until the old name points to it.  With
+    `allow_unreadable`, follow readable rename pointers up to a damaged record."""
     _self.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    resolve = _follow_readable_renames if allow_unreadable else resolve_session
     while True:
         with _record_lock(session_path(name), wait=wait), look.aside():
-            current = resolve_session(name)
+            current = resolve(name)
             if current == name:
                 yield name
                 return
@@ -3637,9 +3639,10 @@ def record_hook_fact(name, fact, keep=lambda standing: False):
     """Merge the event and work a hook of the seat launched as `name` heard, under one lock. A
     hook the harness does not wait on can finish after a newer event, yet still have the latest
     list of background tasks.  Written under the name the seat goes by, which its row reads: a
-    rename comes whole before it or after it."""
+    rename comes whole before it or after it, and a damaged destination record does not drop it."""
     from . import lifecycle     # here: it reads this module's paths
-    with locked_session_name(name) as name, _record_lock(path := hook_facts_path(name)):
+    with (locked_session_name(name, allow_unreadable=True) as name,
+          _record_lock(path := hook_facts_path(name))):
         try:
             standing = _read_json(path)
         except Error:
