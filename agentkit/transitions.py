@@ -1560,6 +1560,7 @@ def parkable_conflict(state, run_dir=None, now=None):
 
 
 _SYMREF_MAXDEPTH = 5    # matches Git's SYMREF_MAXDEPTH in refs.h
+_SYMLINK_MAX = 40       # POSIX SYMLOOP_MAX / Linux MAXSYMLINKS bound
 
 
 def _ref_base(own, common, ref):
@@ -1609,20 +1610,40 @@ def _symbolic_ref(wt, env, ref, *, recurse=True):
     raise config.Error(f"cannot read symbolic ref in {wt}")
 
 
-def _ref_dir_links(path, refs_root):
-    """Track symlink directories under `refs_root` without watching directory ctimes."""
-    cur, links = path.parent, []
-    while True:
-        try:
-            info = os.lstat(cur)
-        except FileNotFoundError:
-            pass
-        else:
-            if stat.S_ISLNK(info.st_mode):
-                links.append((cur, gitcall._stat_id(info), os.readlink(os.fsencode(cur))))
-        if cur in (refs_root, cur.parent):
-            return tuple(links)
-        cur = cur.parent
+def _resolve_dir(path):
+    """Resolve `path` component-by-component, recording every symlink hop and final dir stat."""
+    pending = list(Path(os.path.abspath(path)).parts)
+    cur = Path(pending.pop(0))
+    hops, count = [], 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        nxt = cur / part
+        linfo = os.lstat(nxt)
+        if stat.S_ISLNK(linfo.st_mode):
+            count += 1
+            if count > _SYMLINK_MAX:
+                raise config.Error("symlink chain too deep in Git refs")
+            raw = os.readlink(os.fsencode(nxt))
+            hops.append((nxt, gitcall._stat_id(linfo), raw))
+            target = Path(os.fsdecode(raw))
+            if target.is_absolute():
+                cur = Path(target.parts[0])
+                pending = list(target.parts[1:]) + pending
+            else:
+                pending = list(target.parts) + pending
+            continue
+        if not stat.S_ISDIR(linfo.st_mode):
+            raise config.Error("unexpected non-directory in Git refs")
+        cur = nxt
+    info = os.lstat(cur)
+    if not stat.S_ISDIR(info.st_mode):
+        raise config.Error("unexpected non-directory in Git refs")
+    return tuple(hops), (cur, gitcall._stat_id(info))
 
 
 def _absent_ref_parent(path, refs_root):
@@ -1630,23 +1651,13 @@ def _absent_ref_parent(path, refs_root):
     cur = path.parent
     while True:
         try:
-            linfo = os.lstat(cur)
+            os.lstat(cur)
         except FileNotFoundError:
             if cur in (refs_root, cur.parent):
                 return None
             cur = cur.parent
             continue
-        if stat.S_ISDIR(linfo.st_mode):
-            return cur, "dir", gitcall._stat_id(linfo)
-        if stat.S_ISLNK(linfo.st_mode):
-            try:
-                target = os.stat(cur)
-            except FileNotFoundError:
-                return cur, "dangling", gitcall._stat_id(linfo), os.readlink(os.fsencode(cur))
-            if stat.S_ISDIR(target.st_mode):
-                return (cur, "link", gitcall._stat_id(linfo), os.readlink(os.fsencode(cur)),
-                        gitcall._stat_id(target))
-        raise config.Error("unexpected non-directory in Git refs")
+        return _resolve_dir(cur)
 
 
 def _read_regular_ref(path, linfo=None):
@@ -1673,13 +1684,13 @@ def _files_head_chain(own, common):
         seen.add(ref)
         store, rel = _ref_base(own, common, ref)
         path = store / rel
-        links = _ref_dir_links(path, store / "refs") if rel.startswith("refs/") else ()
         try:
             linfo = os.lstat(path)
         except FileNotFoundError:
             if not rel.startswith("refs/"):
                 raise config.Error("missing Git HEAD")
-            return ref, (*chain, (ref, "absent", links, _absent_ref_parent(path, store / "refs")))
+            return ref, (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
+        links = _resolve_dir(path.parent)[0] if rel.startswith("refs/") else ()
         if stat.S_ISLNK(linfo.st_mode):
             # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
             target = os.readlink(os.fsencode(path))
@@ -1716,7 +1727,8 @@ def _reftable_head_state(wt, env, own, common):
         ref = target
     else:
         raise config.Error("HEAD symbolic ref chain is too deep")
-    tables = tuple((s, _read_regular_ref(s / "reftable" / "tables.list")) for s in sorted(stores))
+    tables = tuple((s, _resolve_dir(s / "reftable")[0], _read_regular_ref(s / "reftable" / "tables.list"))
+                   for s in sorted(stores))
     return terminal, (_path_pointer(own / "HEAD"), tuple(chain), tables)
 
 

@@ -1089,20 +1089,11 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
 
         detach = lambda r: run.git(r, "switch", "--detach")
         attach = lambda r: run.git(r, "switch", "main")
-        # Ordinary, symlink+packed (including symlinked refs/heads), and alias switches are refused.
-        def setup_symlink_packed():
-            heads, moved = wt / ".git/refs/heads", self.root / "moved-heads"
-            heads.rename(moved)
-            heads.symlink_to(moved, target_is_directory=True)
-            run.git(wt, "config", "core.preferSymlinkRefs", "true")
-            detach(wt)
-            attach(wt)
-            self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
-            run.git(wt, "pack-refs", "--all")
-
+        # Ordinary, symlink+packed (ordinary and symlinked refs/heads), and alias switches are refused.
         for setup, hide, restore in (
             (lambda: None, detach, attach),
-            (setup_symlink_packed, detach, attach),
+            (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "true"), detach(wt), attach(wt),
+                      run.git(wt, "pack-refs", "--all")), detach, attach),
             (lambda: (run.git(wt, "config", "core.preferSymlinkRefs", "false"),
                       run.git(wt, "symbolic-ref", "refs/heads/current", "refs/heads/main"),
                       run.git(wt, "symbolic-ref", "HEAD", "refs/heads/current")),
@@ -1113,8 +1104,29 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
             refused(hide, restore)
 
-        # Rewrite, corrupt loose ref, URL reset, and unmatched onbranch are refused.
+        # Relocated, chained, and dangling symlinked refs/heads directories with packed main.
         run.git(wt, "symbolic-ref", "HEAD", "refs/heads/main")
+        run.git(wt, "pack-refs", "--all")
+        heads = wt / ".git/refs/heads"
+        live, offline, original = (self.root / n for n in ("live-heads", "alt-heads", "orig-heads"))
+        heads.rename(live)
+        heads.symlink_to(live, target_is_directory=True)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        run.git(wt, "symbolic-ref", "refs/heads/main", "refs/heads/topic")
+        live.rename(offline)
+        self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))  # dangling refs/heads link
+        original.mkdir()
+        def select_heads(folder):
+            tmp = self.root / "next-heads"
+            tmp.symlink_to(folder, target_is_directory=True)
+            tmp.replace(live)
+        select_heads(original)
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        refused(lambda _r: select_heads(offline), lambda _r: select_heads(original))
+        heads.unlink()
+        original.rename(heads)
+
+        # Rewrite, corrupt loose ref, URL reset, and unmatched onbranch are refused.
         run.git(wt, "config", "--file", rules, "--unset-all", "remote.origin.url")
         run.git(wt, "config", "remote.origin.url", "./origin")
         run.git(wt, "config", "--file", rules, f"url.{project}.insteadOf", "./origin")
