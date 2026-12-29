@@ -167,6 +167,29 @@ class MemoryCap(unittest.TestCase):
         self.assertEqual(state["state"], "fail")
         self.assertEqual(state["error"], "killed: memory cap 4 GB")
 
+    def test_a_failed_manager_query_can_recover_the_cap_before_the_scope_is_stopped(self):
+        directory = self.run_dir("lost")
+        missed = subprocess.CompletedProcess([], 1, "", "")
+        reply = subprocess.CompletedProcess([], 0, "LoadState=loaded\nResult=oom-kill\n", "")
+        with patch.object(subprocess, "run", side_effect=[missed, reply]) as show:
+            state = self.reaped(directory, None)
+        self.assertEqual([c.args[0][:4] for c in show.call_args_list],
+                         [["systemctl", "--user", "show", "agentkit-test-cap-lost.scope"]] * 2)
+        self.assertEqual((state["state"], state["error"]), ("fail", "killed: memory cap 4 GB"))
+        self.assertEqual(self.stopped, ["agentkit-test-cap-lost"])
+
+    def test_a_missing_unit_is_final_and_a_failed_query_keeps_its_deadline(self):
+        unit = "agentkit-test-cap-missing.scope"
+        absent = subprocess.CompletedProcess([], 0, "LoadState=not-found\n", "")
+        with patch.object(subprocess, "run", return_value=absent) as show:
+            self.assertEqual(handback._systemctl_fields(unit), ("", "", ""))
+            self.assertEqual(show.call_count, 1)
+        with patch.object(handback, "time") as clock, patch.object(
+                subprocess, "run", side_effect=OSError) as show:
+            clock.monotonic.side_effect = [10, 10, 13]
+            self.assertEqual(handback._systemctl_fields(unit), (None, "", ""))
+            self.assertEqual([c.kwargs["timeout"] for c in show.call_args_list], [5, 2])
+
     def test_a_plain_death_stays_an_interruption(self):
         directory = self.run_dir("plain")
         state = self.reaped(directory, lambda _state: ("success", 0))
