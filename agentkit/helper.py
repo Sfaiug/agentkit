@@ -97,27 +97,37 @@ def _recipe(cwd, repo, ref="HEAD"):
     repository has no recipe. The recipe, `image/Containerfile`, is the file `suite_image:` names,
     else RECIPE; its build's context, under `context/`, each file it copies, as `ref` has them.
     Tagged by their hash, so a changed recipe or copied file builds anew and the image it
-    replaces goes. ValueError: the recipe copies something other than files `ref` tracks, named
-    by plain path, which ak cannot send."""
-    env = gitcall.base_env(cwd)
+    replaces goes. ValueError: ak cannot read the recipe or send what it copies."""
+    # Local replacement refs do not travel in the bundle.
+    env = {**gitcall.base_env(cwd), **gitcall.EXACT_PATHS, "GIT_NO_REPLACE_OBJECTS": "1"}
 
-    def tracked(path):
-        entry = gitcall.git(cwd, "ls-tree", "-z", ref, "--", path, check=False,
-                            env=env, decode=os.fsdecode)
+    def git(*args, decode=None):
+        try:
+            return gitcall.git(cwd, *args, env=env, decode=decode)
+        except config.Error as exc:
+            raise ValueError(str(exc)) from exc
+
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+
+    def tracked(path, optional=False):
+        entry = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path,
+                    decode=os.fsdecode)
+        if not entry and optional:
+            return None
         info, _, name = entry.partition("\t")
         mode, _, blob = info.partition(" blob ")
         if name != os.path.normpath(path) + "\0" or mode not in ("100644", "100755"):
             raise ValueError(f"{path} is not a file {ref} tracks")
-        return int(mode[3:], 8), gitcall.git(cwd, "cat-file", "blob", blob, env=env, decode=bytes)
+        return int(mode[3:], 8), git("cat-file", "blob", blob, decode=bytes)
 
-    path = (gitcall.declared(cwd, "suite_image") if ref == "HEAD"
-            else gitcall.front_value(gitcall.agents_text(cwd, ref, env=env), "suite_image"))
-    if not path:
-        if gitcall.git_out(cwd, "cat-file", "-e", f"{ref}:{RECIPE}", env=env)[0]:
-            return None
-        path = RECIPE
-    files = {"image/Containerfile": tracked(path)}
-    for line in re.sub(r"\\\n", " ", files["image/Containerfile"][1].decode()).splitlines():
+    rules = tracked("AGENTS.md", optional=True)
+    text = re.sub(r"\r\n?", "\n", rules[1].decode(errors="replace")) if rules else ""
+    path = gitcall.front_value(text, "suite_image")
+    recipe = tracked(path or RECIPE, optional=not path)
+    if recipe is None:
+        return None
+    files = {"image/Containerfile": recipe}
+    for line in re.sub(r"\\\n", " ", recipe[1].decode()).splitlines():
         words = line.split()
         if not words or words[0].upper() not in ("COPY", "ADD"):
             continue

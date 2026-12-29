@@ -885,48 +885,86 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(self.git("-C", str(other), "rev-parse", "origin/main"), wrong)
         self.assertEqual(self.git(*repo, "rev-parse", "HEAD"), head)
 
+    def test_recipe_reads_one_commit_in_a_linked_worktree_without_local_replacements(self):
+        self.startable(1)
+        repo = ("-C", str(self.repo))
+        (self.repo / "AGENTS.md").write_bytes(b"---\r\nsuite_image: Build\r\n---\r\n")
+        (self.repo / "Build").write_text("FROM acme/custom\nCOPY data /opt/\n")
+        (self.repo / "data").write_bytes(b"\xff\0\r\n")
+        self.git(*repo, "add", ".")
+        self.git(*repo, "commit", "-qm", "custom")
+        original = self.git(*repo, "rev-parse", "HEAD")
+        expected = helper._recipe(self.repo, "acme", original)
+        self.assertEqual(expected[1]["context/data"], (0o644, b"\xff\0\r\n"))
+        linked = self.fake / "linked"
+        self.git(*repo, "worktree", "add", "-q", "--detach", str(linked), original)
+        (linked / "AGENTS.md").write_text("local edits\n")
+        self.git(*repo, "checkout", "-q", "--detach", "HEAD^")
+        self.git(*repo, "replace", "main:data", "main:Build")
+        self.git(*repo, "replace", original, "HEAD")
+        with patch.dict(os.environ, GIT_TRACE="1", GIT_DIR=str(self.repo / ".git")):
+            os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+            for key in ("GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS"):
+                with self.subTest(key=key), patch.dict(os.environ, {key: "1"}):
+                    self.assertEqual(helper._recipe(linked, "acme"), expected)
+        with self.assertRaises(ValueError):
+            helper._recipe(linked, "acme", "missing")
+
+        front_value = gitcall.front_value
+
+        def move(text, key):
+            self.git(*repo, "branch", "-f", "main", "HEAD")
+            return front_value(text, key)
+
+        with patch.object(gitcall, "front_value", move):
+            self.assertEqual(helper._recipe(self.repo, "acme", "main"), expected)
+        self.assertNotEqual(self.git(*repo, "rev-parse", "main"), original)
+
     def test_blobless_clone_reads_older_suite_image_through_caller_url_rewrite(self):
         self.startable(1)
-        source = self.fake / "source"
+        source = self.fake / "acme's source"
         self.git("init", "-q", "-b", "main", str(source))
         self.git("-C", str(source), "config", "uploadpack.allowFilter", "true")
         (source / helper.RECIPE).parent.mkdir(parents=True)
         (source / helper.RECIPE).write_text("FROM acme/default\n")
-        (source / "Custom").write_text("FROM acme/custom\n")
+        recipe = b"FROM acme/custom\nCOPY data /tmp/\n"
+        (source / "Custom").write_bytes(recipe)
+        (source / "data").write_text("old\n")
         (source / "AGENTS.md").write_text("---\nsuite_image: Custom\n---\n")
         self.git("-C", str(source), "add", ".")
         self.git("-C", str(source), "commit", "-qm", "custom")
         older = self.git("-C", str(source), "rev-parse", "HEAD")
         (source / "AGENTS.md").write_text("New rules\n")
+        self.git("-C", str(source), "rm", "-q", "Custom", "data")
         self.git("-C", str(source), "commit", "-qam", "default")
-        missing = str(self.fake / "missing")
+        missing = str(self.fake / "isn't here")
+        key = f"url.{source}.insteadOf"
         rewrites = (
-            {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{source}.insteadOf",
-             "GIT_CONFIG_VALUE_0": missing},
-            {"GIT_CONFIG_PARAMETERS": f"'url.{source}.insteadOf={missing}'"},
+            {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": missing},
+            {"GIT_CONFIG_PARAMETERS": self.git("rev-parse", "--sq-quote", f"{key}={missing}")},
         )
         for index, rewrite in enumerate(rewrites):
             with self.subTest(rewrite=rewrite):
-                clone = self.fake / f"blobless-{index}"
-                self.git("clone", "-q", "--filter=blob:none", source.as_uri(), str(clone))
-                self.git("-C", str(clone), "remote", "set-url", "origin", missing)
+                direct, warm = self.fake / f"direct-{index}", self.fake / f"warm-{index}"
+                for clone in (direct, warm):
+                    self.git("clone", "-q", "--filter=blob:none", source.as_uri(), str(clone))
+                    self.git("-C", str(clone), "remote", "set-url", "origin", missing)
+                with self.assertRaises(ValueError):
+                    helper._recipe(direct, "acme", older)
                 env = {**rewrite, "GIT_ALLOW_PROTOCOL": "file", "GIT_DIR": str(self.repo / ".git")}
                 with patch.dict(os.environ, env):
-                    repo_id = gitcall.repository_id(clone, env=gitcall.base_env(clone))
-                    expected, _ = helper._recipe(source, repo_id, older)
+                    repo_id = gitcall.repository_id(warm, env=gitcall.base_env(warm))
+                    image, files = helper._recipe(source, repo_id, older)
+                    self.assertEqual(helper._recipe(direct, repo_id, older), (image, files))
                     mirror = self.root / "mirrors" / repo_id
-                    if not mirror.exists():
-                        self.git("clone", "--bare", "--no-hardlinks", "-q", str(source), str(mirror))
-                    (self.fake / f"has-{expected}-{os.getuid()}-{os.getgid()}").touch()
-                    image, files = helper._recipe(clone, repo_id, older)
-                    self.assertEqual((image, files["image/Containerfile"][1]),
-                                     (expected, b"FROM acme/custom\n"))
-                    away, why = helper.start(1, 512, clone, lambda _: None, "true", one=True,
+                    self.git("clone", "--bare", "--no-hardlinks", "-q", str(source), str(mirror))
+                    (self.fake / f"has-{image}-{os.getuid()}-{os.getgid()}").touch()
+                    away, why = helper.start(1, 512, warm, lambda _: None, "true", one=True,
                                              commit=older, warm=True)
                 self.assertIsNotNone(away, why)
-                self.assertEqual(away.image, expected)
-                self.assertEqual((self.root / away.key / "image/Containerfile").read_bytes(),
-                                 b"FROM acme/custom\n")
+                self.assertEqual(away.image, image)
+                self.assertEqual((self.root / away.key / "image/Containerfile").read_bytes(), recipe)
+                self.assertEqual((self.root / away.key / "context/data").read_bytes(), b"old\n")
                 helper.finish(away)
 
     def test_a_suite_whose_history_there_went_since_known_sends_it_all(self):
