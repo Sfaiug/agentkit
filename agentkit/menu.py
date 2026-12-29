@@ -5147,12 +5147,13 @@ LISTS = ("effort", "listed", "login")    # what a row of a list open over the mo
 
 
 def page_least(body, places):
-    """The lines a page of `body` needs to show any row of it whole between page_said's two; 0
-    where no models table is on it.  On fewer the page is a short one: its last line is the
-    counts' alone, and a row taller than the rest of it keeps its first line at the top (page_shown)."""
+    """The lines a page of `body` needs to show any row of it whole between page_said's two, a
+    list's under what it hangs from; 0 where no models table is on it.  On fewer the page is a
+    short one: its last line is the counts' alone, and a row taller than the rest of it keeps its
+    first line at the top (page_shown)."""
     lines = Counter(row for line in places for row in rows_on(places, line))
     listed = any(row[0] in ("model", *LISTS) for row in lines)     # a list may cover every model
-    return min(len(body), 2 + max(lines.values())) if listed else 0
+    return min(len(body), 2 + max(*lines.values(), len(drop_list.hung(body)) + 1)) if listed else 0
 
 
 def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
@@ -5160,11 +5161,11 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     room), the first line of `body` shown and how many are, a short page's counts (page_least)
     under them, which a line page_room leaves spare holds; one of a single line has them on the
     rule over it (page_rule), as a line more would scroll the screen from under what a click is
-    read on.  `top` stays where it was while the
-    page holds every line of `here`, or for a row taller than the page its `keyed`th line (from
-    0), or with none any of its lines, clear of page_said where the page has room for both, else
-    moves the least that makes it so, never past the last page; where page_said covers the page,
-    the pointer lighting a row on it, or leaving rows, never turns it."""
+    read on.  `top` stays where it was while the page holds every line of `here`, or for a row
+    taller than the page its `keyed`th line (from 0), or with none any of its lines, clear of
+    page_said where the page has room for both, as it has for a list's row, else moves the least
+    that makes it so, never past the last page; where page_said covers the page, the pointer
+    lighting a row on it, or leaving rows, never turns it."""
     room = page_room(under, keys, over, lead)
     short = room < page_least(body, places)
     room = max(2, room - 1) if short and room > 1 else max(1, room)
@@ -5185,7 +5186,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
         # a short page's top line is the row's first once that is past, never the one kept shown
         lo, hi = held[0] - room + 1, max(drawn[0], held[-1] - 1) if short and room > 1 else held[-1]
     tops = range(max(0, lo), min(hi, max(0, len(body) - room)) + 1)
-    clear = [at for at in tops if not short
+    clear = [at for at in tops if not short or drop_list.hung(body)
              if page_said(body, places, at, room).keys().isdisjoint(line - at for line in drawn)]
     return min(clear or tops, key=lambda at: abs(at - top)), room
 
@@ -5215,17 +5216,20 @@ def page_said(body, places, top, room):
     def rows(first, end):
         return {row for line in range(first, end) for row in rows_on(places, line)
                 if row[0] not in LISTS}
-    hung = [line for line, text in enumerate(body) if isinstance(text, drop_list.Over)]
+    hung = drop_list.hung(body)
     owner = {places[line][0] for line in hung}      # its name always shows, so it is never hidden
     names = next((terminal.ANSI.sub("", line) for line in body[:top + 1]
                   if isinstance(line, Heads) and not short
                   and any(row[0] in ("model", *LISTS) for at in range(top + 1, end)
                           for row in rows_on(places, at))), "")
     lead = bool(names or not short and rows(0, top))    # whether the first line is theirs
-    kept = [line for at, line in enumerate(hung) if line < top + lead + at]
+    kept = [line for at, line in enumerate(hung[:room - 1])      # a line left for the lit row
+            if line < top + lead + at]
     above, below = rows(0, top + lead + len(kept)) - owner, rows(last + 1, end) - owner
     if below and not short:     # and what the count itself covers
         below |= rows(last, end) - owner
+    if hung:        # no row of the page is lit, so one out of view both ways is hidden, once
+        below -= above
     up, down = (f"  {arrow} {len(gone)} more" if gone else ""
                 for arrow, gone in zip("↑↓" if terminal.utf8() else "^v", (above, below)))
     said = {line - top: "" for line in range(top, last + short)
@@ -5260,11 +5264,13 @@ def page_shown(body, places, here, top, room, over=0):
 
 def page_rule(body, places, top, room):
     """What the rule over a short page of one line says (terminal.rule_line): the name of the row
-    that line is of, where it is out of view, and the counts (page_said); "" over any other."""
+    that line is of, or its list hangs from, where it is out of view, and the counts (page_said);
+    "" over any other."""
     if room > 1 or not (counts := page_said(body, places, top, room).get(room)):
         return ""
     counts, on = terminal.ANSI.sub("", counts).strip(), rows_on(places, top)
-    first = min((line for line in places if on & rows_on(places, line)), default=top)
+    first = min(drop_list.hung(body) or (
+        line for line in places if on & rows_on(places, line)), default=top)
     name = terminal.plain(body[first]).lstrip("›> ") if first < top else ""
     return "  ".join(filter(None, (
         terminal.cut(name, terminal.layout_width() - 6 - terminal.cells(counts)), counts)))

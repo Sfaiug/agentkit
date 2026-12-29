@@ -102,16 +102,21 @@ class AtManyHeights(Sandbox):
                     mock.patch.object(terminal, "utf8", return_value=utf8):
                 rows, boxes = {}, {}
                 body, places = menu.config_body(self.cfg, rows=under, boxes=boxes)
-                for line, (row, _) in places.items():
-                    rows.setdefault(row, []).append(line)
+                if width == 46:     # two meters scroll with this page (menu.meters_led)
+                    meters = [(at, at + 20, ("usage", at), ("usage", at)) for at in (1, 24)]
+                    body = ["meters", *body]
+                    places = {0: (None, meters), **{line + 1: at for line, at in places.items()}}
+                for line in places:
+                    for row in menu.rows_on(places, line):
+                        rows.setdefault(row, []).append(line)
                 for height in range(8, 45, 3):
                     top = 0
                     for here in [*rows, *reversed(rows)]:
                         with self.subTest(width=width, height=height, here=here), \
                                 mock.patch.object(terminal, "height", return_value=height):
                             top = self.moved(body, places, rows, here, top)
-                    for (name, role), (here, *_) in product(    # a list and its model fit from 14
-                            (("opus", 1), (MORE[5], 2), (MORE[-1], 1)), efforts * (height > 13)):
+                    for (name, role), (here, *_) in product(
+                            (("opus", 1), (MORE[5], 2), (MORE[-1], 1)), efforts):
                         model, nth, *box = ("model", name), *boxes[name, role]
                         laid = drop_list.laid(body, places, (model, nth, *box), efforts, here)
                         others = {**rows, here: [line for line, at in laid[1].items() if at[0] == here]}
@@ -122,14 +127,14 @@ class AtManyHeights(Sandbox):
 
     def moved(self, body, places, rows, here, top, over=()):
         """The top of the page once the highlight comes to `here` from a page at `top`, `over`
-        the lines of the model a list is open for."""
+        the lines of the model a list is open for, its name alone on a page of two."""
         def page(row, top):
             return menu.matrix_page(body, places, row, top, (), "esc back")
         top, room = page(here, top)
         shown, spots = menu.page_shown(body, places, here, top, room)
         if fits := len(rows[here]) <= room:
             self.assertEqual([shown[line - top] for line in rows[here]], [body[line] for line in rows[here]])
-        self.assertLessEqual({body[line] for line in over}, set(shown))
+        self.assertLessEqual({body[line] for line in over[:room - 1]}, set(shown))
         whole = [row for row, lines in rows.items() if all(line - top in spots for line in lines)]
         said = [terminal.plain(line, True) for line in shown]
         if fits:
