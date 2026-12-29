@@ -1,4 +1,7 @@
-"""Indirect test candidates from filename patterns, file names and changed identifiers in Git trees."""
+"""Indirect test candidates from filename patterns, file names and changed identifiers in Git trees.
+
+`removed_references` is for offline replay only. Its matches do not affect test selection.
+"""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
