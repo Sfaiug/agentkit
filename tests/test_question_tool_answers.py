@@ -4,6 +4,7 @@ question, as their prompt does.
 Offline: the real hook, Claude Code's PostToolUse payloads, fake tmux and a temporary HOME.
 """
 
+from itertools import product
 import json
 import os
 import subprocess
@@ -102,32 +103,53 @@ class QuestionToolAnswers(Sandbox):
     def test_a_card_answered_in_grok_build_is_asked_no_more(self):
         """Its gate keeps each question for the end of the turn, which would ask it once more.  One left
         unanswered stays, kept or standing already, however like an answered one it reads."""
+        # Keep the owner flag and a copy of the hook's input to the looker for replay.
+        (self.bin / "python3").write_text(r"""#!/bin/bash
+if [[ $1 = */agentkit/looker.py ]]; then
+  printf '%s\0' "$3" >"$HOME/card"
+  exec < <(tee -a "$HOME/card")
+fi
+""" + PYTHON)
+        blank = {"picked": [], "typed": " "}
         red, typed = {"picked": ["Red"]}, {"picked": [], "typed": "Green"}
         for asked, answers, left in (
                 ([QUESTION], [(QUESTION, red)], []), ([QUESTION], [(QUESTION, typed)], []),
-                ([QUESTION], [(QUESTION, {"picked": [], "typed": " "})], [QUESTION]),
+                ([QUESTION], [(QUESTION, blank)], [QUESTION]),
                 (["Drop `cache`?", "Drop `*cache*`?"], [("Drop `cache`?", red)], ["Drop `*cache*`?"]),
                 (["Use README?", "Use readme?"], [("Use readme?", red)], ["Use README?"]),
                 (["Drop cache?", "Drop cache?*"], [("Drop cache?*", red)], ["Drop cache?"]),
                 ([QUESTION, QUESTION], [(QUESTION, red)], [QUESTION]), ([QUESTION, QUESTION], [(QUESTION, red)] * 2, [])):
             call = GROK(*answers, asked=asked)
             gate = json.dumps({**call, "hook_event_name": "PreToolUse", "tool_response": None})
-            stands = lambda rows: notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
-            keeps = lambda rows: [notify.keep_back(SEAT, row) for row in rows]
-            # the hook reads each card once; however its questions are on record, that is what it hands on
-            card = lambda titles: [[title, "Red", "Blue"] for title in titles]
-            told = {"replies": card(title for title, given in answers if given["picked"] or given["typed"].strip()),
-                    "asked": card(asked)}
-            for asks, choices, answer in ((lambda rows: turn_end.judge(SEAT, gate), "", lambda: self.hook(**call)), *(
-                    (asks, listed, lambda: notify.answered(SEAT, time.time() + 1, **told)) for asks in (stands, keeps) for listed in (
-                        "", " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue"))):
-                with self.subTest(asked=asked, answers=answers, choices=choices):
-                    notify.clear(SEAT)
-                    rows = [title + choices for title in dict.fromkeys(asked)]
-                    asks(rows)
-                    self.assertEqual(questions.pending(SEAT), rows)
-                    answer()
-                    self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
+            with self.subTest(asked=asked, answers=answers):
+                titles = list(dict.fromkeys(asked))
+                notify.clear(SEAT)
+                turn_end.judge(SEAT, gate)
+                self.assertEqual(questions.pending(SEAT), titles)
+                self.hook(**call)
+                self.assertEqual(questions.pending(SEAT), left)
+
+                owner, said, _ = (self.root / "card").read_text().split("\0")
+                card = json.loads(said) if said else None
+                replies = [[title, "Red", "Blue"] for title, given in answers if given != blank]
+                self.assertEqual(owner, "true" if replies else "false")
+                self.assertEqual(card, {"said": replies, "asked": [[title, "Red", "Blue"] for title in asked]}
+                                 if replies else None)
+
+                for standing, choices in product((True, False), (
+                        "", " Options: Red, Blue.", "\n- Red\n- Blue", "\n1. Red\n2. Blue", " · Red · Blue")):
+                    with self.subTest(standing=standing, choices=choices):
+                        notify.clear(SEAT)
+                        rows = [title + choices for title in titles]
+                        if standing:
+                            notify.record(SEAT, "needs", notify.ALSO.join(rows), questions=rows)
+                        else:
+                            for row in rows:
+                                notify.keep_back(SEAT, row)
+                        self.assertEqual(questions.pending(SEAT), rows)
+                        if owner == "true":
+                            notify.answered(SEAT, time.time() + 1, replies=card["said"], asked=card["asked"])
+                        self.assertEqual(questions.pending(SEAT), [title + choices for title in left])
 
     def test_a_sub_agents_question_tool_answers_nothing(self):
         notify.record(SEAT, "needs", QUESTION)
