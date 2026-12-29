@@ -36,7 +36,7 @@ from . import land as landing
 from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
-# This claim's gate, and what its relief is judged by: CPUs, a pinned load or a launch (`_relief`).
+# This claim's gate and what its relief is judged by: places ahead, CPUs, a pinned load or a launch.
 _REFUSAL = threading.local()
 _CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"  # a front pickup's wait, named as the code it moves from wrote it
 
@@ -410,11 +410,11 @@ def first_in_line(now):
 
 
 def behind_first(run_id):
-    """Whether the queue still has this run waiting behind its first (`waiter.behind_first`).
+    """How many runs the queue still has ahead of this run (`waiter.places_ahead`).
 
     Such a run skips its poll: it reads no record and takes no lock.
     """
-    return waiter.behind_first(config.RUNS / ".slots.queue", run_id, time.time, SLOT_POLL)
+    return waiter.places_ahead(config.RUNS / ".slots.queue", run_id, time.time, SLOT_POLL)
 
 
 def _holders(state):
@@ -789,6 +789,7 @@ def claim_slot(state, readings=None, launch=False):
     # a poll has nothing to pace for it: 47 taking turns there held every other run back for half
     # an hour (30 Oct 2026). Who merges next is the line's order (`deliver.merge_lock`).
     if ahead:
+        _REFUSAL.ahead = ahead    # a thread limit is also a "count" wait, even at the front
         return _held(state, slot_line(ahead), "count")
     state.pop("slot_stall", None)
     if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
@@ -991,6 +992,11 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 remaining, retry_deadline = retry_deadline - time.monotonic(), None
                 if remaining > 0:
                     time.sleep(remaining)
+            elif between is None and validate is not None and ahead:
+                # A live retry cannot exec the waiter. Probe from the place that made us
+                # wait: rereading it here could miss a promotion that just happened.
+                retry_deadline = waiter.sleep_poll(config.RUNS / ".slots.queue", run_dir.name,
+                                                   SLOT_POLL, SLOT_POLL, ahead)
             else:
                 retry_deadline = _sleep_poll(refusal, wake_bound)
             if wait_kind == "paused" and not behind:
@@ -1001,10 +1007,10 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                     if validate:
                         validate(run_record.read_state(run_dir) or {})
                     counted = count_wait(run_dir.name, "slot", counted, kind="count" if behind else wait_kind or "")
-            waiting_behind = behind_first(run_dir.name)
+            ahead = behind_first(run_dir.name)
             if between is not None:
-                pick_up(waiting_behind)
-            if waiting_behind:
+                pick_up(bool(ahead))
+            if ahead:
                 behind = True
                 continue
         # Entering the pinned checkout keeps the pid and slot but loses the parsed records.
@@ -1042,12 +1048,12 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 wait_kind = "count"
                 behind = False
             first_poll = False
-            _REFUSAL.kind = _REFUSAL.bound = None
+            _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.ahead = None
             try:
                 admitted = claim_slot(state)
             finally:
-                refusal, bound = _REFUSAL.kind, _REFUSAL.bound
-                _REFUSAL.kind = _REFUSAL.bound = None
+                refusal, bound, ahead = _REFUSAL.kind, _REFUSAL.bound, _REFUSAL.ahead
+                _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.ahead = None
             if admitted:
                 run_record.save_state(run_dir, state)
                 break
