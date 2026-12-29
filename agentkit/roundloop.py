@@ -2782,6 +2782,8 @@ def fix_after_failed_review(lp, upstream, how):
     none at all; a done-when that failed it comes with its output, so a PASS the gate
     overrode is fixed on what the gate said.
     """
+    if run_record.review_off(lp.state):
+        return False
     what = f"the {how} of {upstream}"
     while transitions.round_allowed(lp):
         fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"
@@ -2793,6 +2795,7 @@ def fix_after_failed_review(lp, upstream, how):
             fix += (f"\n\n## The done-when commands failed. Fix the root cause.\n```\n"
                     f"{dw_log}\n```")
         lp.rnd += 1
+        lp.state["error"] = None
         hand_to_writer(lp)
         lp.log(f"--- round {lp.rnd}/{lp.rounds}: fixer {lp.executor} (findings after {what})")
         summary = execute(lp, "fixer", fix, "executor")
@@ -2959,7 +2962,7 @@ def integrate(lp, upstream, *, tip=None):
             return note(lp, f"{upstream} does not exist on origin; nothing to merge into",
                         failed=True)
         tip = gitcall.git(lp.wt, "rev-parse", f"{upstream}^{{commit}}")
-    how = how_to_integrate(lp)
+    how = lp.integration_how = how_to_integrate(lp)
     try:
         pre_identity = gitcall.commit_identity(lp.wt)
     except gitcall.Stopped:

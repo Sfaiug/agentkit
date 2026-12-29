@@ -1728,11 +1728,11 @@ def land_from_line(lp, upstream, deliver):
             lp.state.pop("waiting_on", None)
             lp.write()
             return False
-        if roundloop.resume_review(lp) != "PASS":
-            how = roundloop.how_to_integrate(lp)
-            if not roundloop.fix_after_failed_review(lp, upstream, how):
-                lp.state.pop("waiting_on", None)
-                return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
+        how = getattr(lp, "integration_how", None) or roundloop.how_to_integrate(lp)
+        if (roundloop.resume_review(lp) != "PASS"
+                and not roundloop.fix_after_failed_review(lp, upstream, how)):
+            lp.state.pop("waiting_on", None)
+            return roundloop.note(lp, f"done-when or review after the {how} of {upstream} did not pass")
     if not lp.state["waiting_on"].get("fixed"):
         text = Path(failure["log"]).read_text(errors="replace")
         if not roundloop.fix_final_check(lp, upstream, text):
