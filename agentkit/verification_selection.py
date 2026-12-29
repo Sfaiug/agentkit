@@ -16,7 +16,8 @@ from . import batch_replay, config, history, land, landing_history, verification
 
 # What `round_tests.chosen` observes beside its choice. A receipt leaves out one that named nothing
 # or could not look, so a panel's count is what it named, never what it missed.
-PANELS = "path_matches", "pattern_matches", "reference_matches", "basename_matches", "coedit_matches"
+PANELS = ("path_matches", "pattern_matches", "reference_matches", "removed_reference_matches",
+          "basename_matches", "coedit_matches")
 # Together at most 64 MiB of receipts. The first 61 averaged 45 KiB, the largest of 3,745 was 86.
 MEMBERS = 256       # runs read: any more of a batch stay unknown
 RECEIPT = 1 << 18   # bytes
