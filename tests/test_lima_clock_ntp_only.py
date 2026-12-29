@@ -59,7 +59,7 @@ class LimaClock(test_slice.Installer):
         (self.bin / "update-grub").chmod(0o755)
         self.stack.enter_context(patch.dict(os.environ, {
             "AK_SYSTEMD_SYSTEM": str(self.unit.parent), "AK_PROC": str(self.proc), "AK_UNIT_SUDO": "1",
-            "AK_GRUB_D": str(self.start_line.parent)}))
+            "AK_GRUB_D": str(self.start_line.parent), "AK_GRUB_CFG": str(self.start_line)}))
 
     def lima(self):
         self.unit.parent.mkdir()
@@ -117,9 +117,12 @@ class LimaClock(test_slice.Installer):
         self.assertIn("note: disk:", self.install(self.root, AK_GRUB_FAILS="1").stderr)
         self.again()  # finishes the one whose update-grub failed
         self.assertIn('LINUX="$GRUB_CMDLINE_LINUX fsck.repair=yes"\n', self.start_line.read_text())
-        self.start_line.unlink()
+        self.start_line.write_text("linux /vmlinuz ro\n")  # an install cut short left only the setting
         self.again()
-        self.assertFalse(self.start_line.exists())  # and one that holds is not made again
+        self.assertIn("fsck.repair=yes", self.start_line.read_text())
+        self.start_line.write_text("linux /vmlinuz ro fsck.repair=yes\n")
+        self.again()
+        self.assertEqual(self.start_line.read_text(), "linux /vmlinuz ro fsck.repair=yes\n")  # not made again
 
     def test_without_passwordless_sudo_one_line_says_what_to_run(self):
         self.lima()
