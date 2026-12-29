@@ -70,6 +70,8 @@ _ON = "#{mouse_status_range}"      # the word of the bar a click is on
 CELLS = 36                         # a working seat's progress line and its count
 BARS = (CELLS, 2 * CELLS // 3, CELLS // 3)   # ... and narrower, where line one is short of room
 TOPS = (TOP, *(f"{TOP}{n}" for n in range(1, len(BARS))))   # line one's left part at each
+WORD = 2 + max(map(len, terminal.STATES))   # the cells of every state but on the last of those, so
+                                            # that none moves what is beside it
 # Line two: every task's squares and what it needs you for, then those squares alone; again
 # with them cut to six, then to one (`whys`).
 WHYS = (WHY, *(f"{WHY}{n}" for n in range(1, 6)))
@@ -174,22 +176,23 @@ def layout():
             (LEFT, _left()), ("status-format[0]", FORMATS[0]), ("status-format[1]", FORMATS[1]))
 
 
-def chip(word):
-    """The state as its bar opens with it: its glyph and word on its colour in the text that
-    reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar."""
+def chip(word, room=WORD):
+    """The state as its bar opens with it, on `room` cells: its glyph and word on its colour in the
+    text that reads on it, bold where the word is -- `! needs you`, the one loud thing on the bar."""
     ink, rgb = terminal.colour("on-accent", tmux=True), terminal.colour(word, tmux=True)
     bold = ",bold" * (terminal.STATE_STYLES[word][4] == "1")
-    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(terminal.state_text(word, beside=True))} #[default]"
+    said = terminal.state_text(word, beside=True).ljust(room)
+    return f"#[fg=#{ink},bg=#{rgb}{bold}] {orch.tmux_text(said)} #[default]"
 
 
-def lines(name, word=None, last="", why=""):
+def lines(name, word=None, last="", why="", room=WORD):
     """(line one, line two, its key, the window title): the seat's bar, as tmux text.
 
     Line one is its row on the `ak` screen but for its model: its word, its name,
     and `last`, its last column (`menu.last_column`), tmux text already.  Line two is `why`, the
     one of `whys` it is given.  Before its first word a seat's bar and its title are its name.
     """
-    top = f" {chip(word)}   " if word else " "
+    top = f" {chip(word, room)}   " if word else " "
     top += f"#[bold]{orch.tmux_text(name)}#[nobold]"
     if last:
         top += f"   {last}"
@@ -475,7 +478,8 @@ def _write(name, word=None, lasts=None, versions=(), every=False):
     count this one again, in the same call."""
     lasts = lasts or [""] * len(BARS)
     versions = list(versions) or [""] * len(WHYS)
-    tops = [lines(name, word, last)[0] for last in lasts]
+    tops = [lines(name, word, last, room=WORD * (cells > BARS[-1]))[0]
+            for last, cells in zip(lasts, BARS)]
     _, _, key, title = lines(name, word, lasts[0])
     whys_drawn = [lines(name, word, "", version)[1] for version in versions]
     # With line one's right end, in one call, where a call per option made a seat's start wait

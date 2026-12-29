@@ -392,7 +392,8 @@ class OnTmux(Sandbox):
                    "the client never attached")
         whole = "  ● working    fix-api "
         line = "  " + "─" * 24 + " no plan yet "      # its line: it is working with no plan
-        self.assertEqual(self.width(88), whole + line + "! 1 other seat needs you ")
+        self.assertEqual(self.width(93), whole.replace("g ", "g      ") + line
+                         + "! 1 other seat needs you ")
         # narrower, the count folds beside the whole left part, and only then is that cut: one
         # `…`, the whole line the client's width
         self.assertEqual(self.width(40), whole + " … ! 1 needs you ")
