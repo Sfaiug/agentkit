@@ -12067,7 +12067,8 @@ def gates_health(runs):
     from . import gate
     now, holding = time.time(), set()
     last = history.gate_holds()
-    behind = gate.slot_queue()[2][1:]
+    local = config.local_loop()
+    behind = gate.slot_queue()[2][1:] if local else ()
     for _, state in runs:
         try:
             if not run_record.process_active(state):
@@ -12081,7 +12082,7 @@ def gates_health(runs):
         if gate.gate_turn_note(state):
             holding.add("suite turns")
     # A line's checker marks no run record. Its locked wait file lives only while it waits.
-    for path in config.RUNS.glob(".landing-wait-*"):
+    for path in (config.RUNS.glob(".landing-wait-*") if local else ()):
         try:
             with path.open() as file:
                 fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -12133,8 +12134,19 @@ def doctor(argv):
         config.catalog_now(harness, cfg)
     now = time.time()
     receipts = {}
-    recent, remember = closed_runs.pending(now - 86400, receipts)
-    runs, stuck = runs_health(recent, now)
+    runs_error = None
+    # A client has no local loop; its retained runs archive or standby copy is not live here.
+    if config.local_loop():
+        try:
+            recent, remember = closed_runs.pending(now - 86400, receipts)
+        except OSError as exc:
+            recent, remember, runs_error = [], lambda: None, exc
+    else:
+        recent, remember = [], lambda: None
+    if runs_error is None:
+        runs, stuck = runs_health(recent, now)
+    else:
+        runs, stuck = f"unreadable ({runs_error.strerror or runs_error})", True
     print(f"runs  {runs}", flush=True)
     print(f"gates  {gates_health(recent)}", flush=True)
     from . import night_review

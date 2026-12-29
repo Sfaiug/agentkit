@@ -168,6 +168,74 @@ class AReinstall(unittest.TestCase):
                 offline = self.home.run(client, "update", "--dry-run")
                 self.assertEqual(offline.code, 0, offline.out + offline.err)
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder whatever its mode")
+    def test_a_client_update_repairs_state_before_checking_role_and_respects_unreadable_server(self):
+        ak = self.home.path / ".agentkit"
+        client = str(self.home.path / ".local/bin/ak")
+        state = ak / "state"
+        server = state / "server"
+        for top in LOOP:
+            with self.subTest(top):
+                self.clear_loop()
+                if top == "runs":
+                    shared = self.home.write(
+                        f"shared-perm-{top}/fix-api/run.json",
+                        {"run_id": "fix-api", "state": "pass", "finished_at": 1789000000},
+                    ).parent.parent
+                    self.home.write(".agentkit/work/acme/notes.md", "draft\n")
+                else:
+                    shared = self.home.write(
+                        f"shared-perm-{top}/notes.md", "shared draft\n",
+                    ).parent
+                shared.chmod(0o775)
+                (ak / top).symlink_to(shared, target_is_directory=True)
+                self.summary("--client", HOME)
+                state.chmod(0o600)
+                try:
+                    repaired = self.home.run(client, "update", "--dry-run")
+                    self.assertEqual(repaired.code, 0, repaired.out + repaired.err)
+                    self.assertEqual(S_IMODE(state.stat().st_mode), 0o700)
+                    self.assertEqual(S_IMODE(shared.stat().st_mode), 0o775)
+                finally:
+                    state.chmod(0o700)
+                server.chmod(0o000)
+                try:
+                    unreadable = self.home.run(client, "update", "--dry-run")
+                    self.assertEqual(unreadable.code, 0, unreadable.out + unreadable.err)
+                    self.assertEqual(S_IMODE(shared.stat().st_mode), 0o775)
+                finally:
+                    server.chmod(0o600)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder whatever its mode")
+    def test_a_client_doctor_skips_a_kept_runs_archive_even_when_unreadable(self):
+        ak = self.home.path / ".agentkit"
+        client = str(self.home.path / ".local/bin/ak")
+        self.clear_loop()
+        self.home.ticked()
+        shared = self.home.write(
+            "shared-doctor/fix-api/run.json",
+            {"run_id": "fix-api", "state": "pass", "finished_at": 1789000000},
+        ).parent.parent
+        self.home.write(".agentkit/work/acme/notes.md", "draft\n")
+        (ak / "runs").symlink_to(shared, target_is_directory=True)
+        self.summary("--client", HOME)
+        for mode in (0o700, 0o000):
+            with self.subTest(mode=oct(mode)):
+                shared.chmod(mode)
+                try:
+                    done = self.home.run(client, "doctor")
+                    self.assertEqual(done.code, 0, done.out + done.err)
+                    self.assertNotIn("Traceback", done.err)
+                    lines = done.out.splitlines()
+                    self.assertIn(
+                        "runs  0 started in the last day · 0 ended · 0 going · 0 endings owed",
+                        lines,
+                    )
+                    self.assertTrue(any(line.startswith("gates  ") for line in lines), done.out)
+                    self.assertTrue(lines[-1].startswith("effort  "), done.out)
+                finally:
+                    shared.chmod(0o700)
+
     @unittest.skipUnless(boxable(), "no bwrap able to bind-mount a folder here")
     def test_a_client_that_is_no_standby_refuses_mounted_folders_without_emptying_them(self):
         ak = self.home.path / ".agentkit"

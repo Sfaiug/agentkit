@@ -3176,6 +3176,24 @@ def server_alias():
         return None
 
 
+def local_loop():
+    """Whether this machine is known to run a local loop: neither a client (`server_alias`) nor
+    one whose client pointer at `STATE/server` cannot be read as absent."""
+    if server_alias():
+        return False
+    path = _self.STATE / "server"
+    try:
+        read_regular(path)
+    except FileNotFoundError:
+        try:
+            return not path.is_symlink()
+        except OSError:
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def live_host():
     """The ssh alias of the live product host a seat must not write to by hand, from `live_host` in
     config.toml, or None when the owner has set none.  The deploy host is each owner's own -- ak ships
@@ -3911,10 +3929,17 @@ def provider_harness(cfg, provider):
 
 def ensure_dirs():
     def ensure():       # once in a pass (`look`), which asks for each seat
-        # A client has no local loop; its runs, wt, work and jobs may be kept symlinks to shared
-        # storage or a standby's copy, so only a server creates or chmods them.
-        skip = SERVER_PLACES if server_alias() else ()
-        for d in (HOME, *(getattr(_self, name) for name in PLACES if name not in skip)):
+        for d in (HOME, *(getattr(_self, name) for name in PLACES if name not in SERVER_PLACES)):
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(d, 0o700)   # a dir someone else created stays 0700 too
+        # A client has no local loop; its runs, wt, work and jobs may be kept symlinks to shared
+        # storage or a standby's copy, so only a server creates or chmods them.  Check after
+        # repairing HOME and STATE above, and leave them alone if STATE/server is inaccessible.
+        if not local_loop():
+            return
+        for name in PLACES:
+            if name in SERVER_PLACES:
+                d = getattr(_self, name)
+                d.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(d, 0o700)   # a dir someone else created stays 0700 too
     look.once("directories", ensure)
