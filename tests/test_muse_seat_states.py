@@ -18,9 +18,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fixtures.sandbox import REPO
-from agentkit import config, watch
+from agentkit import config, orch, watch
 
 SEAT = "fix-api"
 FIX = REPO / "tests/fixtures"
@@ -157,6 +158,15 @@ class TheQuestion(Seat):
         self.assertEqual(watch.hook_state("muse", fact)[:2],
                          ("working", "PostToolBatch/request_user_input"))
         self.assertEqual(read("question-answered", fact)[1]["state"], "working")
+
+    def test_an_answer_reported_after_the_next_question_went_up_leaves_that_one_up(self):
+        late = self.fire(ANSWERED)
+        for event, kind, state in (("Notification", "question_prompt", "asking"), ("Interrupt", "", "at_prompt")):
+            newest = {"event": event, "kind": kind, "text": "", "at": late["at"] - 1}
+            with (self.subTest(newest=event), patch.object(watch, "hook_facts", return_value=late),
+                  patch.object(orch.harness_plugin("muse"), "card", return_value=newest)):
+                fact = watch.seat_fact(SEAT, "muse", {"cwd": str(self.home)})
+                self.assertEqual(watch.hook_state("muse", fact)[0], state)
 
     def test_the_batches_its_reminders_run_beside_it_say_nothing(self):
         self.assertIsNone(self.fire(REMINDED))
