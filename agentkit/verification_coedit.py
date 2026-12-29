@@ -7,6 +7,7 @@ Each call reads one short window of the base's own history: an index could go st
 from collections import Counter
 from collections.abc import Iterable, Mapping
 import math, os, re, subprocess, time
+from typing import NamedTuple
 
 from . import (config, delivery_latency, gitcall, landing_history, local_objects, record,
                verification_delta, verification_patterns)
@@ -116,13 +117,24 @@ def _edited(entry):
     return status == b"M" and old in _REGULAR and new in _REGULAR and left != right
 
 
+class Edits(NamedTuple):
+    in_place: set[str]
+    content: list[str]
+    unavailable: set[str]
+
+
 def edits(checkout, before, after):
-    """Regular files a proposal can name that were edited in place between two stored trees."""
+    """A mode-only edit affects selection but leaves a reader's calls intact.
+    A reader is unavailable if it lacks a regular file in either tree."""
     if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
         return None
     with local_objects.reader(checkout, verification_patterns._empty_tree(before).name) as (git, _):
         if (changes := _changes(git, before, after, SECONDS)) is not None:
-            return [p for p, entry in changes.items() if _edited(entry) and landing_history._label(p)]
+            return Edits(
+                in_place={p for p, entry in changes.items() if entry[-1] in (b"M", b"T")},
+                content=[p for p, entry in changes.items() if _edited(entry) and landing_history._label(p)],
+                unavailable={p for p, (old, new, *_) in changes.items()
+                             if old not in _REGULAR or new not in _REGULAR})
 
 
 def _raw_history(raw, base, width):

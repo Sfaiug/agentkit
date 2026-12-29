@@ -500,13 +500,14 @@ def chosen(lp):
 
         @cache
         def calls():
-            if not (paths := reviewed_edits()):
+            if not (reviewed := reviewed_edits()) or not reviewed.content:
                 return
             readers = call_readers()
             priced = set(map(path_of, times))
             # Already chosen readers still contribute calls and can tie the winner.
+            peers = [path for path in readers if path not in reviewed.unavailable]
             found = _observed(verification_patterns.call_references,
-                              lp.wt, *trees(), paths, priced, list(readers))
+                              lp.wt, *trees(), reviewed.content, priced, peers)
             if found and len(found) == 1 and found[0] not in map(path_of, excluded):
                 return [readers[found[0]]]
 
@@ -541,10 +542,11 @@ def chosen(lp):
 
             # A later checkout can revert the review's shortest edit. Both limits must hold.
             eligible.intersection_update(call_readers().values())
-            if not eligible or not (paths := reviewed_edits()):
+            if not eligible or not (reviewed := reviewed_edits()):
                 return
-            limit = shortest(timed_edits(paths))
-            eligible = {name for name in eligible.difference(paths) if times[name] <= limit}
+            limit = shortest(timed_edits(reviewed.in_place))
+            eligible.difference_update(reviewed.in_place, reviewed.unavailable)
+            eligible = {name for name in eligible if times[name] <= limit}
             if eligible and (matches := calls()) and matches[0] in eligible:
                 return matches[0], "call_reference"
 

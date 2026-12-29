@@ -497,6 +497,25 @@ class SelectionEvidence(Selection):
         self.times["both.t"] = 2
         self.assertEqual(self._receipt(head), (["fixture.t", "one.t", "part.py", "both.t"], saved))
 
+    def test_reviewed_mode_changes_limit_call_selection_but_leave_call_matches_intact(self):
+        self._call_review()
+        self.times["whole_edit.py"] = 2
+        ordinary = ["fixture.t", "one.t", "part.py"]
+        for name in ("whole_edit.py", "both.t"):
+            with self.subTest(changed=name):
+                (self.wt / name).chmod(0o755)
+                self._commit({}, "make executable")
+                head = self.head()
+                chosen, saved = self._receipt(head)
+                self.assertIn(name, chosen)
+                (self.wt / name).chmod(0o644)
+                self._commit({}, "restore mode")
+                self.assertEqual(self._receipt(head), (ordinary, saved))
+                (self.round_dir / f"selection-{head}.json").unlink()
+                chosen, observed = self._receipt(head)
+                self.assertEqual(chosen, ordinary)
+                self.assertEqual(observed["call_matches"], ["both.t"])
+
     def test_call_retry_skips_blobs_without_two_unchanged_readers_and_a_module_identifier(self):
         peer = "fixture\nclock.start()\n"
         self._commit({"fixture.t": "old", "clock.lib": "old", "clock-api.lib": "old",
@@ -504,11 +523,14 @@ class SelectionEvidence(Selection):
         self.base = self.head()
         self._commit({"fixture.t": "new", "clock.lib": "new", "peer.t": "changed"}, "one reader")
         single = self.head()
+        self.git(self.wt, "rm", "-q", "peer.t")
+        self._commit({}, "remove peer")
+        deleted = self.head()
         self._commit({"clock.lib": "old", "clock-api.lib": "new", "peer.t": peer}, "no module identifier")
         self.times = {"fixture.t": 5, "peer.t": 6, "both.t": 5, "limit.py": round_tests.LONGEST}
         self.enterContext(patch.object(round_tests, "_ranked", return_value=["limit.py"]))
         v = verification_patterns
-        for head in (single, self.head()):
+        for head in (single, deleted, self.head()):
             chosen, saved = self._receipt(head)
             self.assertEqual(saved["reference_matches"], ["both.t", "peer.t"])
             self.assertNotIn("call_matches", saved)
