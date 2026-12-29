@@ -469,10 +469,10 @@ def _sample(delta, impact, prices, split=None, *, commands=(), stack=None, parti
     return tuple(chosen), panel
 
 
-def _split(scratch, base, commands):
-    """(SHA-256 of its exact bytes, {label: seconds all its pieces spent}) of the snapshot
-    suite_maintenance._keep saved, if it is this checkout's repository's split of `base` by the
-    one planned command and has shared labels; None for any other, or any doubt about it."""
+def _snapshot(scratch, base, commands):
+    """(SHA-256 of its exact bytes, its parsed object) of the snapshot suite_maintenance._keep
+    saved, if it is this checkout's repository's split of `base` by the one planned command and
+    each label names one file; None for any other, or any doubt about it."""
     if len(commands) != 1:
         return None
     try:
@@ -491,11 +491,18 @@ def _split(scratch, base, commands):
     if not (type(data) is dict and data.keys() == {*want, "pieces", "single", "shared"}
             and all(type(data[key]) is type(value) and data[key] == value for key, value in want.items())
             and type(single := data["single"]) is dict and type(shared := data["shared"]) is dict
-            and shared and all(type(pair) is list and len(pair) == 2 for pair in shared.values())
+            and all(type(pair) is list and len(pair) == 2 for pair in shared.values())
             and suite_maintenance._usable(single, shared, data["pieces"])
             and all(map(_label, (*single, *shared)))):
         return None
-    return hashlib.sha256(raw).hexdigest(), {label: cost for label, (_, cost) in shared.items()}
+    return hashlib.sha256(raw).hexdigest(), data
+
+
+def _split(scratch, base, commands):
+    """`_snapshot`'s SHA-256 and {label: seconds all its pieces spent}, or None without shared labels."""
+    digest, data = _snapshot(scratch, base, commands) or (None, {})
+    shared = data.get("shared")
+    return (digest, {label: cost for label, (_, cost) in shared.items()}) if shared else None
 
 
 def _forecast(scratch, base, tree, commands=(), *, with_names=False, stack=None):

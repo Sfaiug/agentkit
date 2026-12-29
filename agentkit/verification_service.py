@@ -479,6 +479,13 @@ def poll(registered):
         Path(key) for key, row in pending.items()
         if verification_admission.measured(Path(key), row["target"], row["tip"], budget, budget)
     }
+
+    def check(repo, commit, target, slot):
+        env, files = slot
+        if files is None:
+            return verification_worker.check(repo, commit, target, env)
+        return verification_worker.all_reported(repo, commit, target, env, files)
+
     while eligible:
         declined = None
 
@@ -492,7 +499,7 @@ def poll(registered):
 
         verification.consume(
             registered, eligible, admit,
-            lambda repo, row, prior, slot: visit(repo, row, prior, slot, check=verification_worker.check))
+            lambda repo, row, prior, slot: visit(repo, row, prior, slot, check=check))
         if declined is None or declined not in eligible:
             break
         eligible.remove(declined)

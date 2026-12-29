@@ -16,8 +16,9 @@ from test_delivery_local_objects import git
 from fixtures.akline import rules
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import (config, gate, gitcall, land, record, run, suite_maintenance,
-                      suite_times, verification, verification_admission, verification_history, worker)
+from agentkit import (config, deliver, gate, gitcall, history, land, machines, record, run, suite_maintenance,
+                      suite_times, verification, verification_admission, verification_history,
+                      verification_patterns, verification_result, verification_service, worker)
 from agentkit.verification_admission import measured, source, turn
 
 PROJECT = "abcd1234abcd"
@@ -329,12 +330,12 @@ class Admission(Sandbox):
             mutated = dict(row)
             hook[0] = mutated.clear
             with attempt(mutated) as slot:
-                self.assertIs(slot, held)
+                self.assertEqual(slot, (held, None))
                 self.assertEqual(events, ["open"])
             self.assertEqual(events, ["open", "closed"])
             hook[0] = None
             with self.assertRaisesRegex(RuntimeError, "caller"), attempt() as slot:
-                self.assertIs(slot, held)
+                self.assertEqual(slot, (held, None))
                 raise RuntimeError("caller")
             self.assertEqual(events, ["open", "closed"] * 2)
             for withdraw, restore in (
@@ -349,25 +350,85 @@ class Admission(Sandbox):
                     self.assertEqual(events[-1], "closed")
                 restore()
             hook[0] = None
-            with patch.object(verification_admission, "measured", side_effect=[SUITE, OTHER]):
+            with patch.object(verification_admission, "_priced", side_effect=[(SUITE, None), (OTHER, None)]):
                 with attempt() as slot:
                     self.assertIsNone(slot)
                     self.assertEqual(events[-1], "closed")
-            with patch.object(verification_admission, "measured",
-                              side_effect=[SUITE, gitcall.Stopped]):
+            with patch.object(verification_admission, "_priced",
+                              side_effect=[(SUITE, None), gitcall.Stopped]):
                 with self.assertRaises(gitcall.Stopped), attempt(): self.fail("stopped recheck")
                 self.assertEqual(events[-1], "closed")
         with patch.object(gate, "spare_turn", return_value=nullcontext()) as spare, \
-                patch.object(verification_admission, "measured", return_value=SUITE) as check:
+                patch.object(verification_admission, "_priced", return_value=(SUITE, None)) as check:
             with attempt() as slot: self.assertIsNone(slot)
             self.assertEqual((spare.call_count, check.call_count), (1, 1))
         for exc in (gitcall.Stopped, record.StopRequested):
-            with patch.object(verification_admission, "measured", side_effect=exc), \
+            with patch.object(verification_admission, "_priced", side_effect=exc), \
                     patch.object(gate, "spare_turn") as spare, \
                     self.assertRaises(exc), attempt(): self.fail("stopped precheck")
             spare.assert_not_called()
             with patch.object(gate, "spare_turn", side_effect=exc), \
                     self.assertRaises(exc), attempt(): self.fail("stop entered")
+
+    def test_a_split_prices_one_whole_check_that_must_report_its_files(self):
+        suite = 'test "$AK_SHARD$AK_ONLY" = 1/1 && printf "a\\nb\\n" > "$AK_RAN"'
+        r, _ = self.project("acme")
+        self.tip = self.pin(r, suite)
+        tree, project = git(r, "rev-parse", "HEAD^{tree}"), gitcall.repository_ids(r)[1]
+        line = deliver.merge_lock_path("https://example.com/acme/widget", "origin/main").name
+        # In floats 3 * 1.6 is over 4.8, and 0.7 * 1.6 under 1.12.
+        cost = dict(split=(project, "0" * 24, 3), head="4" * 40, place=history.machine_name(),
+                    commands=hashlib.sha256(json.dumps([suite]).encode()).hexdigest(), box_cpu_seconds=2.1,
+                    max_box_cpu_seconds=1.12, max_seconds=1.6, peak_mb=410, decision=1)
+        offers, turns, moves = {(line, tree): cost}, [], []
+
+        def keep(*files, shared={}, tree=tree):
+            suite_maintenance._keep(project, tree, hashlib.sha256(suite.encode()).hexdigest(),
+                                    (dict.fromkeys(files, 1.0), shared, 1.0, 3))
+
+        @contextmanager
+        def spare(repo, _log, command=None):
+            turns.append((repo, command))
+            if moves: keep(*moves.pop())
+            yield gate.suite_env()
+
+        def poll():
+            verification_service.poll([r])
+            entry = verification._ledger(config.STATE / "verification-ledger.json")["attempts"].get(str(r))
+            return entry and entry["report"]
+
+        fit = lambda wall=4.8, cpu=2.1: self.fits(r, wall, cpu)
+        with (patch.dict(os.environ), patch.object(machines, "work", return_value=["tests"]),
+              patch.object(gate, "spare_turn", side_effect=spare),
+              patch.object(verification_result, "same_tree_cost", side_effect=lambda *key: offers.get(key))):
+            os.environ.pop("AK_MAX_RUNS", None)
+            keep("a", "b")
+            self.assertIsNone(fit())    # no origin names no line
+            git(r, "remote", "add", "origin", "git@example.com:acme/widget.git")
+            self.assertEqual((fit(), fit(4.79), fit(cpu=2.09)), (suite, None, None))
+            for change in (dict(split=("9" * 12, "0" * 24, 3)), dict(split=(project, "0" * 24, 2)), dict(place="other"),
+                           dict(commands="8" * 64), dict(peak_mb=410.5), dict(max_box_cpu_seconds=1.13)):
+                with self.subTest(change), patch.dict(cost, change): self.assertIsNone(fit())
+            limit = verification_patterns.MAX_OUTPUT
+            for files, want in ((range(limit), suite), (range(limit + 1), None), ((), None), (("a::x",), None)):
+                keep(*map(str, files))
+                self.assertEqual(fit(), want)
+            for other in (dict(shared={"c": (2, 1.0)}), dict(tree="1" * 40)):
+                keep("a", **other)
+                self.assertIsNone(fit())
+
+            verification.publish({r: {}})
+            keep("a", "b")
+            moves.append(("a", "c"))
+            self.assertIsNone(poll())    # its files changed while it took the turn
+            unread = poll()    # it never reports c
+            self.assertEqual((unread["outcome"], unread["coverage"]["unanswered"]), ("unknown", [[self.tip, tree]]))
+            (config.STATE / "verification-ledger.json").unlink()
+            keep("a", "b")
+            passed = poll()
+            self.assertEqual((passed["outcome"], passed["commit"], passed["coverage"]["unanswered"]),
+                             ("pass", self.tip, []))
+            self.assertEqual((poll(), turns), (passed, [(r, suite)] * 3))
 
 
 class CostRecord(LandingHistoryFixture, unittest.TestCase):
