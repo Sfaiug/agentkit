@@ -28,7 +28,7 @@ import unicodedata
 import unittest
 from pathlib import Path
 
-from every_file import PRODUCT, RECOVERY, python_files
+from every_file import CALLED, PRODUCT, RECOVERY, python_files
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -311,15 +311,15 @@ RULES = [
     # the day written, all a job's: run.py's resume, background start and job loop, stop.py's
     # explicit stop and the watcher's relaunch of a job whose launcher is gone.
     {"name": "job recovery helpers",
-     "receivers": ("jobs", "job", "agentkit.job"),
+     "receivers": (*CALLED["agentkit.job"], "agentkit.job"),
      "home": ("agentkit/job.py",),
      "max": 5},
     {"name": "watch recovery helpers",
-     "receivers": ("watch", "_watch", "agentkit.watch"),
+     "receivers": (*CALLED["agentkit.watch"], "agentkit.watch"),
      "home": ("agentkit/watch.py",),
      "max": 0},
     {"name": "worktree recovery helpers",
-     "receivers": ("worktrees", "agentkit.worktrees"),
+     "receivers": (*CALLED["agentkit.worktrees"], "agentkit.worktrees"),
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # Typing into a seat is the tick's, under its lock: a second typer needs claims and

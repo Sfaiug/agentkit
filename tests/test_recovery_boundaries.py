@@ -1,7 +1,7 @@
 """A product file outside a recovery helper's owner may not from-import it, however it names it,
-nor reach it through the owner past the boundary maxima: the real import check,
-tests/every_file.py, and the real boundary rules, tests/test_boundaries.py, reading a small
-temporary checkout."""
+nor import its owner under a name the boundary rules do not count by, nor reach it through the
+owner past the boundary maxima: the real import check, tests/every_file.py, and the real boundary
+rules, tests/test_boundaries.py, reading a small temporary checkout."""
 
 import os
 from pathlib import Path
@@ -22,6 +22,8 @@ TREE = {
     "agentkit/job": "#!/usr/bin/env python3\n"
                     "from agentkit.job import save_job; from agentkit.job import spawn_job_bg\n",
     "agentkit/panel.py": "import os\nfrom .watch import wait_mark\nwait_mark = os.getpid\n",
+    "agentkit/pool.py": "from . import job as scheduler, watch as _watch, worktrees as checkouts\n"
+                        "import agentkit.watch as watcher, agentkit.job as jobs, agentkit as ak\n",
     "agentkit/view/rows.py": "from ..job import (\n    load_job,\n    save_job,\n"
                              "    run_job_loop as loop, spawn_job_bg,\n)\n",
     # Controls: a sibling job module, the owner itself, readers going through the owner, words
@@ -41,6 +43,9 @@ FOUND = [f"{where}: from-imports a recovery helper owned by {owners}" for where,
     ("agentkit/view/rows.py:4", "agentkit.job"),
     ("tools/acme_sweep.py:1", "agentkit.watch and agentkit.worktrees"),
 )]
+FOUND[2:2] = [f"agentkit/pool.py:{what}, a name no boundary counts its helpers by" for what in (
+    "1: calls agentkit.job scheduler", "1: calls agentkit.worktrees checkouts",
+    "2: calls agentkit.watch watcher", "2: calls agentkit ak")]
 # Lines reaching a helper through its owner, in calls, callbacks and values, one helper in other
 # letters Python reads as it and one script in another encoding: none imports one, and no older
 # rule finds one.

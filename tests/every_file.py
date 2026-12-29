@@ -71,6 +71,10 @@ RECOVERY = {"agentkit.worktrees": {"run_repo_cleanup", "_run_cleanup_line", "pre
             "agentkit.job": {"job_start_task", "run_job_loop", "spawn_job_bg", "cmd_job_resume",
                              "save_job"},
             "agentkit.watch": {"wait_mark", "wait_over"}}
+# The names ak calls those modules by, through which tests/test_boundaries.py counts the helpers:
+# under any other, or through another of agentkit's own, a use would go uncounted.
+CALLED = {"agentkit.worktrees": ("worktrees",), "agentkit.job": ("jobs", "job"),
+          "agentkit.watch": ("watch", "_watch"), "agentkit": ()}
 PRODUCT = ("agentkit", "tools", "bin")   # the folders of ak's own code: tests/ only tests it
 
 
@@ -138,6 +142,7 @@ def import_errors(root):
             for node in _import_nodes(tree):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
+                    modules = names
                 else:
                     names = [] if node.level else [node.module]
                     try:
@@ -146,9 +151,14 @@ def import_errors(root):
                     except ImportError:   # past the top-level package: it names no module
                         module = None
                     helpers = owners.get(module, ()) if module != own else ()
+                    modules = [f"{module}.{alias.name}" for alias in node.names]
                     for alias in node.names:
                         if alias.name in helpers:
                             recovery.setdefault(alias.lineno, set()).add(module)
+                for alias, name in zip(node.names, modules):
+                    if owners and alias.asname not in (None, *CALLED.get(name, (alias.asname,))):
+                        errors.append(f"{path.relative_to(root)}:{alias.lineno}: calls {name} "
+                                      f"{alias.asname}, a name no boundary counts its helpers by")
                 for name in names:
                     if name.split(".")[0] not in allowed:
                         errors.append(f"{path.relative_to(root)}:{node.lineno}: import {name} "
