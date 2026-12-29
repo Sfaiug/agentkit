@@ -3733,8 +3733,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     none waiting, another piece still out and none known red: optional work may use the room.
     Only a stop it raises counts.
     `clean_start`, a list, gets with `shard` and `only` the byte of `activity` this go's own output
-    starts at, where it exited 0 naming as run just those tests and none as failed, flaky or not
-    there.
+    starts at, where it exited 0 naming those tests cleanly (`suite_times.selected_ran`) and none as
+    failed, flaky or not there.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3810,8 +3810,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             named.extend(failed)
         if ran is not None:
             code = unnamed(code, only, ran, output)
-            if (clean_start is not None and code == 0 and not killed and set(ran) == set(only)
-                    and not (failed or gone or flaky)):
+            if (clean_start is not None and code == 0 and not killed
+                    and suite_times.selected_ran(only, ran) and not (failed or gone or flaky)):
                 clean_start.append(start)
         if pieces is not None:
             pieces[shard] = None if killed else code

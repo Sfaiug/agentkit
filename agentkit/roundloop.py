@@ -946,7 +946,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                     if not killed:
                         ran, failed, absent, flaky = named.values()
                         if not code and set(group) <= set(ran or ()) and failed == absent == flaky == []:
-                            if measure[index] and group and len(ran) == len(group):
+                            if measure[index] and suite_times.selected_ran(group, ran):
                                 costs = suite_times.selected(path, group)
                                 stop_check()
                                 if costs is not None:

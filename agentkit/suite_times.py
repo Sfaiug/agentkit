@@ -19,6 +19,7 @@ from . import config, gitcall, history, host
 
 TIMED = re.compile(r"PASS  (\S+) \(")
 PASSED = re.compile(TIMED.pattern + r"(\d+(?:\.\d+)?)s\)$")
+_DAMAGED = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffd]")
 LINE = 4096     # bytes read at a time: a check can print one line longer than memory holds
 # What a suite's runner does for ak to know its tests, told of every project `unreported` names
 RUNNER = ("its runner must print `PASS  <file> (<seconds>s)` for each file that passes and take "
@@ -190,6 +191,43 @@ def _positive_total(seconds):
     if not 0 < total < math.inf:
         raise ValueError
     return total
+
+
+def _clean_label(name):
+    return isinstance(name, str) and bool(name) and name == name.strip() and not _DAMAGED.search(name)
+
+
+def selected_ran(names, ran):
+    """Whether `ran` names every requested label directly with no duplicates, allowing only
+    well-formed `<file>::<case>` lines inside requested file labels."""
+    if ran is None:
+        return False
+    requested = list(names)
+    if not requested or not all(_clean_label(name) for name in requested):
+        return False
+    asked = set(requested)
+    if len(asked) != len(requested):
+        return False
+    # Only whole-file requests may carry `<file>::<case>` extras; explicit case requests cannot.
+    files = {name for name in asked
+             if "::" not in name and "#" not in name and not name.endswith(":")}
+    seen, direct = set(), 0
+    for name in ran:
+        if not isinstance(name, str) or name in seen:
+            return False
+        seen.add(name)
+        if name in asked:
+            direct += 1
+            continue
+        if not _clean_label(name):
+            return False
+        file, sep, rest = name.partition("::")
+        if not sep or file not in files:
+            return False
+        if any(not part or part != part.strip() or part.startswith(":") or part.endswith(":")
+               for part in rest.split("::")):
+            return False
+    return direct == len(asked)
 
 
 def selected(path, names, offset=0):
