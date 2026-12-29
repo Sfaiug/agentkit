@@ -16,6 +16,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+import every_file
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -56,6 +59,109 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
 ACME = "tests/test_acme.py"
 STOPPED = re.compile(r"^(?:RETRY|FAIL ) tests/test_acme\.py: stopped after \d+s, "
                      r"the record giving it 0\.3s", re.MULTILINE)
+
+
+class IdleWatchdog(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.member = self.root / "member"
+        self.member.write_text("0::/scope\n")
+        self.idle = self.root / "scope/cpu.idle"
+        self.idle.parent.mkdir()
+        self.idle.write_text("1\n")
+        self.stats = self.root / "42/schedstat"
+        self.stats.parent.mkdir()
+        self.stats.write_text("1000000000 48000000000 59\n")
+        self.enterContext(patch.object(every_file.host, "PROC", self.root))
+        self.enterContext(patch.dict(os.environ, AK_CGROUP_ROOT=str(self.root),
+                                     AK_CGROUP_FILE=str(self.member), AK_ONLY="names"))
+
+    def attempt(self, *ticks, finish=None, recorded=2, status=None, reaped=False):
+        now, ticks = 0, iter(ticks)
+        self.reads = []
+        read = every_file.host._read_regular
+
+        def reading(name, *args, **kw):
+            self.reads.append((now, Path(name).name))
+            return read(name, *args, **kw)
+
+        def communicate(timeout):
+            nonlocal now
+            if proc.kill.called:
+                return b"partial\n", None
+            now = next(ticks)
+            if now == finish:
+                proc.returncode = 0
+                return b"TESTS_RUN=1\n", None
+            raise subprocess.TimeoutExpired(ACME, timeout)
+
+        with patch.object(every_file.time, "monotonic", lambda: now), \
+                patch.object(every_file.host, "_read_regular", reading), \
+                patch.object(subprocess, "Popen") as popen:
+            self.proc = proc = popen.return_value.__enter__.return_value
+            proc.pid, proc.returncode = 42, 0 if reaped else None
+            proc.poll.side_effect = [status]
+            proc.communicate.side_effect = communicate
+            return every_file.run_file(self.root, self.root / ACME, {}, recorded)
+
+    def test_only_the_first_expired_poll_reads_the_wait_each_attempt(self):
+        for _ in range(2):
+            self.assertEqual(self.attempt(60, 61, 82, finish=82), (0, "TESTS_RUN=1\n", 82))
+            self.assertEqual(self.reads, [(61, "cpu.idle"), (61, "schedstat")])
+            self.proc.kill.assert_not_called()
+        self.assertEqual(self.attempt(61, 108, 108.1), (None, "partial\n", 108.1))
+        self.assertEqual(self.reads, [(61, "cpu.idle"), (61, "schedstat")])
+        self.proc.kill.assert_called_once_with()
+
+    def test_fractional_wait_extends_the_limit_from_the_start_not_the_poll(self):
+        self.stats.write_text("1 1250000000 59\n")
+        self.assertEqual(self.attempt(61, 61.25, 61.26), (None, "partial\n", 61.26))
+        self.assertIsNone(self.attempt(62)[0])
+
+    def test_late_poll_caps_the_credit_at_the_recorded_limit(self):
+        self.stats.write_text("1 95000000000 59\n")
+        self.assertEqual(self.attempt(100, 160, 161, recorded=8), (None, "partial\n", 161))
+        self.assertIsNone(self.attempt(121)[0])
+
+    def test_no_record_or_already_finished_never_looks_up_the_pid(self):
+        self.assertEqual(self.attempt(61, 200, finish=200, recorded=None)[0], 0)
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.attempt(61, finish=61), (None, "TESTS_RUN=1\n", 61))
+        self.proc.poll.assert_not_called()
+        self.assertEqual(self.reads, [])
+        self.assertIsNone(self.attempt(61, reaped=True)[0])
+        self.proc.poll.assert_not_called()
+        self.assertEqual(self.reads, [])
+        for status in (0, OSError()):
+            self.assertIsNone(self.attempt(61, status=status)[0])
+            self.assertEqual(self.reads, [(61, "cpu.idle")])
+
+    def test_only_a_selection_in_its_own_idle_group_gets_credit(self):
+        with patch.dict(os.environ, AK_ONLY=""):
+            self.assertIsNone(self.attempt(61)[0])
+            self.assertEqual(self.reads, [])
+        (self.root / "cpu.idle").write_text("1\n")
+        for idle in ("0", "01", "1\n0", ""):
+            self.idle.write_text(idle)
+            self.assertIsNone(self.attempt(61)[0])
+            self.assertEqual(self.reads, [(61, "cpu.idle")])
+        self.idle.unlink()
+        self.assertIsNone(self.attempt(61)[0])
+        self.idle.write_text("1\n")
+        for member in ("scope", "/scope/..", "/./scope", "//scope", "/scope\0", ""):
+            self.member.write_text(f"0::{member}\n")
+            self.assertIsNone(self.attempt(61)[0])
+            self.assertEqual(self.reads, [])
+
+    def test_missing_malformed_or_impossible_counters_give_no_extra_time(self):
+        self.stats.unlink()
+        self.assertIsNone(self.attempt(61)[0])
+        for stats in ("1 0 59", "1 -48000000000 59", "1 48_000000000 59", "1 bad 59",
+                      "1 48000000000", "1 48000000000 59 0", "bad 48000000000 59",
+                      "1 48000000000 bad", "1 61000000001 59", "14000000000 48000000000 59"):
+            with self.subTest(stats=stats):
+                self.stats.write_text(stats)
+                self.assertIsNone(self.attempt(61)[0])
 
 
 class ATestFileThatNeverEndsIsStoppedByItsRecordedTime(unittest.TestCase):

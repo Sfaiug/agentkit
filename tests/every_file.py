@@ -15,7 +15,8 @@ the record in the file AK_TIMES names (agentkit/suite_times.py), or one never me
 at the measured files' seconds per byte.
 A failing file, or one reporting no executed cases, is named as it ends and runs once more after
 the pool, alone, as does one stopped past STRETCH times the seconds the record gives it, at
-least LEAST, its own process alone (silence alone stops one the record gives none):
+least LEAST, its own process alone. A selected file at idle priority gets back its measured
+wait for CPU once, up to that limit. Silence alone stops one the record gives none:
 landing.py passes a descriptor that reads end-of-file once its other parts have ended, and
 the re-run waits for that too; failing again it fails the whole and is named with its last
 lines. Unittest's tally reports the count; other scripts print TESTS_RUN=<count> after their
@@ -190,10 +191,38 @@ def smoke_runs(smoke, offline):
     return names
 
 
+def _idle_wait(proc, elapsed):
+    """Seconds the selected file's main thread spent runnable but waiting for CPU."""
+    try:
+        if not os.environ.get("AK_ONLY") or proc.returncode is not None:
+            return 0
+        own = host._usable_cgroup(host.process_cgroup())
+        if not own:
+            return 0
+        idle, _ = host._group_text(host.cgroup_path(own) / "cpu.idle", root=host.cgroup_path())
+        if idle not in ("1", "1\n"):
+            return 0
+        # A descendant can hold stdout open after the child exits. Only an unreaped
+        # child still owns its pid, and only this worker can reap it after poll().
+        pid = proc.pid
+        if type(pid) is not int or pid <= 0 or proc.poll() is not None:
+            return 0
+        stats, _ = host._group_text(host.PROC / str(pid) / "schedstat", root=host.PROC)
+        if not re.fullmatch(r"[0-9]+ [0-9]+ [0-9]+\n?", stats or ""):
+            return 0
+        ran, waited, _ = map(int, stats.split())
+        if (ran + waited) / 1_000_000_000 <= elapsed:
+            return waited / 1_000_000_000
+    except (AttributeError, OSError, TypeError, ValueError, OverflowError):
+        pass
+    return 0
+
+
 def run_file(root, path, env, recorded):
-    """Run the file `path`.  A run lasting past STRETCH times the seconds the record gives it,
-    `recorded` (None: no limit), at least LEAST, is stopped, its code None."""
+    """Run the file `path`, returning code None if stopped. No record means no limit."""
     began, stopped = time.monotonic(), False
+    limit = max(LEAST, STRETCH * recorded) if recorded is not None else None
+    credit = 0
     # Files can run beside smoke.sh in the same checkout. Their HOME and temp files must
     # not reach another file's sandbox; their bytecode is the piece's own (`env`).
     # tmux canonicalizes TMUX_TMPDIR; a long worktree path cannot hold its socket.
@@ -212,8 +241,12 @@ def run_file(root, path, env, recorded):
                     # open; once that is closed, the next call returns it all.
                     if stopped and not proc.stdout.closed:
                         out = exc.output or b""
-                if (not stopped and recorded is not None
-                        and time.monotonic() - began > max(LEAST, STRETCH * recorded)):
+                if stopped or limit is None:
+                    continue
+                elapsed = time.monotonic() - began
+                if out is None and not credit and elapsed > limit:
+                    credit = min(limit, _idle_wait(proc, elapsed))
+                if elapsed > limit + credit:
                     stopped = True
                     proc.kill()     # what it left is its piece's to end, as when it ends itself
     code = None if stopped else proc.returncode
