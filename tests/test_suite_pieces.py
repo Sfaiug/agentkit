@@ -753,6 +753,8 @@ class SuitePieces(unittest.TestCase):
             (["a", "b"], ["a"], [], ["a"], "a"),
             (["file"], ["file"], ["file::b"], ["file::a"], "file::a"),
             (["file"], ["file"], [], ["file#a"], "file#a"),
+            (["file"], ["file", "file::a", "file::b"], ["file", "file::b"], ["file::a"], "file::a"),
+            (["file"], ["file", "file#a", "file#b"], ["file", "file#b"], ["file#a"], "file#a"),
         ]
         for first, early_ran, early_failed, reported, later in cases:
             with self.subTest(ran=early_ran, reported=reported):

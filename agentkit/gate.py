@@ -4114,11 +4114,12 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # A partial repeat still proves passes for the tests it ran, even
                     # when it cannot confirm failures and the ordinary repeat is due.
                     if only and not killed and ran_to_end(code):
-                        # AK_FLAKY can name a case where AK_RAN names its file. On an
-                        # unnamed failure only those explicit passes are known.
+                        # A failed file blocks inferring a case's pass from AK_RAN,
+                        # but AK_FLAKY can name that pass explicitly.
                         candidates = reported if code and not tests else ran + reported
                         passes = {test: piece for test in candidates if _in_tests(test, only)
-                                  and not _shown_run([test], [test], tests)}
+                                  and (test in reported or not _in_tests(test, tests))
+                                  and not any(_in_tests(failed, [test]) for failed in tests)}
                         with writing:
                             if code and not discard:
                                 failed_alone.update(tests)
