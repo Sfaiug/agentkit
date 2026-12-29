@@ -15,7 +15,7 @@ from . import record as run_record
 from . import task as taskfile
 
 
-def parked_line(state, run_id=None, now=None):
+def parked_line(state, run_id=None, now=None, *, activity=None):
     """The dim line under a parked run's status row: its state as such, and when.
 
     An error with a scheduled retry names its hour (`error · retry 14:32`, or
@@ -30,7 +30,6 @@ def parked_line(state, run_id=None, now=None):
     back, printed at launch or acknowledged -- waits on nobody and its row reads `done`
     (`status_state_word`), so its line says only how it ended: `error: <reason>`.
     """
-    now = time.time() if now is None else now
     name = run_id or state.get("run_id") or "?"
     line = transitions.landing_line(state)
     if line:
@@ -41,29 +40,40 @@ def parked_line(state, run_id=None, now=None):
         target = (state.get("target") or state.get("base") or "main").removeprefix("origin/")
         return f"waiting · {place}{suffix} in line to land on {target}"
     word = state.get("state")
-    admission = transitions.tick_admission(state, now=now) if word in ("error", "waiting") else ""
-    admitted = f" · {admission}" if admission else ""
-    reason = handback.handback_reason(state)
-    parked = (f"error: {reason}" if word == "error" and transitions.settled(state)
-              else f"run {name} parked: {reason}")
-    if word in ("error", "waiting") and not admission:
-        return parked
-    if word == "error":
-        at = state.get("error_retry_at")
-        if isinstance(at, (int, float)) and not isinstance(at, bool):
-            if at <= now:
-                return "error · retry due" + admitted
-            try:
-                return f"error · retry {time.strftime('%H:%M', time.localtime(at))}" + admitted
-            except (OverflowError, OSError, ValueError):
-                return "error · retry due" + admitted
-        return parked
-    if word == "waiting":
-        ref = (state.get("waiting_on") or {}).get("ref") or transitions.conflict_upstream(state)
-        return f"waiting · retry after the next merge to {ref}" + admitted
+    if word in ("error", "waiting"):
+        return (activity or _retry_activity(state, name, now))[1]
     if word == "exhausted" and transitions.exhausted_wait(state) == "reviewer":
         return "exhausted · resumes when a reviewer is eligible"
     return ""
+
+
+def _retry_activity(state, name, now, index=None):
+    """The row and its note share one admission, even if the seat closes during the draw."""
+    from . import menu
+    now = time.time() if now is None else now
+    error = state.get("state") == "error"
+    admission = transitions.tick_admission(state, now=now) if transitions.may_be_going(state) else ""
+    if not admission:
+        reason = handback.handback_reason(state)
+        settled = transitions.settled(state, index)
+        if error and settled:
+            return "done", f"error: {reason}"
+        word = "needs you" if error or (not settled and transitions.needs_recovery(state)) else "done"
+        return word, f"run {name} parked: {reason}"
+    if error:
+        at = state["error_retry_at"]
+        try:
+            when = "due" if at <= now else time.strftime("%H:%M", time.localtime(at))
+        except (OverflowError, OSError, ValueError):
+            when = "due"
+        note = f"error · retry {when}"
+    else:
+        wait = state.get("waiting_on")
+        ref = run_record.text(wait, "ref") if isinstance(wait, dict) else None
+        note = f"waiting · retry after the next merge to {ref or transitions.conflict_upstream(state)}"
+    task = menu.Task(menu.task_stage(state), "waiting", name, since=state.get("finished_at"), now=now)
+    age = f" · waiting {task.age}" if task.age else ""
+    return "waiting", f"{note} · {admission}{age}"
 
 
 def executor_line(state):
@@ -367,11 +377,18 @@ def death_lines(state):
 STATUS_HEADERS = ["id", "title", "state", "worker", "round", "age"]
 
 
-def _running_activity(directory, state, now=None):
-    """(state word, activity note) for one running record, projected once with its directory."""
+def _activity(directory, state, now=None, index=None):
+    """(state word, activity note) for a worker or retry, read once for this draw."""
     from . import menu, terminal
-    run_dir = directory if isinstance(directory, (str, os.PathLike)) else None
     try:
+        if state.get("state") in ("error", "waiting"):
+            if transitions.landing_line(state) or not transitions.may_be_going(state):
+                return None
+            word, note = _retry_activity(state, directory.name, now, index)
+            return word, terminal.plain(note)
+        if state.get("state") != "running":
+            return None
+        run_dir = directory if isinstance(directory, (str, os.PathLike)) else None
         projected = menu.task_projection(state, now=now, run_dir=run_dir)
         if (not isinstance(projected, tuple) or len(projected) < 2
                 or projected[1] not in ("moving", "waiting", "spent")):
@@ -406,8 +423,10 @@ def status_state_word(state, index=None, owed=False, *, activity=None):
     from . import menu
     if owed:
         return "needs you"
+    if activity is not None:
+        return activity[0]
     if isinstance(state, dict) and state.get("state") == "running":
-        return (_running_activity(None, state) if activity is None else activity)[0]
+        return _activity(None, state)[0]
     word = menu.run_state_word(state)
     return "done" if word == "needs you" and transitions.settled(state, index) else word
 
@@ -479,9 +498,8 @@ def status_rows(found, width, index=None, cfg=None, owed=(), *, activities=None)
         worker = f"{state.get('executor', '?')}/{state.get('reviewer', '?')}"
         if staffing.self_reviewed(state, cfg):
             worker += " self-reviewed"
-        activity = (None if not (isinstance(state, dict) and state.get("state") == "running")
-                    else activities[directory] if activities is not None and directory in activities
-                    else _running_activity(directory, state))
+        activity = (activities.get(directory) if activities is not None
+                    else _activity(directory, state, index=index))
         rows.append([directory.name, state.get("title") or directory.name,
                      status_state_word(state, index, directory in owed, activity=activity),
                      worker, rounds,
@@ -638,7 +656,7 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if state.get("state") == "queued":
         lines.append(f"  {gate.slot_note(state)}")
     elif state.get("state") == "running":
-        _, activity_note = _running_activity(directory, state) if activity is None else activity
+        _, activity_note = _activity(directory, state) if activity is None else activity
         if activity_note:
             lines.append(f"  {activity_note}")
     resumed = resume_age(state)
@@ -657,7 +675,7 @@ def status_details(directory, state, providers=None, cfg=None, index=None, owed=
     if note:
         from . import terminal
         lines.append("  " + terminal.styled(note, "dim"))
-    parked = parked_line(state, directory.name)
+    parked = parked_line(state, directory.name, activity=activity)
     if parked:
         from . import terminal
         lines.append("  " + terminal.styled(parked, "dim"))
@@ -880,8 +898,7 @@ def cmd_status(argv):
     if not found and not shown_jobs:
         print(f"no current runs in {config.RUNS}")
     now = time.time()
-    activities = {d: _running_activity(d, s, now) for d, s in found
-                  if isinstance(s, dict) and s.get("state") == "running"}
+    activities = {d: activity for d, s in found if (activity := _activity(d, s, now, index))}
     if plain:
         # Read one config for the delivery and waiting words; only waiting needs usage.
         plain_cfg = transitions.report_config()
@@ -890,8 +907,9 @@ def cmd_status(argv):
         # a `waiting_login` row names its harness out of run.json and reads no meters
         for d, state in found:
             outcome = status_word(state, plain_cfg)
-            if state.get("state") == "running":
-                word, step = activities[d]
+            if activity := activities.get(d):
+                word = status_state_word(state, index, d in owed, activity=activity)
+                step = activity[1]
             else:
                 word = state.get("state", "?")
                 if word == "queued":
@@ -999,21 +1017,23 @@ def cmd_status(argv):
             print(header)
             for (directory, state), group in zip(found, groups):
                 print("\n".join(group))
-                parked = parked_line(state, directory.name)
+                activity = activities.get(directory)
+                notice = owed.get(directory) or handback_waiting(state)
                 if directory in owed:
-                    print(f"  {owed[directory]}")
+                    print(f"  {notice}")
                 elif state.get("state") == "queued":
                     print(f"  {gate.slot_note(state)}")
                 elif state.get("state") == "running":
-                    _, activity_note = activities[directory]
+                    _, activity_note = activity
                     if activity_note:
                         print(f"  {activity_note}")
                 elif blocked_note(state):
                     word = status_state_word(state, index)
                     print("  " + terminal.styled(blocked_note(state, word), "dim"))
-                elif handback_waiting(state):
-                    print("  " + terminal.styled(handback_waiting(state), "dim"))
-                elif parked:
+                elif notice:
+                    print("  " + terminal.styled(notice, "dim"))
+                parked = parked_line(state, directory.name, activity=activity)
+                if parked and (activity or not notice):
                     print("  " + terminal.styled(parked, "dim"))
                 resumed = resume_age(state, now)
                 if resumed:
