@@ -1,7 +1,7 @@
 """`tools/machine.sh` prints `disk_mb` beside `disk_free_mb`, `machines.MAY` reads it while still
 accepting older probes without it, and `Hour` carries `storage` and `storage_free_mb`."""
 
-import calendar, json, os, socket, subprocess, sys, tempfile, unittest
+import calendar, json, os, signal, socket, subprocess, sys, tempfile, unittest
 from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
@@ -39,8 +39,8 @@ class MachineStorageIsKept(unittest.TestCase):
             Path("sitecustomize.py").write_text("raise SystemExit(1)\n")
             Path("agentkit.py").write_text("raise SystemExit(1)\n")
             bad = [False, True, -1, float("nan"), float("inf"), "2", None]
-            for shares, want in (([42, 0], 0), ([], None), ([*bad, 12.75, 7.9], 7),
-                                 ([900], 900), (bad, None), (17, None)):
+
+            def check(shares, want):
                 os.environ["AK_HOST_READINGS"] = json.dumps({"virtiofs_free_mb": shares})
                 machines.check()
                 record = json.loads((config.STATE / "machines.json").read_text())
@@ -57,6 +57,42 @@ class MachineStorageIsKept(unittest.TestCase):
                     self.assertEqual(row, expected)
                 self.assertEqual(machines.hours(machines.HERE, M + 1, 1)[0].storage_free_mb,
                                  600 if want is None else min(600, want))
+
+            for shares, want in (([42, 0], 0), ([], None), ([*bad, 12.75, 7.9], 7),
+                                 (bad, None), (17, None), ([900], 900)):
+                check(shares, want)
+            with patch.object(machines, "BACKING_PROBE", [Path(tmp) / "gone"]):
+                check([25], None)
+
+    def test_a_share_still_stuck_after_kill_cannot_extend_the_deadline(self):
+        class Stuck(subprocess.Popen):
+            stdin = stdout = stderr = returncode = None
+            pid = 123
+
+            def __init__(self, command, **_kw):
+                self.args = command
+
+            def communicate(self, timeout):
+                clock.return_value += timeout
+                raise subprocess.TimeoutExpired(self.args, timeout)
+
+            def wait(self, timeout=None):
+                if timeout != 0:
+                    raise AssertionError(f"wait past the deadline: {timeout}")
+                if self.returncode is None:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                return self.returncode
+
+        with patch.object(machines, "_stalled_backing", None), patch.object(os, "killpg") as kill, \
+                patch.object(machines.time, "monotonic", return_value=0) as clock:
+            with patch.object(subprocess, "Popen", Stuck):
+                self.assertIsNone(machines._backing(machines.TIMEOUT))
+                self.assertEqual(clock.return_value, machines.TIMEOUT)
+                self.assertIsNone(machines._backing(2 * machines.TIMEOUT))
+            kill.assert_called_once_with(Stuck.pid, signal.SIGKILL)
+            machines._stalled_backing.returncode = -signal.SIGKILL
+            with patch.object(machines, "BACKING_PROBE", ["printf", "42"]):
+                self.assertEqual(machines._backing(2 * machines.TIMEOUT), "42")
 
     def test_hour_storage_and_free_mb(self):
         with tempfile.TemporaryDirectory(prefix="ak-storage-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):

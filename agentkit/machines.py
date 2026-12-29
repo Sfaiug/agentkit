@@ -8,7 +8,7 @@ checks.
 
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import json
 import os
 import posixpath
@@ -31,6 +31,7 @@ BACKING_PROBE = (sys.executable, "-ISB", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1])\n"
                  "from agentkit.host import backing_free_mb\n"
                  "if (room := backing_free_mb()) is not None: print(int(room))", str(config.REPO))
+_stalled_backing = None
 TIMEOUT = 10        # the seconds a machine that does not answer holds the tick, all of them
 SSH = ("ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={TIMEOUT}",
        "-o", "ServerAliveInterval=15")
@@ -306,8 +307,9 @@ def check():
     now, names = time.time(), [machine.name for machine in known()]
     commands = [_probe(name) for name in names]
     # A stalled share gets the same deadline as the machines, without costing the home its answer.
-    *replies, (room, _) = ask([*commands, BACKING_PROBE])
-    answers = {name: _said(answer) for name, (answer, _) in zip(names, replies)}
+    with _asking(commands) as (replies, deadline):
+        room = _backing(deadline)
+        answers = {name: _said(answer) for name, (answer, _) in zip(names, replies)}
     if room and (home := answers.get(HERE)):
         with suppress(ValueError):
             if (free := int(room)) >= 0:
@@ -517,24 +519,57 @@ def _path():
 
 def ask(commands):
     """Of each of `commands`, run side by side: what it printed, None if it failed or still ran
-    TIMEOUT on, and what it said on stderr, None if it still ran.  It ends with all it started.
-    Each is read while it runs, so no pipe it fills, as with a long ssh banner, holds it."""
+    TIMEOUT on, and what it said on stderr, None if it still ran.  It ends with all it started."""
+    with _asking(commands) as (replies, _):
+        return list(replies)
+
+
+def _start(command):
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace",
+                            start_new_session=True)
+
+
+@contextmanager
+def _asking(commands):
+    # Drain each pipe as it runs, so a long ssh banner cannot hold up an answer.
+    def read(proc):
+        with proc:
+            return _answer(proc, deadline)
+
     deadline = time.monotonic() + TIMEOUT
-    procs = [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, errors="replace",
-                              start_new_session=True) for command in commands]
+    procs = [_start(command) for command in commands]
     with ThreadPoolExecutor(max(1, len(procs))) as pool:
-        return list(pool.map(lambda proc: _answer(proc, deadline), procs))
+        yield pool.map(read, procs), deadline
+
+
+def _backing(deadline):
+    global _stalled_backing
+    # A share in kernel I/O can outlast SIGKILL. Never wait for it in Popen.__exit__
+    # or start another scan until a later tick can reap it.
+    with suppress(OSError, subprocess.TimeoutExpired):
+        if _stalled_backing is not None:
+            _stalled_backing.wait(timeout=0)
+            _stalled_backing = None
+        proc = _start(BACKING_PROBE)
+        try:
+            return _answer(proc, deadline)[0]
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe:
+                    pipe.close()
+            if proc.returncode is None:
+                _stalled_backing = proc
+    return None
 
 
 def _answer(proc, deadline):
-    with proc:
-        try:
-            out, errors = proc.communicate(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)     # unreaped, it still names its group
-            return None, None
-        return None if proc.returncode else out, errors
+    try:
+        out, errors = proc.communicate(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)     # unreaped, it still names its group
+        return None, None
+    return None if proc.returncode else out, errors
 
 
 def _said(answer):
