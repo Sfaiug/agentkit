@@ -831,6 +831,8 @@ def tmp_session_entries(path, now, paths, live):
             if why:
                 yield {"action": "remove", "kind": "claude-session",
                        "path": str(session_path), "why": why}
+                if not is_scratch_root(path):
+                    return
 
 
 def tmp_rule(table):
