@@ -350,7 +350,6 @@ class CapacityProjectGrowth(Sandbox):
         unit.mkdir(parents=True)
         owner = dict(pid=os.getpid(), process_identity=BIRTH)
         tight, roomy = self.unit_readings(400), self.unit_readings(4096)
-        readings = [tight, roomy, roomy, roomy, tight, roomy]
 
         def advance(delay):
             history.time.time.return_value += delay
@@ -361,7 +360,6 @@ class CapacityProjectGrowth(Sandbox):
                     patch.object(host, "boot_id", return_value=BIRTH["boot"]),
                     patch.object(host, "proc_stat", return_value=host.ProcStat("S", 1, BIRTH["ticks"], 0)),
                     patch.object(record, "process_owner", return_value=owner),
-                    patch.object(host, "host_readings", side_effect=readings),
                     patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
                     patch.object(turns, "time", Clock(advance))):
             self.enterContext(ctx)
@@ -379,38 +377,46 @@ class CapacityProjectGrowth(Sandbox):
             now = history.time.time()
             os.utime(path, (now, now))
 
-        def launch(baseline, peak=None):
+        def launch(baseline, peak=None, *, path=directory):
             held.return_value = baseline
             with patch.object(Path, "touch", stamp):
-                launch_memory.launch(directory, "reviewer")
+                launch_memory.launch(path, "reviewer")
             if peak:
                 held.return_value = peak
                 self.assertEqual(history.sample_rss("caller"), peak)
             return launch_memory.snapshot()
 
-        out = directory / "round-1" / "reviewer"
+        def backoff(*readings):
+            with patch.object(host, "host_readings", side_effect=readings):
+                turns.transient_wait(directory / "round-1" / "reviewer", 60)
+
         launch(80, 200)
         with patch.object(host, "process_cgroup", return_value=None):
             self.assertIsNone(launch(120))    # still in the old slot
         with patch.object(memory_forecast, "forecast", side_effect=[(337, 0), (337, 15)]):
-            turns.transient_wait(out, 60)
+            backoff(tight, roomy)
         retry = launch(135, 155)
         launch(160, 400)    # same stamp and role, different observation
-        turns.transient_wait(out, 60)
+        backoff(roomy)
         launch(140)         # no sample before the next worker
         (directory / worker.LAUNCHED).unlink()
         later = launch(170, 500)
-        turns.transient_wait(out, 60)
-        launch_memory.launch(None, "reviewer")    # worker started without a readable run directory
-        launch(180, 600)
+        # A clock correction can put an unreadable first attempt before its own grant.
+        for path in (directory, None):
+            backoff(roomy)
+            advance(-1)
+            with patch.object(host, "_read_regular", return_value=None):
+                self.assertIsNone(launch(140, path=path))
+            advance(10)
+            self.assertIsNotNone(launch(180, 600))
         # A failed scope lookup at the grant can change its price without changing the episode.
         with patch.object(launch_memory, "continuing", side_effect=[True, False]):
-            turns.transient_wait(out, 60)
+            backoff(tight, roomy)
         launch(150, 180)
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
         history.finish_run("caller", final_state="pass")
 
-        startup, waiting, grant, missing, unreadable, held_poll, repriced = memory_comparison.evaluate(NOW)
+        startup, waiting, grant, missing, no_receipt, no_dir, held_poll, repriced = memory_comparison.evaluate(NOW)
         self.assertEqual(startup["startup"]["observed_mb"], 200)
         self.assertIsNone(startup["growth"])
         for poll, estimate, delayed in ((waiting, 0, True), (grant, 15, False)):
@@ -421,8 +427,8 @@ class CapacityProjectGrowth(Sandbox):
                 launched_ns=retry.stamp[1], observed_ns=retry.observed_ns, fallback=False,
                 estimate_mb=estimate, observed_mb=20, shortfall_mb=20 - estimate,
                 delayed=delayed, grant_at=NOW + 90))
-        self.assertIsNone(missing["growth"])
-        self.assertIsNone(unreadable["growth"])
+        for poll in (missing, no_receipt, no_dir):
+            self.assertIsNone(poll["growth"])
         self.assertTrue(held_poll["growth"]["delayed"])
         self.assertEqual(held_poll["growth"]["observed_mb"], 30)
         self.assertEqual(repriced["startup_mb"], 337)

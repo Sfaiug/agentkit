@@ -228,6 +228,13 @@ class Observation:
 _current = None
 _last_attempt = None, None, None, None
 _last_scope = None
+_grant = None
+
+
+def granted(run_id, boot, slot):
+    """Only the next attempt can use this grant, in the same process and scope."""
+    global _grant
+    _grant = run_id, boot, slot, _last_scope
 
 
 def snapshot():
@@ -328,21 +335,19 @@ def _baseline(path, role):
         return None
     same_slot = previous == key and attempt_scope in (None, scope) and (
         prior_slot == slot if prior_slot is not None else at >= slot)
-    stamped = prior is not None and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot
-    first = not (prior_scope == scope or same_slot or stamped)
-    # The last confirmed scope proves continuity. The latest attempt, even if it
-    # couldn't confirm its scope, must predate the new grant.
-    retry = (prior_scope == scope and at < slot and not stamped
-             and (prior_slot is None or 0 < prior_slot <= at))
-    return owner, mb, first, retry
+    first = not (prior_scope == scope or same_slot
+                 or prior and stat.S_ISREG(prior.st_mode) and prior.st_mtime >= slot)
+    return owner, mb, first
 
 
 def launch(run_dir, role):
     """Touch the usual stamp only after measuring, so admission gets its full startup window."""
-    global _current, _last_attempt
+    global _current, _grant
+    # Even a worker with no readable receipt consumes the grant. A clock correction
+    # can put that attempt's timestamp before the grant it used.
+    grant, _grant = _grant, None
     _current = None
     if not run_dir:
-        _last_attempt = None, None, time.time(), None
         return
     from . import worker
     path = Path(run_dir, worker.LAUNCHED)
@@ -351,7 +356,8 @@ def launch(run_dir, role):
         baseline = _baseline(path, role)
     path.touch()
     if baseline:
-        owner, mb, first, retry = baseline
+        owner, mb, first = baseline
         with suppress(Exception):
             if launched := owner.stamp(path.lstat()):
+                retry = grant == (owner.run_dir.name, owner.boot, owner.slot_started_at, owner.scope())
                 _current = Observation(owner, launched, mb, first, retry)

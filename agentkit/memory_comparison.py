@@ -49,6 +49,8 @@ def _queue_start(value, at):
 
 
 def observe(decision):
+    if decision.admitted:
+        launch_memory.granted(decision.run_id, decision.slot_boot, decision.slot_started_at)
     peak, starting, details = memory_forecast.project(
         decision.prices, decision.state, decision.peak, decision.starters)
     holders = memory_forecast.distinct_starters(decision.starters)
