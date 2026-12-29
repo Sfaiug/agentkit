@@ -50,8 +50,9 @@ MADE = "refs/made/"
 SEEN = "refs/seen"
 REMOTE = 45     # seconds for each call that reaches the remote
 # How long a watch reads one lease unchanged, by the younger of its clocks, before it sends a
-# standby's swap or a home's removal: twice `pause.STALE`, so the machine whose lease it is has
-# stood still a while by then.  A number, as `pause` imports this module.
+# home's removal or, at the soonest (`hand_back.unchanged`), a standby's swap: twice
+# `pause.STALE`, so the machine whose lease it is has stood still a while by then.  A number, as
+# `pause` imports this module.
 # The owner, 6 Dec 2026, asked whether to keep these twenty minutes or take over after about
 # ten, having picked "Take over by itself" on 29 Oct 2026: "Keep 20 minutes".  They are the time
 # a home that restarts or updates is allowed to recover in, by the watch's count (`watch`), and
@@ -195,25 +196,26 @@ def removal(git, address, read, _stamp):
         timeout=REMOTE, check=False)
 
 
-def watch(takes, sends=_taken):
+def watch(after, sends=_taken):
     """A watch of the lease another machine holds, a standby's or a home's that keeps no value, at
     each pass: SEEN at a commit made here whose message is the value read and the stamp of the
     pass that first read it (`_seen`), the lease read as a turn reads it, under its lock.  A value
-    SEEN holds with a stamp of this boot leaves it as it is, and once that stamp is STILL old by
-    `age_at_least`, where `takes` says this machine may take the lease, `sends` is sent from it
-    with this pass's stamp, a standby's swap (`_taken`) unless named; any other value read puts it
-    at a commit of that value and this pass's stamp, as a stamp of another boot counts for nothing;
-    whatever else is met once the lock is held, no lease among it, removes it.  Each is one
-    update-ref of SEEN at most, which git does whole or not at all, and what it refused stays as it
-    was: a home writes no value twice, so a record of an older value matches no later read.  Where
-    another turn holds the lock, or the lease's folder cannot be made or opened, none of them.
+    SEEN holds with a stamp of this boot leaves it as it is, and once that stamp is `after` seconds
+    old by `age_at_least`, never where `after` is nothing, as this machine may not take the lease,
+    `sends` is sent from it with this pass's stamp, a standby's swap (`_taken`) unless named; any
+    other value read puts it at a commit of that value and this pass's stamp, as a stamp of another
+    boot counts for nothing; whatever else is met once the lock is held, no lease among it, removes
+    it.  Each is one update-ref of SEEN at most, which git does whole or not at all, and what it
+    refused stays as it was: a home writes no value twice, so a record of an older value matches no
+    later read.  Where another turn holds the lock, or the lease's folder cannot be made or opened,
+    none of them.
     Nothing is fetched from the remote, nor written to it but what `sends` sends, and whatever the
     watch meets is dropped unsaid."""
     with contextlib.suppress(Exception):
-        _locked(lambda: _watched(takes, sends))
+        _locked(lambda: _watched(after, sends))
 
 
-def _watched(takes, sends):
+def _watched(after, sends):
     """The watch, with no turn under way."""
     env, made = {}, None
     try:
@@ -228,7 +230,7 @@ def _watched(takes, sends):
             # holds.  Nothing the repository lacks is fetched, as for `_seen`.
             with contextlib.suppress(Exception):
                 git = functools.partial(git, env={**env, "GIT_NO_LAZY_FETCH": "1"})
-                if takes and seen[1].age_at_least() >= STILL:
+                if after and seen[1].age_at_least() >= after:
                     sends(git, address, read, stamp)
             return
         if read:

@@ -42,7 +42,8 @@ where it exited 0 tells the owner (`_took_over`).  Else it watches its home's le
 (`lease.watch`), whose record is the lease's, kept whatever the pass does.  It may take the lease
 only where the stamp, read before it, says a pass from this home ended well less than GONE ago, by
 the clock calling it older: the machine that takes it carries on from its copy, and one holding
-none, or an older one, would from a state the home has moved past.  Then it keeps this machine's
+none, or an older one, would from a state the home has moved past; and only once the lease has
+stood unchanged as long as that copy asks (`hand_back.unchanged`).  Then it keeps this machine's
 own job, which makes the pass again every three minutes, as the home's tick runs, after the keeper
 of a move of ak here, as the tick's line runs it (`back`), then sends again, as a tick does, each
 page of this machine's own the webhook did not take (`notify.retry_pending`), whether the home
@@ -967,7 +968,9 @@ def main(argv):
         # Only from a copy under GONE old by the clock calling it older: an older one would carry
         # ak on from a state its home has moved past, then be copied over the home's own once it
         # is back.
-        lease.watch(bool(stamp := _copied(alias)[0]) and stamp.age_at_most() < GONE)
+        from . import hand_back     # here, as it imports this module
+        lease.watch((stamp := _copied(alias)[0]) and stamp.age_at_most() < GONE
+                    and hand_back.unchanged(stamp))
         if not _keep_job(alias):
             return 1
         notify.retry_pending()

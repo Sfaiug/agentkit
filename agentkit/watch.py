@@ -12300,7 +12300,7 @@ def main(argv):
         # giving it back, and watches nothing.
         if pause.paused():
             if lease.proof_age() is None:
-                lease.watch(True, lease.removal)
+                lease.watch(lease.STILL, lease.removal)
             step_down.where_another_is_home()
             return 0
         try:
