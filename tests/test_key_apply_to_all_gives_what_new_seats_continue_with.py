@@ -34,7 +34,7 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
         self.up(SEATS)
         self.before = self.records()
         self.term.keys("a", *(("Right", "Space", "Down", "Space", "Down") if later else ()))
-        self.term.wait("⏎ apply to " if later else "Already up to date")
+        self.term.wait("⏎ apply to " if later else "Up to date except builds and reviews")
 
     def held(self):
         """What each seat continues with as its record holds it, None for nothing."""

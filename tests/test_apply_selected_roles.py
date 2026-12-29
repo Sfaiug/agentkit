@@ -46,7 +46,7 @@ class ApplySelectedRoles(Sessions):
                          (before["acme-web"]["efforts"], {"executor": {"fable": ["xhigh"]}},
                           {**before["acme-docs"]["efforts"], "fable": {"effort": "xhigh"}}, self.given))
         self.term.keys("a")
-        self.assertNotIn("⏎ apply to", key_line(self.term.wait("Already up to date")))
+        self.assertNotIn("⏎ apply to", key_line(self.term.wait("Up to date except orchestrates and reviews")))
         self.term.keys("Escape")
         self.term.wait(BACK)
         snap, _ = self.raw(), self.asked("Left", "Left", "Enter", "Escape")
@@ -79,7 +79,7 @@ class ApplySelectedRoles(Sessions):
         self.assertIn((m["orchestrator"], m["efforts"][m["orchestrator"]]["effort"]),
                       {("fable", "xhigh"), ("opus", "xhigh")})
         self.term.keys("a")
-        self.term.wait("Already up to date")
+        self.term.wait("Up to date except builds and reviews")
 
     def test_reviews_implicit_continue_with_empty_and_mouse_at_40_cols(self):
         akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"],
