@@ -5,8 +5,11 @@ says so (`due`).  This hides what steady means, the half hour, and who is asked 
 Steady is all of these, read here and never asked of another machine or the remote:
 - this machine is a home's client, whichever home its record of a server names;
 - it has been up STEADY by the clock since boot, so one back from a power cut has stayed up;
-- its last pass from its home that ended well began on this boot, younger than `pause.STALE` by
-  the clock calling it older: it carries on from that copy, whole and young;
+- its last pass from its home that ended well began on this boot, younger than `lease.STILL` by
+  the clock calling it older: it carries on from that copy, whole and young.  A copy is as old as
+  two passes before the next one ends, and home is given only while each firing finds it steady:
+  held to `pause.STALE`, one whose passes took over five minutes never was (29 Dec 2026).  Passes
+  of over nine minutes would need more;
 - it only watches the lease (`lease.watching`).  It keeps no value it made: one given home sends a
   swap keeping the value it sent, so where the remote did not take it, this machine is never steady
   again and home is tried back once, not again and again.  And its watch holds a record of the
@@ -24,7 +27,7 @@ and a move is rare.
 import contextlib
 import subprocess
 
-from . import config, lease, pair_clock, pause, standby
+from . import config, lease, pair_clock, standby
 
 STEADY = 30 * 60    # seconds up: a floor, as a machine up longer is as steady
 # seconds a machine has to say it is steady: a ceiling, as one slower is taken as not steady this
@@ -38,7 +41,7 @@ def steady():
         alias, now = config.server_alias(), pair_clock.now()
         stamp = alias and standby._copied(alias)[0]
         return bool(stamp) and stamp.boot == now.boot and now.since >= STEADY \
-            and stamp.age_at_most() < pause.STALE and lease.watching()
+            and stamp.age_at_most() < lease.STILL and lease.watching()
     except Exception:
         return False
 

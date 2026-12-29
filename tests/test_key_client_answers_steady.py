@@ -1,7 +1,7 @@
 """`ak standby --steady` prints nothing and exits 0 on a machine steady enough to be given home: its
 record of a server names a home, it keeps no value of the lease it made, a ref under `refs/made/`
 named for a stamp, which a git that will not list them leaves unsaid, it has been up half an hour,
-its last pass from that home that ended well left a stamp of this boot under 10 minutes old by both
+its last pass from that home that ended well left a stamp of this boot under 20 minutes old by both
 clocks, and its watch holds a record of the lease made on this boot; else it exits 1.  Given a
 second word, help's too, it is refused as `ak standby`'s other misuse is, printing nothing.
 
@@ -91,8 +91,10 @@ class AClientAnswersSteady(unittest.TestCase):
         up(self.home, 29)
         self.assertEqual(self.answer(), 1)
 
-    def test_one_whose_copy_is_10_minutes_old_by_one_clock_is_not(self):
-        copied(self.home, at(UP - 10, since=UP - 5))
+    def test_one_whose_passes_take_nine_minutes_is_until_its_copy_is_20_old_by_one_clock(self):
+        copied(self.home, at(UP - 19))
+        self.assertEqual(self.answer(), 0)
+        copied(self.home, at(UP - 20, since=UP - 5))
         self.assertEqual(self.answer(), 1)
 
     def test_one_whose_copy_is_of_another_boot_is_not(self):
