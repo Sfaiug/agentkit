@@ -202,6 +202,17 @@ class ReviewerEdits(unittest.TestCase):
     def remove_object(self, oid):
         (self.wt / ".git/objects" / oid[:2] / oid[2:]).unlink()
 
+    def test_merge_identity_needs_neither_the_first_parent_nor_its_tree(self):
+        tree = self.git("rev-parse", "HEAD^^{tree}")
+        parent_tree = self.git("rev-parse", "HEAD^{tree}")
+        side = self.git("commit-tree", tree, "-p", "HEAD^", "-m", "side")
+        merge = self.git("commit-tree", tree, "-p", "HEAD", "-p", side, "-m", "merge")
+        self.git("update-ref", "HEAD", merge)
+        for missing in (parent_tree, self.head):
+            with self.subTest(missing=missing):
+                self.remove_object(missing)
+                self.assertEqual(gitcall.commit_identity(self.wt), dict(head_sha=merge, tree_sha=tree))
+
     def test_identity_cannot_read_the_commit_from_the_graph_alone(self):
         self.git("commit-graph", "write", "--reachable")
         self.remove_object(self.head)

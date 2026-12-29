@@ -1780,10 +1780,11 @@ def make_worktree(repo, run_id, slug, base):
 
 
 def commit_identity(wt):
-    # Resolve HEAD once and read the commit itself, even with a commit graph. --sparse
-    # keeps that commit while the reserved top-level .git path stops at its root tree.
-    raw = git(wt, "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted",
-              "--objects", "--no-object-names", "--sparse", "HEAD", "--", ":(top,literal).git",
+    # Read HEAD itself and open only its root by matching the reserved top-level .git.
+    # --simplify-merges moves parent comparisons into the walk that --no-walk skips.
+    # Otherwise even --sparse compares a merge with its first parent for the pathspec.
+    raw = git(wt, "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--simplify-merges",
+              "--objects", "--no-object-names", "HEAD", "--", ":(top,literal).git",
               env={**EXACT_PATHS, "GIT_NO_LAZY_FETCH": "1"}, decode=bytes)
     if isinstance(raw, bytes) and (pair := re.fullmatch(rb"([0-9a-f]+)\n([0-9a-f]+)\n", raw)):
         head, tree = pair.groups()
