@@ -1533,7 +1533,7 @@ def _restaged(wt, path):
             return False
         if stat.S_ISDIR(os.lstat(place).st_mode):
             os.lstat(place / ".git")
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, UnicodeEncodeError):
         return False
     except OSError:
         pass
