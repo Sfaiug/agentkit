@@ -180,6 +180,40 @@ class LandingObservations(LandingHistoryFixture, unittest.TestCase):
         self.assertEqual(self.rows("SELECT decision, outcome FROM landing_decisions"),
                          [("check", "pass")])
 
+    def test_only_repeated_silent_zeros_leave_a_narrowing_unanswered(self):
+        first = self.member("first")
+        state = record.read_state(first)
+        scratch, _ = land._scratch(self.repo, self.base, self.stack)
+        tree = gitcall.commit_identity(scratch)["tree_sha"]
+
+        def narrow(command):
+            return land._check_tests(first, state, scratch, tree, ': "$AK_SHARD"; ' + command,
+                                     "1/2", ["t_missing"], lambda *_: None)
+
+        self.assertEqual(narrow("true"), {})
+        self.assertEqual(narrow("exit 1"), {})
+        # The gate records the same failure for both runners, including their retries.
+        self.assertEqual(self.rows("SELECT exit FROM checks"), [(1,)] * 4)
+        self.assertEqual(narrow("echo changed > base.txt"), {})
+        self.assertEqual(narrow('cat "$AK_ONLY" > "$AK_NOT_THERE"'), {"land": tree})
+        self.assertEqual(narrow('cat "$AK_ONLY" > "$AK_RAN"'), {"land": tree})
+        self.assertEqual(self.rows("SELECT outcome FROM landing_decisions "
+                                   "WHERE decision='narrow' ORDER BY rowid"),
+                         [("unanswered",), (None,), (None,), ("pass",), ("pass",)])
+
+        for marks, raw in (([], [[0, 0]]), ([None], [[0, 0]]), ([True], [[0, 0]]),
+                           ([1, 1], [[0, 0]]), ([1], []), ([1], [[0]]), ([1], [[0], [0]]),
+                           ([1], [(0, 0)]), ([1], [[0, None]]), ([1], [[1, 0]]), ([1], [[0, False]])):
+            def incomplete(*_args, **kw):
+                kw["marks"].extend(marks)
+                kw["exits"].extend(raw)
+                return False, ""
+
+            with self.subTest(marks=marks, raw=raw), patch.object(gate, "run_done_when", incomplete):
+                self.assertEqual(narrow("true"), {})
+                self.assertEqual(self.rows("SELECT outcome FROM landing_decisions "
+                                           "ORDER BY rowid DESC LIMIT 1"), [(None,)])
+
     def test_neither_an_expired_ceiling_nor_a_kill_is_a_returned_failure(self):
         first = self.member("first")
         self.advance()
