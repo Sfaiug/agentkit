@@ -223,7 +223,7 @@ def estimate(plan):
             folder, branch = pending.pop()
             for name, (key, children) in branch.items():
                 if children is None:
-                    shared[key].names.add((folder, name))
+                    shared[key].names.add((folder, os.fsencode(name)))
                 elif key in stable:
                     pending.append((key, children))
         for info, watch, names in shared.values():
