@@ -2405,6 +2405,20 @@ def _config_lock(path):
     return config.harness_lock(path)
 
 
+def _same_toml(a, b):
+    """Exact TOML value equality: distinct types never match, and unchanged NaNs do."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return ((math.isnan(a) and math.isnan(b) or a == b)
+                and math.copysign(1.0, a) == math.copysign(1.0, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_toml(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same_toml(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def install_defaults():
     """Merge install.sh's top-level defaults without losing a seat's trust entries."""
     from .. import retention
@@ -2437,7 +2451,7 @@ def install_defaults():
                 if name in want:
                     seen.add(name)
                     target, literal = want[name]
-                    if before.get(name) != target or type(before.get(name)) is not type(target):
+                    if not _same_toml(before.get(name), target):
                         edits.append((value, retention.toml_value_end(raw, value), literal))
                 if name in want or name == "model_reasoning_effort":
                     at = end
@@ -2459,9 +2473,7 @@ def install_defaults():
                     raise config.Error(f"{path}: merging defaults would break TOML, so nothing "
                                        f"was changed: {exc}")
                 expected = {**before, **{name: target for name, (target, _) in want.items()}}
-                if (after != expected
-                        or any(type(after.get(name)) is not type(target)
-                               for name, (target, _) in want.items())):
+                if not _same_toml(after, expected):
                     raise config.Error(f"{path}: merging defaults would change other settings, "
                                        "so nothing was changed")
                 _replace(path, text)

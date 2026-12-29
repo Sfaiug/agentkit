@@ -7,6 +7,7 @@ Offline: a temporary HOME and working directory, invented names, the plugins' re
 from contextlib import chdir
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -198,6 +199,9 @@ class SeatTrustsItsFolder(unittest.TestCase):
             'check_for_update_on_startup = 0\n' + trust,
             'approval_policy = """\non-request\n"""  # multiline\n'
             'model_reasoning_effort = "xhigh"',
+            'developer_instructions = """\nKeep the project metrics.\n"""\n'
+            'approval_policy = "on-request"\n' + trust +
+            '[metrics]\nlast_latency_ms = nan\nsamples = [1.0, -nan, inf]\n',
         )
         for text in cases:
             with self.subTest(text=text):
@@ -206,10 +210,16 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 first = codex.install_defaults()
                 written = path.read_text(encoding="utf-8")
                 got = tomllib.loads(written)
-                self.assertEqual(got, {**prior, "approval_policy": "never",
-                                       "sandbox_mode": "danger-full-access",
-                                       "check_for_update_on_startup": False})
+                self.assertTrue(codex._same_toml(
+                    got, {**prior, "approval_policy": "never",
+                          "sandbox_mode": "danger-full-access",
+                          "check_for_update_on_startup": False}))
+                self.assertEqual((got["approval_policy"], got["sandbox_mode"]),
+                                 ("never", "danger-full-access"))
                 self.assertIs(got["check_for_update_on_startup"], False)
+                if "metrics" in got:
+                    self.assertTrue(math.isnan(got["metrics"]["last_latency_ms"]))
+                    self.assertTrue(math.isnan(got["metrics"]["samples"][1]))
                 if "# keep me" in text:
                     self.assertIn("# keep me", written)
                 if "# multiline" in text:
