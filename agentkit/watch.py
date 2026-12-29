@@ -6061,10 +6061,9 @@ def sync_title(session, log=lambda _: None, *, force=False):
         def refused(mark):
             if mark.get("failed"):
                 return False
-            mark = dict(mark, pending=False)
             if mark["tries"] >= 3:
                 log(f"WARN {name}: title did not take after three tries; leaving it until its name changes")
-                mark["failed"] = True
+                mark = dict(mark, failed=True)
             config.update_session(name, title_sync=mark, title_conversation=record.get("conversation"))
             return False
 
@@ -6087,8 +6086,7 @@ def sync_title(session, log=lambda _: None, *, force=False):
         line = pending if composed else plugin.title_command(name)
         if not line:
             return False
-        tries = (attempt.get("tries", 0) if attempt and attempt.get("name") == name
-                 and not attempt.get("server_thread") else 0)
+        tries = attempt.get("tries", 0) if attempt and attempt.get("name") == name else 0
         title = plugin.session_title(record)
         # A harness whose own naming can replace an acknowledged name restores it: an
         # empty receipt means our name is absent again, so repair it with the same cap.

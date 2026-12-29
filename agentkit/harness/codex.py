@@ -998,17 +998,18 @@ def sync_title(name, record):
     """Name the verified main thread even when a side chat has the keyboard. A partial append
     can leave session_index.jsonl showing an old name after Codex generates a new one."""
     from . import claims
+    attempt = record.get("title_sync") or {}
     thread = _server_thread(record)
     if thread is False:
-        return None
+        # A refusal proves this launch has a server even if connection.json disappears.
+        return False if attempt.get("server_thread") else None
+    # SessionStart can prove this thread before the seat record names it.
+    if attempt.get("name") != name or attempt.get("server_thread") != thread:
+        attempt = {"name": name, "server_thread": thread, "tries": 0, "pending": False}
 
     def named(client, target, title):
         if title == name:
             return True
-        # SessionStart can prove this thread before the seat record names it.
-        attempt = record.get("title_sync") or {}
-        if attempt.get("name") != name or attempt.get("server_thread") != thread:
-            attempt = {"name": name, "server_thread": thread, "tries": 0}
         if attempt.get("failed"):
             return False
 
@@ -1035,7 +1036,7 @@ def title_ready(record, state):
     # Inline /rename works during a turn, but a cleared composer alone can also be a
     # refusal. Without its receipt, wait for the prompt before spending another try.
     attempt = record.get("title_sync") or {}
-    return not (state == "working" and attempt.get("tries") and not attempt.get("server_thread")
+    return not (state == "working" and attempt.get("tries")
                 and not attempt.get("pending", True))
 
 

@@ -489,9 +489,14 @@ class SideChat(MainResult):
 
         self.answer = refuse
         self.title = "Fix the API"
-        config.update_session("acme", session_title="acme")
+        self.pane = (REPO / "tests/fixtures/codex-title-idle-pane.txt").read_text()
+        config.update_session("acme", session_title="acme", codex_queues=None)
         for code in [-32001] * 4 + [-32602] * 8:
             self.assertFalse(watch.sync_title(self.seats[0], warnings.append))
+        # A missed connection must not switch to keys and start the server count over.
+        with patch.object(codex, "connection_file", return_value=None):
+            self.assertFalse(watch.sync_title(self.seats[0], warnings.append))
+        self.assertFalse(watch.sync_title(self.seats[0], warnings.append))
         self.assertEqual(calls, [-32001] * 4 + [-32602] * 3)
         self.assertTrue(config.session_record("acme")["title_sync"]["failed"])
         self.assertEqual(len(warnings), 1)

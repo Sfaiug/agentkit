@@ -387,7 +387,8 @@ class SeatTitle(Sandbox):
         self.tick()
         self.assertEqual(self.seat["name"], "lagoon")
 
-    def test_third_typing_gets_its_dropped_enter_on_the_next_tick(self):
+    def test_third_typing_gets_its_dropped_enter_after_a_missed_capture(self):
+        self.seat["legacy"] = True
         self.wrap_at = 10
         self.confirm_title = False
         orch.rename("lagoon", "quay", log=self.logs.append)
@@ -396,6 +397,8 @@ class SeatTitle(Sandbox):
         self.tick()
         self.assertEqual(self.typed, ["/rename quay"] * 3)
         self.assertTrue(watch._holds_text(self.pane, "/rename quay"))
+        with patch.object(watch, "pane_text", return_value=""):
+            self.tick()
         before = len(self.commands)
         self.drop_enter = False
         self.confirm_title = True
