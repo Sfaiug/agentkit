@@ -1610,13 +1610,17 @@ def _symbolic_ref(wt, env, ref, *, recurse=True):
     raise config.Error(f"cannot read symbolic ref in {wt}")
 
 
-def _resolve_dir(path):
-    """Resolve `path` component-by-component, recording every symlink hop and final dir stat."""
-    pending = list(Path(os.path.abspath(path)).parts)
-    cur = Path(pending.pop(0))
-    hops, count = [], 0
+def _resolve_dir(path, root_dir):
+    """Resolve `path`, recording every symlink hop and each dir stat at or under `root_dir`."""
+    root_parts = Path(os.path.abspath(root_dir)).parts
+    rel_parts = path.relative_to(root_dir).parts
+    cur = Path(root_parts[0])
+    pending = ([(p, False) for p in root_parts[1:-1]]
+               + [(root_parts[-1], True)]
+               + [(p, True) for p in rel_parts])
+    hops, dirs, count = [], [], 0
     while pending:
-        part = pending.pop(0)
+        part, watch = pending.pop(0)
         if part in ("", "."):
             continue
         if part == "..":
@@ -1631,19 +1635,22 @@ def _resolve_dir(path):
             raw = os.readlink(os.fsencode(nxt))
             hops.append((nxt, gitcall._stat_id(linfo), raw))
             target = Path(os.fsdecode(raw))
+            tparts = target.parts[1:] if target.is_absolute() else target.parts
             if target.is_absolute():
                 cur = Path(target.parts[0])
-                pending = list(target.parts[1:]) + pending
-            else:
-                pending = list(target.parts) + pending
+            if tparts:
+                # Watch the resolved target dir itself, never /tmp or .git parents above it.
+                pending = [(p, False) for p in tparts[:-1]] + [(tparts[-1], watch)] + pending
             continue
         if not stat.S_ISDIR(linfo.st_mode):
             raise config.Error("unexpected non-directory in Git refs")
         cur = nxt
+        if watch:
+            dirs.append((cur, gitcall._stat_id(linfo)))
     info = os.lstat(cur)
     if not stat.S_ISDIR(info.st_mode):
         raise config.Error("unexpected non-directory in Git refs")
-    return tuple(hops), (cur, gitcall._stat_id(info))
+    return tuple(hops), tuple(dirs), (cur, gitcall._stat_id(info))
 
 
 def _absent_ref_parent(path, refs_root):
@@ -1657,7 +1664,7 @@ def _absent_ref_parent(path, refs_root):
                 return None
             cur = cur.parent
             continue
-        return _resolve_dir(cur)
+        return _resolve_dir(cur, refs_root)
 
 
 def _read_regular_ref(path, linfo=None):
@@ -1690,7 +1697,7 @@ def _files_head_chain(own, common):
             if not rel.startswith("refs/"):
                 raise config.Error("missing Git HEAD")
             return ref, (*chain, (ref, "absent", _absent_ref_parent(path, store / "refs")))
-        links = _resolve_dir(path.parent)[0] if rel.startswith("refs/") else ()
+        links = _resolve_dir(path.parent, store / "refs") if rel.startswith("refs/") else ()
         if stat.S_ISLNK(linfo.st_mode):
             # After pack-refs a symlink HEAD has no loose target: use the link's own identity.
             target = os.readlink(os.fsencode(path))
@@ -1727,7 +1734,8 @@ def _reftable_head_state(wt, env, own, common):
         ref = target
     else:
         raise config.Error("HEAD symbolic ref chain is too deep")
-    tables = tuple((s, _resolve_dir(s / "reftable")[0], _read_regular_ref(s / "reftable" / "tables.list"))
+    tables = tuple((s, _resolve_dir(s / "reftable", s / "reftable"),
+                    _read_regular_ref(s / "reftable" / "tables.list"))
                    for s in sorted(stores))
     return terminal, (_path_pointer(own / "HEAD"), tuple(chain), tables)
 

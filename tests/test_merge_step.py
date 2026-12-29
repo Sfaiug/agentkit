@@ -1104,16 +1104,25 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
             refused(hide, restore)
 
-        # Relocated, chained, and dangling symlinked refs/heads directories with packed main.
+        # Relocated (loose and packed), directory-swapped, chained, and dangling refs/heads.
+        import shutil
         run.git(wt, "symbolic-ref", "HEAD", "refs/heads/main")
-        run.git(wt, "pack-refs", "--all")
+        (wt / ".git/refs/heads/main").write_text(run.git(wt, "rev-parse", "HEAD") + "\n")
         heads = wt / ".git/refs/heads"
-        live, offline, original = (self.root / n for n in ("live-heads", "alt-heads", "orig-heads"))
+        live, backup, offline, original = (
+            self.root / n for n in ("live-heads", "bak-heads", "alt-heads", "orig-heads"))
         heads.rename(live)
         heads.symlink_to(live, target_is_directory=True)
         self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        shutil.copytree(live, backup)
         run.git(wt, "symbolic-ref", "refs/heads/main", "refs/heads/topic")
         live.rename(offline)
+        backup.rename(live)
+        refused(lambda _r: (live.rename(backup), offline.rename(live)),
+                lambda _r: (live.rename(offline), backup.rename(live)))
+        run.git(wt, "pack-refs", "--all")
+        self.assertEqual(transitions.upstream_sha(wt, "origin/main"), expected)
+        live.rename(backup)
         self.assertIsNone(transitions.upstream_sha(wt, "origin/main"))  # dangling refs/heads link
         original.mkdir()
         def select_heads(folder):
@@ -1195,6 +1204,17 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         refused(lambda _r: run.git(rt, "symbolic-ref", "refs/heads/rt_cur", "refs/heads/topic"),
                 lambda _r: run.git(rt, "symbolic-ref", "refs/heads/rt_cur", "refs/heads/wtb"),
                 repo=rt_wt)
+        rt_store = rt / ".git/reftable"
+        rt_live, rt_bak, rt_alt = (self.root / n for n in ("rt-live", "rt-bak", "rt-alt"))
+        rt_store.rename(rt_live)
+        rt_store.symlink_to(rt_live, target_is_directory=True)
+        shutil.copytree(rt_live, rt_bak)
+        run.git(rt, "symbolic-ref", "HEAD", "refs/heads/topic")
+        rt_live.rename(rt_alt)
+        rt_bak.rename(rt_live)
+        self.assertEqual(transitions.upstream_sha(rt, "origin/main"), expected)
+        refused(lambda _r: (rt_live.rename(rt_bak), rt_alt.rename(rt_live)),
+                lambda _r: (rt_live.rename(rt_alt), rt_bak.rename(rt_live)), repo=rt)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
