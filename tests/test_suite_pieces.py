@@ -374,6 +374,140 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(self.flaky, [])
                 self.assertIn("its failed tests failed again, run alone\nisolated failure", text)
 
+    def late_red(self, answer, during=None):
+        # A competitor can lock the failed piece's turn for the entire poll. The last
+        # sibling stays out until the newly admitted turn is returned, even on a red.
+        last, release, finished = (threading.Event() for _ in range(3))
+        files = ExitStack()
+        turns = [files.enter_context((self.root / str(i)).open("a")) for i in range(2)]
+        for turn in turns:
+            fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        calls, returned, polls = [], [], []
+        raw, pieces, confirmed, flaky = {}, {}, {}, []
+
+        def give_back(slots):
+            slot, = slots
+            gate._unlock(slot)
+            returned.append(slot)
+            if len(returned) == 2:
+                release.set()
+
+        def poll(closed, seconds):
+            self.assertFalse(closed())
+            self.assertEqual((len(returned), len(hold.slots), hold.idle), (1, 1, []))
+            rival = files.enter_context(Path(returned[0].name).open("a"))
+            fcntl.flock(rival, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            polls.append(seconds)
+            if during != "competing":
+                rival.close()
+            return False
+
+        def more(mine, idle, cost):
+            if not polls or idle:    # the original queue, or the whole replay
+                return [], 2
+            self.assertEqual(polls, [gate.GATE_POLL])
+            self.assertEqual(len(mine), 1)
+            if during == "finished":
+                release.set()
+                self.assertTrue(finished.wait(10))
+            fresh = files.enter_context(Path(returned[0].name).open("a"))
+            try:
+                fcntl.flock(fresh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.assertEqual(during, "competing")
+                release.set()
+                return [], 2
+            return [fresh], 2
+
+        class Queue(gate._Pieces):
+            def retry(queue, *args):
+                if during == "claim":
+                    # A waiting place woken by done() still owns the queue at the first try.
+                    acquire = queue.cond.acquire
+
+                    def contend(blocking=True):
+                        if not blocking:
+                            return False
+                        self.assertFalse(hold.lock._is_owned())
+                        queue.cond.acquire = acquire
+                        return acquire()
+
+                    queue.cond.acquire = contend
+                with patch.object(queue.cond, "wait_for", poll):
+                    return super().retry(*args)
+
+            def done(queue, index, *args):
+                super().done(index, *args)
+                if index == 3:
+                    finished.set()
+
+        def boxed(*_args, env, only, ran, failed, output, **_kw):
+            shard = env["AK_SHARD"]
+            if only:
+                self.assertEqual((shard, only), ("1/1", ["a"]))
+                calls.append("alone")
+                early = not release.is_set()
+                self.assertEqual(len(hold.slots), 2 if early else 1)
+                self.assertEqual(hold.idle, [] if early else hold.slots)
+                ran.extend(only)
+                if early and answer:
+                    failed.extend(only)
+                    return answer, "", False
+                if answer != 1:
+                    return 0, "", False
+                output.write(b"quiet failure\n")
+            else:
+                calls.append(shard)
+                if shard == "4/4":
+                    last.set()
+                    self.assertTrue(release.wait(10))
+                    calls.append("end")
+                if shard != "3/4" or calls.count(shard) > 1:
+                    return 0, "", False
+                self.assertTrue(last.wait(10))
+                output.write(b"original failure\n")
+                ran.append("a")
+            failed.append("a")
+            return 1, "", False
+
+        hold = gate._GateHold(ExitStack(), turns.copy(), more=more, give_back=give_back,
+                              cost=gate.suite_cost(SUITE, self.root, None)[1:])
+        with files, patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                patch.object(gate, "_Pieces", Queue), patch.object(worker, "boxed", boxed), \
+                patch.object(gate, "_piece_fits", lambda *a, **kw: not (polls and during == "pressure")), \
+                patch.object(gate, "busy_turn", return_value=0) as busy:
+            code, text, killed = gate.run_suite(
+                SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log", output=BytesIO(),
+                raw=raw, confirmed=confirmed, pieces=pieces, flaky=flaky, blamed=True,
+                checked=(self.run_dir, None, "landing", "tree"))
+        self.assertEqual(polls, [gate.GATE_POLL])
+        self.assertEqual(len(returned), 1 if during == "competing" else 2)
+        self.assertEqual((len(hold.slots), hold.idle), (1, hold.slots))
+        self.assertEqual(busy.call_count, int(answer == gate.SUITE_BUSY))
+        self.assertCountEqual(calls[:4], [f"{i}/4" for i in range(1, 5)])
+        self.assertEqual((code, killed), (int(answer == 1), False))
+        self.assertEqual(pieces, {"1/4": 0, "2/4": 0, "3/4": code, "4/4": 0})
+        if code:
+            self.assertEqual((confirmed, flaky), ({"3/4": ["a"]}, []))
+            self.assertIn("quiet failure", text)
+        else:
+            self.assertEqual((confirmed, flaky), ({}, ["a"]))
+            self.assertIn("original failure", text)
+        return calls[4:], raw["3/4"]
+
+    def test_a_late_red_can_take_a_fresh_turn_but_still_owes_confirmation_or_replay(self):
+        self.assertEqual(self.late_red(1), (["alone", "end", "alone"], [1, 1, 1]))
+        for during in (None, "claim"):
+            self.assertEqual(self.late_red(0, during), (["alone", "end", "3/4"], [1, 0, 0]))
+        for answer, exits in ((2, [2]), (-15, [-15]), (gate.SUITE_BUSY, [])):
+            self.assertEqual(self.late_red(answer),
+                             (["alone", "end", "alone", "3/4"], [1, *exits, 0, 0]))
+
+    def test_lost_room_or_the_last_sibling_ending_during_admission_leaves_the_repeat_due(self):
+        for during in ("competing", "pressure", "finished"):
+            with self.subTest(during=during):
+                self.assertEqual(self.late_red(0, during), (["end", "alone", "3/4"], [1, 0, 0]))
+
     def test_a_piece_reserved_for_its_early_repeat_is_never_a_machine_s(self):
         left, there = gate._Pieces(range(3)), object()
         self.assertEqual(left.next(lambda: False, None)[0], 0)
