@@ -1,9 +1,9 @@
 """The project's own tests a round runs beside its review (`roundloop.chosen_tests`):
 those its change edits, then those most likely to catch what it breaks in the time allowed,
 then on a landing repair, alerts from the failed batch. The remaining time goes to the
-other timed tests, quickest first. A sharded review then requires a sole extra reader of a
-lost identifier if its positive time fits both LONGEST and the shortest positive time of
-the edits compared.
+other timed tests, quickest first. A sharded review can add one reader of a lost identifier
+or, failing that, one covering its peers' module calls. Its positive time must fit both
+LONGEST and the shortest positive time of the edits compared.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -443,8 +443,12 @@ def chosen(lp):
             proposals.append((name, "fill" if name in fill else reason, times[name]))
     if context and (at := _finite(decided_at)) is not None:
         excluded = held | moved | origins.keys() | set(tests) | _files(taken)
-        edited = [name for name in edited_in_place if origins.get(name) == name
-                  and record.finite_number(times.get(name)) and landing_history._label(name)]
+
+        def timed_edits(paths):
+            return [name for name in paths if name not in held and record.finite_number(times.get(name))
+                    and landing_history._label(name)]
+
+        edited = timed_edits(name for name, old in origins.items() if old == name)
 
         @cache
         def trees():
@@ -473,63 +477,89 @@ def chosen(lp):
                     "removed_reference_matches": _observed(removed),
                     "basename_matches": found.get("basenames")}
 
+        def path_of(name):
+            return os.path.normpath(land._file(name))
+
+        @cache
+        def call_readers():
+            readers = {}
+            for name in patterns()["reference_matches"] or ():
+                path = path_of(name)
+                if landing_history._label(path):
+                    readers.setdefault(path, name)
+            return readers
+
+        @cache
+        def reviewed_edits():
+            if len(call_readers()) < 2:
+                return
+            before, after = trees()
+            # HEAD may already have reverted a reviewed edit.
+            if after:
+                return _observed(verification_coedit.edits, lp.wt, before, after)
+
+        @cache
+        def calls():
+            if not (reviewed := reviewed_edits()) or not reviewed.content:
+                return
+            readers = call_readers()
+            priced = set(map(path_of, times))
+            # Already chosen readers still contribute calls and can tie the winner.
+            peers = [path for path in readers if path not in reviewed.unavailable]
+            found = _observed(verification_patterns.call_references,
+                              lp.wt, *trees(), reviewed.content, priced, peers)
+            if found and len(found) == 1 and found[0] not in map(path_of, excluded):
+                return [readers[found[0]]]
+
         def additional():
-            shortest = min((times[name] for name in edited if times[name] > 0), default=0)
-            cap = min(LONGEST, shortest)
+            def shortest(names):
+                return min((times[name] for name in names if times[name] > 0), default=0)
+
+            cap = min(LONGEST, shortest(edited))
 
             def affordable(name):
                 return name not in excluded and 0 < times[name] <= cap and _whole_file(name)
 
             if not cap or not any(map(affordable, times)):
                 return
-            matches = patterns()["removed_reference_matches"]
-            if not matches or len(matches) != 1:
-                return
-            name, = matches
-            if not affordable(name) or not _regular(lp.wt, name):
+            found = patterns()
+            root = Path(lp.wt).resolve(strict=True)
+            available = {root / name: name for name in found["reference_matches"] or ()
+                         if affordable(name) and _regular(lp.wt, name)}
+            if not available:
                 return
             wait = lp.state.get("waiting_on") or {}
             excused = (wait.get("fix") or {}).get("excused", [])
-            root = Path(lp.wt).resolve(strict=True)
             # Each # might start a smoke block or belong to a path linking to the reader.
             for other in _files((*tests, *red, *excused)):
                 while other:
-                    if (root / other).resolve() == root / name:
-                        return
+                    available.pop((root / other).resolve(), None)
                     other = other.rpartition("#")[0]
-            return name
+            eligible = set(available.values())
+            matches = found["removed_reference_matches"]
+            if matches and len(matches) == 1 and matches[0] in eligible:
+                return matches[0], "removed_reference"
 
-        if gate.names_shard(line) and (name := _observed(additional)):
+            # A later checkout can revert the review's shortest edit. Both limits must hold.
+            eligible.intersection_update(call_readers().values())
+            if not eligible or not (reviewed := reviewed_edits()):
+                return
+            limit = shortest(timed_edits(reviewed.in_place))
+            eligible.difference_update(reviewed.in_place, reviewed.unavailable)
+            eligible = {name for name in eligible if times[name] <= limit}
+            if eligible and (matches := calls()) and matches[0] in eligible:
+                return matches[0], "call_reference"
+
+        if gate.names_shard(line) and (choice := _observed(additional)):
+            name, reason = choice
             tests.append(name)
-            proposals.append((name, "removed_reference", times[name]))
+            proposals.append((name, reason, times[name]))
             excluded.add(name)
 
-        def calls(references):
-            def path_of(name):
-                return os.path.normpath(land._file(name))
-
-            readers = {}
-            for name in references or ():
-                path = path_of(name)
-                if landing_history._label(path):
-                    readers.setdefault(path, name)
-            if len(readers) < 2:
-                return
-            before, after = trees()
-            # HEAD may already have reverted a reviewed edit.
-            if not after or not (paths := verification_coedit.edits(lp.wt, before, after)):
-                return
-            priced = set(map(path_of, times))
-            # Already chosen readers still contribute calls and can tie the winner.
-            found = verification_patterns.call_references(lp.wt, before, after, paths, priced, list(readers))
-            if found and found[0] not in map(path_of, excluded):
-                return [readers[found[0]]]
-
         def observe():
-            found = patterns()
             return {
-                **found,
-                "call_matches": _observed(calls, found["reference_matches"]),
+                **patterns(),
+                "call_matches": _observed(calls),
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
                 "reintroduced_matches": _observed(verification_coedit.reintroduced,
                                                   lp.wt, lp.base_sha, context[-1], times, excluded),
