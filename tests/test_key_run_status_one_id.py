@@ -119,6 +119,20 @@ class OneRun(unittest.TestCase):
         self.assertNotIn(LOOKED, after)
         self.assertEqual(after.get("error_retry_at"), before)
 
+    def test_a_failed_run_is_still_shown_when_the_look_cannot_be_saved(self):
+        run_id = self.ended("full-disk", state="fail", verdict="FAIL", tree_stopped=[None, None])
+        for args in ((), ("--json",)):
+            with self.subTest(args=args):
+                done = self.home.run("sh", "-c", 'ulimit -f 0 && exec "$0" run status "$@"',
+                                     self.home.program, run_id, *args)
+                self.assertEqual(done.code, 0, done.err)
+                if args:
+                    shown, = json.loads(done.out)
+                    self.assertEqual((shown["run_id"], shown["state"]), (run_id, "fail"))
+                else:
+                    self.assertIn("! needs you", self.row(done.out, run_id))
+                self.assertNotIn(LOOKED, self.record(run_id))
+
     def test_a_look_that_marks_nothing_shows_a_run_whose_directory_it_cannot_list(self):
         # looked at and swept already: neither the look nor the reap has anything to write
         run_id = self.ended("seen-delta", state="fail", verdict="FAIL", tree_stopped=[None, None],

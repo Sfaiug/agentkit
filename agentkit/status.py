@@ -767,7 +767,10 @@ def cmd_status(argv):
             raise config.Error(f"no such run: {wanted} (looked in {config.RUNS})")
         # Showing an ending by id marks it looked at. A scheduled error is still
         # working: inspecting its retry does not acknowledge the ending.
-        looked = _if_free(dirs[0], transitions.mark_looked_at)
+        try:
+            looked = _if_free(dirs[0], transitions.mark_looked_at)
+        except (OSError, ValueError):
+            looked = False  # A full disk must still let the owner read the ending.
         failed_review = not machine and _completed_failed_review(run_record.saved(dirs[0]))
     if not machine:
         # The header reads the live host, so it prints only once the target
