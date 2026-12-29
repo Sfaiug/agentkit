@@ -133,8 +133,10 @@ def bindings():
                            seat_options.MARKS: orch.job("press #{q:session_name} " + _ON)}.items():
         does = f"if-shell -F '#{{m/r:^({words})$,{_ON}}}' {{ {command} }} {{ {does} }}"
     stop, ends = orch.menu_key("close"), "refresh-client -S"
+    # A seat opened by hand has a bar too, without the launch mark (orch.seated).
+    seat = f"#{{||:#{{{orch.MARK}}},#{{{OPTIONS}}}}}"
     keys = {"-n MouseDown1Status": does,
-            "x": f"if-shell -F '#{{{orch.MARK}}}' {{ {_ask()} }} "
+            "x": f"if-shell -F '{seat}' {{ {_ask()} }} "
                  '{ confirm-before -p "kill-pane #P? (y/n)" kill-pane }',
             **{f"-T {ASKING} {key}": does for key, does in {
                 "Any": f"if-shell -F '#{{!=:#{{mouse_x}},}}' {{ switch-client -T {ASKING} }} "
@@ -249,7 +251,8 @@ def asks(name, progress):
     where none is; then without the count, then without the name; each with its two answers, a
     click away."""
     muted, amber = (terminal.colour(role, tmux=True) for role in ("muted", "amber"))
-    answers = "".join(f"   #[range=user|{range_}]#[fg=#{tone}]{said}#[default]#[norange]"
+    # tmux includes the cell after norange. End on the last letter, before the gap.
+    answers = "".join(f"   #[range=user|{range_},fg=#{tone}]{said[:-1]}#[norange]{said[-1]}#[default]"
                       for range_, tone, said in (("close", amber, "stop it"),
                                                  ("keep", muted, "keep going")))
     done, total = progress

@@ -72,6 +72,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
                           (lambda: self.click(term, "stop"), lambda: self.click(term, None)),
                           (lambda: self.click(term, "stop"),
                            lambda: self.click(term, "1 other seat", 23)),
+                          (lambda: term.keys("C-b", "x"), lambda: self.click(term, "   keep going")),
                           (lambda: self.click(term, "stop"),
                            lambda: self.click(term, "keep going"))):
             ask()
@@ -83,6 +84,8 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
             keep()
             self.two(term, buttons)
         self.assertNotIn("q", self.seats["acme"].typed())
+        # A seat with a record and a bar, opened by hand without the launch mark.
+        self.assertEqual(self.home.tmux("set-option", "-u", "-t", "=acme:", "@ak_orch").code, 0)
         term.keys("C-b", "x")
         self.two(term, ASKS)
         for width, said in ((57, " Stop acme?   stop it   keep going"),
@@ -101,7 +104,7 @@ class ASessionIsStoppedFromItsOwnBar(unittest.TestCase):
             if name == "beta":
                 self.click(term, "stop")
                 self.two(term, " Stop beta?   stop it   keep going")    # no line open
-                self.click(term, "stop it")
+                self.click(term, "t   keep going")    # the last letter of `stop it`
             else:
                 term.keys("C-b", "x")
             self.gone(term, name)

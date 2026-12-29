@@ -73,8 +73,6 @@ Screens read single keys.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **A seat's bar:** `stop`, and `Ctrl-b x`, ask in its line two: `stop it`, Enter or `y` stops
-  it, any other key or click keeps it going; a done seat closes unasked.
 - **Pointer:** clicks do what keys do, and press a seat's bar buttons. The
   pointer lights what a click acts on, never a second highlight; a page whose body is the lit
   row's keeps one lit off its rows. A meter opens its subscription.
