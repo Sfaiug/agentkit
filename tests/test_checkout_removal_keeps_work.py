@@ -7,6 +7,7 @@ from contextlib import ExitStack, redirect_stdout
 import io
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -545,6 +546,27 @@ class CheckoutRemoval(unittest.TestCase):
             self.assertFalse(wt.exists())
             self.assertNotEqual(self.git(self.repo, "rev-parse", "--verify", state["branch"],
                                          check=False).returncode, 0)
+
+    def test_an_inherited_git_dir_changes_only_the_runs_own_repository(self):
+        other, gone = self.root / "other", self.root / "gone"
+        self.git(self.root, "clone", "-q", str(self.repo), str(other))
+        self.git(other, "branch", "ak/shared")
+        self.git(other, "worktree", "add", "-q", "--detach", str(gone))
+        shutil.rmtree(gone)             # a prune in the other repository would forget it
+
+        def contents():
+            return self.git(other, "for-each-ref"), self.git(other, "worktree", "list")
+
+        before = contents()
+        for name in ("shared", "absent"):
+            with self.subTest(name):
+                _, wt, state = self.checkout(name)
+                with patch.dict(os.environ, GIT_DIR=str(other / ".git")):
+                    self.assertTrue(worktrees.stop_checkout(state, self.fail))
+                self.assertFalse(wt.exists())
+                self.assertEqual(contents(), before)
+                self.assertEqual(self.git(self.repo, "branch", "--list", state["branch"]), "")
+                self.assertEqual(len(self.git(self.repo, "worktree", "list").splitlines()), 1)
 
 
 class BlockedOwnPr(OwnPr):
