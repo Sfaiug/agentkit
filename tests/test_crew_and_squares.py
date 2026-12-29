@@ -10,15 +10,21 @@ while it waits; a run that ended is gone from it, whatever it delivered (their w
 Offline: a temporary HOME, fake run records, no tmux.
 """
 
+from contextlib import ExitStack
 from pathlib import Path
+import fcntl
+import json
 import os
+import select
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, record, terminal  # noqa: E402
+from test_capacity_reserve_before_slots import descriptors  # noqa: E402
+from agentkit import activity, config, menu, record, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
 NOW = 1_800_000_000
@@ -67,6 +73,124 @@ class CrewAndSquares(Sandbox):
         with patch.object(record, "process_active", return_value=True):
             self.assertEqual(menu.seat_tasks(SEAT, records, NOW),
                              [(0, "moving"), (0, "waiting"), (0, "waiting"), (2, "waiting")])
+
+    def test_landing_moves_only_during_its_own_health_and_deployment_commands(self):
+        sha = "a" * 40
+        command = "echo ready >started && read <go"
+        with patch.object(watch, "start_live_probe"):
+            directory = self.ended("merge", SEAT, merged=True, merge_sha=sha, pid=42,
+                                   repo=str(self.root), health={"command": command + " && false"},
+                                   deployed=command)
+        state = record.read_state(directory)
+
+        def pipe(name):
+            os.mkfifo(self.root / name)
+            fd = os.open(self.root / name, os.O_RDWR)
+            self.addCleanup(os.close, fd)
+            return fd
+
+        started, go = pipe("started"), pipe("go")
+
+        def tasks(**changes):
+            return menu.own_tasks([(directory, {**state, **changes})])
+
+        seen, launch = [], subprocess.Popen
+
+        def running(*args, **kw):
+            child = launch(*args, **kw)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            # The child can run before its parent gets back from Popen.
+            poll = select.poll()
+            poll.register(started, select.POLLIN)
+            self.assertTrue(poll.poll(10000))
+            os.read(started, 100)
+            seen.append((activity.current(directory)[0].kind, tasks()))
+            for other in ({"pid": 43}, {"finished_at": 9995}, {"interrupted_at": 9991},
+                          {"merge_sha": "b" * 40}):
+                self.assertEqual(tasks(**other), [(2, "waiting")])
+            for gone in ({"live_at": 9999}, {"state": "stopped"}, {"merged": False},
+                         {"finished_at": 9999 - watch.AFTER_MERGE_WINDOW}):
+                self.assertEqual(tasks(**gone), [])
+            os.write(go, b"done\n")
+            return child
+
+        def history(*_args):
+            seen.append(("history", tasks()))
+
+        self.assertEqual(tasks(), [(2, "waiting")])
+        with patch.object(subprocess, "Popen", running), patch.object(watch.history, "update_run"), \
+                patch.object(watch.history, "_write", history):
+            watch.after_merge_health(directory, state, "acme", sha, None, 10000, False, print, {})
+        self.assertEqual(seen, [("health", [(2, "moving")]), ("history", [(2, "waiting")]),
+                                ("deployed", [(2, "moving")]), ("history", [(2, "waiting")])])
+        self.assertEqual(tasks(), [(2, "waiting")])
+
+    def test_a_direct_probe_cannot_cover_a_new_record_after_the_clock_steps_back(self):
+        directory, sha = self.root, "a" * 40
+        state = dict(state="pass", repo=str(directory), merged=True, pid=42,
+                     merge_sha=sha, finished_at=9990, health={"command": "true"})
+        with watch._probe_scope((directory, None, "health", sha), sha, None):
+            self.assertEqual(menu.own_tasks([(directory, state)]), [(2, "moving")])
+            later = dict(state, pid=43, finished_at=9999)
+            (directory / "run.json").write_text(json.dumps(later))
+            self.assertEqual(menu.own_tasks([(directory, later)], now=9999), [(2, "waiting")])
+
+    def test_activity_leaves_the_descriptors_the_command_needs(self):
+        directory, sha = self.ended("checks"), "a" * 40
+        with patch.object(watch.history, "_write", return_value=None), descriptors(4), \
+                activity.scope(directory, "other"):
+            self.assertEqual(len(activity.current(directory)), 1)
+            for kind in ("health", "deployed"):
+                checked = directory, None, kind, sha
+                self.assertEqual(watch.health_command(self.root, sha, "echo ok", checked), (True, "ok"))
+        with patch.object(os, "rename", side_effect=PermissionError) as publish, descriptors(1):
+            with activity.scope(directory, "test"), open(os.devnull):
+                publish.assert_called_once()    # failure already gave back the last descriptor
+
+    def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
+        directory = self.ended("checks")
+        with ExitStack() as parent:
+            parent.enter_context(activity.scope(directory, "test", piece="first"))
+            child = os.fork()
+            if not child:
+                try:
+                    with activity.scope(directory, "test", piece="second"):
+                        parent.close()    # the child's lock can reuse the parent's mapping address
+                        pieces = sorted(work.identity["piece"] for work in activity.current(directory))
+                        os._exit(0 if pieces == ["first", "second"] else 1)
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitpid(child, 0), (child, 0))
+            self.assertEqual(activity.current(directory), [("test", 10000, {"piece": "first"})])
+        self.assertEqual(activity.current(directory), [])
+
+    def test_broken_activity_neither_blocks_nor_changes_the_command_or_a_stop(self):
+        self.stack.enter_context(patch.object(watch.history, "_write", return_value=None))
+        directory = config.RUNS / "gone"
+        sha = "a" * 40
+        checked = directory, None, "health", sha
+        self.assertEqual(watch.health_command(self.root, sha, "true", checked), (True, ""))
+        self.assertFalse(directory.exists())
+        directory.mkdir()
+        with patch.object(activity.os, "rename", side_effect=PermissionError):
+            self.assertEqual(watch.health_command(self.root, sha, "echo down; exit 1", checked),
+                             (False, "down"))
+        with self.assertRaises(record.StopRequested):
+            with activity.scope(directory, "test", piece=1):
+                raise record.StopRequested
+        folder = directory / ".activity"
+        os.mkfifo(folder / "pipe.json")
+        with (folder / "partial.json").open("w") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            for data in ('["health",', '[]', '["health",true,{}]', '["health",1,[]]',
+                         '["health",1,{"elapsed":NaN}]', '["health",1,{"elapsed":Infinity}]',
+                         '["health",1,{"elapsed":[-Infinity]}]', '["health",1,{"elapsed":1e500}]'):
+                file.seek(0)
+                file.truncate()
+                file.write(data)
+                file.flush()
+                self.assertEqual(activity.current(directory), [])
 
     def test_squares_fill_the_stages_reached_and_count_what_does_not_fit(self):
         tasks = [(0, "moving"), (1, "waiting"), (2, "moving")]

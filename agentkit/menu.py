@@ -1450,8 +1450,8 @@ def own_tasks(mine, now=None):
         elif transitions.going(state, now=now):
             spent = transitions.exhausted_wait(state) == "window"     # every pick out of usage
             found.append(Task(stage, "spent" if spent else "waiting", run))
-        elif watch.awaiting_live(state, now=now):
-            found.append(Task(2, "waiting", run))
+        elif state.get("state") != "stopped" and watch.awaiting_live(state, now=now):
+            found.append(Task(2, "moving" if watch.verifying(run_dir, state) else "waiting", run))
     return sorted(found, key=lambda task: (task[0], task[1] == "waiting"))
 
 

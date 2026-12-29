@@ -51,7 +51,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
+from . import (activity, aside_editor, box, browser, change_rules, command_help, config, front, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, notify, orch, owner, parsed, pause, questions, release_history,
                role_choices, seat_pass, seat_switch, seat_tokens, staffing,
@@ -11030,29 +11030,68 @@ UP_TO_LAST_TEXT = re.compile(rb"(?s).*(?<!(?=%b).)(?<!(?=%b)..)(?!%b)[^\t-\r\x1c
                              % (WIDE_SPACE, WIDE_SPACE_3, WIDE_SPACE))
 
 
-def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT):
+def _probe_scope(checked, sha, attempt):
+    if not checked or len(checked) < 4 or checked[3] != sha:
+        return nullcontext()
+    directory = Path(checked[0])
+    # A direct command has only the run directory. Followers pass the attempt that asked,
+    # even if a resume has already replaced it on disk.
+    if attempt is None:
+        try:
+            if not (directory / "run.json").is_file():
+                return activity.scope(directory, checked[2], unrecorded=sha)
+        except (OSError, ValueError):
+            return nullcontext()
+        if (attempt := run_record.read_state(directory)) is None:
+            return nullcontext()
+    identity = {key: attempt.get(key) for key in ("pid", "finished_at", "interrupted_at")}
+    return activity.scope(directory, checked[2], merge_sha=sha, **identity)
+
+
+def verifying(run_dir, state):
+    if not (sha := state.get("merge_sha")):
+        return False
+    for work in activity.current(run_dir):
+        if work.kind not in ("health", "deployed"):
+            continue
+        if same_merge(work.identity, state):
+            return True
+        # A record that appeared since a direct command started is another attempt, even
+        # if a clock correction puts its ending before the command.
+        if work.identity == {"unrecorded": sha} and state["finished_at"] <= work.started_at:
+            try:
+                (Path(run_dir) / "run.json").lstat()
+            except FileNotFoundError:
+                return True
+            except (OSError, ValueError):
+                pass
+    return False
+
+
+def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, attempt=None):
     """A live probe bounded by `timeout` and its last output, without inherited pipes holding
     the tick, leaving a row in history with `checked` where its answer is new (`history.check`):
     no exit where it timed out."""
     try:
         with tempfile.TemporaryFile() as output, \
                 history.check(checked, command, time.time(), changes=True) as ended:
-            proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
-                                    env={**os.environ, "AK_MERGE_SHA": sha},
-                                    stdin=subprocess.DEVNULL, stdout=output,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                reaped = box.reaped(proc.pid, timeout)
-            finally:
-                # Even a shell that exited can have left children in its process group.
+            with _probe_scope(checked, sha, attempt):
+                proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
+                                        env={**os.environ, "AK_MERGE_SHA": sha},
+                                        stdin=subprocess.DEVNULL, stdout=output,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            timed_out = reaped is None
-            if reaped := reaped or box.reaped(proc.pid, 1):
-                proc.returncode = os.waitstatus_to_exitcode(reaped[1])
-                ended.update(reaped[2])
+                    reaped = box.reaped(proc.pid, timeout)
+                finally:
+                    # Even a shell that exited can have left children in its process group.
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                timed_out = reaped is None
+                if reaped := reaped or box.reaped(proc.pid, 1):
+                    proc.returncode = os.waitstatus_to_exitcode(reaped[1])
+                    ended.update(reaped[2])
             ended["exit"] = None if timed_out else proc.returncode
             size = output.seek(0, os.SEEK_END)
             start = max(0, size - 4096)
@@ -11333,7 +11372,7 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     if probe not in probes:
         started, epoch = probes.setdefault("clock", (time.time(), now))
         probes[probe] = health_command(st["repo"], sha, st["deployed"],
-                                       checked=(run_dir, None, "deployed", sha))
+                                       checked=(run_dir, None, "deployed", sha), attempt=st)
         probes[(*probe, "at")] = epoch + (time.time() - started)
     with run_record.record(run_dir) as current:
         if not same_merge(st, current):
@@ -11383,7 +11422,7 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
                 began = time.time()
                 started, epoch = probes.setdefault("clock", (began, now))
                 probes[probe] = health_command(st["repo"], sha, command,
-                                               checked=(run_dir, None, "health", sha))
+                                               checked=(run_dir, None, "health", sha), attempt=st)
                 if probes[probe][0]:
                     # Stamp completion of the passing health proof, never earlier than its start.
                     probes[(*probe, "at")] = epoch + max(0, began - started, time.time() - started)
