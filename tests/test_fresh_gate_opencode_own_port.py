@@ -12,7 +12,6 @@ conf=$HOME/.config/opencode/service.json   # OpenCode 2.1 beside another: its de
 case "$1 $2" in
   "service set") mkdir -p "${conf%/*}" && echo "{\"port\": $4}" >"$conf" ;;
   "service stop") echo "stopped $HOME" >>"${0%/*}/stops" ;;
-  api*) grep -q port "$conf" || exit 1; [ "$2" = provider.list ] && echo '{"data": []}' || echo '[]' ;;
 esac
 '''
 

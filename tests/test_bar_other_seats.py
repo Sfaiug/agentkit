@@ -156,9 +156,8 @@ class OtherSeats(Sandbox):
         self.assertEqual(statusbar.CLICK[5], f"#{{E:{statusbar.HIT}}}")   # only over the count
         self.assertEqual([line for line in orch.tmux_conf().read_text().splitlines()
                           if re.search(r"Mouse|Wheel|Drag", line)], [])
-        # no range of ak's in a line's layout but its key's
-        self.assertEqual("".join(statusbar.FORMATS).split("range=")[1:],
-                         [f"user|menu]#{{{statusbar.KEY}}}#[norange]"])
+        # no range of ak's in a line's layout: each stands in the text it is of
+        self.assertNotIn("range=", "".join(statusbar.FORMATS))
 
     def test_f_an_older_reading_never_lands_after_a_newer_word(self):
         answers = {name: {"word": word, "reason": "", "since": None}
@@ -410,10 +409,10 @@ class OnTmux(Sandbox):
         # a click beside the count leaves the client where it is; one on it moves it.  Each
         # after a middle click, which nothing binds there, as tmux reads a left press straight
         # after another within 300 ms, wherever it lands, as a second click, bound to nothing.
-        # At 140 the count is columns 82 to 105, the seat's own options after it
+        # At 140 the count is columns 116 to 139
         for columns, column, session in ((106, 3, "fix-api"), (106, 49, "fix-api"),
                                          (106, 70, "fix-api"), (106, 91, "orbit-proxies"),
-                                         (140, 81, "fix-api"), (140, 82, "orbit-proxies")):
+                                         (140, 115, "fix-api"), (140, 116, "orbit-proxies")):
             self.tmux("switch-client", "-t", "=fix-api:")
             self.width(columns)
             os.write(self.pty, f"\x1b[<1;{column};19M\x1b[<1;{column};19m"

@@ -837,13 +837,8 @@ def resume_after_boot(cfg, dry_run=False, log=print):
             state["boot_resume"] = {"id": boot, "attempted": attempted}
             _write_state(state)       # a failed or interrupted launch is never repeated this boot
             try:
-                at = time.time()
-                asking_again(name, line)
-                back = orch.resume(cfg, name, log=lambda _: None, detached=True,
-                                   hand_over=False, line=line)
+                orch.reopen(cfg, name, log=lambda _: None, detached=True, boot=boot, line=line)
                 log(f"resumed {name} after reboot")
-                if line and back == "resumed":
-                    relaunched(name, seat_model(cfg, name)[0], line, at, boot)
             except (config.Error, OSError) as exc:
                 log(f"WARN could not resume {name} after reboot: {exc}")
         if not dry_run:
@@ -891,7 +886,7 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     try:
         with seat_lock(name):
             _seat_put(name, seat_read(name), {"midturn": {
-                "boot": boot or boot_id(), "at": at, "back": time.time(), "name": name,
+                "boot": boot or boot_id(), "at": at, "back": time.time(),
                 "line": line, **({"launched": True} if took else {}),
                 **({"account": True} if account else {})}})
     except (OSError, config.Error) as exc:
@@ -1005,8 +1000,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
     A question the seat put to the owner holds no line back: that turn went on after asking.
     The re-ask is a new prompt and waits, sparing its tries, for a quiet one, read under that
     lock too: nothing running, asked or typed there.
-    A seat renamed since loses its mark: its harness stamps prompts under the name it was
-    started with.
+    A rename carries the mark. `prompted_since` reads prompts under every name the seat had.
     A line the relaunch gave its harness as its first prompt is never typed: a harness without
     prompt hooks stamps none, and typing it again would start a second turn.  Its mark holds
     till the prompt is stamped, or for MIDTURN_TRIES passes.
@@ -1016,6 +1010,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
     for name in config.session_records() if names is None else names:
         mark = seat_read(name).get("midturn")
         if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
+            continue
+        if not mark.get("launched") and config.paused(name):
             continue
         mark_key = lambda entry: (name, json.dumps(entry, sort_keys=True, default=repr))
         if _TICK_TRIED is not None and mark_key(mark) in _TICK_TRIED:
@@ -1064,26 +1060,21 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 tries = (mark.get("tries") or 0) + 1
                 quiet, replaced = [], False     # screen read once before typing; mark each lock
 
-                def taken(held):
-                    return held != mark.get("name") or prompted_since(held, at)
-
                 def stale(held):
                     nonlocal replaced
-                    if seat_read(held).get("midturn") != mark:
+                    if held != name or seat_read(held).get("midturn") != mark:
                         replaced = True
                         return True
                     if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return quiet == [False] or taken(held)
+                    return quiet == [False] or prompted_since(held, at)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
-                elif replaced:
-                    continue
-                elif taken(config.resolve_session(name)):
-                    log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif prompted_since(name, at):
+                    log(f"{name} was prompted since it came back: no line")
+                elif replaced or sent is None or quiet == [False]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
@@ -1803,8 +1794,24 @@ def pane_capture(session, *, timeout=None):
     """The whole pane, "" where it shows nothing, or None where tmux gives no capture.  Its first
     row keeps its indentation, which can be all that tells a dialog's choice from a draft."""
     extra = {} if timeout is None else {"timeout": timeout}
-    rc, out = orch.tmux_out("capture-pane", "-p", "-e", "-J", "-t", _pane(session),
-                            socket=orch.seat_socket(session), rows=True, **extra)
+    return screen_of(_pane(session), socket=orch.seat_socket(session), **extra)
+
+
+def screen_of(pane, *server, **how):
+    """That pane's whole screen, colours kept, or None, as `orch.tmux_out` asks it.  Wrapped rows
+    come joined, but none of a program on the alternate screen, which places each itself: one it
+    paints wider than a window that just shrank counts as wrapped from then on (28 Dec 2026)."""
+    def ask(rows, *then):
+        return orch.tmux_out(*server, "capture-pane", "-p", "-e", rows, "-t", pane, *then,
+                             rows=True, **how)
+
+    rc, out = ask("-J", ";", "display-message", "-p", "-t", pane,
+                  "<rows #{?alternate_on,#{pane_height},0}>")
+    drawn, _, said = out.rpartition("\n")
+    if rc == 0 and (full := re.fullmatch("<rows ([0-9]+)>", said)):
+        out = drawn.rstrip()
+        if drawn.count("\n") + 1 < int(full[1]):
+            rc, out = ask("-N")
     return out if rc == 0 else None
 
 

@@ -20,8 +20,8 @@ after a week. Live and attached seats, and seats with unfinished run evidence, s
 `ak orch stop` (the menu's `stop`).
 
 Every seat agentkit starts is dressed on the way up: a two-line status bar (statusbar.py) saying
-which it is, what it is doing, and the one key to the menu, and `Ctrl-b m` bound to go back to
-that menu (`menu_key`).
+which it is, what it is doing, and its buttons, and `Ctrl-b m` bound to go back to
+the menu (`menu_key`).
 """
 
 import atexit
@@ -989,24 +989,28 @@ def stop_scope(scope, log=lambda _: None, wait=True):
     return not refused and 0 in codes
 
 
-def slice_cgroup():
-    """The slice's own directory under the cgroup filesystem.
+def manager_cgroup():
+    """The directory under the cgroup filesystem of all the user's systemd manager runs.
 
     Read, because asking `systemctl` would put a command between every screen and one line it
-    prints.  Everything the manager runs is under `user@<uid>.service`, which this process's
-    own cgroup line names when it is in there too and the usual layout names when it is not;
-    systemd reads the dashes in a slice name as the path below it, so `agentkit-jobs.slice`
-    is a directory inside `agentkit.slice`.
+    prints: `user@<uid>.service`, which this process's own cgroup line names when it is in there
+    too and the usual layout names when it is not.
     """
     service = f"user@{os.getuid()}.service"
     try:
         parts = [part for part in (host.process_cgroup() or "").split("/") if part]
-        root = host.cgroup_path().joinpath(*parts[:parts.index(service) + 1])
+        return host.cgroup_path().joinpath(*parts[:parts.index(service) + 1])
     except ValueError:
-        root = host.cgroup_path() / "user.slice" / f"user-{os.getuid()}.slice" / service
+        return host.cgroup_path() / "user.slice" / f"user-{os.getuid()}.slice" / service
+
+
+def slice_cgroup():
+    """The slice's own directory there, which the manager makes with the slice's first process.
+    systemd reads the dashes in a slice name as the path below it, so `agentkit-jobs.slice` is a
+    directory inside `agentkit.slice`."""
     pieces = slice_name().removesuffix(".slice").split("-")
-    return root.joinpath(*[f"{'-'.join(pieces[:depth + 1])}.slice"
-                           for depth in range(len(pieces))])
+    return manager_cgroup().joinpath(*[f"{'-'.join(pieces[:depth + 1])}.slice"
+                                       for depth in range(len(pieces))])
 
 
 def run_slice_cgroup():
@@ -2850,22 +2854,32 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     return "resumed" if resumed else "fresh"
 
 
-def reopen(cfg, name, **kw):
+def reopen(cfg, name, *, boot=None, line=None, **kw):
     """`resume`'s relaunch of that seat's ended harness, told what the end cut off
     (`watch.cut_off`), read before the relaunch moves its hook facts aside: as the first prompt
     where its conversation came back (`watch.relaunched`, so the tick types it for a harness
     that takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes
     it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
+    The boot pass already read `line` to decide whether to reopen the seat. A fresh launch
+    there carries only a prompt that was still waiting to go in before the reboot.
     """
     from . import watch   # here, not at the top: it imports this module
     at = time.time()
-    line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
+    if not boot:
+        line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
     watch.asking_again(name, line)
-    back = resume(cfg, name, hand_over=False, line=line, **kw)
-    if line and back == "resumed":
-        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, tick=True)
-    elif line and back == "fresh":
-        watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
+    paused = config.paused(name)
+    # A harness may have no history yet precisely because its first prompt is still waiting.
+    pending = line and watch.marked_line(name)
+    back = resume(cfg, name, hand_over=False, line=None if paused else line, **kw)
+    if back == "fresh":
+        if line and not (boot or pending):
+            watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
+        line = pending
+    if line and back:
+        deferred = paused or back == "fresh"
+        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, boot,
+                         launched=False if deferred else None, tick=not (boot or deferred))
     return back
 
 
@@ -5763,7 +5777,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     a new conversation is instead the one it last left on that harness, where that harness opens
     it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
     points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
-    the harness takes no prompt at launch.
+    the harness takes no prompt at launch. A paused seat restarts without a first prompt and
+    the tick types its line on play.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5922,26 +5937,29 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
+            opens_on = line
+            if resumed and given:
+                above = (before or b"").count(b"\n")
+                opens_on = watch.REOPENED_LINE.format(
+                    old_model, handed, above + 1, above + given.count("\n"),
+                    watch.REOPENED_CUT if cut else watch.REOPENED_READ)
+                opens_on = " ".join(filter(None, (opens_on, ended)))
+                if line or not takes_line(new_harness):
+                    line = opens_on
+            paused = config.paused(name)
+            if paused:
+                line, opens_on = opens_on, None
             if kept:
                 (cmd, opens_on, resumed), conversation = resume_command(
-                    held, model, kept, ran_in, seat=name, account=account, line=line), kept
+                    held, model, kept, ran_in, seat=name, account=account, line=opens_on), kept
             elif resumed:
-                conversation, opens_on = again, line
-                if given:
-                    above = (before or b"").count(b"\n")
-                    opens_on = watch.REOPENED_LINE.format(
-                        old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
-                    opens_on = " ".join(filter(None, (opens_on, ended)))
-                    if line or not takes_line(new_harness):
-                        line = opens_on
+                conversation = again
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd,
                                   rulebook=write_rulebook(name, {**record, **chosen}))
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
-                                                  line=line, cwd=cwd, new={**record, **chosen})
-                opens_on = line
+                                                  line=opens_on, cwd=cwd, new={**record, **chosen})
             if resumed:
                 cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
@@ -5998,7 +6016,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                         f"{told}## What it did while this was written\n\n{late}{owner}"
                     ).encode("utf-8", "replace"))
         if line and not failed:
-            watch.relaunched(name, new_harness, line, at, tick=True)
+            watch.relaunched(name, new_harness, line, at, launched=False if paused else None,
+                             tick=not paused)
         if not failed:      # while the lock is the switch's: past it the text's return may
             questions.moved(name, skipped, bool(kept))      # hold it a while
             if goes_on:

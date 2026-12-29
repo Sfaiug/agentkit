@@ -56,7 +56,6 @@ elif pos[:2] == ["auth", "logout"] and len(pos) >= 4:
     if not creds[pos[2]]: del creds[pos[2]]
     db.write_text(json.dumps(creds), encoding="utf-8")
 elif pos[:2] == ["api", "integration.list"]: print(json.dumps({"data": [{"id": p, "name": p.title(), "methods": [{"type": "key"}]} for p in ("mimo", "opencode")]}))
-elif pos[:2] == ["api", "provider.list"]: print(json.dumps({"data": [{"id": "opencode", "activation": "enabled"}]}))
 elif pos[:2] == ["api", "config.get"]: print("[]")
 else: sys.stderr.write(f"fake opencode: {args}\\n"); sys.exit(2)
 """

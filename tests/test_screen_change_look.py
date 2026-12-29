@@ -29,6 +29,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, orch, watch  # noqa: E402
 import test_live_status  # noqa: E402
+from fixtures.akbin import REAL_TMUX, SOCKET, Home  # noqa: E402
+from test_key_a_seat_opens_in_the_window_it_was_picked_in import until  # noqa: E402
 
 WRAPPER = REPO / "tools/idle-compact.py"
 FIXTURES = REPO / "tests/fixtures"
@@ -316,8 +318,8 @@ class Screen(unittest.TestCase):
         captures = self.captures(calls)
         # three bursts: each starts the screen moving and each comes to rest
         self.assertGreaterEqual(len(captures), 6, calls)
-        self.assertEqual(captures[0], ["-S", str(self.root / "sock"), "capture-pane", "-p",
-                                       "-e", "-J", "-t", "%5"])
+        self.assertEqual(captures[0], ["-S", str(self.root / "sock"), *"capture-pane -p -e -J -t %5 ;"
+                         " display-message -p -t %5".split(), "<rows #{?alternate_on,#{pane_height},0}>"])
 
     def test_a_screen_that_keeps_drawing_is_read_only_when_it_starts_and_stops(self):
         # a spinner: frames well inside the settle time, for as long as three bursts above
@@ -325,6 +327,27 @@ class Screen(unittest.TestCase):
         calls = self.run_seat(BURSTS=1, FRAMES=frames, GAP=idle_compact.SETTLE / 5,
                               REST=idle_compact.SETTLE * 2)
         self.assertLessEqual(len(self.captures(calls)), 2, calls)
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class Rows(unittest.TestCase):
+    def test_a_full_screen_painted_too_wide_is_still_read_row_by_row(self):
+        # as OpenCode 2.6.6 paints its first screen while its window takes its owner's size
+        home, line = Home(), "a line longer than its window"
+        self.addCleanup(home.close)
+        self.enterContext(patch.dict(os.environ, TMUX_TMPDIR=str(home.tmux_dir),
+                                     AGENTKIT_TMUX_SOCKET=SOCKET))
+        wide = "".join(f"\\033[{row};1H{f'row {row}':<{columns}}"
+                       for columns in (30, 20) for row in (1, 2, 3))
+        for name, drawn, rows in (("inline", line + "\\n<rows 9>", [line, "<rows 9>"]),
+                                  ("full", "\\033[?1049h" + wide, ["row 1", "row 2", "row 3"])):
+            home.tmux("new-session", "-d", "-s", name, "-x", "20", "-y", "4",
+                      f"printf '{drawn}'; exec sleep 60")
+            read = idle_compact.Looks(name, "opencode", f"{home.tmux_dir}/tmux-{os.getuid()}/{SOCKET}",
+                                      f"={name}:").read
+            until(lambda: rows[-1][-5:] in read(), f"{name} to draw")
+            for shown in (watch.pane_text({"name": name}), read()):
+                self.assertEqual([row.rstrip() for row in shown.splitlines()], rows)
 
 
 if __name__ == "__main__":

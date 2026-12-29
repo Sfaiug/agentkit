@@ -86,7 +86,8 @@ class DoneCheckSeesPictures(unittest.TestCase):
         old.with_name(old.stem[:8] + "0000000a-crop.png").write_text("the seat's own")
         self.fake.behave({"sh": "for f in $(sed -n 's|^ak: \\(sent/.*\\) is /Users/acme//shot.png as fetched on .* this "
                                 "message is of 2026-11-05 .*:00+..:... .*|\\1|p' owner/1.md); do wc -c < $f; done "
-                                f"> {seen}", "hand_in": [["done"]]})
+                                f"> {seen}", "hand_in": [["finding", "owner/1.md:3", "no chart", "asked for",
+                                                          "--quote", "ak: sent/"], ["done"]]})
         for sizes in [], [9], [9, 160 << 20]:       # the last one more than the check may hold
             for size in sizes[-1:]:
                 os.truncate(self.fetched(shot, size), size)
@@ -97,6 +98,7 @@ class DoneCheckSeesPictures(unittest.TestCase):
                                   resource.setrlimit(resource.RLIMIT_AS, (128 << 20, 128 << 20)))
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual([*map(int, seen.read_text().split())], sizes)
+            self.assertIn("own words" if sizes else "", self.fake.runs()[-1]["hand_ins"][0]["err"])
             lists.add((self.home.path / ".agentkit/state/asks-acme.md").read_text())
         self.assertEqual(len(lists), 3)     # what a file that came later asks for is listed too
         old.parent.chmod(0)
