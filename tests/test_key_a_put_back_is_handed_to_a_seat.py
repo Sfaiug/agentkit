@@ -4,9 +4,8 @@
 makes, with the seat that merged into agentkit at its prompt.  The next tick types it one line
 naming the commit put back, and the one ~/agentkit went back to; three more ticks, with a later
 release on origin meanwhile, type no other line naming it.  With two runs at a time
-(`max_runs`), each slot taken by a run of that seat whose executor turn holds until the test
-lets it go, so the seat may have two waiting (`gate.seat_full`), an agentkit run it launched
-before it was told waits queued, and the one it launches after starts at once, whatever
+(`max_runs`), both held by this seat so it may queue two more (`gate.seat_full`), an agentkit
+run it launched before it was told waits queued, and the one it launches after starts at once, whatever
 ~/agentkit moved to since.  On a Home with no seat, `ak back` and the ticks after it exit 0.
 Black-box, the whole file in one box (`rerun_boxed`), as
 tests/test_key_ticks_that_stop_after_a_move_put_it_back.py is; runs take the harnesses
@@ -16,7 +15,6 @@ the count holds a run.
 """
 
 import json
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -102,28 +100,16 @@ class APutBackIsHandedToASeat(unittest.TestCase):
     def test_the_seat_is_told_once_and_its_next_agentkit_run_starts_first(self):
         before, after = self.moved()
         seat = self.install.seat()
-        files = ("hold-slot-1", "hold-slot-2", "fix-it", "fix-it-early")
+        files = ("fix-it", "fix-it-early")
         self.home.write(f".agentkit/state/plan-{seat.name}.md",
                         "".join(plan_line(f"test -f {name}") + "\n" for name in files))
-        fakes = fakeadapter.install(self.home, claude="work", codex="pass")
-        release = fakes["claude"].dir / "release"
-        # bounded, so a turn the test never let go cannot outlive it
-        released = f"[ -f {shlex.quote(str(release))} ]"
-        hold = f"for i in $(seq 9000); do {released} && break; sleep 0.1; done"
-        fakes["claude"].behave(*({**fakeadapter.WORK, "write": {name: name},
-                                  "sh": hold if name.startswith("hold-slot") else "true"} for name in files))
+        seat.hold_slots()
+        fakeadapter.install(self.home, claude={**fakeadapter.WORK, "write": {"fix-it": "fix"}},
+                            codex="pass")
         project = self.project()
-        runs = []
-        self.addCleanup(wait, lambda: all(self.state(run).get("state") not in WAITING
-                                          for run in runs), "every run's end", bound=600)
-        self.addCleanup(akconfig.write, self.home, ["opus", "astra"])
-        self.addCleanup(release.touch)
-        for slot in (1, 2):
-            runs.append(self.launch(project, f"Hold slot {slot}", seat.name))
-            wait(lambda: fakes["claude"].n == slot, f"held run {slot}'s executor turn")
         akconfig.write(self.home, ["opus", "astra"], settings={"max_load": 1})
-        runs.append(self.launch(project, "Fix it early", seat.name))
-        earlier = runs[-1]
+        earlier = self.launch(project, "Fix it early", seat.name)
+        self.addCleanup(self.home.ak, "run", "stop", earlier.name)
         wait(lambda: self.state(earlier).get("slot_wait_kind") == "load",
              "the earlier run queued on load")
 
@@ -140,8 +126,7 @@ class APutBackIsHandedToASeat(unittest.TestCase):
             self.tick()
         self.assertEqual(told(), [line])
 
-        runs.append(self.launch(project, "Fix it", seat.name))
-        fix = runs[-1]
+        fix = self.launch(project, "Fix it", seat.name)
         wait(lambda: self.state(fix).get("state") not in WAITING, "the fix's end")
         self.assertEqual(self.state(fix).get("verdict"), "PASS")
         self.assertEqual(self.state(earlier).get("state"), "queued")

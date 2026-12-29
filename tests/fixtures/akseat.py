@@ -16,6 +16,7 @@ it, so a test reads what ak typed from the pane's side however ak sent it.
 
 import fcntl
 import json
+import os
 import re
 from pathlib import Path
 import shlex
@@ -23,7 +24,7 @@ import sys
 import time
 import unicodedata
 
-from .akbin import SOCKET
+from .akbin import SOCKET, owner
 from .akpane import stamp
 
 FIXTURES = Path(__file__).resolve().parent
@@ -83,6 +84,14 @@ class Seat:
         self.screen_file.write_text(self.screen, encoding="utf-8")
         if alive:
             self.start()
+
+    def hold_slots(self):
+        """Two runs holding slots give this seat room to queue two more."""
+        for name in ("api", "docs"):
+            run = f"20261104-0900-fix-{name}"
+            self.home.write(f".agentkit/runs/{run}/run.json", {
+                "run_id": run, "launched_session": self.name, "state": "running",
+                "slot_started_at": time.time(), "slot_waiting": False, **owner(os.getpid())})
 
     def pane_command(self, screen=None, composer=None):
         """The pane's command, also for an adapter reopening this seat on another screen."""
