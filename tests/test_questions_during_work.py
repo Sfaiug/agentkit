@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from fixtures.sandbox import REPO, Sandbox
+from fixtures.sandbox import REPO, SHM, Sandbox
 from fixtures.seats import chat
 from agentkit import config, notify, orch, record, statusbar, update, watch
 from agentkit.guard import commands
@@ -29,7 +29,7 @@ FIXTURE = {"grokbuild": "grok"}     # its screen captures predate its name
 
 class QuestionsDuringWork(Sandbox):
     def setUp(self):
-        super().setUp()
+        super().setUp(directory=SHM)
         config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
         self.posts, self.harness, self.now, self.options = [], None, 10000, {}
 
