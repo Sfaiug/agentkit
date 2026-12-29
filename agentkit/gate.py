@@ -26,7 +26,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from . import alike_tests, behind, config, cores, gitcall, handback, helper, history, host, look, machines, orch, stuck
-from . import suite_times, terminal, transitions, turns
+from . import machine_setup, suite_times, terminal, transitions, turns
 from . import update
 from . import verification_admission
 from . import waiter
@@ -274,6 +274,8 @@ def _slot_census(state, *, green=False):
     waiting = [other for other in waiting
                if sessions.get(transitions.launched_name(other)) not in paused
                or transitions.slot_started(other) or not slot_order(other)[0]]
+    # One held for its project's setup leaves the line to runs of other projects (`claim_slot`).
+    waiting = [other for other in waiting if other.get("slot_wait_kind") != "setup"]
     # A pending run carries its batch's turns through a rename, within its priority only.
     previous = {(seat[:3], run_id): count for seat, (count, pending) in slot_queue()[5].items()
                 for run_id in pending if isinstance(run_id, str)}
@@ -735,12 +737,20 @@ def claim_slot(state, readings=None, launch=False):
         _let_in(state)
         return True
     green = landing.green_delivery(state.get("waiting_on") or {})
+    # Asked before the line is read: a run held for it is in none, and polls by itself.
+    if setup := not green and machine_setup.pending(state.get("repo")):
+        _held(state, f"waiting for {Path(state['repo']).name}'s setup on this machine", "setup")
+    elif state.get("slot_wait_kind") == "setup":
+        state.pop("slot_wait_kind")
+        state.pop("slot_wait_reason", None)
     holders, ahead, queue, turns = _slot_census(state, green=green)
     running = len(holders)
     # The host gates judge a stall on this poll's queue. A green going straight in never
     # heads that queue: publishing it there would restart the real wait and record a zero.
     if not green or ahead != 0 or launch:
         _save_queue(running, queue, turns=turns)
+    if setup:
+        return False
     is_first = not slot_order(state)[0]
     if ahead is None:
         state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import call, patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, history, host, look, record, worker
+from agentkit import config, gate, gitcall, history, host, land, look, machine_setup, record, worker
 
 SMALL = {"cpus": 2, "mem_total_mb": 5120, "free_mb": 2048, "load": 1}
 LARGE = {"cpus": 32, "mem_total_mb": 65536, "free_mb": 32768, "load": 2}
@@ -125,6 +125,31 @@ class ClaimOnce(Sandbox):
             self.assertEqual([c.args[0]["run_id"] for c in active.call_args_list], ["dead", "new", "old"])
             self.peaks.assert_called_once_with(["new"])
             self.assertEqual(self.frozen.call_args_list, [call(2), call(1)])
+
+    def test_a_run_and_a_landing_check_wait_for_the_first_try_of_the_project_s_setup(self):
+        repo, room = config.CODE / "acme", dict(LARGE, load=1)
+        gitcall.git(self.root, "init", "-qb", "main", str(repo))
+        (repo / "AGENTS.md").write_text("---\nsetup: ready\n---\n")
+        (repo / "ready").write_text("#!/bin/sh\nexit 1\n")
+        for line in ("add .", "update-index --chmod=+x ready", "-c user.name=a -c user.email=a commit -qm a",
+                     "update-ref refs/remotes/origin/HEAD @"):
+            gitcall.git(repo, *line.split())
+        (config.STATE / "setup").mkdir()
+        self.me["repo"] = str(repo)
+        other = self.put("other", 11, state="queued", queued_at=2, launched_session="docs")
+        with patch.object(machine_setup, "tick") as start, gate.admission():
+            self.assertFalse(gate.claim_slot(self.me, room))
+            self.assertEqual(self.me["slot_wait_reason"], "waiting for acme's setup on this machine")
+            record.save_state(config.RUNS / "me", self.me)
+            self.assertEqual(gate.slot_queue()[2], ["other"])   # it holds no other project's run
+            self.assertTrue(gate.claim_slot(other, room))
+            with patch.object(machine_setup, "HOLD", 0):    # one that hangs
+                self.assertFalse(machine_setup.pending(repo))
+            with patch("time.sleep", lambda _: machine_setup.run(repo)), self.assertRaises(KeyError), \
+                    patch.object(gitcall, "commit_identity", side_effect=KeyError):
+                land._check(None, self.me, None, (), None, None)
+            self.assertTrue(gate.claim_slot(self.me, room))
+        start.assert_called_once_with([repo])
 
     def test_reentrant_claim_sees_a_departure_without_changing_the_outer_owners(self):
         self.put("old", 1)

@@ -17,11 +17,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import config, gitcall, orch, owner
 
 TAIL = 10   # the last lines of a failed setup's output that are kept
+HOLD = 3600     # seconds work waits for a setup at most: past it, one that hangs holds nothing
 # A fresh clone read with no git setting but its own: neither the checkout's `.git` (attributes,
 # filters, line-end conversion, sparse checkout) nor the user's (configuration, attributes file,
 # GIT_ variables) changes what runs.
@@ -29,9 +31,9 @@ CLEAN = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONF
          "GIT_CONFIG_KEY_0": "core.attributesFile", "GIT_CONFIG_VALUE_0": "/dev/null"}
 
 
-def tick():
+def tick(repos=None):
     """The tick's pass: each project's setup that is due here, started in the background."""
-    for repo in orch.checkouts():
+    for repo in repos or orch.checkouts():
         held = _lock(repo)
         if held is None:
             continue            # its setup is running
@@ -42,6 +44,22 @@ def tick():
                              cwd=config.REPO, env=owner.unmarked(config.child_env()),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def pending(repo):
+    """Whether work in `repo` waits for its project's setup, started at the first ask: till it ran
+    once here at its version, passed or not, a check may lack what it needs.  In a home moved to
+    another processor each failed within seconds: 50 changes went on six at a time (29 Dec 2026)."""
+    try:
+        due = (repo := orch.checkout_of(repo)) and _due(repo)
+    except (config.Error, OSError, TypeError):  # a git that never answered, or no path, holds nothing
+        due = None
+    last = _last(repo) if due else {}
+    if due and last.get("version") != due[0]:
+        tick([repo])
+        last = {"version": due[0], "asked": time.time()}
+        orch.replace_file(_file(repo, ".json"), json.dumps(last).encode())
+    return time.time() - last.get("asked", float("-inf")) < HOLD
 
 
 def run(repo):
@@ -99,7 +117,7 @@ def _due(repo):
     named = gitcall.git(repo, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--",
                         line, check=False, env=env)
     entry, _, path = named.partition("\t")
-    version = [Path("/etc/machine-id").read_text().strip(), line,
+    version = [(at := Path("/etc/machine-id")).exists() and at.read_text().strip(), line,   # none on a Mac
                entry if path == f"{line}\0" else ""]
     return None if _last(repo) == {"version": version} else (version, commit)
 
