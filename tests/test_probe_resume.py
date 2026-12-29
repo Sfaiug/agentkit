@@ -95,6 +95,18 @@ class ProbeResume(unittest.TestCase):
         build.mkdir()
         result = build / "result"
         result.write_text("from base")
+
+        # Until reset removes the overlay, both revisions ignore the proof's output.
+        run.git(self.wt, "restore", "keep.txt")
+        run.git(self.wt, "restore", "--source", self.head, "--staged", "--worktree", "--", ".gitignore")
+        ask = gitcall.tool_run
+        with patch.object(gitcall, "tool_run", lambda cmd, *args, **kwargs:
+                          (128, "", "index locked") if "reset" in cmd else ask(cmd, *args, **kwargs)), \
+                self.assertRaises(config.Error):
+            self.resume()
+        self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.base)
+        self.assertIn("probe_checkout", record.read_state(self.directory))
+
         build.chmod(0o555)
         try:
             with self.assertRaises(config.Error):

@@ -749,7 +749,7 @@ def checkout_state(wt):
 
 def reset_checkout(wt, head, before):
     """Discard tracked changes and only paths created since the checkout was recorded."""
-    git(wt, "reset", "--quiet", "--hard", head, "--", check=False)
+    git(wt, "reset", "--quiet", "--hard", head, "--")
     # `-ff` takes a nested Git repository a check or proof left behind too, unless it holds
     # a path `before` named.
     new = sorted(p for p in set(dirty_paths(wt, check=True)) - before if not nested_holds(p, before))
