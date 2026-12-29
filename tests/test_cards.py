@@ -350,7 +350,7 @@ class Cards(unittest.TestCase):
             notify._card_write("over", finished)
             notify._send_card("over", "done", finished, self.answer("done", 0))
             installed = time.time()
-            for name in ("other", "paused"):
+            for name in ("other", "third", "paused"):
                 self.assertEqual(notify.main(["needs", "Which one?", "--session", name]), 0)
         orch.mark_owner_closed("other")
         orch.mark_owner_closed("paused")
@@ -360,7 +360,8 @@ class Cards(unittest.TestCase):
             notify.retry_pending(log=logs.append)
             notify.retry_pending(log=logs.append)
         # a question asked before an install stands after it; a done of then is over
-        self.assertEqual([post["content"] for post in self.posts], ["🙋 Needs you · seat"])
+        self.assertCountEqual([post["content"] for post in self.posts],
+                              ["🙋 Needs you · seat", "🙋 Needs you · third"])
         events = {event["session"]: event for event in
                   (json.loads(path.read_text()) for path in notify.outbox().glob("*.json"))}
         self.assertEqual([events[name]["status"] for name in ("over", "other", "paused")],

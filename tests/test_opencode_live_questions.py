@@ -747,7 +747,8 @@ class OpencodeLiveQuestions(Sandbox):
                          ("Which size?", [CARD], [CARD]))
         self.assertEqual(notify._read_event(size_key)["status"], "pending")
         # Distinct sole call on the same DB and conversation retires Size and gets its own wait.
-        self.assertEqual((ask("color"), retry()), ("Which color?", [CARD]))
+        installed = self.enterContext(patch.object(notify, "installed_at", return_value=self.now + 1))
+        self.assertEqual((ask("color", installed.return_value), retry()), ("Which color?", [CARD]))
         self.assertEqual(self.card_pass(advance=0), [CARD])
         self.assertEqual((notify._read_event(size_key)["status"], notify._read_event(size_key).get("error")),
                          ("disabled", notify.RETIRED_ERROR))
@@ -757,7 +758,7 @@ class OpencodeLiveQuestions(Sandbox):
                          ([CARD, CARD], [CARD, CARD], [CARD, CARD]))
         # Blocked, interrupted-unsent and interrupted-after-retire episodes all replace cleanly,
         # whatever is installed after the question was asked.
-        self.enterContext(patch.object(notify, "installed_at", return_value=self.now + 10 ** 6))
+        installed.return_value = self.now + 10 ** 6
         for key, status, sent, retired in (("shape", "blocked", True, False),
                                            ("edge", "pending", False, False),
                                            ("trim", "pending", True, True)):

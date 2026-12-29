@@ -92,6 +92,16 @@ class CardGoesOutOnce(Sandbox):
         self.assertEqual(self.late(), [503, 200])
         self.assertEqual(self.late(), [503, 200])
 
+    def test_a_repeated_page_of_what_happened_before_the_install_stays_unsent(self):
+        self.down = True
+        self.assertEqual(notify.page("boot", "Boot", "Boot completed", happened=True), 1)
+        self.down, self.now = False, self.now + notify.RETRY_BACKOFF[0]
+        with patch.object(notify, "installed_at", return_value=self.now):
+            self.assertEqual(notify.page("boot", "Boot", "Boot completed", happened=True), 0)
+            notify.retry_pending()
+        self.assertEqual([request[2] for request in self.requests], [503])
+        self.assertEqual(notify._read_event(notify._page_id("boot"))["status"], "disabled")
+
     def test_an_unreadable_seat_record_after_acceptance_never_resends_the_card(self):
         path = config.session_path(SEAT)
         saved, post = path.read_text(), notify.post
@@ -142,14 +152,16 @@ class CardGoesOutOnce(Sandbox):
     def test_explicit_notify_sends_an_interrupted_card_whatever_was_installed_since(self):
         self.interrupted_card()
         key = notify._card_key(notify._card_read(SEAT)["episode"])
-        with patch.object(notify, "installed_at", return_value=self.now - 1):
+        with patch.object(notify, "installed_at", return_value=self.now - 1), \
+                patch.dict(os.environ, {"AGENTKIT_DISCORD_USER_ID": "73"}):
             self.assertEqual(notify.main(["needs", "Which branch?", "--session", SEAT]), 0)
-        self.assertEqual([request[2] for request in self.requests], [200])
+        self.assertEqual(self.requests, [("POST", f"🙋 Needs you · {SEAT} <@73>", 200)])
         self.assertEqual(notify._read_event(key)["status"], "delivered")
 
     def test_a_question_asked_after_a_cleared_one_has_its_own_card(self):
         notify.record(SEAT, "needs", "Which branch?", time=10000)
         self.asked_while_discord_was_down()
+        old = notify._read_event(notify._card_key(notify._card_read(SEAT)["episode"]))
         notify.clear(SEAT)
         notify.shaped("needs", "Which schema?", session=SEAT)
         self.assertEqual(self.late(), [503])
@@ -158,6 +170,11 @@ class CardGoesOutOnce(Sandbox):
         cards = sorted((notify._read_event(path.stem) for path in notify.outbox().glob("*.json")),
                        key=lambda card: card["created_at"])
         self.assertEqual([card["status"] for card in cards], ["disabled", "delivered"])
+        # Older versions left the answered episode pending beside the new one.
+        notify._write_event(old)
+        with patch.object(notify, "installed_at", return_value=self.now):
+            self.assertEqual(self.late(), [503, 200])
+        self.assertEqual(notify._read_event(old["id"])["status"], "disabled")
 
     def test_a_gone_seats_question_never_goes_out_late(self):
         self.asked_while_discord_was_down()

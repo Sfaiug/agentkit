@@ -1050,6 +1050,9 @@ def _attempt(event, *, session=None, after=None):
     event["attempts"] += 1
     delay = RETRY_BACKOFF[min(event["attempts"] - 1, len(RETRY_BACKOFF) - 1)]
     event.update(status="pending", webhook=fingerprint, next_attempt=now + delay)
+    if session:
+        # A saved card can name a former owner or seat, or even contain the question.
+        event["payload"] = channels.card_payload(title(event["kind"], session))
     # A killed sender leaves a scheduled event, even if it dies inside urlopen.
     _write_event(event)
     receipt = {}
@@ -1102,10 +1105,8 @@ def _remember_retry(event, session):
 def _unsendable(event, session):
     """Why a queued event may no longer go out, or "".
 
-    A retry is a card sent late, and the rules for sending hold for it too: no done, nor page of
-    what `happened`, of before the agentkit running now was installed, and nothing about a seat
-    the owner has closed himself since.  A question that is over had its card retired then
-    (`_retire`), so one still queued stands, whatever was installed since.
+    An install leaves standing questions and recurring pages due. Older versions could
+    leave a question queued even after a new episode took its place.
     """
     if (event.get("kind") == "done" or event.get("happened")) and event.get("created_at", 0) < installed_at():
         return "queued before the agentkit running now was installed"
@@ -1113,6 +1114,10 @@ def _unsendable(event, session):
         from . import watch
         if watch.seat_closed_by_owner(session):
             return "its seat was closed by the owner"
+        if event["kind"] == "needs" and event.get("episode"):
+            card = _card_read(session)
+            if card.get("word") != "needs you" or card.get("episode") != event["episode"]:
+                return RETIRED_ERROR
     return ""
 
 
@@ -1164,10 +1169,15 @@ def retry_pending(dry_run=False, log=print):
                     if not _retryable(event) or _dropped(event, session, log):
                         continue
                     asked = _asked(session, event, answer)
-                    if asked is False or asked is None and (
-                            session and event.get("episode") and event["kind"] == "needs"
-                            and watch.session_state(session)["word"] != "needs you"):
-                        continue    # no longer needing you (working, or a result awaiting delivery)
+                    if asked is False:
+                        continue
+                    if session and event.get("episode") and event["kind"] == "needs":
+                        if asked is None:
+                            answer = watch.session_state(session)
+                            if answer["word"] != "needs you":
+                                continue
+                        if _owner_active(session, _card_read(session), asked or answer.get("question"), time.time()):
+                            continue
                     _attempt(event, session=session, after=after.callback)
                     _remember_retry(event, session)
         except (OSError, ValueError, config.Error) as exc:
@@ -1645,7 +1655,6 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         text = previous["text"]
     elif asking and "question_source" not in answer:     # a dialog's own words may name no question
         text = ALSO.join([text, *(q["text"] for q in watch.questions_kept(watch.seat_read(session).get("unasked")))])
-    payload = channels.card_payload(title(kind, session))
     # Confirm native request ids only when a fresh needs event will be written, off outbox_lock.
     answer = {k: v for k, v in answer.items() if k != "terminal_queue"}
     confirmed = _confirmed_question_ids(session, answer, recheck=recheck) if asking else ([], [])
@@ -1666,7 +1675,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
         if fresh:
             event = {"id": key, "source": "card:" + card["episode"], "episode": card["episode"],
                      "session": session, "kind": kind, "text": text, "files": [],
-                     "payload": payload, "message": f"{TITLES[kind]} · {session}: {text}",
+                     "message": f"{TITLES[kind]} · {session}: {text}",
                      "created_at": time.time(), "sink": sink() is not None,
                      "status": "pending", "attempts": 0, "next_attempt": 0}
             if kind == "done" and completion:
@@ -1711,8 +1720,8 @@ def page(key, about, text, line=None, mention=True, happened=False, plain=None):
     keeps the event, so no later tick or restart queues it again. One the webhook did not
     take is tried again on a card's schedule and rules only when asked again, so a caller
     asking while the page is still due never has it sent once it is not: 0 once it is out
-    or never will be, 1 while it waits to be asked again.  One of what `happened`, which no
-    caller asks for again, is retried as a card is (`retry_pending`).
+    or never will be, 1 while it waits to be asked again.  A page of what `happened` is
+    also retried by `retry_pending` and expires on install.
     It reads as a seat's question does, `about` standing where the seat's name would, or as
     `line` where given, pinging the owner if `mention`; `plain` is the line sent to channels
     without Discord markup when it differs from `line`."""
@@ -1727,6 +1736,8 @@ def page(key, about, text, line=None, mention=True, happened=False, plain=None):
                      "next_attempt": 0, "happened": happened}
             _write_event(event)
         elif event["status"] not in ("delivered", "disabled"):
+            if _dropped(event, None):
+                return 0
             event.update(text=text, payload=payload, message=text)     # what is true now, until out
         _attempt(event, after=after.callback)
         return 0 if event["status"] in ("delivered", "disabled") else 1
@@ -1820,6 +1831,27 @@ def observe_displayed(session, ids):
         return
 
 
+def _owner_active(session, card, question, now, seat=None, wait=None):
+    # His keys hold back a card that is not out yet, and a client in the seat holds back a
+    # question's for as long as he is there: a seat works on with its question standing, so a
+    # glance at it must not answer it.  The minute counts from his last key, though he left
+    # between two ticks, and from the first look that found him gone, as tmux keeps no time
+    # he left: not the seat, or not the terminal he left open on it.  A login or a failure is
+    # no question: he may be in the seat without seeing it.
+    if seat is None:
+        from . import orch
+        seat = orch.find(session) or {}
+    activity = _last_input(session, seat)
+    quiet = now - max(card["since"], activity)
+    present = bool(question and seat.get("attached") and quiet < READING)
+    if bool(card.get("present")) != present:
+        card.update(present=present, left=now)
+        _card_write(session, card)
+    if wait is None:     # a retry has already waited to be queued
+        wait = CARD_WAIT if activity > card["since"] else 0
+    return present or now - card.get("left", 0) < CARD_WAIT or quiet < wait
+
+
 def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, poll=True):
     """One amber card once needs you has stood `wait`, the owner has typed nothing into the seat
     for as long and, for a question, been out of it a minute or `READING` without a key, which
@@ -1853,21 +1885,7 @@ def needs_transition(session, card, answer, now, seat=None, wait=CARD_WAIT, *, p
         _card_write(session, card)
     if answered_here and not chat:
         return 0
-    # His keys hold back a card that is not out yet, and a client in the seat holds back a
-    # question's for as long as he is there: a seat works on with its question standing, so a
-    # glance at it must not answer it.  The minute counts from his last key, though he left
-    # between two ticks, and from the first look that found him gone, as tmux keeps no time
-    # he left: not the seat, or not the terminal he left open on it.  A login or a failure is
-    # no question: he may be in the seat without seeing it.
-    if seat is None:
-        from . import orch
-        seat = orch.find(session) or {}
-    quiet = now - max(card["since"], _last_input(session, seat))
-    present = bool(answer.get("question") and seat.get("attached") and quiet < READING)
-    if bool(card.get("present")) != present:
-        card.update(present=present, left=now)
-        _card_write(session, card)
-    if present or now - card.get("left", 0) < CARD_WAIT or quiet < wait:
+    if _owner_active(session, card, answer.get("question"), now, seat, wait):
         return 0
     from . import watch
     if watch.seat_closed_by_owner(session):

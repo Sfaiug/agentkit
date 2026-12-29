@@ -114,6 +114,26 @@ class OwnerInSeatNotPaged(Sandbox):
         self.tick(700 + notify.CARD_WAIT)
         self.assertEqual(self.posts, [f"🙋 Needs you · {SEAT}"])
 
+    def test_a_refused_card_waits_a_minute_after_he_leaves_too(self):
+        with patch.object(notify, "post", side_effect=lambda *args: args[-1].update(status="pending")):
+            self.ask()
+        self.enterContext(patch.object(notify, "installed_at", return_value=NOW + 20))
+        self.enterContext(patch.object(watch, "session_state", return_value=self.answer()))
+
+        def retry(elapsed):
+            with patch.object(notify.time, "time", return_value=NOW + elapsed):
+                notify.retry_pending()
+
+        self.clients = [(SEAT, int(NOW) + 65)]
+        retry(70)
+        retry(150)
+        self.clients = []
+        retry(160)
+        retry(160 + notify.CARD_WAIT - 1)
+        self.assertEqual(self.posts, [])
+        retry(160 + notify.CARD_WAIT)
+        self.assertEqual(self.posts, [f"🙋 Needs you · {SEAT}"])
+
     def test_ak_notify_needs_waits_a_minute_from_the_look_that_finds_him_gone(self):
         # a tick saw him in the seat; he left it just before it asked
         self.clients = [(SEAT, int(NOW) - 600)]

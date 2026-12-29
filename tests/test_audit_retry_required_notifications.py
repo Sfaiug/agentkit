@@ -311,6 +311,20 @@ class RequiredNotifications(unittest.TestCase):
         path = next((self.root / ".agentkit/state/notification-outbox").glob("*.json"))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_an_old_card_retries_with_only_the_current_seat_and_owner(self):
+        self.call(session="fix-api", text="Which branch?", http=503)
+        event = self.event()
+        # Older cards repeated the question in the message and an embed.
+        event["payload"].update(content="Which branch? · fix-api <@42>", embeds=[{"description": "Which branch?"}])
+        home = self.root / ".agentkit"
+        (home / "state/notification-outbox" / (event["id"] + ".json")).write_text(json.dumps(event))
+        with patch.object(config, "HOME", home):
+            config.rename_session("fix-api", "acme")
+        (home / "state/installed-at").write_text("10030")
+        self.call(op="retry", now=10100, env={"AGENTKIT_DISCORD_USER_ID": "73"})
+        self.assertEqual([p["payload"] for p in self.posts()[1:]], [
+            {"username": "agentkit", "content": "🙋 Needs you · acme <@73>", "allowed_mentions": {"users": ["73"]}}])
+
     def test_concurrent_callers_and_retry_ticks_share_one_event(self):
         with ThreadPoolExecutor(max_workers=6) as pool:
             results = list(pool.map(lambda _: self.call(http="timeout"), range(6)))
