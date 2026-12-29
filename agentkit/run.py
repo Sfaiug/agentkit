@@ -334,14 +334,13 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 code, out = fetch_branches(repo)
             except Stopped as stop:
                 code, out = None, str(stop)
-            if spelled := meta.get("base"):
-                ref = spelled
-            else:
-                spelled, ref = gitcall.default_branch(repo, log)
-            # where the PR goes: a run cut from `dev` can still be meant for `main`.  Every later
-            # step reads both as `<b>` or `origin/<b>`, so a full ref name is kept as the latter
-            base, target = (re.sub(r"^refs/(heads|remotes/origin)/", "origin/", spelling)
-                            for spelling in (spelled, meta.get("target") or spelled))
+            # Only task fields need shortening. The default name can itself start with refs/heads/.
+            base, target = (re.sub(r"^refs/(heads|remotes/origin)/", "origin/", meta.get(key) or "")
+                            for key in ("base", "target"))
+            ref = meta.get("base")
+            if not ref:
+                base, ref = gitcall.default_branch(repo, log)
+            target = target or base
             name = gitcall.branch_name(ref)
             env = gitcall.base_env(repo)
             if code == 0:
@@ -359,7 +358,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     raise Stopped(f"could not fetch {name} from origin, and a fix run starts "
                                   f"only on origin's tip: {why}")
                 log(f"WARN could not fetch {name} from origin; basing this run on the local "
-                    f"{spelled}: {why}")
+                    f"{meta.get('base') or base}: {why}")
                 base_sha = gitcall.base_tip(repo, ref, local_fallback=True, env=env)
             if from_branch:
                 # the change continues on that branch: the run the branch belongs to names it,
