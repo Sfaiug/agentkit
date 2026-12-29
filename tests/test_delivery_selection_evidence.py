@@ -913,6 +913,19 @@ class SelectionEvidence(Selection):
         self._commit({src: broad}, "chmod")
         self.assertEqual(probe(self.wt, base, self.head(), {test: 2}), [])
 
+    def test_raw_history_accepts_only_git_modes_paired_with_their_object_ids(self):
+        def added(mode, oid="1" * 40):
+            row = f":000000 {mode} {'0' * 40} {oid} A\0file\0"
+            return verification_coedit._raw_entries(row.encode(), 40)
+
+        for mode in ("100644", "100755", "120000", "160000"):
+            with self.subTest(mode=mode):
+                self.assertIn("file", added(mode))
+                self.assertIsNone(added(mode, "0" * 40))
+        for mode in ("000000", "100600", "100648", "0100644", "644"):
+            with self.subTest(mode=mode):
+                self.assertIsNone(added(mode))
+
     def test_reintroduced_declines_bad_inputs_excess_and_unavailable_history(self):
         src, test, probe = "lib/a.css", "tests/a.t", verification_coedit.reintroduced
         broad, fixed = "a > * {\nb > * {\n" + "x\n" * 60, "a .ok\nb .ok\n" + "x\n" * 60
