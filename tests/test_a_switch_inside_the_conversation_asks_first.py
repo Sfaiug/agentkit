@@ -1,6 +1,7 @@
 """On a seat's `c`, Switch asks before a move inside its conversation."""
 
 from pathlib import Path
+import signal
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -50,7 +51,17 @@ class SwitchInsideConversationAsksFirst(Seats):
 
     def test_switch_moves_inside_the_conversation(self):
         switch = Mock(return_value=True)
-        self.mark(switch)
+        hung_up = Mock()
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, hung_up))
+
+        class Disconnect(menu.Fetch):
+            def start(self):
+                super().start()
+                signal.raise_signal(signal.SIGHUP)    # the worker can already be saving the move
+
+        with patch.object(menu, "Fetch", Disconnect):
+            self.mark(switch)
+        hung_up.assert_not_called()
         switch.assert_called_once_with(f"Move {SEAT} to Fable 5.1?",
                                        "Its conversation goes on.", "Switch")
         self.assertEqual(config.load_session(self.cfg, SEAT)["orchestrator"], "fable")

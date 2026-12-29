@@ -5,6 +5,7 @@ the test.  No real tmux, server or seat.
 """
 
 import os
+import sys
 from unittest.mock import patch
 import unittest
 
@@ -19,11 +20,18 @@ class TmuxCallEnds(Sandbox):
         super().setUp()
         folder = self.root / "hung-bin"
         folder.mkdir()
-        (folder / "tmux").write_text(HUNG)
-        (folder / "tmux").chmod(0o755)
+        self.tmux = folder / "tmux"
+        self.tmux.write_text(HUNG)
+        self.tmux.chmod(0o755)
         self.stack.enter_context(patch.dict(
             os.environ, {"PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"}))
         self.stack.enter_context(patch.object(orch, "TMUX_CEILING", 0.5, create=True))
+
+    def test_a_hangup_of_the_callers_group_cannot_cut_a_reply_short(self):
+        self.tmux.write_text(f"#!{sys.executable}\nimport os\nprint(os.getpgrp())\n")
+        rc, group = orch.tmux_out("capture-pane", "-p", timeout=5)
+        self.assertEqual(rc, 0)
+        self.assertNotEqual(int(group), os.getpgrp())
 
     def test_a_call_without_a_timeout_ends_as_a_refusal(self):
         rc, out = orch.tmux_out("list-sessions", "-F", "#{session_name}")

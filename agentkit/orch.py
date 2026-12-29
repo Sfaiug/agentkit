@@ -1183,8 +1183,10 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         argv, env = in_slice(argv, unit, socket, env)
     timeout = TMUX_CEILING if timeout is None else timeout
     try:
+        # tmux handles SIGHUP itself and can exit successfully with half a reply.
+        # Keep requests out of the terminal's foreground group.
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors=errors,
-                              env=env, timeout=timeout, input=input)
+                              env=env, timeout=timeout, input=input, process_group=0)
     except OSError as exc:
         return 127, str(exc)
     except subprocess.TimeoutExpired:

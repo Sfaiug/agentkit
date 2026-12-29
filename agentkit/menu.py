@@ -4951,10 +4951,11 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepp
              else config.model_at(cfg, selection_of(cfg, name), model, "orchestrator"))
     fetch = None
     try:
-        fetch = Fetch(run)
-        wait(ready.wait, "switching", f"to {shown}")
-        if not asked:
-            return fetch.answer()
+        with _uninterruptible():
+            fetch = Fetch(run)
+            wait(ready.wait, "switching", f"to {shown}")
+            if not asked:
+                return fetch.answer()
         if not card(asked[0]):
             answered.set()
             return fetch.answer()
@@ -8261,7 +8262,8 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
 
     @_uninterruptible()
     def apply_once(shown_lines, shown_places):
-        terminal.frame("config", shown_lines, "", places=shown_places)
+        with suppress(OSError):
+            terminal.frame("config", shown_lines, "", places=shown_places)
         providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
         held, updated = {}, 0
         try:
