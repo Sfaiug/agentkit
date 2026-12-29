@@ -1579,19 +1579,14 @@ def upstream_sha(wt, ref):
         return None
     try:
         env = gitcall.base_env(wt)
-
-        def origin_url():
-            rc_u, out_u = gitcall.git_out(wt, "remote", "get-url", "origin", env=env)
-            return out_u if rc_u == 0 and out_u else None
-
-        url = origin_url()
-        if url is None:
+        url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
+        if not url.strip():
             return None
 
         def same_origin():
             # Recheck before any timeout retry and after ls-remote so a removed or renamed
             # origin cannot resolve "origin" as a nested ./origin repository.
-            if origin_url() != url:
+            if gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes) != url:
                 raise config.Error("origin changed")
 
         rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",

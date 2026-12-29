@@ -470,17 +470,16 @@ class Parked(unittest.TestCase):
 
     def test_parked_upstream_sha_accepts_only_a_full_sha(self):
         sha = "ab" * 20
-        with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")), \
-                patch.object(gitcall, "git", side_effect=AssertionError("no local rev")):
-            with patch.object(gitcall, "git_out", side_effect=AssertionError("invalid ref")), \
+        with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")):
+            with patch.object(gitcall, "git", side_effect=AssertionError("invalid ref")), \
                     patch.object(deliver, "remote_tip", side_effect=AssertionError("invalid ref")):
                 for bad in ("", None, "main", "upstream/main", "origin/", "origin/a..b", "origin/main*"):
                     self.assertIsNone(transitions.upstream_sha("/nowhere", bad))
                 self.assertIsNone(transitions.upstream_sha("", "origin/main"))
-            with patch.object(gitcall, "git_out", return_value=(2, "error: No such remote 'origin'")), \
+            with patch.object(gitcall, "git", side_effect=config.Error("No such remote 'origin'")), \
                     patch.object(deliver, "remote_tip", side_effect=AssertionError("no origin remote")):
                 self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
-            with patch.object(gitcall, "git_out", return_value=(0, "https://example.invalid/repo.git")) as origin:
+            with patch.object(gitcall, "git", return_value=b"https://example.invalid/repo.git\n") as origin:
                 with patch.object(deliver, "remote_tip", return_value=(1, sha, "fatal: no such repo")):
                     self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
                 with patch.object(deliver, "remote_tip", side_effect=gitcall.Stopped("timed out")):
@@ -500,12 +499,12 @@ class Parked(unittest.TestCase):
                     self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
                     self.assertTrue(callable(read.call_args.kwargs["before_retry"]))
                     self.assertEqual(origin.call_args.args, ("/nowhere", "remote", "get-url", "origin"))
-                    self.assertEqual(origin.call_args.kwargs["env"], env)
+                    self.assertEqual(origin.call_args.kwargs, {"env": env, "decode": bytes})
                 with patch.object(deliver, "remote_tip", return_value=(0, "ef" * 32, "")):
                     # a sha256 repository's 64-char oids count as an answer too
                     self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), "ef" * 32)
-            with patch.object(gitcall, "git_out", side_effect=[
-                    (0, "https://example.invalid/repo.git"), (2, "error: No such remote 'origin'")]), \
+            with patch.object(gitcall, "git", side_effect=[
+                    b"https://example.invalid/repo.git\n", config.Error("No such remote 'origin'")]), \
                     patch.object(deliver, "remote_tip", return_value=(0, sha, "")):
                 self.assertIsNone(transitions.upstream_sha("/nowhere", "origin/main"))
 

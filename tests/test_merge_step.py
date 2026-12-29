@@ -935,7 +935,8 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(sibling, "remote", "set-url", "origin", str(self.root / "missing"))
 
         with patch.object(gitcall, "fetch", side_effect=AssertionError("no fetch")):
-            with patch.dict(os.environ, GIT_DIR=str(sibling / ".git")):
+            with patch.dict(os.environ, GIT_DIR=str(sibling / ".git"), GIT_TRACE="1",
+                            GIT_TRACE2="1", GIT_TRACE_PERFORMANCE="1"):
                 self.assertEqual(transitions.upstream_sha(narrow, "origin/main"), moved)
                 self.assertEqual(transitions.upstream_sha(narrow, "origin/release/api"), moved)
                 self.assertIsNone(transitions.upstream_sha(narrow, "origin/release"))
