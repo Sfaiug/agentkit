@@ -12078,7 +12078,7 @@ def local_passes(state, dry_run, log):
     tick to the next loses its race.
     """
     from . import (alive, cores, gc, history, job as jobs, kept_count, logins, machine_setup,
-                   machines, night_review, nightly, retire, run, verification_service, waiter)
+                   machines, night_review, nightly, retire, run, verification_service, waiter, warm)
     providers, fetched = {}, set()
 
     def fetch_rules():
@@ -12104,6 +12104,9 @@ def local_passes(state, dry_run, log):
         # and the seats' passes below read its `live_at` this tick (`awaiting_live`).  The pass's
         # own gh calls fail on their own, and the next tick asks again.
         ("merge checks", lambda: after_merge_checks(state, dry_run, log), True),
+        # Up before the seats a reboot closed are back, though no menu was opened since: each event
+        # of theirs would else be looked at by a Python of its own, which reads every run.
+        ("warm server", lambda: config.session_records() and warm.start(), False),
         ("boot resume", lambda: resume_after_boot(config.load(), dry_run=dry_run, log=log), True),
         # The owner, 9 Nov 2026, removed seat sleeping: a seat stays open until the owner closes
         # it, whatever its rest and whatever memory reads.  One an older ak put to sleep comes

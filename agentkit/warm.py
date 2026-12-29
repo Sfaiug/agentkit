@@ -13,15 +13,15 @@ imports done.  The reader parses the runs before it forks the looker (`looker`),
 the same parse of each unchanged run.json (`parsed`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, a menu reads for itself, and
-starts a server behind its first frame (`start`) where an install is stamped -- only there can one
-tell its code is old (`update.outdated`).  A server leaves once the install is newer than its
-code, starting the next, or once its socket is not its own or its checkout is gone: an update
-never serves old code, and a dead server costs one slow open, never a broken one.  It stays one
-thread, so each fork is a whole copy of it: the reads, whose feature switches run in threads of
-their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
-for hours is what a busy host swaps out first, and a fork of it read it back page by page before
-it answered, most of a second.  The looker's client imports this file by its bare name, so
-nothing it takes from here imports agentkit.
+starts a server behind its first frame (`start`), as a tick does where there are seats, where an
+install is stamped -- only there can one tell its code is old (`update.outdated`).  A server leaves
+once the install is newer than its code, starting the next, or once its socket is not its own or
+its checkout is gone: an update never serves old code, and a dead server costs one slow open, never
+a broken one.  It stays one thread, so each fork is a whole copy of it: the reads, whose feature
+switches run in threads of their own, are the reader's, a process apart.  And it stays in memory
+(`_resident`): a server idle for hours is what a busy host swaps out first, and a fork of it read
+it back page by page before it answered, most of a second.  The looker's client imports this file
+by its bare name, so nothing it takes from here imports agentkit.
 """
 
 import os
@@ -86,7 +86,8 @@ def _start(repo):
 
 
 def start():
-    """A server for the menus to come, by the live checkout alone and where an install is stamped."""
+    """A server for the menus and seats' events to come, by the live checkout alone and where an
+    install is stamped."""
     from . import config, notify, update
     if notify.installed_at() and update.publishes():
         _start(str(config.REPO))
