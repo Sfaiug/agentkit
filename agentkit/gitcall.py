@@ -744,14 +744,14 @@ def checkout_state(wt):
     return head, branch, before
 
 
-def reset_checkout(wt, head, before, check=False):
+def reset_checkout(wt, head, before):
     """Discard tracked changes and only paths created since the checkout was recorded."""
-    git(wt, "reset", "--quiet", "--hard", head, "--", check=check)
+    git(wt, "reset", "--quiet", "--hard", head, "--", check=False)
     # `-ff` takes a nested Git repository a check or proof left behind too, unless it holds
     # a path `before` named.
-    new = sorted(p for p in set(dirty_paths(wt)) - before if not nested_holds(p, before))
+    new = sorted(p for p in set(dirty_paths(wt, check=True)) - before if not nested_holds(p, before))
     if new:
-        git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=check)
+        git(wt, "clean", "--quiet", "-ffd", "--", *(f":(literal){p}" for p in new), check=False)
 
 
 def writable_review_dirs(path, log):
@@ -1852,33 +1852,22 @@ def restore_probe_checkout(lp):
         if any("\n" in p or "\ufffd" in p for p in probe["before"]):
             raise config.Error(f"ambiguous saved paths for {label}; checkout recovery is still pending")
         before = {probe_decode(p.encode("utf-8")) for p in probe["before"]}
-    stopped = None
-    restored = False
-    try:
-        reset_checkout(lp.wt, "HEAD", before)
-    except Stopped as exc:
-        stopped = exc
-    try:
-        git(lp.wt, "checkout", "--quiet", branch or head, check=False)
-        if git(lp.wt, "rev-parse", "HEAD", check=False) != head:
-            git(lp.wt, "checkout", "--quiet", head, check=False)
-        restored = (git(lp.wt, "rev-parse", "HEAD", check=False) == head
-                    and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
-                                           "HEAD", check=False) == branch)
-                    and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
-                    and not (set(dirty_paths(lp.wt)) - before))
-        if not restored:
-            lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
-                   "cleanly; checkout recovery is still pending")
-    except Stopped as exc:
-        stopped = stopped or exc
-    if restored:
-        lp.state.pop("probe_checkout", None)
-        lp.write()
-    if stopped is not None:
-        raise stopped
+    # The saved branch may ignore output that only the probe commit can list.
+    reset_checkout(lp.wt, "HEAD", before)
+    git(lp.wt, "checkout", "--quiet", branch or head, check=False)
+    if git(lp.wt, "rev-parse", "HEAD", check=False) != head:
+        git(lp.wt, "checkout", "--quiet", head, check=False)
+    restored = (git(lp.wt, "rev-parse", "HEAD", check=False) == head
+                and (not branch or git(lp.wt, "symbolic-ref", "--quiet", "--short",
+                                       "HEAD", check=False) == branch)
+                and git_out(lp.wt, "diff", "--quiet", "HEAD", "--")[0] == 0
+                and not (set(dirty_paths(lp.wt, check=True)) - before))
     if not restored:
+        lp.log(f"WARN the probe of {label} did not restore {branch or head[:12]} "
+               "cleanly; checkout recovery is still pending")
         raise config.Error(f"could not restore the checkout after the probe of {label}")
+    lp.state.pop("probe_checkout", None)
+    lp.write()
 
 
 def run_depth():
