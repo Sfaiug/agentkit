@@ -1,7 +1,7 @@
 """A tick over a home whose runs are all settled leaves every run, seat and checkout as it was.
 
 A live Claude seat at its prompt, its plan with nothing open, has a checkout of a repository its
-GitHub account owns, with no pull request open, and five runs it launched with `ak run`, each
+GitHub account owns, with no pull request open, and five run records, each
 ended and handed back: one passed and merged, one failed with its rounds spent, one the owner
 stopped, one ended not needed and one passed with `--no-merge`.  After each of three ticks: the
 tick exited 0; every run's record and result.md are as they were, byte for byte, but for what
@@ -27,13 +27,6 @@ from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
 SEAT = {"AGENTKIT_SESSION": "acme"}
-# A fix's task words identify a given failing command, as for a follow-up or failed night.
-FIX = ("Your checkout starts on the target branch's tip, fetched when this run started. "
-       "ak checked the command below there before your first turn. "
-       "Fix the root cause so it passes, and show it "
-       "failing before the fix and passing afterwards in your summary. If only the owner can "
-       'decide, run `ak hand-in blocked "<question>"`.')
-
 
 # A refused or interrupted call can leave GitHub unchanged: null records its start.
 GH_EXITS = """#!/bin/sh
@@ -47,9 +40,34 @@ exit "$code"
 """
 
 
-def work(name):
-    """An executor's or fixer's turn that commits `name`."""
-    return {**fakeadapter.WORK, "write": {name: f"{name}\n"}, "commit": f"add {name}"}
+def settled(case, title, state, file=None, **fields):
+    """Keep local worktrees for the failed and unmerged work, just as a run does."""
+    run = f"20261104-1000-{title}"
+    now = time.time()
+    record = {"run_id": run, "title": title, "state": state, "repo": str(case.rig.path),
+              "launched_session": case.seat.name, "started_at": now - 600, "finished_at": now,
+              "pid": 99999999, "process_identity": None, "reported": True,
+              "silence_minutes": 20, "ceiling_hours": 6, "handed_back": now, **fields}
+    if file:
+        branch = f"ak/{title}"
+        head = case.rig.branch(branch, {f"{file}.txt": file}, push=bool(fields.get("merged")))
+        record.update(branch=branch, verdict=state.upper(), executor="opus", reviewer="astra",
+                      review=case.rig.review(head, state.upper()),
+                      round_summaries=[{"round": n + 1, "verdict": state.upper()}
+                                       for n in range(fields.get("rounds", 1))])
+        if fields.get("merged"):
+            url = case.gh.open_pr(case.rig, branch)
+            done = case.home.run("gh", "pr", "merge", url, "--squash", "--delete-branch", cwd=case.rig.path)
+            assert done.code == 0, done.out + done.err
+            case.rig.git("branch", "-D", branch)
+            record.update(pr=url, health={}, deployed=None)
+        else:
+            tree = case.home.path / ".agentkit/wt" / run
+            case.rig.git("worktree", "add", "-q", str(tree), branch)
+            record.update(worktree=str(tree))
+    case.home.write(f".agentkit/runs/{run}/run.json", record)
+    case.home.write(f".agentkit/runs/{run}/result.md", f"# {title}\n\n{state}\n")
+    return run
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -65,27 +83,13 @@ class SettledRuns(unittest.TestCase):
         cls.seat = Seat(home, "acme", cwd=cls.rig.path, record={"workers": ["opus", "astra"]},
                         planned=("true",))
         cls.seat_says("orch", "project", str(cls.rig.path))
-        cls.launch("Add retry file", ["work"], ["fail"])
-        cls.launch("Fix the docs", [{"final": "Not needed.",
-                                     "hand_in": [["not-needed", "it passes already"]]}], ["pass"],
-                   body=FIX + "\n")
-        cls.launch("Add web file", [work("web.txt")], ["pass"], "--no-merge")
-        cls.stopped()
-        # The final plan names the checkout so its merge can tick the line.
+        settled(cls, "add-retry-file", "fail", "retry", rounds=3)
+        settled(cls, "fix-the-docs", "not_needed")
+        settled(cls, "add-web-file", "pass", "web", no_merge=True)
+        settled(cls, "hold-it", "stopped")
         home.write(".agentkit/state/plan-acme.md", "")
         cls.seat_says("plan", "add", "the api file is in", "--check", "test -f api.txt")
-        cls.launch("Add api file", [work("api.txt")], ["pass"], "--no-merge", check="test -f api.txt")
-        # Publish the reviewed local work externally; the tick starts with a settled receipt.
-        directory = next(path for path in taskfile.runs(home) if path.name.endswith("-add-api-file"))
-        merged = json.loads((directory / "run.json").read_text())
-        cls.rig.git("push", "-q", "origin", merged["branch"])
-        url = cls.gh.open_pr(cls.rig, merged["branch"], author="acme")
-        done = home.run("gh", "pr", "merge", url, "--squash", "--delete-branch", cwd=cls.rig.path)
-        assert done.code == 0, done.out + done.err
-        cls.rig.git("worktree", "remove", "--force", merged["worktree"])
-        cls.rig.git("branch", "-D", merged["branch"])
-        merged.update(merged=True, no_merge=False, pr=url, health={}, deployed=None)
-        home.write(f".agentkit/runs/{directory.name}/run.json", merged)
+        settled(cls, "add-api-file", "pass", "api", merged=True)
         # the seat's plan, read, ticks its one line: the merge proved it
         cls.seat_says("plan")
         # the checkout has fetched since, which forgot the merged branch origin deleted
@@ -102,34 +106,6 @@ class SettledRuns(unittest.TestCase):
     def seat_says(cls, *args):
         done = cls.home.ak(*args, env=SEAT, cwd=cls.rig.path)
         assert done.code == 0, done.out + done.err
-
-    @classmethod
-    def launch(cls, title, claude, codex, *args, body="", check="true"):
-        """The seat runs a task in the foreground, its harnesses doing as scripted."""
-        cls.fakes["claude"].behave(*claude)
-        cls.fakes["codex"].behave(*codex)
-        task = taskfile.write(cls.home, cls.rig.path, title, done_when=(check,), body=body)
-        done = cls.home.ak("run", str(task), *args, env=SEAT, timeout=600)
-        assert done.code in (0, 1), done.out + done.err
-
-    @classmethod
-    def stopped(cls):
-        """A run the seat launched, which the owner stops while its first turn waits."""
-        go = cls.home.root / "go"
-        cls.fakes["claude"].behave({"sh": f"until [ -f {go} ]; do sleep 0.1; done",
-                                    **work("held.txt")})
-        before = cls.fakes["claude"].n
-        task = taskfile.write(cls.home, cls.rig.path, "Hold it", done_when=("true",))
-        running = cls.home.spawn("run", str(task), env=SEAT)
-        deadline = time.monotonic() + 300
-        while cls.fakes["claude"].n == before:
-            assert time.monotonic() < deadline and running.poll() is None, "the turn never began"
-            time.sleep(0.1)
-        run = next(run for run in taskfile.runs(cls.home) if run.name.endswith("-hold-it"))
-        done = cls.home.ak("run", "stop", run.name)
-        assert done.code == 0, done.out + done.err
-        go.touch()
-        running.wait(timeout=300)
 
     @classmethod
     def world(cls):

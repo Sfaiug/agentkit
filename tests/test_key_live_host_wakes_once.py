@@ -42,10 +42,7 @@ class LiveHostWakesOnce(unittest.TestCase):
                  "waiting_on": {"line": self.rig.slug}, "repo": str(self.rig.path),
                  "launched_session": self.seat.name, "pr": pr,
                  "executor": "opus", "reviewer": "astra",
-                 "review": {"executor": "opus", "reviewer": "astra",
-                            "executor_provider": "anthropic", "reviewer_provider": "openai",
-                            "verdict": "PASS", "returncode": 0, "done_when": True,
-                            "head_sha": sha, "tree_sha": self.rig.git("rev-parse", f"{sha}^{{tree}}")}}
+                 "review": self.rig.review(sha)}
         self.relative = f".agentkit/runs/{RUN}/run.json"
         self.home.write(self.relative, state)
         if other:

@@ -1,12 +1,10 @@
 """A job's receipt ends its wait, with its own hand-back as the seat's one notice.
 
-Black-box through AK_BIN: two real tasks, fake adapters and GitHub in acme/widget, and a
-seat that may be renamed after the hand-back but before the tick sees the ending.
+Black-box through AK_BIN. Stop a running job, or take it through the last scheduler pass
+with both tasks merged on the fixture's GitHub in acme/widget.
 """
 
 import json
-import os
-import shlex
 import sys
 import time
 import unittest
@@ -14,19 +12,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import REAL_TMUX, Home, boxable, owner, rerun_boxed
+from fixtures.akbin import REAL_TMUX, Home, boxable, rerun_boxed
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
-
-
-def wait_for(read, bound=120):
-    deadline = time.monotonic() + bound
-    while not (seen := read()):
-        if time.monotonic() > deadline:
-            raise AssertionError("job did not reach its expected state")
-        time.sleep(.1)
-    return seen
+from test_key_a_follow_up_is_no_plan_line import held
+from test_key_a_tick_over_settled_runs_changes_nothing import settled
+from test_key_run_in_order import wait_for
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -39,27 +31,23 @@ class WaitOnAJob(unittest.TestCase):
         self.seat = Seat(home, "acme", cwd=self.rig.path,
                          planned=("test -f alpha.txt", "test -f beta.txt"),
                          record={"workers": ["opus"], "reviewers": ["astra"]})
-        # Two held slots give this seat room to launch a two-task job.
-        for name in ("api", "docs"):
-            run_id = f"20261104-0900-fix-{name}"
-            home.write(f".agentkit/runs/{run_id}/run.json", {
-                "run_id": run_id, "launched_session": "acme", "state": "running",
-                "slot_started_at": time.time(), "slot_waiting": False, **owner(os.getpid())})
-        fakes = fakeadapter.install(home, claude="work", codex="pass")
-        release = fakes["claude"].dir / "release"
-        self.release = release
-        hold = (f"for i in $(seq 1200); do [ -f {shlex.quote(str(release))} ] && break; "
-                "sleep .1; done")
-        fakes["claude"].behave(*({**fakeadapter.WORK, "write": {f"{name}.txt": name},
-                                  "sh": hold} for name in ("alpha", "beta")))
+        self.fakes = fakeadapter.install(home, claude=held(home.root / "adapters/hold", fakeadapter.WORK),
+                                         codex="pass")
+
+    def launch(self):
+        home = self.home
+        self.seat.hold_slots()
         tasks = [taskfile.write(home, self.rig.path, f"Add {name} file",
                                 done_when=(f"test -f {name}.txt",)) for name in ("alpha", "beta")]
         launched = home.ak("run", *map(str, tasks), "--bg", "--parallel", "1",
                            env={"AGENTKIT_SESSION": self.seat.name})
         self.assertEqual(launched.code, 0, launched.out + launched.err)
         self.directory, = (home.path / ".agentkit/jobs").iterdir()
-        wait_for(lambda: fakes["claude"].n)
-        waited = home.ak("wait", self.directory.name, env={"AGENTKIT_SESSION": self.seat.name})
+        wait_for(lambda: self.fakes["claude"].n)
+        self.start_wait()
+
+    def start_wait(self):
+        waited = self.home.ak("wait", self.directory.name, env={"AGENTKIT_SESSION": self.seat.name})
         self.assertEqual((waited.code, waited.out),
                          (0, f"acme: waiting on job {self.directory.name}\n"), waited.err)
         self.assertEqual((self.wait()["kind"], self.wait()["on"]),
@@ -83,9 +71,20 @@ class WaitOnAJob(unittest.TestCase):
                 if line.startswith("job ") or "your wait is over" in line]
 
     def finish(self):
-        self.release.touch()
-        wait_for(lambda: self.job().get("finished_at"))
-        wait_for(lambda: self.job().get("card_sent") or self.job().get("handback_pending"))
+        """Start at the last scheduler pass, both merges in and the job still unfinished."""
+        job = "20261104-1000-add-alpha"
+        self.directory = self.home.path / ".agentkit/jobs" / job
+        tasks = []
+        for name in ("alpha", "beta"):
+            run = settled(self, f"add-{name}-file", "pass", name, merged=True, job_id=job)
+            tasks.append({"name": f"{name}.md", "state": "merged", "run_id": run})
+        self.home.write(self.directory / "job.json", {
+            "job_id": job, "seat": self.seat.name, "tasks": tasks, "parallel": 1,
+            "started_at": time.time() - 60, "finished_at": None})
+        self.start_wait()
+        done = self.home.ak("run", "resume", job)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertTrue(self.job().get("finished_at"))
         self.assertEqual([task["state"] for task in self.job()["tasks"]], ["merged", "merged"])
         self.assertEqual([pr["state"] for pr in self.gh.prs()], ["MERGED", "MERGED"])
 
@@ -128,6 +127,7 @@ class WaitOnAJob(unittest.TestCase):
         self.assert_handback_once()
 
     def test_a_job_stopped_without_a_handback_gets_one_wait_line(self):
+        self.launch()
         done = self.home.ak("run", "stop", self.directory.name,
                             env={"AGENTKIT_SESSION": self.seat.name})
         self.assertEqual(done.code, 0, done.out + done.err)
