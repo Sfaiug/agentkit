@@ -1,7 +1,6 @@
 """Every help entry has one shape, and a nested entry is chosen by the word right after the verb.
 
-Each of the 41 entries (the 18 verbs and the sub-verbs of hand-in, run, orch, notify and
-browser) prints its purpose, a blank line, its usage, any more it has to say, and an `Example:`
+Each entry prints its purpose, a blank line, its usage, any more it has to say, and an `Example:`
 of its own form last, each block once and apart, for `-h` and `--help` alike.  A model reads
 the usage to learn which flags exist, so the flags each command takes are pinned, and the lines
 the spec quotes are pinned exactly.  `ak run status -h` is the status entry, but a sub-verb's name
@@ -11,6 +10,7 @@ Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/a
 this test fails against `/bin/false`.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import re
 import sys
 from pathlib import Path
@@ -68,11 +68,15 @@ def blocks(out):
 class Entries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        def both_flags(entry):
+            return entry, [cls.home.ak(*entry.split(), flag) for flag in ("--help", "-h")]
+
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         before = cls.home.tree()
-        cls.helped = {entry: [cls.home.ak(*entry.split(), flag) for flag in ("--help", "-h")]
-                      for entry in ENTRIES}
+        # Help is read-only. Serial interpreter starts can exhaust the file's budget under load.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cls.helped = dict(pool.map(both_flags, ENTRIES))
         cls.written = before != cls.home.tree()
         cls.listing = cls.home.ak("--help").out
 
