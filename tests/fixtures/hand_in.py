@@ -64,15 +64,18 @@ def followups_in(text):
 def proof(workspace=None, path="deliverable"):
     """A fixture finding's proof: failing until a later commit changes the cited file, so a replay
     after a fix reads fixed; outside a repository of its own, a command that always fails."""
+    failed = {"run": "echo 'fixture evidence'; exit 1", "returncode": 1, "output": "fixture evidence\n"}
+    if not workspace or not (Path(workspace) / ".git").exists():
+        return failed
     try:
         top, head = subprocess.run(["git", "-C", str(workspace), "rev-parse", "--show-toplevel", "HEAD"],
                                    capture_output=True, text=True, check=True).stdout.split()
     except (subprocess.CalledProcessError, OSError, ValueError):
         top = head = None
-    if workspace and head and Path(top).resolve() == Path(workspace).resolve():
+    if head and Path(top).resolve() == Path(workspace).resolve():
         return {"run": f"if git diff --quiet {head} HEAD -- {shlex.quote(path)}; then exit 1; fi",
                 "returncode": 1, "output": ""}
-    return {"run": "echo 'fixture evidence'; exit 1", "returncode": 1, "output": "fixture evidence\n"}
+    return failed
 
 
 def records(text, workspace=None):
@@ -141,10 +144,10 @@ def submitting(fake):
     return call
 
 
-def write(out):
+def write(out, env=os.environ):
     # Only a worker's own file is reachable, even when its test inherited another turn's env.
     out = Path(out)
-    file = os.environ.get(hand_in.ENV)
+    file = env.get(hand_in.ENV)
     if file != str((out / hand_in.FILE).resolve()) or not (out / "final.md").exists():
         return
     if hand_in.read(file).closing:

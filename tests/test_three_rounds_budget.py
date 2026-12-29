@@ -2,20 +2,19 @@
 
 Entirely offline fixture state."""
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 import io
-import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.hand_in import finding_count, reported, scripted, stateful
-from agentkit import config, gate, gitcall, host, notify, prompts, roundloop, run, status, stop, transitions, turns, worker
+from fixtures.hand_in import finding_count, proof, reported
+from fixtures.rounds import ScriptedRuns
+from agentkit import config, gitcall, notify, prompts, roundloop, run, status, transitions, turns, worker
 from agentkit import record
 
 
@@ -37,101 +36,25 @@ def grouped(*counts):
         blocks.append(f"### Pattern {n}\n{items}\n")
     return "VERDICT: FAIL\n\n## Findings\n" + "\n".join(blocks)
 
-# One fake harness for every model in the catalogue: it never leaves the fixture directory,
-# records each prompt it was given, and answers reviews from a plan the test writes.
-ADAPTER = '''import json, os, pathlib, sys
-root = pathlib.Path(os.environ["V5L_FIXTURE"])
-if sys.argv[1] == "usage":
-    print(json.dumps({"meters": [{"name": "weekly", "used": 0}]}))
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
-assert sys.argv[1] == "run", sys.argv
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-role = "reviewer" if prompt.startswith("You are the reviewer") else "executor"
-with (root / "calls.jsonl").open("a") as fh:
-    fh.write(json.dumps({"role": role, "prompt": prompt, "session": sys.argv[7:]}) + "\\n")
-deliverable = pathlib.Path(sys.argv[4], "deliverable")
-if role == "executor":
-    if (root / "break-donewhen").exists():
-        deliverable.unlink(missing_ok=True)
-    else:
-        deliverable.write_text("fixture work\\n")
-    (out / "final.md").write_text("## Summary\\nFixture work.")
-else:
-    plan = json.loads((root / "reviews.json").read_text())
-    answer = plan.pop(0) if len(plan) > 1 else plan[0]
-    (root / "reviews.json").write_text(json.dumps(plan))
-    (out / "final.md").write_text(answer)
-    (out / "session_id").write_text("session-" + role)
-    if answer.startswith("HTTP "):
-        sys.exit(1)
-(out / "session_id").write_text("session-" + role)
-'''
 
-
-class BudgetRuns(unittest.TestCase):
+class BudgetRuns(ScriptedRuns):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5l-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
-        self.stack.enter_context(patch.object(worker, "kill_marked", return_value=True))
-        self.stack.enter_context(patch.object(stop, "marker_pids", return_value=[]))
-        self.stack.enter_context(patch.object(run.orch, "stop_scope"))
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
-            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
-            "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "TMUX": "", "NO_COLOR": "1",
-            "PYTHONDONTWRITEBYTECODE": "1", config.ADAPTER_DIR_ENV: str(adapters),
-            "V5L_FIXTURE": str(self.root)}))
-        # Nothing outside the fixture is reachable: no tmux server, harness, GitHub or Discord.
-        self.script(self.bin / "tmux", '''import sys
-assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
-sys.exit(1)
-''')
-        for executable in ("gh", "claude", "codex", "muse"):
-            self.script(self.bin / executable, 'raise AssertionError("external call forbidden")\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub call")))
-        self.stack.enter_context(patch.object(notify, "post", side_effect=AssertionError("Discord")))
+        super().setUp()
         self.stack.enter_context(patch.object(notify, "shaped", return_value=0))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
-        self.stack.enter_context(patch.object(gate, "SLOT_POLL", .01))
-        config.ensure_dirs()
-        self.cfg = config.load()
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", ADAPTER)
-        workers = self.cfg["defaults"]["workers"]
-        self.executor = workers[0]
-        self.reviewer = next(name for name in workers if config.model(self.cfg, name)["provider"] !=
-                             config.model(self.cfg, self.executor)["provider"])
         self.task = self.root / "task.md"
         self.stack.enter_context(redirect_stdout(io.StringIO()))
+        # Every scratch finding has the same constant proof, even the 42-site reviews.
+        actual, evidence = prompts.proof_on, None
 
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
+        def replay(lp, cmd, *args, **kwargs):
+            nonlocal evidence
+            self.assertTrue(lp.scratch)
+            self.assertEqual(cmd, proof()["run"])
+            if evidence is None:
+                evidence = actual(lp, cmd, *args, **kwargs)
+            return evidence.copy()
 
-    def reviews(self, *answers):
-        (self.root / "reviews.json").write_text(json.dumps(list(answers)))
+        self.stack.enter_context(patch.object(prompts, "proof_on", replay))
 
     def launch(self, rounds=3, *flags):
         """One scratch run, so the loop is the only thing under test: no repo, branch or PR."""
@@ -145,11 +68,6 @@ sys.exit(1)
     def rescope_off(self):
         """A review of forty-two findings goes on as before `rescope_findings` ended it."""
         (config.HOME / config.CONFIG_NAME).write_text("rescope_findings = 0\n")
-
-    def calls(self, role=None):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if role is None or row["role"] == role]
 
     def log(self, directory):
         return (directory / "log.txt").read_text()
@@ -214,7 +132,7 @@ sys.exit(1)
         # round has left it saying exactly the same thing: the run ends `blocked` at round 2
         # instead of spending its third.  Only the final state moved; a failing done-when
         # still buys no round, which `extend` itself is held to below.
-        (self.root / "break-donewhen").touch()
+        self.execute = lambda deliverable: deliverable.unlink(missing_ok=True)
         self.reviews(fail(3), fail(2), fail(1))
         code, directory, state = self.launch(rounds=3)
         self.assertEqual(code, 1, self.log(directory))
@@ -427,7 +345,8 @@ sys.exit(1)
         wide = fail(2, note=first) + "\n" + fail(40, note="y" * 300).split("## Findings\n", 1)[1]
         self.rescope_off()
         # the last round of the budget is the one whose reviewer had to be retried
-        self.reviews(fail(42, note="earlier"), "HTTP 503 Service Unavailable\n", wide, PASS)
+        self.reviews(fail(42, note="earlier"),
+                     {"code": 1, "text": "HTTP 503 Service Unavailable\n"}, wide, PASS)
         with patch.object(run.time, "sleep"):
             code, directory, state = self.launch(rounds=2)
         self.assertEqual((code, state["state"]), (1, "fail"), self.log(directory))

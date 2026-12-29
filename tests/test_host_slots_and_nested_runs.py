@@ -19,6 +19,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import meter
 from agentkit import config, gate, handback, host, job as jobs, menu, notify, orch, run, status, watch
 from agentkit import record
 
@@ -35,12 +36,6 @@ def held(root):
     raise SystemExit("the test that holds this fixture is gone")
 '''
 ADAPTER = HELD + r'''import json, os, pathlib, sys
-if sys.argv[1] == "usage":
-    print('{"meters":[{"name":"weekly","used":0}]}')
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
 assert sys.argv[1] == "run", sys.argv
 out = pathlib.Path(sys.argv[6])
 root = pathlib.Path(os.environ["V5AM_FIXTURE"])
@@ -116,7 +111,10 @@ class Slots(unittest.TestCase):
             self.script(self.bin / name, 'raise AssertionError("external call forbidden")\n')
         self.cfg = config.load()
         for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / (harness + ".sh"), ADAPTER)
+            adapter = adapters / (harness + ".sh")
+            meter(adapter)
+            stateful(adapter, self.root)
+            self.script(adapters / (harness + ".sh.py"), ADAPTER)
         self.executor = self.cfg["defaults"]["workers"][0]
         self.reviewer = next(name for name in self.cfg["defaults"]["workers"]
                              if config.model(self.cfg, name)["provider"] !=
@@ -296,11 +294,14 @@ class Slots(unittest.TestCase):
         second_proc = self.launch("two")
         second, _ = self.receipt("two", "queued")
         self.launch("three")
-        self.receipt("three", "queued")
+        third, _ = self.receipt("three", "queued")
         second_proc.terminate()
         second_proc.wait()
         self.release(first)
-        time.sleep(.15)
+        # Give the live waiter a poll after the slot frees, however long that takes.
+        last = gate.slot_queue()[0]
+        self.wait(lambda: gate.slot_queue()[0] != last or len(self.calls()) > 1)
+        self.assertEqual(gate.slot_queue()[2], [second.name, third.name])
         self.assertEqual(len(self.calls()), 1)  # a live waiter cannot jump a dead one
         self.recover()
         self.started("two")

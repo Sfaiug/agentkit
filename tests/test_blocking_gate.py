@@ -16,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,9 +23,10 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.sandbox import account_home
 from agentkit import config, gitcall, hand_in, prompts, run, stop, transitions, turns, worker
-from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import fixture_workers, local_adapters
 
 
 def finding(site, what, command):
@@ -38,16 +38,17 @@ def quoted(site, what, quote):
 
 
 def probe(expression):
-    return "python3 -c " + shlex.quote(f"import api; raise SystemExit(0 if ({expression}) else 7)")
+    return "python3 -S -c " + shlex.quote(f"import api; raise SystemExit(0 if ({expression}) else 7)")
 
 
 class BlockingGate(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-gate-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        fixture_workers(self.stack)
         self.stack.enter_context(account_home(self.root))
         self.stack.enter_context(patch.dict(os.environ, {
             "HOME": str(self.root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -57,7 +58,7 @@ class BlockingGate(unittest.TestCase):
         for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
         for module, name, value in (
-                (worker, "auth_ok", (True, "fixture")), (worker, "marked_pids", []),
+                (worker, "marked_pids", []),
                 (worker, "kill_marked", True), (stop, "marker_pids", []), (run.orch, "stop_scope", None),
                 (turns, "note_turn_meters", None), (transitions, "history_role_tokens", None),
                 (turns, "memory_cap_note", None), (run.history, "update_run", None)):
@@ -79,24 +80,17 @@ class BlockingGate(unittest.TestCase):
         self.head = run.git(self.wt, "rev-parse", "HEAD")
         self.directory = self.root / "run"
         self.directory.mkdir()
-        self.plan = self.root / "plan.json"
-        adapter = self.root / "adapter"
-        body = f'''import json, pathlib, subprocess, sys
-plan = pathlib.Path({str(self.plan)!r})
-rows = json.loads(plan.read_text())
-row = rows.pop(0) if len(rows) > 1 else rows[0]
-plan.write_text(json.dumps(rows))
-for args in row.get("commands", []) + [["done"]]:
-    subprocess.run([sys.executable, {str(REPO / "bin/ak")!r}, "hand-in", *args], check=True)
-out = pathlib.Path(sys.argv[6])
-(out / "final.md").write_text("Handed in.")
-(out / "session_id").write_text("fixture-session")
-'''
-        adapter.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        adapter.chmod(0o755)
-        stateful(adapter, self.root, {m["harness"] for m in self.cfg["models"].values()})
-        self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(self.root)}))
+
+        def reviewer(cmd, env):
+            with patch.dict(os.environ, {hand_in.ENV: env[hand_in.ENV]}):
+                for args in (*self.commands, ["done"]):
+                    self.assertEqual(hand_in.main(args), 0)
+            (Path(cmd[6]) / "final.md").write_text("Handed in.")
+            return 0, "fixture-session"
+
+        adapter = self.root / "reviewer"
         self.stack.enter_context(patch.object(config, "adapter", return_value=adapter))
+        local_adapters(self, {str(adapter)}, reviewer)
         state = {"run_id": "gate-fixture", "title": "Later rounds", "state": "running", "base": "main",
                  "base_sha": self.base, "branch": "ak/fix-api", "rounds": 3, "executor": "opus",
                  "reviewer": "astra", "round_summaries": [], "repo": str(self.wt), "worktree": str(self.wt)}
@@ -123,7 +117,7 @@ out = pathlib.Path(sys.argv[6])
     def review(self, *commands, record=True, ok=True):
         """One review round: the scripted reviewer hands in `commands`, then done."""
         self.lp.rnd += 1
-        self.plan.write_text(json.dumps([{"commands": commands}]))
+        self.commands = commands
         verdict = run.review(self.lp, "## Summary\nFixture", ok,
                              "$ true\n[exit 0]" if ok else "$ false\n[exit 1]", record=record)
         self.assertEqual(run.git(self.wt, "rev-parse", "HEAD"), self.head)
@@ -582,4 +576,5 @@ out = pathlib.Path(sys.argv[6])
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

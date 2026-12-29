@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
 from agentkit import config, deliver as delivery, gate, gc, gitcall, handback, host, land, notify, roundloop, run, transitions, usage, watch
@@ -134,7 +135,7 @@ def make_loop(root, wt, rounds=3, spent=1, cfg=None):
 
 class MergeStep(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-merge-step-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-merge-step-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
@@ -1370,4 +1371,5 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

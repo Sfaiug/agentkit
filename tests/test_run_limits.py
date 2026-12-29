@@ -7,7 +7,6 @@ git's and gh's only for the call a fixture never answers; old task keys are igno
 """
 
 from contextlib import ExitStack, contextmanager, redirect_stdout
-import inspect
 import io
 from itertools import count
 import json
@@ -24,7 +23,9 @@ from unittest.mock import MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.akbin import rerun_on_tmpfs
 from fixtures.clock import Clock
+from fixtures.rounds import fixture_workers
 from fixtures.sandbox import account_home
 from fixtures.hand_in import scripted, stateful
 from fixtures.relaunch import relaunched
@@ -35,23 +36,8 @@ from agentkit import record as run_record
 from agentkit import task as taskfile
 
 URL = "https://github.com/fixture/repo/pull/7"
-
-def stops(root, tool, args):
-    """Does the fixture `tool` never answer this call: do its words hold, in a row, the words
-    `slow-<tool>` names?  The git shim and the fake gh run this same function."""
-    marker = Path(root) / f"slow-{tool}"
-    want = marker.read_text().split() if marker.exists() else []
-    return bool(want) and any(args[i:i + len(want)] == want for i in range(len(args) - len(want) + 1))
-
-
-# a git that stops on whatever `slow-git` names, and is the real git for everything else
-GIT_SHIM = f'''import os, sys, time
-from pathlib import Path
-{inspect.getsource(stops)}
-if stops(os.environ["LIMITS_FIXTURE"], "git", sys.argv[1:]):
-    time.sleep(60)
-os.execv(REAL_GIT, ["git"] + sys.argv[1:])
-'''
+TOOL_LIMIT = .01
+KILLED = f"was killed after {TOOL_LIMIT:g}s"
 
 ADAPTER = '''import json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(os.environ["LIMITS_FIXTURE"])
@@ -92,15 +78,10 @@ subprocess.run(["git", "-C", str(workspace), "commit", "-qm", "work %s" % call],
 (out / "final.md").write_text("## Summary\\nwrote work.txt on call %s\\n" % call)
 '''
 
-GH = "from pathlib import Path\n" + inspect.getsource(stops) + '''
-import json, os, pathlib, sys, time
+GH = '''import json, os, pathlib, sys
 root = pathlib.Path(os.environ["LIMITS_FIXTURE"])
 url = "https://github.com/fixture/repo/pull/7"
 args = sys.argv[1:]
-with (root / "gh.jsonl").open("a") as fh:
-    fh.write(json.dumps(args) + "\\n")
-if stops(root, "gh", args):
-    time.sleep(60)                        # this verb is the one that never answers
 refuse = (root / "prompt-gh").read_text().split() if (root / "prompt-gh").exists() else []
 if refuse and args[:len(refuse)] == refuse:
     sys.stderr.write("gh: prompts are disabled; run `gh auth login` to authenticate\\n")
@@ -131,11 +112,12 @@ class Limits(unittest.TestCase):
     """One git repository, fake adapters, a fake gh, and no network anywhere."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5f-", dir=REPO)
+        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5f-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        fixture_workers(self.stack)
         self.stack.enter_context(account_home(self.root, places=(self.root,)))
         # what is checked here is not the change: its base proof is test_regression_fails_before's
         self.stack.enter_context(patch.object(roundloop, "needs_base_proof", return_value=False))
@@ -182,11 +164,11 @@ class Limits(unittest.TestCase):
         self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=False))
         self.stack.enter_context(patch.object(gc, "schedule_gc"))
         # the retry backoff is minutes long and has nothing to do with what is under test here.
-        # Only the run's own waits are faked (run.py's, its turns' and its delivery's): with
+        # Only the run's own waits are faked, including a remote tool's retry: with
         # every sleep in the process gone, the waits that stop a box spin, and a mock keeps a
         # record of each turn of the spin.
         self.sleep = MagicMock()
-        for module in (run, turns, deliver):
+        for module in (run, turns, deliver, gitcall):
             self.stack.enter_context(patch.object(module, "time", Clock(self.sleep)))
         self.stack.enter_context(patch.object(host, "host_readings", return_value={
             "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
@@ -228,27 +210,34 @@ class Limits(unittest.TestCase):
         self.remote, self.work = remote, work
         return work
 
-    def git_shim(self):
-        """Put a `git` on PATH that stops on whatever `slow-git` names, git otherwise."""
-        shim = self.root / "shim"
-        shim.mkdir(exist_ok=True)
-        self.script(shim / "git", GIT_SHIM.replace("REAL_GIT", repr(shutil.which("git"))))
-        return patch.dict(os.environ, {"PATH": f"{shim}:{os.environ['PATH']}"})
-
     @contextmanager
-    def stops_after(self, seconds):
-        """Kill each git or gh call a fixture never answers (`stops`) after `seconds`.  Every
-        other call keeps TOOL_CAP: on a loaded host any git can take seconds, and a short cap
-        on all of them stops whichever ran slowest instead of the one under test."""
-        real = gitcall.tool_run
+    def slow_tools(self):
+        """Only the armed command gets a hanging executable and a short real deadline."""
+        slow = self.root / "sleeper"
+        self.script(slow, 'import time\ntime.sleep(60)\n')
+        real, capped = gitcall.tool_run, gitcall.run_capped
+        stalled = []
 
         def tool_run(cmd, cwd=None, timeout=None, env=None, **kw):
-            if stops(self.root, cmd[0], cmd[1:]):
-                timeout = seconds
-            return real(cmd, cwd=cwd, timeout=timeout, env=env, **kw)
+            marker = self.root / f"slow-{cmd[0]}"
+            want = marker.read_text().split() if marker.exists() else []
+            if not want or not any(cmd[i:i + len(want)] == want for i in range(1, len(cmd))):
+                return real(cmd, cwd=cwd, timeout=timeout, env=env, **kw)
+
+            def launch(argv, timeout, **options):
+                # A rebase first asks git config for its attributes file.
+                if argv == cmd:
+                    stalled.append(argv)
+                    options["executable"] = slow
+                elif timeout == TOOL_LIMIT:
+                    timeout = gitcall.local_cap()
+                return capped(argv, timeout=timeout, **options)
+
+            with patch.object(gitcall, "run_capped", launch):
+                return real(cmd, cwd=cwd, timeout=TOOL_LIMIT, env=env, **kw)
 
         with patch.object(gitcall, "tool_run", tool_run), patch.object(run, "tool_run", tool_run):
-            yield
+            yield stalled
 
     def stopped_run(self, name, **extra):
         """A receipt for a run that stopped, with just enough state to report on."""
@@ -442,13 +431,13 @@ class Limits(unittest.TestCase):
         for tool in ("git", "gh"):
             self.script(slow / tool, 'import time\ntime.sleep(60)\n')
         with patch.dict(os.environ, {"PATH": f"{slow}:{os.environ['PATH']}"}), \
-                patch.object(gitcall, "TOOL_CAP", 1):
+                patch.object(gitcall, "TOOL_CAP", TOOL_LIMIT):
             # a stop is never handed back as an exit code: git_out raises Stopped with the remedy
             with self.assertRaises(run.Stopped) as stopped_call:
                 run.git_out(self.work, "fetch", "origin")
-            self.assertIn("was killed after 1s", str(stopped_call.exception))
+            self.assertIn(KILLED, str(stopped_call.exception))
             self.assertIn("the remote did not answer", str(stopped_call.exception))
-            with self.assertRaisesRegex(config.Error, "was killed after 1s"):
+            with self.assertRaisesRegex(config.Error, KILLED):
                 run.git(self.work, "fetch", "origin")
             self.assertIsNone(gitcall.gh(self.root, "api", "user")[0])
             self.assertIn("the remote did not answer", gitcall.gh(self.root, "api", "user")[1])
@@ -718,13 +707,13 @@ class Limits(unittest.TestCase):
         self.repo()
         (self.root / "slow-gh").write_text("repo view")      # the rights check never answers
         task = self.task(["true"])
-        with self.stops_after(5):
+        with self.slow_tools():
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
         self.assertEqual(code, 1)
         self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
         self.assertTrue(state["merge_failed"])              # so `ak run merge` will take it
         self.assertFalse(state.get("merged"))
-        self.assertIn("was killed after 5s", state["merge_note"])
+        self.assertIn(KILLED, state["merge_note"])
         result = (directory / "result.md").read_text()
         self.assertIn("the remote did not answer", result)
         self.assertIn(f"retry delivery: ak run merge {directory.name}", result)
@@ -750,12 +739,12 @@ class Limits(unittest.TestCase):
         run.git(state["repo"], "branch", state["branch"], state["delivery_sha"])
         run.git(state["repo"], "worktree", "add", state["worktree"], state["branch"])
         (self.root / "slow-gh").write_text("pr view")
-        with self.stops_after(5), redirect_stdout(io.StringIO()):
+        with self.slow_tools(), redirect_stdout(io.StringIO()):
             self.assertEqual(run.main(["merge", directory.name]), 1)
         state = run_record.read_state(directory)
         self.assertEqual(state["state"], "pass")
         self.assertTrue(state["merge_failed"])              # still retryable, not a dead end
-        self.assertIn("was killed after 5s", state["merge_note"])
+        self.assertIn(KILLED, state["merge_note"])
         self.assertIn("the remote did not answer", (directory / "result.md").read_text())
         (self.root / "slow-gh").unlink()
         with redirect_stdout(io.StringIO()):
@@ -783,8 +772,8 @@ class Limits(unittest.TestCase):
         slow.mkdir()
         self.script(slow / "git", 'import time\ntime.sleep(60)\n')
         with patch.dict(os.environ, {"PATH": f"{slow}:{os.environ['PATH']}"}), \
-                patch.object(gitcall, "local_cap", return_value=1):
-            with self.assertRaisesRegex(config.Error, "was killed after 1s"):
+                patch.object(gitcall, "local_cap", return_value=TOOL_LIMIT):
+            with self.assertRaisesRegex(config.Error, KILLED):
                 run.git(self.work, "remote", check=False)
 
     # --- 9: a stop leaves work somebody can pick up, and always says so ---------------
@@ -797,7 +786,7 @@ class Limits(unittest.TestCase):
         # verification reaches first (review runs it before the reviewer turn).
         self.plan({"move_origin": 1, "arm_git_on_review": 1, "arm_git": "ls-files --others"})
         task = self.task(["true"], rounds=2)
-        with self.git_shim(), self.stops_after(5):
+        with self.slow_tools():
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
 
         self.assertEqual(code, 1)
@@ -806,7 +795,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(state["state"], "exhausted")
         self.assertTrue(state.get("review_pending"))
         self.assertTrue(run.needs_recovery(state))
-        self.assertIn("was killed after 5s", state["error"])
+        self.assertIn(KILLED, state["error"])
         self.assertTrue(state["round_summaries"])
         self.assertIn("--- merge: rebasing", (directory / "log.txt").read_text())
         result = (directory / "result.md").read_text()
@@ -868,7 +857,7 @@ class Limits(unittest.TestCase):
         # the report itself runs git; a git that has stopped must not stop the report too
         directory, state = self.stopped_run("20260914-1200-stopped")
         (self.root / "slow-git").write_text("diff --stat")
-        with self.git_shim(), self.stops_after(1):
+        with self.slow_tools():
             run.record_result(directory, state)
         result = (directory / "result.md").read_text()
         self.assertIn("## Why this run stopped", result)
@@ -901,16 +890,15 @@ class Limits(unittest.TestCase):
         self.repo()
         path = self.root / "task.md"
         (self.root / "slow-git").write_text("--show-toplevel")
-        with self.git_shim(), self.stops_after(1):
+        with self.slow_tools():
             # a task that names its repo never asks git in the first place
             self.assertEqual(run.task_repo({"repo": str(self.work)}, path), self.work)
             self.assertIsNone(run.task_repo({"repo": "none"}, path))
             # and one that does not must not be handed a scratch workspace by a stopped git
-            with self.assertRaisesRegex(config.Error, "was killed after 1s"):
+            with self.assertRaisesRegex(config.Error, KILLED):
                 run.task_repo({}, path)
         (self.root / "slow-git").unlink()
-        with self.git_shim():                 # the same call, answering again
-            self.assertTrue(Path(run.task_repo({}, path)).is_dir())
+        self.assertTrue(Path(run.task_repo({}, path)).is_dir())
 
     def test_v5f_a_refused_gh_prompt_stops_the_delivery_like_a_timeout(self):
         self.repo()
@@ -941,9 +929,10 @@ class Limits(unittest.TestCase):
         tip = run.git(self.work, "rev-parse", "origin/main^{commit}")
         self.plan({"arm_git_on_review": 1, "arm_git": f"rebase {tip}"})
         task = self.task(["true"])
-        with self.git_shim(), self.stops_after(2):
+        with self.slow_tools() as stalled:
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
 
+        self.assertEqual([cmd[3:] for cmd in stalled], [["rebase", tip]])
         self.assertEqual(code, 1)
         self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
         self.assertTrue(state["merge_failed"])              # so `ak run merge` will take it
@@ -953,7 +942,7 @@ class Limits(unittest.TestCase):
         self.assertFalse(list(directory.glob("round-*/rebase-fixer")))
         text = (directory / "log.txt").read_text()
         self.assertNotIn("conflicted", text)
-        self.assertIn("was killed after 2s", text)          # the remedy, in log.txt
+        self.assertIn(KILLED, text)     # the remedy, in log.txt
         self.assertIn("the remote did not answer", text)
         self.assertIn("aborted the stopped rebase", text)
         # the worktree is back on the branch head: no rebase state, the work intact
@@ -961,7 +950,7 @@ class Limits(unittest.TestCase):
         self.assertFalse(gitcall.in_progress(wt, "rebase"))
         self.assertEqual((wt / "work.txt").read_text(), "executor call 1\n")
         result = (directory / "result.md").read_text()
-        self.assertIn("was killed after 2s", result)        # and in result.md
+        self.assertIn(KILLED, result)   # and in result.md
         self.assertIn("the remote did not answer", result)
         self.assertIn(f"retry delivery: ak run merge {directory.name}", result)
 
@@ -1056,7 +1045,7 @@ class Limits(unittest.TestCase):
         for verb in ("fetch origin", "push"):
             # Delivery fails after verification's own fetch and the review have passed.
             self.plan({"arm_git_on_review": len(self.calls("reviewer")) + 1, "arm_git": verb})
-            with self.git_shim(), self.stops_after(2):
+            with self.slow_tools():
                 code, directory, state = self.launch(str(task), "--exec", "opus", "--review",
                                                     "astra")
             self.assertEqual(code, 1, verb)
@@ -1064,7 +1053,7 @@ class Limits(unittest.TestCase):
             self.assertTrue(state["merge_failed"], verb)    # so `ak run merge` will take it
             self.assertIsNone(state["pr"], verb)
             text = (directory / "log.txt").read_text()
-            self.assertIn("was killed after 2s", text, verb)
+            self.assertIn(KILLED, text, verb)
             self.assertIn("the remote did not answer", text, verb)
             result = (directory / "result.md").read_text()
             self.assertIn("the remote did not answer", result, verb)
@@ -1079,13 +1068,13 @@ class Limits(unittest.TestCase):
         self.repo()
         task = self.task(["true"])
         (self.root / "slow-git").write_text("fetch origin")
-        with self.git_shim(), self.stops_after(2):
+        with self.slow_tools():
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
         self.assertEqual(code, 1)
         self.assertEqual((state["state"], state["verdict"]), ("exhausted", None))
         self.assertEqual(state["round_summaries"], [])
         self.assertEqual(self.calls("reviewer"), [])
-        self.assertIn("was killed after 2s", state["error"])
+        self.assertIn(KILLED, state["error"])
 
         (self.root / "slow-git").unlink()
         with redirect_stdout(io.StringIO()):
@@ -1106,17 +1095,17 @@ class Limits(unittest.TestCase):
         (run_dir / "log.txt").touch()
         (self.root / "slow-git").write_text("--show-toplevel")
         log = run.logger(run_dir)
-        with self.git_shim(), self.stops_after(1), \
+        with self.slow_tools(), \
                 redirect_stdout(io.StringIO()):
             # the re-raise is what the foreground parent prints, so it carries the remedy
             with self.assertRaises(run.Stopped) as prelaunch:
                 run.prepare(run_dir, {"--review-pr": None, "--no-worktree": False,
                                       "--no-merge": False}, log)
-        self.assertIn("was killed after 1s", str(prelaunch.exception))
+        self.assertIn(KILLED, str(prelaunch.exception))
         self.assertIn("the remote did not answer", str(prelaunch.exception))
         state = run_record.read_state(run_dir)
         self.assertEqual(state["state"], "error")
-        self.assertIn("was killed after 1s", state["error"])
+        self.assertIn(KILLED, state["error"])
         text = (run_dir / "log.txt").read_text()
         self.assertTrue(text.strip())                       # never empty
         self.assertIn("the remote did not answer", text)
@@ -1136,14 +1125,14 @@ class Limits(unittest.TestCase):
                                             verdict="PASS", merged=True, review=review)
         (self.root / "slow-git").write_text("diff --stat")
         logged = []
-        with self.git_shim(), self.stops_after(1):
+        with self.slow_tools():
             run.record_result(directory, state, logged.append)
         result = (directory / "result.md").read_text()
         self.assertIn("# PASS, merged", result)             # the delivery stands
         self.assertIn("cannot read the diff", result)       # the stop is named in the report
-        self.assertIn("was killed after 1s", result)
+        self.assertIn(KILLED, result)
         self.assertNotIn("retry delivery:", result)         # merged: nothing to retry
-        self.assertTrue(any("was killed after 1s" in line for line in logged))
+        self.assertTrue(any(KILLED in line for line in logged))
         self.assertTrue(any("the remote did not answer" in line for line in logged))
         saved = run_record.read_state(directory)
         self.assertEqual((saved["state"], saved["verdict"]), ("pass", "PASS"))
@@ -1153,14 +1142,14 @@ class Limits(unittest.TestCase):
         self.repo()
         (self.root / "slow-git").write_text("rev-parse --git-path")
         task = self.task(["true"])
-        with self.git_shim(), self.stops_after(2):
+        with self.slow_tools():
             code, directory, state = self.launch(str(task), "--exec", "opus", "--review", "astra")
 
         self.assertEqual(code, 1)
         self.assertEqual(state["state"], "exhausted")       # never `error`: resume acts on this
         self.assertEqual(state["round_summaries"], [])      # no fixer round was spent on it
         text = (directory / "log.txt").read_text()
-        self.assertIn("was killed after 2s", text)
+        self.assertIn(KILLED, text)
         self.assertIn("the remote did not answer", text)
         result = (directory / "result.md").read_text()
         self.assertIn("## Why this run stopped", result)
@@ -1274,7 +1263,7 @@ class Limits(unittest.TestCase):
                                       "head": {"sha": state["delivery_sha"]}})
             return real_gh(cwd, *args, **kwargs)
 
-        with self.stops_after(5), patch.object(gitcall, "gh", side_effect=confirm_gh), \
+        with self.slow_tools(), patch.object(gitcall, "gh", side_effect=confirm_gh), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(run.main(["merge", directory.name]), 0)
         state = run_record.read_state(directory)
@@ -1360,4 +1349,5 @@ class Limits(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_on_tmpfs(REPO)
     unittest.main(verbosity=2)

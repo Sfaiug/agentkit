@@ -1,13 +1,12 @@
 """several task files are one job, independent ones at once. Offline."""
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -15,100 +14,38 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.hand_in import scripted, stateful
-from fixtures.sandbox import private_sweep
-from agentkit import config, deliver, gate, gc, gitcall, handback, history, host, job as jobs, land, notify, orch, retention, run, status, worker
+from fixtures.rounds import ScriptedRuns
+from agentkit import config, deliver, gc, handback, history, job as jobs, land, notify, orch, retention, run, status
 from agentkit import record
-
-ADAPTER = '''import json, os, pathlib, sys, time
-root = pathlib.Path(os.environ["V5Q_FIXTURE"])
-if sys.argv[1] == "usage":
-    used = 100 if (root / "meters-full").exists() else 0
-    print(json.dumps({"meters": [{"name": "weekly", "used": used}]}))
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
-assert sys.argv[1] == "run", sys.argv
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-role = "reviewer" if prompt.startswith("You are the reviewer") else "executor"
-with (root / "calls.jsonl").open("a") as fh:
-    fh.write(json.dumps({"role": role}) + "\\n")
-if role == "executor":
-    deadline = time.monotonic() + 20
-    while (root / "hold").exists():
-        assert time.monotonic() < deadline, "fixture was not released"
-        time.sleep(.02)
-    if not (root / "break-donewhen").exists():
-        pathlib.Path(sys.argv[4], "deliverable").write_text("fixture work\\n")
-    (out / "final.md").write_text("## Summary\\nFixture work.")
-else:
-    answer = ("VERDICT: FAIL\\n\\n## Findings\\n- flaw.py:1 - pattern - why it matters\\n"
-              if "Failing" in prompt else "VERDICT: PASS\\n\\n## Findings\\n- none\\n")
-    (out / "final.md").write_text(answer)
-(out / "session_id").write_text("session-" + role)
-'''
 
 PASS = "VERDICT: PASS\n\n## Findings\n- none\n"
 FAIL = "VERDICT: FAIL\n\n## Findings\n- flaw.py:1 - pattern - why it matters\n"
 
 
-class JobFixture(unittest.TestCase):
+class JobFixture(ScriptedRuns):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5q-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
+        super().setUp()
         self.stack.enter_context(patch.object(land, "start_line", return_value=True))
-        self.stack.enter_context(patch.object(config, "HOME", self.root / ".agentkit"))
-        # JOBS is deliberately not patched: it follows HOME, which is what keeps job
-        # receipts out of the owner's real ~/.agentkit in every other suite too
-        for name in ("RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK"):
-            self.stack.enter_context(patch.object(config, name, config.HOME / name.lower()))
-        self.stack.enter_context(patch.object(config, "CODE", self.root / "code"))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "AGENTKIT_SESSION": "seat-v5q", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
-            # a caller that is itself a run would make every launch here a refused worker's worker
-            "AK_RUN_DEPTH": "0", "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
-            config.ACCOUNT_ENV: "",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "TMUX": "", "NO_COLOR": "1",
-            "PYTHONDONTWRITEBYTECODE": "1", config.ADAPTER_DIR_ENV: str(adapters),
-            "V5Q_FIXTURE": str(self.root), "AK_SLOT_POLL": ".01",
-            "AK_HOST_READINGS": json.dumps({"free_mb": 4096, "mem_total_mb": 16384,
-                                             "load": 1, "cpus": 8,
-                                             "unit_memory_current_mb": 100,
-                                             "unit_memory_high_mb": 1000})}))
-        self.script(self.bin / "tmux", '''import sys
-assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
-sys.exit(1)
-''')
-        for executable in ("gh", "claude", "codex", "muse"):
-            self.script(self.bin / executable, 'raise AssertionError("external call forbidden")\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub call")))
-        self.stack.enter_context(patch.object(notify, "post", side_effect=AssertionError("Discord")))
+        os.environ["AGENTKIT_SESSION"] = "seat-v5q"
+        self.release = threading.Event()
+        self.release.set()
+        self.saved = threading.Condition()
+        save = jobs.save_job
+
+        def publish(*args, **kwargs):
+            save(*args, **kwargs)
+            with self.saved:
+                self.saved.notify_all()
+
+        self.stack.enter_context(patch.object(jobs, "save_job", publish))
         self.shaped = self.stack.enter_context(patch.object(notify, "shaped", return_value=0))
         self.stack.enter_context(patch.object(orch, "watching", return_value=True))
         self.stack.enter_context(patch.object(jobs, "JOB_TICK", 0.05))
         self.stack.enter_context(patch.object(jobs, "JOB_PICKER_INTERVAL", 0))
-        self.stack.enter_context(patch.object(gate, "SLOT_POLL", .01))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
         # the host's disk, processes and sockets are not the fixture's: every run asks
         # about the disk, sweeps for its marker and samples its process tree's memory,
         # and gc reads the process inventory; anything else scanning /proc fails the test
         self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=None))
-        self.stack.enter_context(patch.object(worker, "marked_pids", return_value=[]))
         self.stack.enter_context(patch.object(history, "sample_rss", return_value=None))
         self.stack.enter_context(patch.object(retention, "process_dirs", return_value=[]))
         self.stack.enter_context(patch.object(retention, "unix_sockets", return_value=set()))
@@ -118,24 +55,13 @@ sys.exit(1)
             assert path != Path("/proc"), "real /proc inventory reached"
             return real_iterdir(path)
         self.stack.enter_context(patch.object(Path, "iterdir", iterdir))
-        config.ensure_dirs()
-        private_sweep(self)
-        self.cfg = config.load()
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", ADAPTER)
-        workers = self.cfg["defaults"]["workers"]
-        self.executor = workers[0]
-        self.reviewer = next(name for name in workers if config.model(self.cfg, name)["provider"] !=
-                             config.model(self.cfg, self.executor)["provider"])
-        self.reviews(PASS)
 
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
+    def execute(self, deliverable):
+        self.assertTrue(self.release.wait(timeout=20), "fixture was not released")
+        super().execute(deliverable)
 
-    def reviews(self, *answers):
-        (self.root / "reviews.json").write_text(json.dumps(list(answers)))
+    def answers(self, name, role, prompt):
+        return role, [FAIL if "Failing" in prompt else PASS] if role == "reviewer" else None
 
     def task(self, name, title, rounds=1):
         lines = ["---", "repo: none", f"rounds: {rounds}"]
@@ -185,11 +111,6 @@ sys.exit(1)
 
         return patch.object(run, "merge", side_effect=delivered)
 
-    def calls(self, role=None):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if role is None or row["role"] == role]
-
     def job_dirs(self):
         return sorted(d for d in config.JOBS.iterdir() if d.is_dir()) if config.JOBS.exists() else []
 
@@ -197,24 +118,21 @@ sys.exit(1)
         return json.loads((job_dir / "job.json").read_text())
 
     def wait_for(self, predicate, seconds=20):
-        deadline = time.monotonic() + seconds
-
         def met():
             try:
                 return predicate()
             except FileNotFoundError:   # the job's directory is made before its job.json
                 return False
 
-        while not met():
-            self.assertLess(time.monotonic(), deadline, "job did not reach expected state")
-            time.sleep(0.02)
+        with self.saved:
+            self.assertTrue(self.saved.wait_for(met, seconds), "job did not reach expected state")
 
     def test_v5q_three_independent_start_at_once(self):
         a = self.task("a.md", "Alpha task")
         b = self.task("b.md", "Beta task")
         c = self.task("c.md", "Gamma task")
-        (self.root / "hold").touch()
-        result, job_dir = {}, {}
+        self.release.clear()
+        result = {}
 
         def launch():
             with redirect_stdout(io.StringIO()):
@@ -230,7 +148,7 @@ sys.exit(1)
             job = self.read_job(self.job_dirs()[0])
             self.assertEqual({t["state"] for t in job["tasks"]}, {"running"})
         finally:
-            (self.root / "hold").unlink(missing_ok=True)
+            self.release.set()
             thread.join(timeout=60)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result["rc"], 0)
@@ -241,7 +159,7 @@ sys.exit(1)
         a = self.task("a.md", "Alpha task")
         b = self.task("b.md", "Beta task")
         c = self.task("c.md", "Gamma task")
-        (self.root / "hold").touch()
+        self.release.clear()
         result = {}
 
         def launch():
@@ -259,7 +177,7 @@ sys.exit(1)
             queued = [t for t in job["tasks"] if t["state"] == "queued"]
             self.assertEqual(len(queued), 1)
         finally:
-            (self.root / "hold").unlink(missing_ok=True)
+            self.release.set()
             thread.join(timeout=60)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result["rc"], 0)

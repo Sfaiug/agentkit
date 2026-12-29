@@ -1,79 +1,37 @@
 """Finding 2: successful review by an eligible model is required. Entirely offline fixture state."""
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 import copy
 import io
-import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import ScriptedRuns
+from fixtures.clock import Clock
 from fixtures.landing import landing
-from agentkit import config, gate, gitcall, history, host, notify, run, staffing, turns
+from agentkit import config, gate, history, notify, run, staffing, turns
 from agentkit import usage, worktrees
 from agentkit import record
 
 
-class ReviewContract(unittest.TestCase):
+class ReviewContract(ScriptedRuns):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-review-contract-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        # Fixture refusals must not sweep host workers or stop real scopes.
-        self.stack.enter_context(patch.object(run.worker, "kill_marked", return_value=True))
-        self.stack.enter_context(patch.object(run.orch, "stop_scope"))
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.stack.enter_context(patch.dict(os.environ, {
-            # No inherited run marker: a sweep outside a run context would otherwise take the
-            # caller's processes -- the worker running this test -- for the fixture run's own.
-            "HOME": str(self.root), "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AGENTKIT_RUN": "",
-            "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "PYTHONDONTWRITEBYTECODE": "1",
-            # a top-level launch, whoever runs this: a run's own done-when is depth 1, which
-            # skips the slot gate
-            "AK_RUN_DEPTH": "0", "REVIEW_FIXTURE": str(self.root),
-            # picks as marked, never by the minute a run's id holds
-            "AK_PICK_DRAW": ""}))
+        super().setUp()
         os.environ.pop("AK_MAX_RUNS", None)
-        # Each launch takes the slot gate, on the readings below and with no run's peak on
-        # record. One that follows another within the gate's poll waits it out for steady
-        # readings, and the sleep patched below passes no time: at thirty seconds this file
-        # spun eight minutes there (14 Nov 2026).
         self.stack.enter_context(patch.object(history, "recent_peak_rss_mb", return_value=None))
-        self.stack.enter_context(patch.object(gate, "SLOT_POLL", .05))
-        config.ensure_dirs()
-        self.cfg = config.load()
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {"PATH": f"{self.bin}:{os.environ['PATH']}"}))
-        # No real tmux or external delivery process can be reached by this program.
-        self.script(self.bin / "tmux", '''import sys
-assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
-sys.exit(1)
-''')
-        self.script(self.bin / "gh", 'raise AssertionError("unexpected external delivery")\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub call")))
         self.stack.enter_context(patch.object(notify, "shaped",
                                              side_effect=AssertionError("notification")))
-        self.sleep = self.stack.enter_context(patch.object(run.time, "sleep"))
+        self.sleep = Mock()
+        for module in (turns, run, gate):
+            self.stack.enter_context(patch.object(module, "time", Clock(self.sleep)))
         # The fixtures rewrite a delivered scratch run into an interrupted or older record, and
         # such a record always still has its workspace: settling the delivery must not take it.
         self.stack.enter_context(patch.object(worktrees, "drop_checkout", return_value=False))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
         self.providers = {}
         self.eligible = config.offered(self.cfg)
         self.reviewers = None
@@ -84,47 +42,11 @@ sys.exit(1)
                 {"workers": self.eligible} if self.reviewers is None
                 else {"workers": self.eligible, "reviewers": self.reviewers})))
         self.available("anthropic", "openai", "meta")
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}))
-        # Model/provider/effort definitions come only from ~/.agentkit/config.toml.
-        (self.root / "models.json").write_text(json.dumps({entry["model"]: name
-                                                        for name, entry in self.cfg["models"].items()}))
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", '''import json, os, pathlib, sys
-assert sys.argv[1] == "run", sys.argv
-root = pathlib.Path(os.environ["REVIEW_FIXTURE"])
-name = json.loads((root / "models.json").read_text())[sys.argv[2]]
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-role = "reviewer" if prompt.startswith("You are the reviewer") else "executor"
-with (root / "calls.jsonl").open("a") as f:
-    f.write(json.dumps({"model": name, "role": role, "out": str(out),
-                        "session": sys.argv[7:]}) + "\\n")
-if role == "executor":
-    pathlib.Path(sys.argv[4], "deliverable").write_text("fixture work\\n")
-    row = {"code": 0, "text": "## Summary\\nProduced the fixture."}
-else:
-    plan = json.loads((root / "responses.json").read_text())
-    rows = plan.get(name, [{"code": 0, "text": "VERDICT: PASS\\n## Findings\\n- none"}])
-    row = rows.pop(0) if len(rows) > 1 else rows[0]
-    (root / "responses.json").write_text(json.dumps(plan))
-(out / "final.md").write_text(row["text"])
-(out / "stderr.log").write_text("diagnostic for " + name)
-(out / "session_id").write_text("session-" + name)
-sys.exit(row["code"])
-''')
-        self.respond({})
         self.task = self.root / "task.md"
         # Distinct markers keep an older copy's cleanup from reaching these workers too.
         self.task.write_text(f"---\nrepo: none\nrounds: 1\n---\n# Review contract {self.root.name}\n\n"
                              "## Done when\n```bash\ntest -f deliverable\n```\n")
         self.stack.enter_context(redirect_stdout(io.StringIO()))
-
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
 
     def available(self, *providers):
         self.providers = {p: {"resets": 0, "meters": [
@@ -132,12 +54,10 @@ sys.exit(row["code"])
              "pace": None, "exhausted": p not in providers}]} for p in self.cfg["providers"]}
 
     def respond(self, responses):
-        (self.root / "responses.json").write_text(json.dumps(responses))
+        self.responses = {name: list(rows) for name, rows in responses.items()}
 
-    def calls(self, role=None):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if role is None or row["role"] == role]
+    def answers(self, name, role, prompt):
+        return name, self.responses.get(name) if role == "reviewer" else None
 
     def launch(self, *flags):
         before = set(record.run_dirs())
@@ -209,7 +129,6 @@ sys.exit(row["code"])
         self.assertEqual((directory / "round-1/reviewer/final.md").read_text(),
                          "VERDICT: PASS\npartial review")
         self.assertEqual((directory / "round-1/reviewer/stderr.log").read_text(), "diagnostic for astra")
-        # subprocess polls a child's exit through the same patched sleep; only the run's waits count
         self.assertEqual([c for c in self.sleep.call_args_list if c.args[0] > 0.05], [])
 
     def test_bounded_transient_retry_can_succeed_without_losing_diagnostics(self):
