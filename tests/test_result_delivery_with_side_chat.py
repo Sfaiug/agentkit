@@ -209,6 +209,13 @@ class SideChat(MainResult):
             watch.live_state(self.seats[0], "codex", beside, self.cfg), config.record_hook_fact("acme", {"event": "Stop", "at": now})
             watch.stop_nudge(self.seats[0], "codex", beside, None, [], False, QUIET)
             self.assertEqual((asked.count("thread/goal/set"), len(self.queued)), (sets, lines), (stop, now))
+        for lines, self.goal in enumerate(("budgetLimited", "paused"), 2):      # no line resumes it: a plain one goes
+            config.record_hook_fact("acme", {"event": "Stop", "at": 9985 + lines})
+            for back in True, False:
+                live = watch.live_state(self.seats[0], "codex", beside, self.cfg)
+                self.assertIs(watch.goes_back("acme", "codex", live, self.seats[0], {}), back)
+                watch.stop_nudge(self.seats[0], "codex", beside, None, [], False, QUIET)
+                self.assertEqual((asked.count("thread/goal/set"), len(self.queued)), (3, lines), self.goal)
         for harness, told in (("claude", None), ("codex", 0)):      # no hook to tell stops apart: other words are another stop
             self.assertFalse(watch.stop_answered(harness, {"stop_nudged": "That.", "stop_nudged_at": told}, "This.", False))
 

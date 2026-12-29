@@ -7314,8 +7314,10 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         nudged = {"notice": since,
                   "runs": {**nudged, **{run: nudged.get(run, 0) + 1 for run in parked}}}
     tail = pane_tail(pane)
-    # behind a side chat no screen names its goal: its server knows (`Harness.continue_main`)
-    keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, "/goal" if side else tail)
+    if side:        # no screen there names its goal, and its server resumes none that is stopped
+        stopped = orch.harness_plugin(harness).goal_stopped(config.session_record(name) or {})
+        tail = "" if stopped else "/goal"
+    keys = unseen or config.name_owed(name) or unrecorded or keystroke(harness, tail)
     why = ("left its question out of the chat" if unseen
            else "stopped with work open, no question and no run")
     if dry_run:
