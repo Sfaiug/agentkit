@@ -15,6 +15,9 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import update
+
 SCRIPT = REPO / "tests" / "bare-install.sh"
 IMAGE = "docker.io/library/debian:trixie-slim"
 
@@ -198,9 +201,10 @@ class BareInstall(unittest.TestCase):
         self.assertEqual(outer_args[3:5], ["docker", "run"])
         outer_secs = int(outer_args[2])
         inner_secs = int(docker_args[docker_args.index(IMAGE) + 4])
-        # Replay the observed install, Docker creation and cleanup costs without sleeping.
-        self.assertGreaterEqual(inner_secs, 6 * 228)
-        self.assertGreaterEqual(outer_secs - inner_secs - int(outer_args[1]), 1115 + 271)
+        # Replay ten minutes per 144 packages and a 1627.04s sync at both ends.
+        self.assertGreaterEqual(inner_secs * 144, 10 * 60 * (144 + 259 + 448))
+        self.assertGreaterEqual(outer_secs - inner_secs - int(outer_args[1]), 2 * 1628)
+        self.assertLess(outer_secs + int(outer_args[1]), update.LIVE_CAP)
 
 
 if __name__ == "__main__":
