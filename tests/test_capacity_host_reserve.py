@@ -171,8 +171,7 @@ class CapacityHostReserve(unittest.TestCase):
 
     def test_a_filling_disk_holds_every_start_until_two_hours_of_work_fit(self):
         def disk(free, total=400):
-            return {**SMALL, "disk_total_mb": total * 1024, "disk_used_mb": (total - free) * 1024,
-                    "disk_free_mb": free * 1024}
+            return {**SMALL, "disk_used_mb": (total - free) * 1024, "disk_free_mb": free * 1024}
         def reason(readings):
             admitted, state = self.claim(readings)
             return None if admitted else (state["slot_wait_reason"], state["slot_wait_kind"])
