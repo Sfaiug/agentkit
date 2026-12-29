@@ -73,6 +73,13 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         self.assertEqual(gate.slot_queue()[2], ["fix-api"])
         self.assertEqual(gate.slot_counts(state)[1], 0)
         self.assertEqual(gate.slot_note(state), gate.slot_line(0))
+        # Pausing again before the next poll keeps the run paused despite the saved queue.
+        config.set_seat_paused("acme", True)
+        self.assertEqual(gate.slot_counts(state)[1], None)
+        self.assertEqual(gate.slot_note(state), gate.slot_line(None))
+        # A resumed run that already held a slot or bypasses pause keeps its queue place.
+        self.assertEqual(gate.slot_note({**state, "slot_started_at": 1}), gate.slot_line(0))
+        self.assertEqual(gate.slot_note({**state, "first": True}), gate.slot_line(0))
 
 
 if __name__ == "__main__":

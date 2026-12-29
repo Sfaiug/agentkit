@@ -260,6 +260,16 @@ def _slot_places(state):
             yield other, slot_place(other)
 
 
+def _paused_out(state, sessions=None, paused=None):
+    """Whether a waiting run is excluded from the line because its session is paused."""
+    name = transitions.launched_name(state)
+    if not name or transitions.slot_started(state) or not slot_order(state)[0]:
+        return False
+    if sessions is None or paused is None:
+        sessions, _, paused = _slot_sessions([state])
+    return sessions.get(name) in paused
+
+
 def _slot_census(state, *, green=False):
     """Keep the owners for the host checks and the ranked batches for the grant."""
     holders, waiting = [], [state]
@@ -271,9 +281,7 @@ def _slot_census(state, *, green=False):
     sessions, first, paused = _slot_sessions(waiting)
     # The owner, 17 Dec 2026, on what a pause leaves going: "let them finish their work, btu then
     # not continue".  A run yet to hold its first slot is in no line until play, ahead of nobody.
-    waiting = [other for other in waiting
-               if sessions.get(transitions.launched_name(other)) not in paused
-               or transitions.slot_started(other) or not slot_order(other)[0]]
+    waiting = [other for other in waiting if not _paused_out(other, sessions, paused)]
     # One held for its project's setup leaves the line to runs of other projects (`claim_slot`).
     waiting = [other for other in waiting if other.get("slot_wait_kind") != "setup"]
     # A pending run carries its batch's turns through a rename, within its priority only.
@@ -478,13 +486,16 @@ def slot_line(ahead):
 
 def slot_note(state):
     # The queue can move a waiter (including one rejoined from pause) to the front before its
-    # next poll replaces the old queue sentence.
+    # next poll replaces the old queue sentence; a paused session is excluded again.
     _, _, queue, *_ = slot_queue()
     run_id, reason = state.get("run_id"), state.get("slot_wait_reason")
-    stale = isinstance(reason, str) and (reason.startswith(_SLOT_POSITION)
-                                         or reason == slot_line(None))
-    if run_id in queue and (queue[0] != run_id or stale):
-        return slot_line(queue.index(run_id))
+    if run_id in queue:
+        if _paused_out(state):
+            return slot_line(None)
+        stale = isinstance(reason, str) and (reason.startswith(_SLOT_POSITION)
+                                             or reason == slot_line(None))
+        if queue[0] != run_id or stale:
+            return slot_line(queue.index(run_id))
     return reason or slot_line(slot_counts(state)[1])
 
 
