@@ -1085,22 +1085,28 @@ class SelectionEvidence(Selection):
                 with patch.object(v, "module_references", side_effect=stop):
                     self.assertRaises(type(stop), self._receipt, head)
                 self.assertFalse(path.exists())
-        # A timed edit (even via normalized alias) is excluded from module_matches.
+        # A timed edit (even via normalized alias) is excluded, and an oversized receipt drops module_matches.
         self.times["./grid-render.js"] = 1
         with patch.object(round_tests, "_ranked", return_value=["limit.py"]):
-            _, data = self._receipt(head)
-        self.assertNotIn("module_matches", data)
+            self.assertNotIn("module_matches", self._receipt(head)[1])
+        del self.times["./grid-render.js"]
+        path.unlink()
+        from agentkit import verification_selection
+        with (patch.object(round_tests, "_ranked", return_value=["limit.py"]),
+              patch.object(verification_selection, "RECEIPT", len(json.dumps(without, sort_keys=True)) + 1)):
+            self.assertEqual(self._receipt(head, waiting_on="alerts")[1], without)
 
     def test_module_references_match_first_import_or_export_and_unambiguous_quoted_names(self):
         v = verification_patterns
-        files = {"src/grid-render.js": "draw()\n", "src/2d.grid-v1.min.js": "draw()\n", "src/_util": "old\n",
-                 "src/.hidden.js": "old\n", "src/-dash.js": "old\n", "src/caf\u00e9.js": "old\n",
-                 "src/has space.js": "old\n", "a/dup.js": "old\n", "b/dup.js": "old\n", "b/dup.ts": "old\n",
-                 "a/mix.js": "old\n", "b/mix.js.map": "old\n", "a/bare": "old\n", "b/bare.js": "old\n",
-                 "src/timed.js": "old\n", "src/raw.js": "old\0\n", "src/bin.js": "old\n",
+        old_src = ("src/grid-render.js", "src/2d.grid-v1.min.js", "src/_util", "src/.hidden.js",
+                   "src/-dash.js", "src/caf\u00e9.js", "src/has space.js", "a/dup.js", "b/dup.js", "b/dup.ts",
+                   "a/mix.js", "b/mix.js.map", "a/bare", "b/bare.js", "fixtures/issue#42/grid-render.js",
+                   "src/timed.js", "src/bin.js")
+        files = {**dict.fromkeys(old_src, "old\n"), "src/raw.js": "old\0\n",
                  "t_single.t": "read('grid-render')\n", "t_double.t": 'read("2d.grid-v1.min.js")\n',
                  "t_tick.t": "read(`_util`)\n", "t_stem2.t": "read('2d.grid-v1.min')\n",
-                 "t_deep.t": "read('2d.grid-v1')\n", "t_miss.t": "read('grid-render\") grid-render 'a/grid-render'\n",
+                 "t_adj.t": 'load(""or"grid-render")\n', "t_deep.t": "read('2d.grid-v1')\n",
+                 "t_miss.t": "read('grid-render\") grid-render 'a/grid-render'\n",
                  "t_badname.t": "read('.hidden') read('-dash') read('caf\u00e9') read('has space')\n",
                  "t_dup_stem.t": "read('dup')\n", "t_dup_ts.t": "read('dup.ts')\n",
                  "t_mix_base.t": "read('mix.js')\n", "t_mix_stem.t": "read('mix')\n",
@@ -1118,32 +1124,38 @@ class SelectionEvidence(Selection):
             "a/dup.js": "import x\n", "b/dup.js": "plain\n", "b/dup.ts": "export * from './x'\n",
             "a/mix.js": "import{x}from'./y'\n", "b/mix.js.map": "plain\n",
             "a/bare": "import*as x from'./y'\n", "b/bare.js": "import\"./y\"\n",
+            "fixtures/issue#42/grid-render.js": "export const x = 2\n",
             "src/timed.js": "import x\n", "src/raw.js": "import x\n", "src/bin.js": "import x\0\n",
             "t_changed.t": "read('grid-render') # edit\n", "t_added.t": "read('grid-render')\n",
         }, "after")
         after = self.git(self.wt, "write-tree")
         probe = lambda ed, rd, timed=set(): v.module_references(self.wt, before, after, ed, timed, rd)
         noise = ["t_miss.t", "t_bin.t", "t_changed.t", "t_added.t", "t_link.t"]
-        self.assertEqual(probe(["src/grid-render.js"], ["t_single.t", *noise]), ["t_single.t"])
-        self.assertEqual(probe(["src/2d.grid-v1.min.js"], ["t_double.t", "t_deep.t"]), ["t_double.t"])
-        self.assertEqual(probe(["src/2d.grid-v1.min.js"], ["t_double.t", "t_stem2.t"]), [])
-        self.assertEqual(probe(["src/_util"], ["t_tick.t", *noise]), ["t_tick.t"])
-        # Two edited files supplying the same sole test still match it; two matching tests tie.
-        self.assertEqual(probe(["src/grid-render.js", "src/_util"], ["t_both.t", *noise]), ["t_both.t"])
-        self.assertEqual(probe(["src/grid-render.js", "src/_util"], ["t_single.t", "t_tick.t"]), [])
-        self.assertEqual(probe(["src/.hidden.js", "src/-dash.js", "src/caf\u00e9.js", "src/has space.js"],
-                               ["t_badname.t"]), [])
-        self.assertEqual(probe(["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_stem.t"]), [])
-        self.assertEqual(probe(["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_ts.t"]), ["t_dup_ts.t"])
-        self.assertEqual(probe(["a/mix.js", "b/mix.js.map"], ["t_mix_base.t"]), [])
-        self.assertEqual(probe(["a/mix.js", "b/mix.js.map"], ["t_mix_stem.t"]), ["t_mix_stem.t"])
-        self.assertEqual(probe(["a/bare", "b/bare.js"], ["t_bare.t"]), [])
-        self.assertEqual(probe(["a/bare", "b/bare.js"], ["t_bare_js.t"]), ["t_bare_js.t"])
+        for ed, rd, want in (
+                (["src/grid-render.js"], ["t_single.t", *noise], ["t_single.t"]),
+                (["src/grid-render.js"], ["t_adj.t", *noise], ["t_adj.t"]),
+                (["fixtures/issue#42/grid-render.js"], ["t_single.t"], ["t_single.t"]),
+                (["src/grid-render.js", "fixtures/issue#42/grid-render.js"], ["t_single.t"], []),
+                (["src/2d.grid-v1.min.js"], ["t_double.t", "t_deep.t"], ["t_double.t"]),
+                (["src/2d.grid-v1.min.js"], ["t_double.t", "t_stem2.t"], []),
+                (["src/_util"], ["t_tick.t", *noise], ["t_tick.t"]),
+                (["src/grid-render.js", "src/_util"], ["t_both.t", *noise], ["t_both.t"]),
+                (["src/grid-render.js", "src/_util"], ["t_single.t", "t_tick.t"], []),
+                (["src/.hidden.js", "src/-dash.js", "src/caf\u00e9.js", "src/has space.js"], ["t_badname.t"], []),
+                (["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_stem.t"], []),
+                (["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_ts.t"], ["t_dup_ts.t"]),
+                (["a/mix.js", "b/mix.js.map"], ["t_mix_base.t"], []),
+                (["a/mix.js", "b/mix.js.map"], ["t_mix_stem.t"], ["t_mix_stem.t"]),
+                (["a/bare", "b/bare.js"], ["t_bare.t"], []),
+                (["a/bare", "b/bare.js"], ["t_bare_js.t"], ["t_bare_js.t"])):
+            self.assertEqual(probe(ed, rd), want, (ed, rd))
         self.assertEqual(probe(["src/timed.js", "src/raw.js", "src/bin.js"], ["t_timed.t", "t_single.t"],
                                {"src/timed.js"}), [])
-        # Lexical marker boundaries and pre-existing import/export checks.
+        # Lexical marker boundaries and pre-existing import/export checks (including Unicode bindings).
         for pre, post, want in (
                 ("old", "import $ from 'x'\n", ["t_single.t"]), ("old", "import _ from 'x'\n", ["t_single.t"]),
+                ("old", "import \u03c0 from './c.js'\n", ["t_single.t"]),
+                ("import \u03c0 from './d.js'\n", "import \u03c0 from './d.js'\nexport const t = 2\n", []),
                 ("old", "a\r\n  export\t{x}\r\n", ["t_single.t"]), ("old", "export 'x'\n", ["t_single.t"]),
                 ("import x\n", "export const y = 1\n", []), ("export const x = 1\n", "import y\n", []),
                 ("old", "import ('x')\n", []), ("old", "exports.a = 1\n", []), ("old", "export{a}\n", []),
@@ -1164,16 +1176,25 @@ class SelectionEvidence(Selection):
         v = verification_patterns
         probe = lambda ed=["src/mod.js"], rd=["a.t", "b.t"], timed=set(), left=before, right=after: (
             v.module_references(self.wt, left, right, ed, timed, rd))
-        for bad in (None, "src/mod.js", [None], ["./src/mod.js"], ["../src/mod.js"], ["a::b"], ["a#1"]):
+        for bad in (None, "src/mod.js", [None], ["./src/mod.js"], ["../src/mod.js"], ["a//b"], ["a\0b"], ["\ud800"]):
             self.assertIsNone(probe(ed=bad))
             self.assertIsNone(probe(rd=bad))
+        for bad in (["a::b"], ["a#1"]):
+            self.assertIsNone(probe(rd=bad))
+        # Mode-only edited files still count toward MAX_CHANGE_BYTES in removed_references.
+        self._commit({"unchanged.py": "x" * 20}, "mode")
+        t0 = self.git(self.wt, "write-tree")
+        os.chmod(self.wt / "unchanged.py", 0o755)
+        self._commit({}, "chmod")
+        t1 = self.git(self.wt, "write-tree")
+        with patch.object(v, "MAX_CHANGE_BYTES", 39):
+            self.assertIsNone(v.removed_references(self.wt, t0, t1, ["unchanged.py"], ["a.t"]))
         for bad in (None, "HEAD", self.head(), before[:12], before.upper(), "0" * 40, "a" * 64):
-            self.assertIsNone(probe(left=bad))
-            self.assertIsNone(probe(right=bad))
+            self.assertEqual((probe(left=bad), probe(right=bad)), (None, None))
         for bad in (None, "src/mod.js", b"src/mod.js", [None], [f"t{i}" for i in range(v.MAX_TESTS + 1)]):
             self.assertIsNone(probe(timed=bad))
-        self.assertIsNone(probe(ed=["src/mod.js"] * (v.MAX_CHANGED + 1)))
-        self.assertIsNone(probe(rd=["a.t"] * (v.MAX_OUTPUT + 1)))
+        self.assertEqual((probe(ed=["src/mod.js"] * (v.MAX_CHANGED + 1)), probe(rd=["a.t"] * (v.MAX_OUTPUT + 1))),
+                         (None, None))
         size = len("old") + len("import x\n") + len("read('mod')") + len("other")
         with patch.object(v, "MAX_CHANGE_BYTES", size):
             self.assertEqual(probe(), ["a.t"])

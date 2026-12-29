@@ -283,6 +283,13 @@ def _publish(context, at, repository_id, line, proposals, observe):
         }
         payload.update((field, found) for field, found in observed.items() if found)
         body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
+        if "module_matches" in payload:
+            from . import verification_selection
+            if len(body.encode("utf-8")) > verification_selection.RECEIPT:
+                without = json.dumps({k: v for k, v in payload.items() if k != "module_matches"},
+                                     sort_keys=True, allow_nan=False) + "\n"
+                if len(without.encode("utf-8")) <= verification_selection.RECEIPT:
+                    body = without
         with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
                 mode="w", encoding="utf-8", delete=False) as fh:
@@ -518,13 +525,16 @@ def chosen(lp):
                     path = verification_patterns._DOT.sub("", name)
                     if landing_history._label(path):
                         readers.setdefault(path, name)
-            if not readers or not (reviewed := reviewed_edits()) or not reviewed.content:
+            if not readers or not (reviewed := reviewed_edits()) or not reviewed.edited:
                 return
             peers = [path for path in readers if path not in reviewed.in_place and path not in reviewed.unavailable]
             if not peers:
                 return
+            priced = set(map(path_of, times))
+            exact = {os.path.normpath(name.split("::")[0]) for name in times}
+            timed_edits = {p for p in reviewed.edited if p in priced or p in exact}
             found = verification_patterns.module_references(
-                lp.wt, *trees(), reviewed.content, set(map(path_of, times)), peers)
+                lp.wt, *trees(), reviewed.edited, timed_edits, peers)
             if found and len(found) == 1:
                 return [readers[found[0]]]
 
