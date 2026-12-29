@@ -744,19 +744,34 @@ class SuitePieces(unittest.TestCase):
                 self.assertIn("original failure", text)
 
     def test_a_pass_in_a_discarded_early_repeat_still_rules_out_confirmation(self):
-        for early_ran, early_failed in [(["a"], []), (["a", "b"], ["b::part"])]:
-            with self.subTest(early_failed=early_failed):
+        cases = [
+            # First failures, early run, early failures, explicit flake, later failure.
+            (["a", "b"], ["a"], [], [], "a"),
+            (["a", "b"], ["a", "b"], ["b::part"], [], "a"),
+            (["file"], ["file", "file::a", "file::b"], ["file::b"], [], "file::a"),
+            (["file"], ["file#a"], [], [], "file#a"),
+            (["a", "b"], ["a"], [], ["a"], "a"),
+        ]
+        for first, early_ran, early_failed, reported, later in cases:
+            with self.subTest(ran=early_ran, reported=reported):
                 hold = gate._GateHold(ExitStack(), [object()])
                 calls, confirmed, flaky = [], {}, []
 
-                def boxed(*_args, env, only, ran, failed, **_kw):
+                def boxed(*_args, env, only, ran, failed, flaky, output, **_kw):
                     calls.append(only or env["AK_SHARD"])
-                    if only:
-                        early = calls.count(only) == 1
-                        ran.extend(early_ran if early else ["a"])
-                        failed.extend(early_failed if early else ["a"])
-                    elif len(calls) == 1:
-                        failed.extend(["a", "b"])
+                    if len(calls) == 1:
+                        failed.extend(first)
+                    elif only and calls.count(only) == 1:
+                        ran.extend(early_ran)
+                        failed.extend(early_failed)
+                        if reported:
+                            flaky.extend(reported)
+                            return 2, "setup failed", False
+                    elif only:
+                        ran.append(later)
+                        failed.append(later)
+                    for test in failed:
+                        output.write(f"FAIL {test}\n".encode())
                     return int(bool(failed)), "", False
 
                 with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
@@ -764,8 +779,9 @@ class SuitePieces(unittest.TestCase):
                     code, text, _ = gate.run_suite(
                         SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
                         output=BytesIO(), confirmed=confirmed, flaky=flaky, blamed=True)
-                self.assertEqual((code, confirmed, flaky), (0, {}, ["a"]), text)
-                self.assertEqual(calls, ["1/2", ["a", "b"], "2/2", ["a", "b"], "1/2"])
+                self.assertEqual((code, confirmed, flaky), (0, {}, [later]), text)
+                self.assertEqual(calls, ["1/2", first, "2/2", first, "1/2"])
+                self.assertIn(f"FAIL {first[0]}", text.splitlines())
 
     def test_a_landing_check_starts_every_piece_unless_its_early_go_confirms_a_red(self):
         launch = BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")

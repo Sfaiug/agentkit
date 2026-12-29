@@ -3520,7 +3520,7 @@ class _SuiteMeasure:
             pass
 
 
-def flaky_record(command, failed, rerun, log_path, run_dir, log, how="failed"):
+def flaky_record(command, failed, reruns, log_path, run_dir, log, how="failed"):
     """Keep the whole failure, even when its distinguishing lines precede the output cap: the
     record's head, and those lines at most OUT_CAP bytes, for `flaky_text`."""
     with tempfile.NamedTemporaryFile(dir=run_dir or log_path.parent,
@@ -3529,7 +3529,12 @@ def flaky_record(command, failed, rerun, log_path, run_dir, log, how="failed"):
         saved.write(failed)
     lines = [line for line in failed.decode("utf-8", errors="replace").splitlines()
              if line.strip()]
-    reran = {flaky_key(line) for line in rerun.decode("utf-8", errors="replace").splitlines()}
+    # Different tests may have passed on different retries. A line from a failing
+    # retry must not hide what distinguished a test's own pass.
+    reran = None
+    for output in reruns:
+        keys = {flaky_key(line) for line in output.decode("utf-8", errors="replace").splitlines()}
+        reran = keys if reran is None else reran & keys
     diff = "\n".join([line for line in lines if flaky_key(line) not in reran][:20])
     note = f"flaky: {command} {how}, then passed on its re-run"
     if log is not None:
@@ -3931,7 +3936,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         with ThreadPoolExecutor(max_workers=2 * (count + joining) + 1) as pool, ExitStack() as done:
             done.callback(cancel.set)    # a guard raising must also drain a running replay
             early = replay = retries = None
-            failed_alone, passed_alone = Counter(), []
+            failed_alone, passed_alone = Counter(), {}    # test -> log of its pass
             starts, helper_starts, first_shards = 0, 0, set()
             doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
 
@@ -4029,7 +4034,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
-                reported = None if flaky is None else []
+                reported = [] if only or flaky is not None else None
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
                 if own.get(worker.RUN_MARKER):
                     # A stop ends this piece's own processes, never a sibling's that runs on.
@@ -4056,7 +4061,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not speculative or only is None:
                                 raise
                         finally:
-                            if reported and not speculative:
+                            if reported and flaky is not None and not speculative:
                                 flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
                             if there and (killed or code != helper.FULL):
@@ -4108,14 +4113,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         starved.discard(shard)
                     # A partial repeat still proves passes for the tests it ran, even
                     # when it cannot confirm failures and the ordinary repeat is due.
-                    if only and not killed and ran_to_end(code) and (not code or tests):
-                        if code and not discard:
-                            failed_alone.update(tests)
-                        passed_alone.extend(test for test in only if test in ran
-                                            and not _shown_run([test], [test], tests))
-                        if flaky is not None:
-                            flaky.extend(test for test in only if test not in flaky
-                                         and _in_tests(test, passed_alone))
+                    if only and not killed and ran_to_end(code):
+                        passes = {test: piece for test in ran if _in_tests(test, only)
+                                  and (not code or tests or test in reported)
+                                  and not _shown_run([test], [test], tests)}
+                        with writing:
+                            if code and not discard:
+                                failed_alone.update(tests)
+                            passed_alone.update(passes)
+                            if flaky is not None:
+                                flaky.extend(test for test in [*only, *failed_alone, *reported]
+                                             if test not in flaky and _in_tests(test, passed_alone))
                     if discard:
                         return None
                 except BaseException:
@@ -4129,7 +4137,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 return code, piece, killed, tests, ran
 
             def steady(tests):
-                return [test for test in tests if not _in_tests(test, passed_alone)]
+                passed = tuple(passed_alone)    # sibling retries can add passes
+                return [test for test in tests if not _in_tests(test, passed)]
 
             def stands(result):
                 code, _, killed, tests, _ = result
@@ -4606,15 +4615,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             break
                         # Only tests named in `AK_RAN` actually passed alone: a runner may skip
                         # an unknown or unloadable name and exit 0 (`unnamed`).
-                        ran_alone = [test for test in only if _in_tests(test, passed_alone)]
+                        logs = passed_alone.copy()
+                        ran_alone = _shown_run(only, only, logs)
                         if ran_alone:
                             # passing alone, they failed, then passed, whatever the piece does next
+                            reruns = dict.fromkeys(logs[test] for test in ran_alone)
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
-                                                       piece.read_bytes(), activity, run_dir, log,
-                                                       how))
+                                                       (path.read_bytes() for path in reruns),
+                                                       activity, run_dir, log, how))
                             passed = ran_alone
                         # one it did not run alone may fail there too: no go after the next
-                        only, left = None, left - 1 if len(ran_alone) == len(only) else 0
+                        only, left = None, 0 if steady(only) else left - 1
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
@@ -4644,7 +4655,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         passed = None
                 if failed is not None and code == 0 and not passed:
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
-                                               piece.read_bytes(), activity, run_dir, log, how))
+                                               [piece.read_bytes()], activity, run_dir, log, how))
                 if alone is None and passed and code:
                     alone = _after_passed_alone(
                         passed, tests if not killed and ran_to_end(code) else ())
@@ -5167,7 +5178,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     rerun = progress.read(rerun_span[1] - rerun_span[0])
                 if flakes is not None:
                     flakes.extend(tests)
-                return flaky_text(flaky_record(cmd, failed, rerun, log_path, run_dir, log, how))
+                return flaky_text(flaky_record(cmd, failed, [rerun], log_path, run_dir, log, how))
 
             placement = getattr(_GATE_HELD, "first", None)
             if placement and not split(cmd):
