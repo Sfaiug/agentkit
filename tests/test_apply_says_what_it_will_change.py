@@ -13,6 +13,7 @@ from agentkit import apply_panel, terminal
 from agentkit.current_roles import SessionChanges
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
+from fixtures.akterm import models_page
 from test_key_apply_to_all_lists_its_sessions import Sessions
 from test_key_defaults_apply_to_all import CALM, MODELS, key_line, lines
 
@@ -146,6 +147,25 @@ class ApplySaysWhatItWillChange(Sessions):
         self.opus("□", 1, 2)            # and Opus reviews
         self.term.keys("a")
         self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+
+    def test_a_role_put_back_is_not_ticked_for_what_a_sessions_owner_picked_since(self):
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        for mark, ticked in ("□", 1), ("■", 0):     # Opus builds, then no more, each given to acme-a
+            self.opus(mark, 1, ticked)
+            self.term.keys("a")
+            self.term.wait("□ orchestrates › ■ builds   □ reviews")
+            self.term.keys("Enter")
+            self.term.wait("1 session updated")
+            self.term.keys("Escape")
+            self.term.wait("a apply to current sessions")
+        page, self.term = self.term, models_page(self, self.home, "acme-a", env={"NO_COLOR": "1"})
+        self.term.wait("acme-a · models")       # in another window its owner has Opus build
+        self.click("Opus 5.5 ", "□", 0)
+        self.term.wait(lambda _: "opus" in self.records()["acme-a"]["workers"])
+        self.term = page
+        self.opus("□", 2, 1)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
 
 class TheWords(unittest.TestCase):

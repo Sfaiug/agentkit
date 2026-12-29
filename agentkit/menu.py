@@ -5472,7 +5472,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     heads = {}
     # `a` starts on what this visit changed, else on the role last worked in, as its mark's column.  An earlier
     # visit's may be for new seats alone: the owner, 14 Dec 2026, wants one role applied "not to mess things up".
-    visit, worked = None, 0     # visit: the config as it began, and by role whom an Enter in `a` gave a change
+    visit, worked = None, 0     # visit: the config as it began, and by role the seats an Enter in `a` left changed
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -8070,7 +8070,7 @@ def defaults_saved(cfg, selected, changed, before=None):
 @terminal.clicks_its_own
 def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
     """`a` on new seats' `c`: apply ticked roles of ticked sessions via `current_roles.batch`.  It starts on
-    those changed since `visit` began, one put back too while a session an Enter gave it still differs;
+    those changed since `visit` began, one put back too while a session still has what an Enter gave it;
     else on `roles`, the one last worked in, as a guess.
     `grid` runs new seats' page over a draft that follows new seats until edited; every press ticks its role."""
     from . import audit, watch     # both import this module
@@ -8142,14 +8142,15 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
         return {name: {k: v for k, v in records[name].items() if k != "seen"}
                 for name in names if name in records and not closed.get(name)}, records
 
-    def changed():
-        return current_roles.differing(cfg, began["defaults"], cfg["defaults"], began)
-
     def lacking(role, seats):   # those of `seats` Enter would change in `role`
         return current_roles.batch(cfg, seats, seats, original, draft, {role})[0].keys()
 
     live = read_live()[0] if gave else {}
-    first = changed() | {role for role, had in gave.items() if lacking(role, dict(selection.same(had.items(), live)))}
+    for role, had in gave.items():      # a session that shows another since has its owner's own pick
+        gave[role] = dict(now for was in had.items() for now in selection.same([was], live)
+                          if role not in current_roles.differing(cfg, was[1], now[1]))
+    first = current_roles.differing(cfg, began["defaults"], cfg["defaults"], began) | {
+        role for role, seats in gave.items() if lacking(role, seats)}
     included, guess = first or set(roles), set() if first else set(roles)
     destinations = {}
     previous, question, work, restarted = None, None, {}, frozenset()
@@ -8325,7 +8326,7 @@ def apply_defaults(cfg, grid, clock=None, roles=(), visit=None):
         if act == "enter" and not lists and here[0] != "usage":     # a meter opens
             if asked and confirmed and ask(True) == asked and terminal.as_drawn():
                 seats = dict(previous[1])       # as `ask` just read them
-                lacked = {role: [(n, seats[n]) for n in lacking(role, seats)] for role in included & changed()}
+                lacked = {role: [(n, seats[n]) for n in lacking(role, seats)] for role in included}
                 first, room = matrix_page(body, places, here, top, status, keys, over)
                 page, spots = page_shown(body, places, here, first, room, len(over))
                 outcome = (*apply_once([*over, *page, *status], spots),
