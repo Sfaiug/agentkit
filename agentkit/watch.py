@@ -11052,23 +11052,24 @@ def _probe_scope(checked, sha, attempt):
 
 
 def verifying(run_dir, state):
+    """The live probe for this merge attempt, if one is running."""
     if not (sha := state.get("merge_sha")):
-        return False
+        return None
     for work in activity.current(run_dir):
         if work.kind not in ("health", "deployed"):
             continue
         if same_merge(work.identity, state):
-            return True
+            return work
         # A record that appeared since a direct command started is another attempt, even
         # if a clock correction puts its ending before the command.
         if work.identity == {"unrecorded": sha} and state["finished_at"] <= work.started_at:
             try:
                 (Path(run_dir) / "run.json").lstat()
             except FileNotFoundError:
-                return True
+                return work
             except (OSError, ValueError):
                 pass
-    return False
+    return None
 
 
 def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, attempt=None):
