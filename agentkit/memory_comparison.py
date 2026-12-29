@@ -39,8 +39,9 @@ def _keep(row):
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
             db.execute("CREATE INDEX IF NOT EXISTS memory_comparisons_at ON memory_comparisons(at)")
-            db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
+            saved = db.execute(f"INSERT INTO memory_comparisons VALUES ({marks})", row)
             db.execute("DELETE FROM memory_comparisons WHERE at < ?", (since,))
+            return saved.lastrowid if saved.rowcount else None
 
 
 def _queue_start(value, at):
@@ -49,8 +50,6 @@ def _queue_start(value, at):
 
 
 def observe(decision):
-    if decision.admitted:
-        launch_memory.granted(decision.run_id, decision.slot_boot, decision.slot_started_at)
     peak, starting, details = memory_forecast.project(
         decision.prices, decision.state, decision.peak, decision.starters)
     holders = memory_forecast.distinct_starters(decision.starters)
@@ -65,10 +64,12 @@ def observe(decision):
         detail = starters
     # Priority work can reset the head's queue_since while the same run is still queued.
     queued_at = _queue_start(decision.state.get("queued_at"), decision.at)
-    _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
-           decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
-           decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
-           startup_mb, json.dumps(detail, separators=(",", ":"), allow_nan=False)))
+    rowid = _keep((decision.run_id or None, queued_at, decision.at, record.process_boot(decision.state),
+                   decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
+                   decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
+                   startup_mb, json.dumps(detail, separators=(",", ":"), allow_nan=False)))
+    if decision.admitted and rowid is not None:
+        launch_memory.granted(decision, rowid, queued_at)
 
 
 def _score(launch, estimate):
@@ -112,7 +113,10 @@ def _incoming(row, kind, estimate, grants, launches):
         return None
     slot = grant["slot_started_at"]
     if record.finite_number(slot) and slot >= grant["at"]:
-        launch = launches.get((row["run_id"], grant["slot_boot"], slot))
+        key = row["run_id"], grant["slot_boot"], slot
+        if kind == "growth":
+            key += grant["rowid"], grant["queue_since"]
+        launch = launches.get(key)
         if launch and (score := _score(launch, price)):
             return dict(score, fallback=fallback, delayed=not row["admitted"], grant_at=grant["at"])
 
@@ -245,7 +249,7 @@ def evaluate(since):
             db.execute("BEGIN")
             db.row_factory = sqlite3.Row
             db.text_factory = _decode
-            polls = db.execute("SELECT * FROM memory_comparisons WHERE at BETWEEN ? AND ? "
+            polls = db.execute("SELECT rowid, * FROM memory_comparisons WHERE at BETWEEN ? AND ? "
                                "AND at > 0 ORDER BY at, rowid", (float(since), time.time()))
             rows = [dict(row) for row in polls]
             if not rows:
@@ -255,4 +259,6 @@ def evaluate(since):
     except (OSError, sqlite3.Error):
         return []
     _compare(rows, {"startup": first_by_slot, "growth": retries}, by_key, gate.STARTING)
+    for row in rows:
+        del row["rowid"]
     return rows

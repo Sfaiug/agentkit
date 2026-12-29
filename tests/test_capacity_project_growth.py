@@ -396,11 +396,18 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(memory_forecast, "forecast", side_effect=[(337, 0), (337, 15)]):
             backoff(tight, roomy)
         retry = launch(135, 155)
-        launch(160, 400)    # same stamp and role, different observation
+        other = launch(160, 400)    # same stamp and role, different observation
+        advance(-60)        # the next grant reuses the slot timestamp in a different episode
         backoff(roomy)
+        held.return_value = 900
+        self.assertEqual(history.sample_rss("caller"), 900)    # between the grant and the new worker
+        advance(1)
         launch(140)         # no sample before the next worker
         (directory / worker.LAUNCHED).unlink()
         later = launch(170, 500)
+        advance(-61)        # even the queue entry time can repeat
+        backoff(roomy)
+        measured = launch(170, 210)
         # A clock correction can put an unreadable first attempt before its own grant.
         for path in (directory, None):
             backoff(roomy)
@@ -416,9 +423,14 @@ class CapacityProjectGrowth(Sandbox):
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
         history.finish_run("caller", final_state="pass")
 
-        startup, waiting, grant, missing, no_receipt, no_dir, held_poll, repriced = memory_comparison.evaluate(NOW)
+        polls = memory_comparison.evaluate(NOW)
+        startup, waiting, grant, missing, repeated, no_receipt, no_dir, held_poll, repriced = polls
         self.assertEqual(startup["startup"]["observed_mb"], 200)
         self.assertIsNone(startup["growth"])
+        self.assertEqual(grant["slot_started_at"], missing["slot_started_at"])
+        self.assertNotEqual(grant["queue_since"], missing["queue_since"])
+        self.assertEqual(repeated["queue_since"], missing["queue_since"])
+        self.assertEqual(repeated["growth"]["observed_ns"], measured.observed_ns)
         for poll, estimate, delayed in ((waiting, 0, True), (grant, 15, False)):
             self.assertIsNone(poll["startup"])
             self.assertEqual(poll["starters"], [])
@@ -436,14 +448,16 @@ class CapacityProjectGrowth(Sandbox):
         self.assertIsNone(repriced["growth"])
         with closing(history._connect(readonly=True)) as db:
             _, launches = launch_memory.completed(db, NOW)
+        self.assertEqual(launches["caller", "acme", other.stamp[1], other.observed_ns]["peak_mb"], 400)
         self.assertEqual(launches["caller", "acme", later.stamp[1], later.observed_ns]["growth_mb"], 330)
         self._sql("UPDATE memory_comparisons SET queue_since=at-1 WHERE admitted=0")
         self.assertIsNone(memory_comparison.evaluate(NOW)[1]["growth"])
         self._sql("DELETE FROM launch_memory WHERE observed_ns=?", (retry.observed_ns,))
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
         # A conflicting link is ambiguous even if only one of the measurements survived.
-        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at, launched_ns, observed_ns "
-                  "FROM launch_memory WHERE launched_ns=?", (retry.stamp[1],))
+        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at, launched_ns, ?, "
+                  "grant_id, queue_since FROM retry_launches WHERE observed_ns=?",
+                  (other.observed_ns, retry.observed_ns))
         self.assertIsNone(memory_comparison.evaluate(NOW)[2]["growth"])
 
     def test_trial_reports_a_delayed_fallback_shortfall(self):
