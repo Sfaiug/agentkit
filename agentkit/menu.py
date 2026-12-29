@@ -4562,7 +4562,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                 kept=()):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
-    Every offered model once, under its harness's name (model_heading): label,
+    Every offered model once, under its harness's name (model_heading), a line each: label,
     the three role marks of `selected` -- a session's record, whose missing reviewers are its
     workers -- each marked one followed by the effort the model runs that role at
     (config_columns): words, ranges or their count (effort_row.cell).  With
@@ -5059,14 +5059,13 @@ def _newest_models(listed, provider=None, keep=(), extras=None):
         for model in unlisted]
 
 
-def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, seen=None,
-             listed=None):
+def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, seen=None, listed=None):
     """The newest release of each line (`_newest_models`) that harness's catalog lists for
     `provider`, its logins `cfg`'s subscriptions' there, asked while `screen` waits on it
     (`waited`), each with the efforts it is offered at (config.efforts), read off that listing
     without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
     and any other id is shared.  Where `seen` is a list, the raw catalog entries are appended so
-    callers can tell an empty catalog from one all filtered out; `listed` is it read already."""
+    callers can tell an empty catalog from one whose models were all filtered out."""
     if listed is None:
         listed = waited(lambda: config.catalog(harness, cfg), *screen,
                         doing=f"reading the models {harness} offers")
@@ -7048,12 +7047,11 @@ AUDIT_NOTE = "Once a week ak opens a seat named audit with the week's largest lo
 
 
 def models_page(cfg, keyboard, lists=None):
-    """`Models`, a row per harness the config's providers run on (model_lists)."""
     config_page("models", (lists or model_lists(cfg, keyboard))[0])
 
 
 def model_lists(cfg, keyboard):
-    """The page and the dropdowns on `c` share a row per harness (config.provider_harnesses),
+    """`Models`: a row per harness the config's providers run on (config.provider_harnesses),
     opening `■` each model the config runs there and `□` only the newest release of each line its
     catalog offers (_offered), or for a harness that logs in to providers
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
@@ -7065,22 +7063,22 @@ def model_lists(cfg, keyboard):
     as `add a subscription` takes it (config.take_in).  Enter on a provider logs in to it on
     `keyboard`'s terminal, and its models are listed.  Saved at once."""
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
-    tables = gone = ran = harnesses = runs = None
+    tables = gone = ran = harnesses = None
 
     def keep(read):
         """What the page keeps of `read`, the config it holds, while it holds it, so a model
         taken out here keeps its row and comes back as it was: read again (_reread), the new
         read's, what it took out of the old forgotten."""
-        nonlocal cfg, tables, gone, ran, harnesses, runs
-        cfg, tables = read, copy.deepcopy(read["providers"])
-        gone = {}             # (harness, model id): [(name, entry)] each taken out here
-        # harness: {id: name} each model it ran as its list was read here, or taken out here:
-        # one its catalog does not list keeps a row of its own while the page is open, taken out
-        # here or not, and one taken in or out here that a login leaves out of the listing read
-        # again
-        ran = {}
-        harnesses = list(dict.fromkeys(harness for provider in read["providers"]
-                                       for harness in config.provider_harnesses(read, provider)))
+        nonlocal cfg, tables, gone, ran, harnesses
+        if tables is None or read is not cfg:
+            cfg, tables = read, copy.deepcopy(read["providers"])
+            gone = {}             # (harness, model id): [(name, entry)] each taken out here
+            # harness: {id: name} each model it ran as its list was read here, or taken out here:
+            # one its catalog does not list keeps a row of its own while the page is open, taken out
+            # here or not, and one taken in or out here that a login leaves out of the listing read
+            # again
+            ran = {}
+            harnesses = {}
         runs = {}             # harness: what a model coming in where none is left takes
         shipped = config.shipped().get("models")
         for entry in shipped.values() if isinstance(shipped, dict) else ():
@@ -7088,7 +7086,7 @@ def model_lists(cfg, keyboard):
                 runs.setdefault(entry.get("harness"), entry["provider"])
         for provider in read["providers"]:    # a harness the shipped default runs on none of them
             for harness in config.provider_harnesses(read, provider):
-                runs.setdefault(harness, provider)
+                harnesses[harness] = runs.setdefault(harness, provider)
     keep(cfg)
 
     def on(harness, model=None):      # the names the config runs on that harness, `model`'s
@@ -7117,7 +7115,7 @@ def model_lists(cfg, keyboard):
             effort = _nearest(first.get("effort", "high"), model["efforts"])
             providers = ([row[0]] if row else
                          config.remembered_providers(cfg, harness, model["id"])
-                         or [first.get("provider", runs[harness])])
+                         or [first.get("provider", harnesses[harness])])
             entries = []
             for provider in providers:
                 entry = config.model_entry(harness, model["id"], model["label"],
@@ -7129,7 +7127,10 @@ def model_lists(cfg, keyboard):
         for name, entry in entries:
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))
-        return _saved(cfg, cfg, before)
+        said = _saved(cfg, cfg, before)
+        if cfg["providers"].keys() != before["providers"].keys():
+            keep(cfg)
+        return said
 
     def listing(harness, got=None):     # what its row opens onto: (model, the provider it is
         said, catalog = "", []  # listed under) each, (None, one to log in), catalog, note

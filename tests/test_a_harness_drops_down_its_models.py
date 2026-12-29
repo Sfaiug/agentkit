@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_config_matrix import DOWN, ENTER, ESC, SPACE, UP, Screen, highlighted
-from test_models_page import CHILD, ONE, TWO, models_page, opened
+from test_models_page import CHILD, TWO, models_page, opened
 from agentkit import config, menu, terminal
 
 SLOW = CHILD.replace("config.catalog = lambda harness, cfg=None: ",
@@ -41,7 +41,6 @@ class DropsItsModels(unittest.TestCase):
         screen.press(DOWN + SPACE, lambda lines: "□ Sonnet 5.5" in shown(lines))
         self.assertEqual(screen.saved(), {**tomllib.loads(text), "removed_models": {
             "sonnet": ["acme", "claude", "claude-sonnet-5-5"]}})
-        # its last out, its name goes with it: the light on the one there now, which Space leaves be
         lines = screen.press(UP + SPACE + SPACE, lambda lines: "OpenCode ›" in lines)
         self.assertFalse("Claude Code" in lines or shown(lines))
         lines = screen.press(ENTER, lambda lines: "Anthropic log in" in shown(lines))
@@ -53,16 +52,12 @@ class DropsItsModels(unittest.TestCase):
         self.assertEqual(shown(lines)[:-1], [       # asked again: Acme's, of the same name
             "□ DeepSeek V4.1 Flash Free acme/flash",
             "■ DeepSeek V4.1 Flash Free opencode/deepseek-v4.1-flash-free"])
+        screen.press(UP + SPACE, lambda lines: "  the config needs one model" in lines)
+        self.assertIn("flash", screen.saved()["models"])
         screen.through(ESC)
         screen.leave()
 
-    def test_the_last_model_stays_and_a_seat_s_page_keeps_the_names_as_headings(self):
-        screen = Screen(self, child=SLOW, text=ONE, session=None)
-        screen.press(UP + ENTER, lambda lines: "□ Haiku 5" in shown(lines))    # Opus lit
-        screen.press(SPACE, lambda lines: "  the config needs one model" in lines)
-        self.assertIn("opus", screen.saved()["models"])
-        screen.through(ESC)
-        screen.leave()
+    def test_a_seat_s_page_keeps_the_names_as_headings(self):
         seat = Screen(self)
         self.assertNotIn("Claude Code ›", seat.through(UP + UP))
         at = seat.frame().index("Claude Code")      # the pointer on it moves no light to Fable
@@ -73,8 +68,7 @@ class DropsItsModels(unittest.TestCase):
         child = CHILD.replace("# a login", "config.harness_name = lambda _: 'Acme'\n# a login")
         screen = Screen(self, child=child, text=TWO, session=None)
         acmes = lambda lines: [line for line in lines if line.startswith("Acme")]
-        lines = screen.press(DOWN + ENTER, shown)
-        self.assertEqual(shown(lines)[0], "■ DeepSeek V4.1 Flash Free")
+        self.assertEqual(shown(screen.press(DOWN + ENTER, shown))[0], "■ DeepSeek V4.1 Flash Free")
         self.assertEqual(acmes(screen.through(ESC)), ["Acme", "Acme ›"])
         screen.press(ENTER + SPACE, lambda lines: acmes(lines) == ["Acme ›"] and not shown(lines))
         self.assertNotIn("opencode", screen.saved()["providers"])
@@ -88,9 +82,9 @@ class DropsItsModels(unittest.TestCase):
 
     def test_a_press_is_answered_off_the_list_as_drawn_whatever_is_listed_since(self):
         cfg = tomllib.loads(TWO)
-        _, listed = menu.model_lists(cfg, None)
+        page, listed = menu.model_lists(cfg, None)
         rows = [dict(id=f"{provider}/flash", label="Flash 星", efforts=["high"])
-                for provider in ("acme", "opencode", "other")]
+                for provider in ("acme", "opencode", "openai")]
         with patch.object(config, "catalog_held", side_effect=AssertionError), \
                 patch.object(menu, "_saved", return_value=""), \
                 patch.object(terminal, "layout_width", return_value=24), \
@@ -99,12 +93,13 @@ class DropsItsModels(unittest.TestCase):
             self.assertEqual([row[0][1] for row in held],
                              ["acme/flash", "opencode/flash", "opencode/deepseek-v4.1-flash-free"])
             self.assertEqual(press(held[0][0]), "OpenCode has not said which providers it has")
-            providers = [("acme", "Acme", "payg", ""), ("opencode", "OpenCode", "free", "")]
+            providers = [("acme", "Acme", "payg", ""), ("openai", "OpenAI", "payg", "")]
             live, press = listed("opencode", (rows, providers))
             self.assertEqual([row[2] for row in live[:2]],
-                             ["Flash.  acme/flash", "Fl.  opencode/flash"])
-            self.assertEqual(press(live[0][0]), "")
+                             ["Flash.  acme/flash", "Flas.  openai/flash"])
+            self.assertEqual(press(live[1][0]), "")
             self.assertEqual(cfg["models"]["flash-2"]["mode"], "payg")
+            self.assertIn("Codex", [row[0] for row in page()[0]])
 
 
 if __name__ == "__main__":
