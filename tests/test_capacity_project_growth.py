@@ -463,6 +463,37 @@ class CapacityProjectGrowth(Sandbox):
         self.assertIsNone(held["startup"])    # two grants, even though only one has a measurement
         self.assertIsNone(held["starters"][1])
 
+        # Typed retry objects keep evaluating starters and are never scored as startup or fallback.
+        retry_at = at + gate.STARTING + 10
+        peer_ns = (retry_at - 10) * 10**9
+        self.add_launch("caller", "executor", 1, peer_ns, retry_at - 20, 220, 9)
+        self.add_launch("caller", "executor", 1, (retry_at + 1) * 10**9, retry_at, 450, 10)
+        active = dict(run_id="caller", role="executor",
+                      projection=dict(run_id="caller", boot="acme", launched_ns=peer_ns,
+                                      observed_ns=9, startup_mb=250))
+        for offset, trial_peak, detail in (
+                (0, 50, json.dumps({"incoming": {"kind": "growth", "growth_mb": 50},
+                                    "starters": [active, fallback]})),
+                (1, 0, json.dumps({"incoming": {"kind": "growth", "growth_mb": 0}, "starters": [fallback]})),
+                (2, 400, json.dumps({"incoming": {"kind": "growth", "growth_mb": None}, "starters": [fallback]})),
+                (3, 50, '{"incoming":{"kind":"growth","growth_mb":50,"growth_mb":60},"starters":[]}'),
+                (4, 50, json.dumps({"incoming": {"kind": "growth", "growth_mb": -1}, "starters": []})),
+                (5, 50, json.dumps({"incoming": {"kind": "growth", "growth_mb": True}, "starters": []})),
+                (6, 50, json.dumps({"incoming": {"kind": "startup", "growth_mb": 50}, "starters": []})),
+                (7, 50, json.dumps({"incoming": {"kind": "growth", "growth_mb": 50}, "starters": {}}))):
+            memory_comparison._keep(("caller", retry_at, retry_at + offset, "acme", retry_at, "acme",
+                                     1, 1, 500, 100, 400, 300, 1, trial_peak, 50, 1, None, detail))
+        evaluated = memory_comparison.evaluate(retry_at)
+        self.assertEqual(len(evaluated), 8)
+        for row in evaluated:
+            self.assertIsNone(row["startup"])
+        self.assertEqual(evaluated[0]["starters"], [
+            dict(run_id="caller", boot="acme", role="executor", launched_ns=peer_ns, observed_ns=9,
+                 kind="startup", estimate_mb=250, observed_mb=220, shortfall_mb=0), live])
+        self.assertEqual((evaluated[1]["starters"], evaluated[2]["starters"]), ([live], [live]))
+        for malformed in evaluated[3:]:
+            self.assertIsNone(malformed["starters"])
+
     def test_sparse_history_and_missing_evidence(self):
         # Missing evidence: 75% unit cap, no peaks_so_far call, steady-readings poll spacing.
         self.add_holder("h0", SMALL_REPO)

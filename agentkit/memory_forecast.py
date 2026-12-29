@@ -57,6 +57,7 @@ def project(prices, state, peak, starters):
     """Trial incoming peak and remaining reservations. None in the details marks a live price."""
     starters = distinct_starters(starters)
     incoming = history._checkout_path(state.get("repo"))
+    continuing = launch_memory.continuing(state)
     launches = list(_launches(prices, starters))
     wanted = {repo for _, repo, *_ in launches}
     if incoming:
@@ -64,7 +65,7 @@ def project(prices, state, peak, starters):
     inputs = history.forecast_inputs(prices, wanted)
     predictions = {repo: forecast(prices.get(repo, prices.global_peak), prices.k, *streams)
                    for repo, streams in inputs.items()}
-    startup = predictions.get(incoming, (None, None))[0]
+    price = predictions.get(incoming, (None, None))[1 if continuing else 0]
     remaining = [live for _, _, _, live in starters]
     details = [None] * len(starters)
     for i, repo, measured, first, key in launches:
@@ -78,4 +79,5 @@ def project(prices, state, peak, starters):
             details[i] = dict(key, growth_mb=growth)
 
     starting = sum(remaining), sum(mb > 0 for mb in remaining)
-    return peak if startup is None else startup, starting, dict(startup_mb=startup, starters=details)
+    incoming_detail = dict(growth_mb=price) if continuing else dict(startup_mb=price)
+    return peak if price is None else price, starting, dict(incoming_detail, starters=details)

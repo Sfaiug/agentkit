@@ -1,14 +1,20 @@
 """A sleeping model retry gives up its slot, then waits its turn again."""
 
 from concurrent.futures import Future
+from contextlib import closing, contextmanager
+import json
 import os
+import sqlite3
 import time
 import unittest
 from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import beside_review, config, gate, history, host, record, run, transitions, turns, update, waiter, watch
+from agentkit import (beside_review, config, gate, history, host, launch_memory, memory_comparison,
+                      memory_forecast, orch, record, run, transitions, turns, update, waiter, watch)
+
+_RECENT_PEAK = history.recent_peak_rss_mb
 
 
 class HourlyRetry(Sandbox):
@@ -316,6 +322,174 @@ class HourlyRetry(Sandbox):
             turns.transient_wait(self.out, turns.SWAP_POLL)
             turns.run_wait(self.run_dir, turns.TRANSIENT_HOURLY)
         self.assertEqual(self.places, ["holding", "holding"])
+
+    def test_trial_prices_a_continuing_retry_as_growth(self):
+        repo, pid, boot, ticks = "/home/fixture/team-a/acme", os.getpid(), "boot-a", 7
+        cgroups, slice_dir = self.root / "cgroup", self.root / "cgroup/runs.slice"
+        (self.root / "proc" / str(pid)).mkdir(parents=True)
+        os.environ.pop("AK_CGROUP_ROOT", None)
+        locked, real_lock, real_continuing = [False], gate.slot_lock, launch_memory.continuing
+
+        @contextmanager
+        def tracked_lock(*args, **kwargs):
+            with real_lock(*args, **kwargs):
+                locked[0] = True
+                try:
+                    yield
+                finally:
+                    locked[0] = False
+
+        def check_unlocked(state):
+            self.assertFalse(locked[0], "continuation check ran under slot_lock")
+            return real_continuing(state)
+
+        readings_box = {"free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
+                        "unit_memory_current_mb": 400, "unit_memory_high_mb": 1000,
+                        "slice_memory_pressure": 0}
+        for ctx in (patch.object(host, "PROC", self.root / "proc"),
+                    patch.object(host, "CGROUP_ROOT", cgroups),
+                    patch.object(orch, "run_slice_cgroup", lambda: slice_dir),
+                    patch.object(host, "boot_id", lambda: boot),
+                    patch.object(host, "proc_stat", lambda _pid: host.ProcStat("S", 1, ticks, 0)),
+                    patch.object(host, "process_identity",
+                                 lambda _pid: {"boot": boot, "ticks": ticks, "started_at": 1.0}),
+                    patch.object(host, "host_readings", side_effect=lambda **_kw: dict(readings_box)),
+                    patch.object(history, "recent_peak_rss_mb", _RECENT_PEAK),
+                    patch.object(gate, "SLOT_POLL", 30), patch.object(waiter, "time", gate.time),
+                    patch.object(gate, "slot_lock", tracked_lock),
+                    patch.object(launch_memory, "continuing", side_effect=check_unlocked)):
+            self.enterContext(ctx)
+
+        def mount_scope(name, held_mb=250):
+            scope = slice_dir / name
+            scope.mkdir(parents=True, exist_ok=True)
+            (self.root / "proc" / str(pid) / "cgroup").write_text(f"0::/{scope.relative_to(cgroups)}\n")
+            (scope / "memory.current").write_text(str(held_mb << 20))
+            (scope / "memory.stat").write_text("inactive_file 0\nactive_file 0\n")
+            (scope / "memory.swap.current").write_text("0")
+            return scope
+
+        def sql(query, params=()):
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.row_factory = sqlite3.Row
+                return list(db.execute(query, params))
+
+        now = time.time()
+
+        def seed_growth():
+            for i in range(4):
+                sql("INSERT OR REPLACE INTO launch_memory VALUES (?, ?, ?, ?, 2, 'reviewer', 0, 100, 120)",
+                    (f"hist-{i}", boot, now - 300, int((now - 100 + i) * 10**9)))
+
+        sql(launch_memory.SCHEMA)
+        for i in range(4):
+            hid = f"hist-{i}"
+            sql("INSERT INTO runs (run_id, repo, final_state, finished_at, peak_rss_mb) "
+                "VALUES (?, 'acme', 'pass', ?, 500)", (hid, now - 60))
+            (config.RUNS / hid).mkdir()
+            record.save_state(config.RUNS / hid, {"run_id": hid, "repo": repo, "state": "pass"})
+            sql("INSERT INTO launch_memory VALUES (?, ?, ?, ?, 1, 'executor', 1, 100, 180)",
+                (hid, boot, now - 300, int((now - 200 + i) * 10**9)))
+        seed_growth()
+        self.change(state="pass")
+
+        rows = lambda: sql("SELECT * FROM memory_comparisons ORDER BY rowid")  # noqa: E731
+        scope = mount_scope("agentkit-run-trial.scope")
+        trial = self.admit("trial", repo=repo, scope="agentkit-run-trial", step="reviewer",
+                           step_at=time.time(), review_pending={"round": 1, "since": "first"}, rounds=2)
+        out = trial / "round-1" / "reviewer"
+        initial, = rows()
+        self.assertEqual((initial["admitted"], initial["trial_admitted"], initial["peak_mb"],
+                          initial["trial_peak_mb"], initial["startup_mb"], json.loads(initial["starters"])),
+                         (1, 1, 500, 281.25, 281.25, []))
+
+        # Local launch records this process/scope; 250 MiB held is never subtracted from growth.
+        launch_memory.launch(trial, "reviewer")
+
+        def run_backoff(first_room, on_backoff=None, **extra_readings):
+            def backoff(delay):
+                self.assertEqual(delay, 60)
+                self.assertIsNone(gate.slot_place(record.read_state(trial)))
+                time.time.return_value += delay
+                readings_box.update(unit_memory_current_mb=1000 - first_room, **extra_readings)
+                if on_backoff:
+                    on_backoff()
+
+            def poll(delay):
+                time.time.return_value += delay
+                readings_box.update(unit_memory_current_mb=400, building_cpu_used=None,
+                                    building_cpu_waited=None)
+
+            gate.time.sleep = poll
+            with patch.object(turns, "time", Clock(backoff)):
+                turns.transient_wait(out, 60)
+            self.assertEqual(gate.slot_place(record.read_state(trial)), "holding")
+
+        # 200 MiB room: live (500) and startup (281.25) both hold; learned growth (171.875) admits.
+        run_backoff(200)
+        held, grant = rows()[-2:]
+        for row, admitted in ((held, 0), (grant, 1)):
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["peak_mb"],
+                              row["trial_peak_mb"], row["startup_mb"], json.loads(row["starters"])),
+                             (admitted, 1, 500, 171.875, None,
+                              {"incoming": {"kind": "growth", "growth_mb": 171.875}, "starters": []}))
+
+        # CPU starvation and zero learned growth preserve non-memory gates and zero growth pricing.
+        run_backoff(600, building_cpu_used=1, building_cpu_waited=2)
+        self.assertEqual((rows()[-2]["admitted"], rows()[-2]["trial_admitted"],
+                          rows()[-2]["trial_peak_mb"]), (0, 0, 171.875))
+        with patch.object(memory_forecast, "forecast", return_value=(281.25, 0.0)):
+            run_backoff(0)
+        zero_held, zero_grant = rows()[-2:]
+        self.assertEqual((zero_held["admitted"], zero_held["trial_admitted"],
+                          zero_held["trial_peak_mb"], zero_held["startup_mb"],
+                          json.loads(zero_grant["starters"])),
+                         (0, 1, 0.0, None, {"incoming": {"kind": "growth", "growth_mb": 0.0}, "starters": []}))
+
+        # Without growth history, a continuing retry retains live 500 (not startup 281.25).
+        sql("DELETE FROM launch_memory WHERE first=0")
+        run_backoff(400)
+        fb_held, fb_grant = rows()[-2:]
+        for row, admitted in ((fb_held, 0), (fb_grant, 1)):
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["peak_mb"],
+                              row["trial_peak_mb"], row["startup_mb"], json.loads(row["starters"])),
+                             (admitted, admitted, 500, 500, None,
+                              {"incoming": {"kind": "growth", "growth_mb": None}, "starters": []}))
+
+        # Retries are never scored as startup or startup fallback even with a first=1 row at that slot.
+        sql("INSERT OR REPLACE INTO runs (run_id, started_at, final_state, finished_at) "
+            "VALUES ('trial', ?, 'pass', ?)", (now, time.time() + 10))
+        for slot in (grant["slot_started_at"], fb_grant["slot_started_at"]):
+            sql("INSERT INTO launch_memory VALUES ('trial', ?, ?, ?, 1, 'reviewer', 1, 100, 400)",
+                (boot, slot, int((slot + 1) * 10**9)))
+        for poll in memory_comparison.evaluate(now)[1:]:
+            self.assertIsNone(poll["startup"])
+            self.assertEqual(poll["starters"], [])
+
+        # Replaced scope (new inode) during backoff starts over as startup despite prior slot_started_at.
+        seed_growth()
+        run_backoff(400, on_backoff=lambda: (
+            scope.rename(scope.with_name(f"gone-{scope.stat().st_ino}")),
+            mount_scope("agentkit-run-trial.scope")))
+        for row, admitted in zip(rows()[-2:], (0, 1)):
+            self.assertEqual((row["admitted"], row["trial_admitted"], row["trial_peak_mb"],
+                              row["startup_mb"], json.loads(row["starters"])), (admitted, 1, 281.25, 281.25, []))
+
+        # Pre-grant snapshot with a new owner, boot, birth, scope or run uses startup; matching uses growth.
+        launch_memory.launch(trial, "reviewer")
+        base = dict(record.read_state(trial), state="queued", slot_waiting=True, queued_at=time.time())
+        record.save_state(trial, {**base, "state": "pass"})
+        with gate.admission():
+            self.assertTrue(gate.claim_slot(dict(base), dict(readings_box)))
+        self.assertEqual((rows()[-1]["trial_peak_mb"], rows()[-1]["startup_mb"]), (171.875, None))
+        for change in ({"pid": pid + 1}, {"process_identity": {"boot": boot, "ticks": ticks + 1}},
+                       {"process_identity": {"boot": "other-boot", "ticks": ticks}},
+                       {"scope": "agentkit-run-trial-2"}, {"run_id": "other"}):
+            with self.subTest(change=change), gate.admission():
+                self.assertTrue(gate.claim_slot({**base, **change}, dict(readings_box)))
+            row = rows()[-1]
+            self.assertEqual((row["admitted"], row["trial_peak_mb"], row["startup_mb"],
+                              json.loads(row["starters"])), (1, 281.25, 281.25, []))
 
 
 if __name__ == "__main__":
