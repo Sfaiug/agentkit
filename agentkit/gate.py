@@ -2943,14 +2943,18 @@ def exporting(only, command):
 
 
 def exported(cmds):
-    """The names in the files the `exporting` lines among `cmds` hand their commands."""
+    """Names handed to commands by `exporting`, or None to skip timing on a read error."""
     asked = set()
     for cmd in cmds:
         if cmd.startswith(EXPORTS):
             words = shlex.shlex(cmd.removeprefix(EXPORTS), posix=True, punctuation_chars=";")
             words.whitespace_split = True
-            with suppress(ValueError):      # a quote left open: no line of `exporting`'s
+            try:
                 asked.update(worker.names(Path(next(words, ""))))
+            except ValueError:      # a quote left open: no line of `exporting`'s
+                continue
+            except OSError:
+                return None
     return asked
 
 
@@ -5283,7 +5287,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             finally:
                 helper.finish(away)
             run_record.stop_check(run_dir)
-            suite_times.keep(cwd, log_path, exported(cmds))
+            if (requested := exported(cmds)) is not None:
+                suite_times.keep(cwd, log_path, requested)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
             there = (f"On the suite helper {who}, as one piece: "
