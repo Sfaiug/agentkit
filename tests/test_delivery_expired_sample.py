@@ -152,14 +152,72 @@ class ExpiredSample(HealthAfterMerge):
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assertIn("output", record.read_state(older)["health"])
 
+    def two_projects(self):
+        first = self.expired("first project expired", deployed=None, pid=1234)
+        self.expired("second project expired", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30,
+                     pr="https://github.com/acme/z-tool/pull/8")
+        return first
+
+    def test_a_sent_notice_marks_only_the_merge_its_seat_heard(self):
+        for change in ("directory", "missing", "broken", {"pid": 4242}, {"run_id": "run-c"},
+                       {"process_identity": {"boot": "other", "ticks": 42}},
+                       {"merged": False}, {"merge_sha": "a" * 40}, {"delivery_sha": "b" * 40},
+                       {"launched_session": "other"}, None):
+            with self.subTest(change=change):
+                self.setUp()
+                first = self.two_projects()
+                path = first / "run.json"
+                with record.record(first) as current:
+                    current.pop("handed_back")
+                    current.pop("reported")
+                    current["handback_pending"] = True
+
+                def answer(*args, **kwargs):
+                    sent = self.send(*args, **kwargs)
+                    if len(self.lines) == 1:
+                        if change == "directory":
+                            first.rename(self.root / "archived")
+                        elif change == "missing":
+                            path.unlink()
+                        elif change == "broken":
+                            path.write_text("{")
+                        elif change:
+                            with record.record(first) as replacement:
+                                replacement.update(change)
+                    return sent
+
+                with patch.object(watch, "type_at_prompt", answer):
+                    self.tick()
+                self.assertEqual(len(self.lines), 2)
+                self.assertIn("first project expired", self.lines[0][1])
+                self.assertIn("second project expired", self.lines[1][1])
+                self.state = watch.load_state()
+                self.assertEqual(self.state["after_merge"][KEY]["notified"], current["merge_sha"])
+                self.tick(NOW + 1)
+                self.assertEqual(len(self.lines), 2)
+                if change == "directory":
+                    self.assertFalse(first.exists())
+                elif change == "missing":
+                    self.assertFalse(path.exists())
+                elif change == "broken":
+                    self.assertEqual(path.read_text(), "{")
+                elif change:
+                    saved = record.read_state(first)
+                    self.assertEqual({key: saved[key] for key in change}, change)
+                    self.assertNotIn("handed_back", saved)
+                    self.assertNotIn("reported", saved)
+                    self.assertTrue(saved["handback_pending"])
+                else:
+                    saved = record.read_state(first)
+                    self.assertEqual(saved["handed_back"], NOW)
+                    self.assertTrue(saved["reported"])
+                    self.assertNotIn("handback_pending", saved)
+
     def test_a_record_archived_after_its_notice_holds_no_other_repository_back(self):
         for archive in ("run.json", ""):    # the record alone, or its whole directory
             with self.subTest(archive=archive):
                 self.setUp()
-                first = self.expired("first project expired", deployed=None)
-                self.expired("second project expired", name="run-b",
-                             age=watch.AFTER_MERGE_WINDOW + 30,
-                             pr="https://github.com/acme/z-tool/pull/8")
+                first = self.two_projects()
                 deliver = watch.after_merge_deliver
 
                 def archived(directory, *args, first=first, archive=archive, **kwargs):

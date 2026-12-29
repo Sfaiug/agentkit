@@ -1043,7 +1043,7 @@ def _apply_marks(state, marks):
             state[key] = value
 
 
-def mark_delivery(run_dir, state, **marks):
+def mark_delivery(run_dir, state, *, existing_merge=False, **marks):
     """Write what a run still owes somebody onto the record as it stands, and nothing else.
 
     Never the caller's whole snapshot: two processes can be holding one each, and a whole
@@ -1054,9 +1054,16 @@ def mark_delivery(run_dir, state, **marks):
     is written at all.  A mark given as None is removed; `pending_inbox`, the merge question a
     run still owes the inbox, is written the same way and for the same reason.  The caller's
     own copy is updated too, so what it does next reads what the record says.  False when the
-    record had moved on and the marks were dropped.
+    record had moved on and the marks were dropped.  With `existing_merge`, a notice
+    already sent can settle only the merge its launching seat heard, never restore it.
     """
     def onto(current):
+        if existing_merge and (
+                not current or not current.get("merged")
+                or transitions.launched_name(current) != transitions.launched_name(state)
+                or any(current.get(key) != state.get(key) for key in (
+                    "run_id", "process_identity", "pr", "delivery_sha", "merge_sha"))):
+            return None
         if current is None:
             current = dict(state)
         elif not same_attempt(state, current):
