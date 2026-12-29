@@ -1,7 +1,7 @@
 """Chosen tests after a passing review are dealt longest-first into groups that run side by side.
 Offline in-process on Sandbox HOME with real Git, history.db, gate.run_done_when and shell suites."""
 
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import os, shlex, sqlite3, sys, tarfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -258,6 +258,35 @@ class ElsewhereToo(Groups):
         self.enterContext(patch.object(helper, "failed", side_effect=lambda a, _, name:
                           a.tests if name == "ran" else []))
 
+    def test_only_the_exact_clean_helper_report_leaves_times_on_its_check(self):
+        self.machine()
+        checks, original = [], history.check
+
+        @contextmanager
+        def check(checked, command, asked, place=None, **kw):
+            with original(checked, command, asked, place, **kw) as ended:
+                yield ended
+                checks.append((place, ended.get("exit"), ended.get("selected", "absent")))
+
+        self.enterContext(patch.object(history, "check", check))
+        tests = ["a", "b::part"]
+        clean = "PASS  b::part (5.4s)\nPASS  a (2s)"
+        for ran, output, expected in (
+                (tests[::-1], clean, {"a": 2, "b::part": 5.4}),
+                (tests + ["other"], clean, "absent"),
+                (tests + ["a"], clean, "absent"),
+                (tests, clean + "\nPASS  a (bad)", "absent")):
+            with self.subTest(ran=ran, output=output), patch.object(
+                    helper, "failed", side_effect=lambda a, _, name: ran if name == "ran" else []):
+                self.piece.side_effect = lambda *_: ["echo", output]
+                self.assertTrue(self.run_chosen(tests, cpus=1)[0])
+                self.assertEqual(checks.pop(), ("acme", 0, expected))
+
+        self.piece.side_effect = lambda *_: ["sh", "-c", f"echo '{clean}'; exit 1"]
+        (self.repo / "suite.sh").write_text('cp "$AK_ONLY" "$AK_RAN"\nsed "s/.*/PASS  & (3s)/" "$AK_RAN"\n')
+        self.assertTrue(self.run_chosen(tests, cpus=1)[0])
+        self.assertEqual(checks, [("acme", 1, "absent"), (None, 0, {"a": 3, "b::part": 3})])
+
     def test_send_from_review_checkout_while_local_clock_is_paused(self):
         recipe = self.repo / helper.RECIPE
         recipe.parent.mkdir(parents=True)
@@ -400,7 +429,9 @@ class ElsewhereToo(Groups):
         self.machine()
         exits = [helper.FULL, 0]
         self.piece.side_effect = lambda *_: ["sh", "-c", f"exit {exits.pop(0)}"]
-        self.waiting(["a"], lambda _approve, *a, **kw: self.start(*a, **kw), self.fail)
+        with patch.object(suite_times, "selected") as read:
+            self.waiting(["a"], lambda _approve, *a, **kw: self.start(*a, **kw), self.fail)
+            read.assert_not_called()
         self.assertEqual((exits, self.start.call_count), ([], 2))
 
     def test_a_refused_ask_leaves_the_wait_here_on_the_limit(self):
