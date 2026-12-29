@@ -371,6 +371,99 @@ class ElsewhereToo(Groups):
             self.assertTrue(self.run_chosen(["a", "b"], fake=self.fail)[0])
         self.assertEqual(asked, ["a", "a", "b"])
 
+    def test_clean_helper_completion_promptly_rechecks_room(self):
+        self.machine(places=1)
+        self.seed_times({"a": 10, "b": 10, "c": 10})
+        room, real_wait = self.start.side_effect, roundloop.wait
+
+        # Three small groups, one place offered, no local room during review: both the
+        # initial offer (a -> b) and a later clean ask (b -> c) recheck without idling.
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+        asked = []
+        def start(*args, **kw):
+            asked.append(kw["files"]["AK_ONLY"].strip())
+            return room(*args, **kw)
+        def no_idle(watching, **kw):
+            if kw.get("return_when") != roundloop.FIRST_COMPLETED:
+                return real_wait(watching, **kw)
+            requests = set(watching) - {quick.promoted}
+            if not requests:
+                self.fail(f"idled with only approval to watch after {asked}")
+            self.assertEqual(len(requests), 1)
+            return real_wait(requests, timeout=15)
+        self.start.side_effect = start
+        with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", no_idle), \
+                patch.object(gate, "places", return_value=0):
+            self.assertTrue(self.run_chosen(["a", "b", "c"], fake=self.fail)[0])
+        self.assertEqual((asked, clock.now), (["a", "b", "c"], 0.0))
+
+        # A clean finish rechecks ordinary local room first (chance to ask, not a reservation).
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        asked, local, local_places = [], [], 0
+        def open_local(watching, **kw):
+            nonlocal local_places
+            if kw.get("return_when") != roundloop.FIRST_COMPLETED:
+                return real_wait(watching, **kw)
+            requests = set(watching) - {quick.promoted}
+            if not requests:
+                self.fail(f"idled with only approval to watch after {asked}")
+            done, pending = real_wait(requests, timeout=15)
+            local_places = 1
+            return done, pending
+        with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", open_local), \
+                patch.object(gate, "places", side_effect=lambda *_: local_places):
+            self.assertTrue(self.run_chosen(
+                ["a", "b", "c"], fake=lambda *_a, only, **_kw: local.extend(only) or (True, "here"))[0])
+        self.assertEqual((asked, local), (["a", "c"], ["b"]))
+
+        # Refusal, incomplete report, and helper loss must still wait out GATE_POLL.
+        for kind in ("refusal", "incomplete", "loss"):
+            with self.subTest(kind=kind):
+                quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+                clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+                asked, local, idle_at = [], [], []
+                def bad_start(*args, **kw):
+                    asked.append(kw["files"]["AK_ONLY"].strip())
+                    if kind == "refusal" and len(asked) == 1:
+                        return None, "machine full"
+                    return room(*args, **kw)
+                def bad_piece(away, *_):
+                    return ["sh", "-c", f"exit {helper.LOST}"] if kind == "loss" and away.tests == ["a"] else ["true"]
+                def bad_failed(away, _, name):
+                    if name != "ran":
+                        return []
+                    return [] if kind == "incomplete" and away.tests == ["a"] else away.tests
+                def step_wait(watching, **kw):
+                    if kw.get("return_when") != roundloop.FIRST_COMPLETED:
+                        return real_wait(watching, **kw)
+                    requests = set(watching) - {quick.promoted}
+                    if requests:
+                        self.assertEqual(len(requests), 1)
+                        return real_wait(requests, timeout=15)
+                    idle_at.append((clock.now, list(asked)))
+                    if clock.now < gate.GATE_POLL:
+                        clock.now = gate.GATE_POLL - 1 if clock.now == 0.0 else gate.GATE_POLL
+                        return set(), set(watching)
+                    if kind != "refusal" and asked == ["a", "b"] and not quick.promoted.done():
+                        quick.promote()
+                        return {quick.promoted}, set()
+                    self.fail(f"unexpected idle at {clock.now} after {asked}")
+                self.start.side_effect = bad_start
+                with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", step_wait), \
+                        patch.object(gate, "places", return_value=0), \
+                        patch.object(helper, "piece", side_effect=bad_piece), \
+                        patch.object(helper, "failed", side_effect=bad_failed):
+                    self.assertTrue(self.run_chosen(
+                        ["a", "b"], fake=lambda *_a, only, **_kw: local.extend(only) or (True, "here"))[0])
+                want_asked = ["a", "a", "b"] if kind == "refusal" else ["a", "b"]
+                want_local = [] if kind == "refusal" else ["a"]
+                want_idles = [(0.0, ["a"]), (gate.GATE_POLL - 1, ["a"])]
+                if kind != "refusal":
+                    want_idles.append((gate.GATE_POLL, ["a", "b"]))
+                self.assertEqual((asked, local, idle_at, clock.now),
+                                 (want_asked, want_local, want_idles, gate.GATE_POLL))
+
     def test_two_there_one_here_and_only_the_local_retry_decides(self):
         self.machine(places=3)
         self.seed_times({"a": 10, "b": 10, "full": 10})
