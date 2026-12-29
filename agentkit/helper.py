@@ -209,6 +209,11 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
             turn(tar)
         if warm:
             return
+        # Only the checkout knows where to fetch a partial clone's missing objects.
+        partial = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+        if not gitcall.git_out(cwd, "config", "--get-regexp", partial, env=env)[0]:
+            subprocess.run(["git", "-C", str(cwd), "rev-list", "--objects", "--quiet",
+                            *heads, "--not", *have, "--"], check=True, env=child)
         # Git bundles named refs. Give the recorded commits their own names while ours can move.
         with tempfile.TemporaryDirectory() as source:
             fmt, _, objects = subprocess.run(
@@ -219,7 +224,7 @@ def _parcel(cwd, default, known, files, parcel, turn=None, commit=None, warm=Fal
                             f"--object-format={fmt.decode()}", source], check=True, env=clean)
             # Another alternate can exceed Git's depth limit on a chain of shared clones.
             clean["GIT_OBJECT_DIRECTORY"] = os.fsdecode(objects)
-            git = ["git", "-C", source]
+            git = ["git", f"--git-dir={source}"]
             for ref, sha in zip(revs, heads):
                 subprocess.run([*git, "update-ref", "--no-deref", ref, sha], check=True, env=clean)
             # Git refuses an empty bundle when the helper already has every commit.

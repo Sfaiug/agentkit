@@ -686,7 +686,8 @@ class HelperMac(unittest.TestCase):
             self.git(*repo, "checkout", "-q", "--detach", tested)
             self.git(*repo, "update-ref", default, base)
             parcel = io.BytesIO()
-            helper._parcel(self.repo, "main", known, {}, parcel, turn=advance)
+            with patch.dict(os.environ, GIT_CONFIG_PARAMETERS="'safe.bareRepository=explicit'"):
+                helper._parcel(self.repo, "main", known, {}, parcel, turn=advance)
             self.assertEqual(self.parcel_tips(parcel, [tested, base]),
                              None if known else [tested, "HEAD", base, default])
             self.assertEqual(self.git(*repo, "rev-parse", "HEAD", default).split(), [newer, newer])
@@ -702,6 +703,23 @@ class HelperMac(unittest.TestCase):
         with patch.dict(os.environ, {"GIT_DEFAULT_REF_FORMAT": "reftable"}):
             helper._parcel(repo, "", [], {}, parcel)
         self.assertEqual(self.parcel_tips(parcel, [head]), [head, "HEAD"])
+
+    def test_a_blobless_clone_bundles_missing_history(self):
+        repo = ("-C", str(self.repo))
+        self.git(*repo, "config", "uploadpack.allowFilter", "true")
+        base = self.git(*repo, "rev-parse", "HEAD")
+        for text in ("old", "new"):
+            (self.repo / "file").write_text(text)
+            self.git(*repo, "add", "file")
+            self.git(*repo, "commit", "-qm", text)
+        head = self.git(*repo, "rev-parse", "HEAD")
+        for known in ([], [base]):
+            clone = self.fake / ("incremental" if known else "cold")
+            self.git("clone", "-q", "--filter=blob:none", self.repo.as_uri(), str(clone))
+            parcel = io.BytesIO()
+            helper._parcel(clone, "main", known, {}, parcel)
+            self.assertEqual(self.parcel_tips(parcel, [head, head]),
+                             [head, "HEAD", head, "refs/remotes/origin/main"])
 
     def test_a_suite_sends_only_the_history_the_mac_lacks(self):
         (self.fake / f"has-{NEW}").touch()
