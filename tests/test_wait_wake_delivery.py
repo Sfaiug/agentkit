@@ -6,6 +6,9 @@ card.  No second record of the line exists, so a seat that clears or replaces th
 nothing of it.  Offline: test_wait's seats, `orch.ensure` faked.
 """
 
+import os
+import shlex
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +112,99 @@ class WakeDelivery(Wait):
         for offset in (180, watch.DEAD_BACKOFF):
             with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF + offset):
                 self.assertEqual(self.reopens(dies=True), (0, []))
+
+    def test_a_hard_exit_or_write_failure_still_holds_the_hourly_cap(self):
+        (config.CODE / "acme" / ".git").rmdir()
+        self.seats[SEAT]["pane"] = "%1"
+        base_wait = watch.seat_read(SEAT)["wait"]
+        for fault in ("exit", "write", "full", "started_killed", "unstarted"):
+            with self.subTest(fault=fault):
+                self.seats[SEAT]["exited"] = True
+                watch.seat_write(SEAT, wait=base_wait)
+                ran = self.root / f"ran-{fault}"
+                ran.unlink(missing_ok=True)
+                with patch.object(watch.time, "time", return_value=NOW):
+                    self.assertEqual(self.reopens(dies=True), (1, []))
+
+                def tmux(*args, **kw):
+                    if args[0] == "respawn-pane":
+                        if fault == "unstarted":
+                            os._exit(93)
+                        subprocess.run(shlex.split(args[args.index(";") - 1]), check=True)
+                        if fault == "started_killed":
+                            os._exit(93)
+                    return 0, ""
+
+                update, put = config.update_session, watch._seat_put
+
+                def save(name, *args, **kw):
+                    result = update(name, *args, **kw)
+                    if fault == "exit" and "account" in kw and ran.exists():
+                        os._exit(93)
+                    return result
+
+                def write(name, data, fields):
+                    wait_data = fields.get("wait") or {}
+                    if fault == "write" and len(wait_data.get("reopened") or []) == 2:
+                        raise OSError(28, "No space left on device")
+                    if fault == "full" and wait_data.get("reopening"):
+                        raise OSError(28, "No space left on device")
+                    return put(name, data, fields)
+
+                child = os.fork()
+                if child == 0:
+                    try:
+                        with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF), \
+                                patch.object(watch.time, "sleep"), \
+                                patch.object(orch, "tmux_out", tmux), \
+                                patch.object(orch, "user_manager", return_value=False), \
+                                patch.object(orch, "fresh_command", return_value=(["touch", str(ran)], None)), \
+                                patch.object(config, "update_session", save), \
+                                patch.object(watch, "_seat_put", write):
+                            watch.wait_over(self.cfg, self.logs.append)
+                        os._exit(0)
+                    finally:
+                        os._exit(94)
+                code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+                expected_code = 93 if fault in ("exit", "unstarted", "started_killed") else 0
+                self.assertEqual(code, expected_code)
+                launches = [NOW] + ([NOW + watch.DEAD_BACKOFF] if ran.exists() else [])
+                with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF + 180):
+                    launches += [NOW + watch.DEAD_BACKOFF + 180] * self.reopens(dies=True)[0]
+                if fault in ("full", "unstarted"):
+                    self.assertEqual(launches, [NOW, NOW + watch.DEAD_BACKOFF + 180])
+                else:
+                    self.assertEqual(launches, [NOW, NOW + watch.DEAD_BACKOFF])
+
+    def test_a_rename_before_ensure_records_the_reopening_on_the_new_name(self):
+        (config.CODE / "acme" / ".git").rmdir()
+        with patch.object(watch.time, "time", return_value=NOW):
+            self.assertEqual(self.reopens(dies=True), (1, []))
+        new = "acme-web"
+        ensure, launches = orch.ensure, []
+
+        def renamed(*args, **kw):
+            orch.rename(SEAT, new)
+            self.seats[new] = dict(self.seats.pop(SEAT), name=new)
+            return ensure(*args, **kw)
+
+        def start(name, cwd, cmd, session, started, *a, **k):
+            launches.append((name, watch.time.time()))
+            started()
+            session["exited"] = True
+
+        with patch.object(orch, "_start_harness", start), \
+                patch.object(orch, "fresh_command", return_value=(["fixture"], None)), \
+                patch.object(watch.time, "sleep"):
+            with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF), \
+                    patch.object(orch, "ensure", renamed):
+                watch.wait_over(self.cfg, self.logs.append)
+            self.assertEqual(config.resolve_session(SEAT), new)
+            self.assertEqual(watch.seat_read(new)["wait"]["reopened"],
+                             [NOW, NOW + watch.DEAD_BACKOFF])
+            with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF + 180):
+                watch.wait_over(self.cfg, self.logs.append)
+        self.assertEqual(launches, [(new, NOW + watch.DEAD_BACKOFF)])
 
     def test_where_its_card_fails_too_it_still_hears_once_when_it_is_back(self):
         with patch.object(notify, "post", side_effect=OSError("no route")) as post:

@@ -2526,7 +2526,7 @@ def seat_environment(name, server, values, then=()):
         raise config.Error(f"cannot set up the session {name}: {out}")
 
 
-def start(name, cwd, cmd, started=lambda: None):
+def start(name, cwd, cmd, started=lambda: None, starting=None, unstarted=None):
     """Create the seat detached with AGENTKIT_SESSION in its environment, and mark it as ours.
 
     `remain-on-exit` is what makes the seat outlive the orchestrator process: a harness that
@@ -2547,11 +2547,19 @@ def start(name, cwd, cmd, started=lambda: None):
     # that one can put the server in agentkit's slice.  The harness goes in either way.
     running = tmux_out("source-file", str(conf))[0] == 0
     command, launch = seat_command(name, cmd)
+    had_launch = launch.exists()
+    if starting and not starting(launch):
+        launch.unlink(missing_ok=True)
+        raise Kept(f"{name}: launch cancelled before starting")
     rc, out = tmux_out("-f", str(conf), "new-session", "-d", "-s", name, "-c", tmux_folder(cwd),
                        *pane_env(values), command, path_shim=True,
                        unit=None if running else f"agentkit-seat-{name}")
     if rc != 0:
-        launch.unlink(missing_ok=True)
+        if had_launch and not launch.exists():
+            live_sync.touch_seats_moved()
+            started()
+        elif not unstarted or unstarted():
+            launch.unlink(missing_ok=True)
         raise config.Error(f"tmux could not start the session {name} in {cwd}: {out}")
     try:
         started()
@@ -2677,7 +2685,7 @@ def attach(name, log=print, wait=False, session=None):
 
 def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand_over=True,
            account=None, model=None, still=None, line=None, give=lambda: None, home=False,
-           continuing=False, started=lambda *_: None):
+           continuing=False, started=lambda *_: None, starting=None, unstarted=None):
     """Put the orchestrator back in a seat whose process is gone, and hand the terminal over.
 
     Two ways in, and the same ownership check either way. A seat tmux is still holding -- the
@@ -2708,8 +2716,10 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     when its harness takes no initial `line`, so a guarded move off a removed login still
     requires a real resume when neither login now answers `opened`.  `give` gives back the
     terminal a caller holds, before the seat is attached to it: once its harness is back, where
-    it had none.  `started` is called with the outcome ("resumed" or "fresh") once the new
-    harness runs (`launch`).
+    it had none.  `started` is called with the outcome ("resumed" or "fresh") and the seat's
+    locked name once the new harness runs (`launch`).  `starting`, if given, is called with the
+    outcome, locked name and launch file right before tmux runs it and may return False to hold
+    off (`Kept`); `unstarted` runs if tmux then refuses without starting it.
     """
     name = config.resolve_session(name)
     record = (config.session_records() if detached else records()).get(name) or {}
@@ -2738,7 +2748,10 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         home, moves = True, config.model(cfg, orchestrator)["harness"] != seat_harness(record, cfg)
     if hand_over and not (detached or dry_run):
         if not moves:
-            reopen(cfg, name, log=log, account=account, model=model, still=still, started=started)
+            extra = {k: v for k, v in (("starting", starting), ("unstarted", unstarted))
+                     if v is not None}
+            reopen(cfg, name, log=log, account=account, model=model, still=still,
+                   started=started, **extra)
         elif note := switch_orchestrator(cfg, name, orchestrator):
             raise config.Error(note)
         config.update_session(name, seen=int(time.time()))
@@ -2849,16 +2862,23 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         outcome = "resumed" if resumed else "fresh"
         saved = []
 
-        def save():
+        def save(current=None):
             if saved:
                 return
             saved.append(1)
+            target = current or name
             try:
-                config.update_session(name, **{**homed, **moved, "account": account})
+                started(outcome, target)
             finally:
-                started(outcome)
+                config.update_session(target, **{**homed, **moved, "account": account})
 
-        launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
+        extra = {}
+        if starting is not None:
+            extra["starting"] = lambda current, path: starting(outcome, current, path)
+        if unstarted is not None:
+            extra["unstarted"] = unstarted
+        launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line,
+               started=save, **extra)
     save()
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
@@ -3035,7 +3055,7 @@ def name_receipts(name):
 
 
 def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=None,
-           started=lambda: None):
+           started=lambda *_: None, starting=None, unstarted=None):
     """Put the harness in the seat, and write down the conversation it was launched with.
 
     `session` is an exited pane to respawn.  `started` is called once the new harness runs:
@@ -3118,11 +3138,17 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                                           conversation, line)
                     retract = receipt.enter_context(input_receipt(current, sent))
                 try:
+                    extra = {}
+                    if starting is not None:
+                        extra["starting"] = lambda path: starting(current, path)
+                    if unstarted is not None:
+                        extra["unstarted"] = lambda: unstarted(current)
                     # a live harness replaced unasked is last looked at with its own facts in place
                     _start_harness(name, cwd, cmd, session,
-                                   lambda: up.append(True) or started(),
+                                   lambda: up.append(True) or started(current),
                                    still and (lambda pane: still(pane) and aside()),
-                                   lambda: retract and receipt.callback(retract))
+                                   lambda: retract and receipt.callback(retract),
+                                   **extra)
                 except BaseException as exc:
                     # Neither truncating nor closing the receipt may mask the original error.
                     if retract and not up and isinstance(exc, Kept):
@@ -3304,7 +3330,7 @@ def _respawn_started(target, command, launch, had_launch, server):
 
 
 def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
-                   unsent=lambda: None):
+                   unsent=lambda: None, starting=None, unstarted=None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
     called once it runs, before the setup after it that can still fail.
@@ -3342,6 +3368,11 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
                     launch.unlink(missing_ok=True)
                     raise (Kept if frozen else config.Error)(
                         f"{name} changed as its harness was to be replaced; kept")
+            if starting and not starting(launch):
+                if still:
+                    tmux_out(*thaw, socket=server)
+                launch.unlink(missing_ok=True)
+                raise Kept(f"{name}: launch cancelled before starting")
         except BaseException:
             unsent()
             raise
@@ -3363,7 +3394,7 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
             if _respawn_started(target, command, launch, had_launch, server):
                 live_sync.touch_seats_moved()
                 started()
-            else:
+            elif not unstarted or unstarted():
                 launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
         live_sync.touch_seats_moved()   # its pane runs again, held up by no setup after
@@ -3375,7 +3406,9 @@ def _start_harness(name, cwd, cmd, session, started=lambda: None, still=None,
             from . import statusbar   # here, not at the top: the bar's module imports this one
             statusbar.dress(name)
     else:
-        start(name, cwd, cmd, started)
+        extra = {k: v for k, v in (("starting", starting), ("unstarted", unstarted))
+                 if v is not None}
+        start(name, cwd, cmd, started, **extra)
 
 
 def on_disk(path):
@@ -6180,7 +6213,8 @@ def create(cfg, name, cwd, forced=None, forced_workers=None, prompting=True, dry
     return cmd
 
 
-def ensure(cfg, name, log=print, saved=False, roles=None, repo=None, started=lambda *_: None):
+def ensure(cfg, name, log=print, saved=False, roles=None, repo=None,
+           started=lambda *_: None, starting=None, unstarted=None):
     """The seat by that name, started with the default selection if it is not running.
 
     For a caller with no terminal and nobody to ask -- `ak watch`, from cron -- so nothing here
@@ -6205,7 +6239,9 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None, started=lam
             return False
         if not session and not records().get(name):
             raise config.Error(f"no session {name!r} to reopen and no record of one")
-        return resume(cfg, name, log=log, hand_over=False, started=started)
+        extra = {k: v for k, v in (("starting", starting), ("unstarted", unstarted))
+                 if v is not None}
+        return resume(cfg, name, log=log, hand_over=False, started=started, **extra)
     if find(name):
         return False
     refuse_held(name)
@@ -6232,7 +6268,13 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None, started=lam
     with notify.name_lock(name):
         plan.forget(name)
     watch.forget(name, acknowledge=False)  # cron may reset a latch, never answer a question
-    launch(name, model, seat_cwd(), cmd, conversation, started=lambda: started(True))
+    extra = {}
+    if starting is not None:
+        extra["starting"] = lambda current, path: starting(True, current, path)
+    if unstarted is not None:
+        extra["unstarted"] = unstarted
+    launch(name, model, seat_cwd(), cmd, conversation,
+           started=lambda current=None: started(True, current or name), **extra)
     log(f"orch: started {name} on {model} ({reason})")
     return True
 

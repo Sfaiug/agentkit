@@ -3240,7 +3240,10 @@ def wait_mark(name, wait, *, expected_typed=None, **marks):
                 held.enter_context(config._record_lock(config.hook_facts_path(name), wait=False))
                 if hook_may_ask(name, marks["typed"].get("harness")):
                     return False
-            _seat_put(name, data, {"wait": dict(current, **marks)})
+            updated = dict(current, **marks)
+            if "reopening" in marks and marks["reopening"] is None:
+                updated.pop("reopening", None)
+            _seat_put(name, data, {"wait": updated})
             return True
     except config.RecordBusy:
         return False
@@ -5038,6 +5041,36 @@ def wait_fact(wait):
     return True, f"PR #{number} closed without merging", None
 
 
+def _settle_reopening(name, wait):
+    """Resolve a launch mark a killed tick or failed write left on `wait`: a launch file gone
+    means its harness ran (count it and keep `FRESH_NOTE`); one still on disk never started."""
+    pending = wait.get("reopening")
+    if not isinstance(pending, dict):
+        return wait
+    launch = pending.get("launch")
+    try:
+        unstarted = bool(launch) and Path(launch).exists()
+    except OSError:
+        unstarted = False
+    if unstarted:
+        if wait_mark(name, wait, reopening=None):
+            with suppress(OSError):
+                Path(launch).unlink(missing_ok=True)
+            return {k: v for k, v in wait.items() if k != "reopening"}
+        return wait
+    at = pending.get("at")
+    reopened = list(wait.get("reopened") or [])
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and at not in reopened:
+        reopened.append(at)
+    over = wait.get("over") or ""
+    if pending.get("fresh") and over:
+        over = over.removesuffix(FRESH_NOTE) + FRESH_NOTE
+    settled = {**{k: v for k, v in wait.items() if k != "reopening"},
+               "over": over, "reopened": reopened}
+    wait_mark(name, wait, over=over, reopened=reopened, reopening=None)
+    return settled
+
+
 def wait_over(cfg, log):
     """The tick's wait pass: a seat whose `ak wait` names a pull request, run or job that is now
     merged, closed or ended, or a date that has come, or whose own work is done
@@ -5100,6 +5133,8 @@ def wait_over(cfg, log):
             if not same_wait(marked, wait) or marked.get("told") or not marked.get("over"):
                 continue
             wait = marked
+        if wait.get("reopening"):
+            wait = _settle_reopening(name, wait)
         typed = wait.get("typed")
         if jobs._direct(typed):
             if not (wait.get("over") and _direct_mark(typed)):
@@ -5165,26 +5200,45 @@ def wait_over(cfg, log):
                 continue        # back twice within the hour and dead again: its number is the way in
             if not same_wait(seat_read(name).get("wait"), wait):
                 continue
-            over, counted = wait["over"], False
+            over, target, counted = wait["over"], name, False
 
-            def count(outcome=None):
-                nonlocal counted, wait
+            def starting(outcome, current, path):
+                nonlocal target
+                target = current
+                return wait_mark(current, wait, reopening={
+                    "at": now, "launch": str(path), "fresh": outcome == "fresh"})
+
+            def unstarted(current):
+                nonlocal target
+                target = current
+                return (wait_mark(current, wait, reopening=None)
+                        or not same_wait(seat_read(current).get("wait"), wait))
+
+            def count(outcome=None, current=None):
+                nonlocal counted, target, wait
+                if current:
+                    target = current
                 if counted:
                     return
-                counted = True
-                if outcome == "fresh":
-                    wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
+                updated = (wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE
+                           if outcome == "fresh" else wait["over"])
+                wait = {**wait, "over": updated}
                 # counted once the harness runs: tried again next tick where it never came,
                 # and kept on the backoff where ak dies after starting it
-                wait_mark(name, wait, over=wait["over"], reopened=[*back, now])
+                if wait_mark(target, wait, over=updated, reopened=[*back, now], reopening=None):
+                    counted = True
 
             try:
-                outcome = orch.ensure(cfg, name, log, saved=True, started=count)
+                outcome = orch.ensure(cfg, name, log, saved=True, started=count,
+                                      starting=starting, unstarted=unstarted)
+            except orch.Kept:
+                continue
             except (config.Error, OSError) as exc:
                 log(f"WARN {name}: could not be reopened to hear that {over}: {exc}")
                 continue
+            name = config.resolve_session(target)
             if outcome is not False:
-                count(outcome)
+                count(outcome, name)
                 log(f"{name}: reopened to hear that {over}")
             if owed:
                 continue        # the next tick finds it at its prompt and hands it back

@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
 from agentkit import (config, deliver as delivery, gate, gc, gitcall, handback, history, host, land, notify,
-                      roundloop, run, transitions, usage, watch)
+                      roundloop, run, scoreboard, transitions, usage, watch)
 from agentkit import turns as model_turns     # `turns` is a list in the tests below
 from agentkit import record
 
@@ -809,6 +809,39 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
             run.cmd_merge([run_dir.name])
         transitions.history_agree()
         self.assertEqual(history.get(run_dir.name)["finished_at"], record.read_state(run_dir)["finished_at"])
+
+    def test_a_late_delivery_killed_after_ending_exhausted_keeps_its_weekly_cost(self):
+        _, _, wt = make_repos(self.root)
+        lp, run_dir, _ = make_loop(config.RUNS, wt)
+        now = 1800000000
+        lp.state.update(run_id=run_dir.name, state="pass", pr=URL, merge_failed=True,
+                        finished_at=now - 60, started_at=now - 120)
+        lp.save()
+        (run_dir / "task.md").write_text("# Retry\n\n## Done when\n```bash\ntrue\n```\n")
+        transitions.history_start(lp.state)
+        transitions.history_finish(lp.state)
+        history.update_run(run_dir.name, executor_tokens=350)
+
+        def cost():
+            with patch.object(scoreboard, "_git", return_value=None), \
+                    patch.object(scoreboard.seat_tokens, "read", return_value=([], 0)):
+                return (scoreboard.compute(now + 1)["tokens"][0] or {}).get("total_tokens", 0)
+
+        self.assertEqual(cost(), 350)
+        (wt / "work.txt").write_text("later edit\n")
+        run.git(wt, "commit", "-am", "work after review")
+        info = {"headRefOid": lp.state["delivery_sha"], "baseRefName": "main", "state": "OPEN"}
+        with patch.object(run.time, "time", return_value=now), \
+                patch.object(run, "pr_view", return_value=info), \
+                patch.object(run, "finish", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            run.cmd_merge([run_dir.name])
+        saved = record.read_state(run_dir)
+        self.assertEqual((saved["state"], saved["finished_at"], transitions.going(saved)),
+                         ("exhausted", now, False))
+        transitions.history_agree()
+        row = history.get(run_dir.name)
+        self.assertEqual((row["final_state"], row["finished_at"], cost()), ("exhausted", now, 350))
 
     def test_a_base_race_verifies_and_pushes_the_new_head_before_retrying(self):
         _, owner, wt = make_repos(self.root)

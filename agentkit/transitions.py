@@ -679,7 +679,8 @@ def history_agree(log=None):
         run_dir = config.RUNS / run_id
         state = run_record.read_state(run_dir)
         saved = (state.get("state"), state.get("finished_at")) if state else (None, None)
-        if state and state.get("state") in run_record.ENDED:
+        if state and (state.get("state") in run_record.ENDED
+                      or state.get("state") == "exhausted" and not going(state)):
             history.finish_run(run_id, **history_ending(state), saved=saved, log=log)
         elif not run_dir.exists():
             history.finish_run(run_id, final_state=history.UNKNOWN, saved=saved, log=log)
