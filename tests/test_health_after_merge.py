@@ -310,9 +310,21 @@ class HealthAfterMerge(unittest.TestCase):
         watch.time.monotonic = lambda: self.now
         self.probes.side_effect = probe
 
-    def test_a_silent_site_is_asked_about_no_release_past_its_window_once_the_search_is_out_of_time(self):
-        """With its site out of reach, one tick asked all 1,950 merges on record, for 4.4 hours. Now
-        a tick asks one so slow, whatever the projects, and they take turns through their merges."""
+    def test_a_silent_site_is_asked_about_no_release_past_its_window(self):
+        """Older than one seen deployed, all 1,950 merges on record were asked, for 4.4 hours."""
+        self.declare(None)
+        gone = NOW - watch.AFTER_MERGE_WINDOW - 60
+        for n, recorded in enumerate(({}, {"health_failures": watch.REVERT_FAILURES}, {"deployed_at": gone}), 1):
+            sha = self.declare(None, f"exit {n}")
+            with record.record(self.merged(sha, f"run-{n}", NOW - gone + 60 - n)) as current:
+                current.update(deployed=f"exit {n}", health={}, **recorded)
+        newest = self.declare("exit 1", "exit 4")
+        self.merged(newest, "run-4")
+        self.tick()
+        self.assertEqual([call.args[1:3] for call in self.probes.call_args_list],
+                         [(newest, "exit 1"), (newest, "exit 4")])
+
+    def test_waiting_merges_of_slow_projects_take_turns_to_be_asked(self):
         self.declare(None)
         shas = {}
         for project in ("gadget", "widget"):
@@ -329,6 +341,19 @@ class HealthAfterMerge(unittest.TestCase):
             asked.append([shas[call.args[1]] for call in self.probes.call_args_list])
         self.assertEqual(asked, [["gadget 2"], ["widget 2"], ["gadget 1"], ["widget 1"],
                                  ["gadget 0"], ["widget 0"], ["gadget 2"], ["widget 2"]])
+
+    def test_a_healthy_release_is_not_undone_for_an_older_one_after_silence(self):
+        """`deployed:` passes for each older merge too; the older one kept its failures."""
+        self.declare(None)
+        for n, failures in enumerate((watch.REVERT_FAILURES, 0)):
+            sha = self.declare(f"health {n}", "deployed")
+            with record.record(self.merged(sha, f"run-{n}", 90000 - n)) as current:
+                current.update(deployed="deployed", health={"command": f"health {n}"}, health_failures=failures,
+                               **dict.fromkeys(("deployed_at", "live_at", "live_notified"), NOW - 80000))
+        for minute in range(4):
+            self.slow(lambda *_: minute > 0)
+            self.tick(NOW + 60 * minute)
+        self.launch.assert_not_called()
 
     def test_a_slow_live_release_below_waiting_merges_is_reached_and_reverted(self):
         self.declare(None)
