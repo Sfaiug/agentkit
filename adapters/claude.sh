@@ -130,21 +130,26 @@ lapsed() {
   [ "${#exp}" -gt 11 ] || exp="${exp}000"
   [ "$exp" -le "$(( ($(date +%s) + 270) * 1000 ))" ]
 }
-# The turn's python3 keeps fd 9 until Claude finishes writing. Sign-out waits for
-# that write even if the adapter that began it is gone. macOS has no flock(1).
+# The turn's python3 keeps fd 9 until Claude finishes writing. Replacing or
+# removing the login waits for that write. macOS has no flock(1).
+LOGIN_LOCK="$TMPD/claude-login${ACCOUNT:+.$ACCOUNT}.lock"
 lock_login() {
-  mkdir -p -- "$TMPD" && exec 9>>"$TMPD/claude-login${ACCOUNT:+.$ACCOUNT}.lock" &&
-    python3 -I -c 'import fcntl, signal, sys; signal.alarm(int(sys.argv[1])); fcntl.flock(9, fcntl.LOCK_EX)' "${1:-0}"
+  local mask
+  mask=$(umask)
+  umask 077
+  command -p mkdir -p -- "$TMPD" && exec 9>>"$LOGIN_LOCK" || return 1
+  umask "$mask"
+  python3 -I -c 'import fcntl, signal, sys; signal.alarm(int(sys.argv[1])); fcntl.flock(9, fcntl.LOCK_EX)' "${1:-0}"
 }
 renew() {
   lapsed || return 0
-  ( lock_login 30 && lapsed && cd -- "$TMPD" || exit 0
+  set +m   # the session leader must not already lead a job
+  ( lock_login 30 && lapsed && find_stage_py && cd -- "$TMPD" || exit 0
     # the seat login's own directory, never a token that would stand in for it; a worker's
     # role keeps the seat hooks quiet when the caller is a seat
     unset CLAUDE_CODE_OAUTH_TOKEN
-    echo hi | AK_RUN_ROLE=worker python3 -I -c 'import os, subprocess, sys
-os.setsid()
-subprocess.run(sys.argv[1:], timeout=300)' claude -p --model haiku --tools "" --no-session-persistence \
+    echo hi | AK_RUN_ROLE=worker python3 -I "${STAGE_PY%/*}/renew.py" 300 \
+      claude -p --model haiku --tools "" --no-session-persistence \
       --settings "$PINS"
   ) >/dev/null 2>&1
 }
@@ -478,7 +483,10 @@ login)
     echo "claude: already logged in"; exit 0
   fi
   [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
-  [ -n "$guard" ] || { claude auth login; exit; }
+  if [ -z "$guard" ]; then
+    if program python3 || [ -e "$LOGIN_LOCK" ]; then lock_login || exit 1; fi
+    claude auth login 9>&-; exit
+  fi
   find_stage_py || exit 1
   if ! program security; then
     td=${TMPDIR:-/tmp}
@@ -487,6 +495,7 @@ login)
     chmod 700 "$stage" || exit 1
     env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" claude auth login || exit $?
     python3 -I "$STAGE_PY" check-json claude "$stage/.claude.json" oauthAccount.emailAddress || exit 1
+    lock_login || exit 1
     python3 -I "$STAGE_PY" commit-pair "$stage/.credentials.json" "$CREDS" claudeAiOauth.accessToken \
       "$stage/.claude.json" "$cfg_json" oauthAccount
     exit $?
@@ -514,6 +523,7 @@ finally:
     if sp.call(["python3", "-I", py, "kc-delete", svc, acct]) == 0: shutil.rmtree(stage, ignore_errors=True)
     else: print(f"claude: the staged login stays in {stage}", file=sys.stderr)
 sys.exit(rc)'
+  lock_login || exit 1
   exec python3 -I "$STAGE_PY" kc-exec-locked "Claude Code-credentials-" "$KEYCHAIN_SVC" -- bash -c '
 set +em   # SHELLOPTS or BASH_ENV may turn on errexit, handled here, or job control, which would move the terminal
 stage_py=$1 kc_acct=$2 live_svc=$3 creds=$4 cfg=$5 lead=$6 finish=$7 lock_fd=${AGENTKIT_STAGE_LOCK_FD:-}
@@ -552,7 +562,7 @@ cleanup() {
 }
 trap cleanup EXIT; catch
 ( eval "exec ${lock_fd}>&-" || exit 1
-  exec env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" python3 -I -c "$lead" claude auth login ) <&0 &
+  exec env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" python3 -I -c "$lead" claude auth login ) <&0 9>&- &
 claude_pid=$!; stop_if_signalled
 wait "$claude_pid"; rc=$?; stop_if_signalled; take_tty "$claude_pid"
 [ "$rc" -eq 0 ] || exit "$rc"; claude_pid=

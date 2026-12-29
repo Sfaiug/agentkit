@@ -13,6 +13,8 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pty
+import shutil
 import subprocess
 import tempfile
 import time
@@ -32,6 +34,11 @@ from agentkit import config, worker
 FAKE_CLAUDE = r"""#!/usr/bin/env bash
 dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 [ "$*" != "auth logout" ] || exec rm "$dir/.credentials.json"
+if [ "$*" = "auth login" ]; then
+  echo '{"oauthAccount":{"emailAddress":"new@acme.test"}}' >"$dir/.claude.json"
+  echo '{"claudeAiOauth":{"accessToken":"new-login"}}' >"$dir/.credentials.json"
+  exit $?
+fi
 [ "$*" != --version ] || exec echo "2.1.322 (Claude Code)"
 printf '%s|%s|%s|%s\n' "$dir" "${CLAUDE_CODE_OAUTH_TOKEN-unset}" "$(head -n 1)" "$(printf '[%s]' "$@")" \
   >>"$FAKE/turns"
@@ -100,10 +107,10 @@ class LoginRenewal(unittest.TestCase):
             (self.fake / name).unlink(missing_ok=True)
         return creds
 
-    def start(self, account, *argv, **env):
+    def start(self, account, *argv, stdin=subprocess.DEVNULL, **env):
         return subprocess.Popen(["bash", str(REPO / "adapters" / "claude.sh"), *argv],
                                 env={**self.env, "AGENTKIT_ACCOUNT": account, **env},
-                                process_group=0, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                process_group=0, stdin=stdin, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, encoding="utf-8")
 
     def ask(self, account, *argv, **env):
@@ -249,15 +256,32 @@ class LoginRenewal(unittest.TestCase):
         self.finish_renewal()
         self.assertIn("renewed", creds.read_text())
 
-    def test_logout_wins_over_a_late_renewal(self):
+    def change_during_renewal(self, *args):
         creds = self.end_during_renewal()
-        logout = self.start("second", "logout")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        change = self.start("second", *args, stdin=slave, AGENTKIT_FORBID_EMAILS="\n")
         with suppress(subprocess.TimeoutExpired):
-            logout.wait(timeout=1)
+            change.wait(timeout=1)
         self.finish_renewal()
-        out, err = logout.communicate(timeout=30)
-        self.assertEqual(logout.returncode, 0, out + err)
-        self.assertFalse(creds.exists())
+        out, err = change.communicate(timeout=30)
+        self.assertEqual(change.returncode, 0, out + err)
+        return creds
+
+    def test_logout_wins_over_a_late_renewal(self):
+        self.assertFalse(self.change_during_renewal("logout").exists())
+
+    def test_login_again_wins_over_a_late_renewal(self):
+        # File-based even on a host with a real Keychain.
+        bin = self.root / "bin"
+        (bin / "security").unlink()
+        for tool in ("bash", "cat", "chmod", "date", "env", "head", "jq", "mkdir",
+                     "mktemp", "python3", "rm", "sleep", "touch"):
+            (bin / tool).symlink_to(shutil.which(tool))
+        self.env["PATH"] = str(bin)
+        creds = self.change_during_renewal("login", "again")
+        self.assertEqual(json.loads(creds.read_text())["claudeAiOauth"]["accessToken"], "new-login")
 
     def test_two_asks_at_once_renew_only_once(self):
         self.login("second", LAPSED)

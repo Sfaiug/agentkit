@@ -10,6 +10,7 @@ import calendar
 import hashlib
 import json
 import os
+import pty
 import shlex
 import shutil
 import subprocess
@@ -231,6 +232,10 @@ exit "$(cat "$resp.exit" 2>/dev/null || printf 0)"
     # are appended to `grok-asked`.
     FAKE_GROK = """#!/bin/sh
 dir="$HOME/fake"
+if [ "$*" = login ]; then
+  echo '{"fixture":{"key":"new-login","email":"new@acme.test"}}' >"$GROK_HOME/auth.json"
+  exit $?
+fi
 printf '%s\\n' "$*" >>"$dir/grok-asked"
 until [ ! -f "$dir/held" ]; do sleep .05; done
 if [ -f "$dir/renewed" ]; then
@@ -521,7 +526,8 @@ fi
         (self.fake / "held").touch()
         self.addCleanup((self.fake / "held").unlink, missing_ok=True)
         (self.grok_home / "auth.json").write_text(json.dumps(self.UNKEYED))
-        call = subprocess.Popen([str(ADAPTER), "usage"], env={**self.env, "TMPDIR": str(self.fake)},
+        env = dict(self.env, TMPDIR=str(self.fake), SHELLOPTS="monitor")
+        call = subprocess.Popen([str(ADAPTER), "usage"], env=env,
                                 process_group=0, stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 30
         while not self.grok_asked():
@@ -542,14 +548,25 @@ fi
         self.finish_renewal()
         self.assertEqual(json.loads((self.grok_home / "auth.json").read_text()), self.RENEWED)
 
-    def test_logout_wins_over_a_late_renewal(self):
+    def change_during_renewal(self, *args):
         self.end_during_renewal()
-        logout = subprocess.Popen([str(ADAPTER), "logout"], env=self.env)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        change = subprocess.Popen([str(ADAPTER), *args], stdin=slave,
+                                  env=dict(self.env, AGENTKIT_FORBID_EMAILS="\n"))
         with suppress(subprocess.TimeoutExpired):
-            logout.wait(timeout=1)
+            change.wait(timeout=1)
         self.finish_renewal()
-        self.assertEqual(logout.wait(timeout=30), 0)
-        self.assertFalse((self.grok_home / "auth.json").exists())
+        self.assertEqual(change.wait(timeout=30), 0)
+        return self.grok_home / "auth.json"
+
+    def test_logout_wins_over_a_late_renewal(self):
+        self.assertFalse(self.change_during_renewal("logout").exists())
+
+    def test_login_again_wins_over_a_late_renewal(self):
+        auth = self.change_during_renewal("login", "again")
+        self.assertEqual(json.loads(auth.read_text())["fixture"]["key"], "new-login")
 
     def test_usage_refused_after_renewal_is_no_login(self):
         # Grok had its chance and the endpoint still refuses: a real logout, in every shape

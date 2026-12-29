@@ -3404,19 +3404,19 @@ def _end(pid):
             stack.extend(below.get(current, ()))
     sid = os.getsid(0)
     ours = [member for member in tree if _session(member) == sid]
-    groups = {member for member in ours if _group(member) == member}
-    for kill, targets in ((os.killpg, groups), (os.kill, ours)):
+    leaders = {member for member in ours if _group(member) == member}
+    # A child can call setsid between the two reads. Verify the session after
+    # finding the group, using any member still there even if its leader exited.
+    members = {member: group for member in parents.keys() | leaders
+               if (group := _group(member)) in leaders and _session(member) == sid}
+    remaining = (member for member in ours if _session(member) == sid)
+    for kill, targets in ((os.killpg, set(members.values())), (os.kill, remaining)):
         for target in targets:
-            # A child can call setsid between the two reads above. Check again once it
-            # leads a group (and cannot setsid), and after killing the old groups for
-            # a child that left one of them just before the kill.
-            if _session(target) != sid:
-                continue
             try:
                 kill(target, signal.SIGKILL)
             except OSError:
                 pass
-    killed = {*ours, *(other for other in parents if _group(other) in groups)}
+    killed = {*ours, *members}
     deadline = time.monotonic() + 1
     while killed & host.parents().keys() and time.monotonic() < deadline:
         time.sleep(.01)

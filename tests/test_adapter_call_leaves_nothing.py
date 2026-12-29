@@ -123,6 +123,41 @@ class AdapterCall(unittest.TestCase):
                 killpg.assert_called_once_with(adapter, signal.SIGKILL)
                 self.assertNotIn(call(child, signal.SIGKILL), kill.call_args_list)
 
+    def test_a_group_outlives_its_leader_during_cleanup(self):
+        sid = os.getsid(0)
+        adapter, leader, helper = sid + 1, sid + 2, sid + 3
+        parents = {adapter: os.getpid(), leader: adapter, helper: 1}
+        groups = {adapter: adapter, leader: leader, helper: leader}
+        sessions = dict.fromkeys(parents, sid)
+
+        def group(pid):
+            if pid == leader and pid in sessions:  # reaped just as getpgid returns
+                sessions.pop(pid)
+                return groups.pop(pid)
+            return groups.get(pid)
+
+        with patch.object(host, "parents", side_effect=[parents, {}]), \
+                patch.object(config, "_session", sessions.get), patch.object(config, "_group", group), \
+                patch.object(os, "killpg") as killpg, patch.object(os, "kill"):
+            config._end(adapter)
+            killpg.assert_any_call(leader, signal.SIGKILL)
+
+    def test_a_renewal_deadline_ends_the_writer_behind_a_launcher(self):
+        # Expire the wait once the launcher has started the writer.
+        expire = """import os, runpy, subprocess, sys
+def start():
+    subprocess._time = lambda: 301 if os.path.exists(os.environ["KEPT"]) else 0
+    return 0
+subprocess._time = start
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        launcher = 'sleep 600 & echo $! >"$PIDS"; touch "$KEPT"; wait'
+        subprocess.run([sys.executable, "-c", expire, str(REPO / "tools/renew.py"),
+                        "300", "sh", "-c", launcher], check=True, timeout=30)
+        [writer] = self.started(self.pids)
+        self.assertFalse(running(writer))
+
     def test_a_listing_in_time_reads_as_before_and_kills_nothing(self):
         self.assertEqual(config._listed("acme", None, []), [
             {"id": "m1", "label": "Model one", "efforts": ["low", "high"]},

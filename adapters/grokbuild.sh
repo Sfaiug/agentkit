@@ -92,13 +92,14 @@ if [ -n "$ACCOUNT" ]; then
   unset XAI_API_KEY
 fi
 AUTH="$GROK_HOME/auth.json"
-# Grok takes auth.json.lock itself. Keep sign-out behind any outstanding renewal
-# on a separate lock that sign-out never unlinks.
+# Grok takes auth.json.lock itself. A separate lock survives sign-out and
+# keeps both sign-in and sign-out behind any outstanding renewal.
 lock_login() {
   local dir="$HOME/.agentkit/tmp"
   mkdir -p -- "$dir" && exec 9>>"$dir/grok-login${ACCOUNT:+.$ACCOUNT}.lock" &&
     python3 -I -c 'import fcntl, sys; fcntl.flock(9, fcntl.LOCK_SH if sys.argv[1] == "usage" else fcntl.LOCK_EX)' "$cmd"
 }
+tool() { python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parents[1] / "tools" / sys.argv[2])' "${BASH_SOURCE[0]}" "$1"; }
 # Conversations and user preferences belong to every login; auth.json stays each one's.
 share() {
   [ -n "$ACCOUNT" ] || return 0
@@ -263,10 +264,9 @@ usage)
         # file grok left, which no longer holds a login grok gave up on.
         first=$key
         case "$code" in ""|401|403)
+          set +m   # the session leader must not already lead a job
           ( lock_login && [ -s "$AUTH" ] &&
-            GROK_DISABLE_AUTOUPDATER=1 python3 -I -c 'import os, subprocess, sys
-os.setsid()
-subprocess.run(sys.argv[1:], timeout=45)' grok models
+            GROK_DISABLE_AUTOUPDATER=1 python3 -I "$(tool renew.py)" 45 grok models
           ) </dev/null >/dev/null 2>&1
           key=$(keyof); code=""
           [ -z "$key" ] || bill ;;
@@ -368,13 +368,14 @@ install)
   curl -fsSL https://x.ai/cli/install.sh | bash ;;
 login)
   program grok || { echo "grokbuild.sh login: grok is not installed" >&2; exit 2; }
-  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
-    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
-    if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then
-      python3 -I "$stage_py" check-entry grok "$AUTH" email || exit 1
-      echo "grok: already logged in"; exit 0
-    fi
-    [ -t 0 ] || { echo "grok: not logged in; run \`grok login\` in a terminal" >&2; exit 1; }
+  guard=${AGENTKIT_FORBID_EMAILS:+1}
+  [ -z "$guard" ] || stage_py=$(tool stage_login.py) || exit 1
+  if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then
+    [ -z "$guard" ] || python3 -I "$stage_py" check-entry grok "$AUTH" email || exit 1
+    echo "grok: already logged in"; exit 0
+  fi
+  [ -t 0 ] || { echo "grok: not logged in; run \`grok login\` in a terminal" >&2; exit 1; }
+  if [ -n "$guard" ]; then
     td=${TMPDIR:-/tmp}
     stage=$(mktemp -d "${td%/}/grok-login.XXXXXX") || exit 1
     trap 'rm -rf -- "$stage"' EXIT
@@ -382,14 +383,14 @@ login)
     GROK_HOME="$stage" grok login || exit $?
     [ -s "$stage/auth.json" ] || exit 1
     python3 -I "$stage_py" check-entry grok "$stage/auth.json" email || exit 1
-    share || exit 2
-    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" --entry email
-    exit $?
   fi
-  if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then echo "grok: already logged in"; exit 0; fi
-  [ -t 0 ] || { echo "grok: not logged in; run \`grok login\` in a terminal" >&2; exit 1; }
+  lock_login || exit 1
   share || exit 2
-  grok login ;;
+  if [ -n "$guard" ]; then
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH" --entry email
+  else
+    grok login 9>&-
+  fi ;;
 logout)
   lock_login || exit 1
   rm -f -- "$AUTH" "$AUTH.lock" "$REFUSED" ;;
