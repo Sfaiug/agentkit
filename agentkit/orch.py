@@ -5767,7 +5767,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     a new conversation is instead the one it last left on that harness, where that harness opens
     it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
     points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
-    the harness takes no prompt at launch.
+    the harness takes no prompt at launch. A paused seat restarts without a first prompt and
+    the tick types its line on play.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5926,26 +5927,29 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
+            opens_on = line
+            if resumed and given:
+                above = (before or b"").count(b"\n")
+                opens_on = watch.REOPENED_LINE.format(
+                    old_model, handed, above + 1, above + given.count("\n"),
+                    watch.REOPENED_CUT if cut else watch.REOPENED_READ)
+                opens_on = " ".join(filter(None, (opens_on, ended)))
+                if line or not takes_line(new_harness):
+                    line = opens_on
+            paused = config.paused(name)
+            if paused:
+                line, opens_on = opens_on, None
             if kept:
                 (cmd, opens_on, resumed), conversation = resume_command(
-                    held, model, kept, ran_in, seat=name, account=account, line=line), kept
+                    held, model, kept, ran_in, seat=name, account=account, line=opens_on), kept
             elif resumed:
-                conversation, opens_on = again, line
-                if given:
-                    above = (before or b"").count(b"\n")
-                    opens_on = watch.REOPENED_LINE.format(
-                        old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
-                    opens_on = " ".join(filter(None, (opens_on, ended)))
-                    if line or not takes_line(new_harness):
-                        line = opens_on
+                conversation = again
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd,
                                   rulebook=write_rulebook(name, {**record, **chosen}))
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
-                                                  line=line, cwd=cwd, new={**record, **chosen})
-                opens_on = line
+                                                  line=opens_on, cwd=cwd, new={**record, **chosen})
             if resumed:
                 cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
@@ -6002,7 +6006,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                         f"{told}## What it did while this was written\n\n{late}{owner}"
                     ).encode("utf-8", "replace"))
         if line and not failed:
-            watch.relaunched(name, new_harness, line, at, tick=True)
+            watch.relaunched(name, new_harness, line, at, launched=False if paused else None,
+                             tick=not paused)
         if not failed:      # while the lock is the switch's: past it the text's return may
             questions.moved(name, skipped, bool(kept))      # hold it a while
             if goes_on:

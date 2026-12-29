@@ -49,6 +49,7 @@ interactive)
       echo "$H.sh interactive: the TUI cannot be given a session id" >&2; exit 3 ;;
     esac
   fi
+  printf %s "${AGENTKIT_FIRST_PROMPT:-}" > "$STATE/first-$H"
   echo "fake-tui-$H $2 $3 ${4:-} ${5:-}" ;;
 auth)
   if [ -s "$STATE/logged-out-$H" ] || [ -s "$STATE/logged-out" ]; then
@@ -230,6 +231,25 @@ class Switch(Sandbox):
                          [("-t", "%7", "-l", line), ("-t", "%7", "Enter")])
         self.assertIsNone(watch.seat_read("fix-api").get("midturn"))
         self.assertTrue(any(line in entry for entry in logs), logs)
+
+    def test_a_paused_seat_moves_at_once_and_continues_its_turn_on_play(self):
+        config.save_session(self.cfg, "fix-api", "astra", ["opus"], {"cwd": str(self.root)})
+        self.prompt = CODEX_PROMPT
+        config.set_seat_paused("fix-api", True)
+        watch.seat_write("fix-api", state="at_prompt", usage_wait={"since": 1, "continue": True})
+        self.assertEqual(orch.switch_orchestrator(self.cfg, "fix-api", "opus", {}), "")
+        self.assertEqual(self.selected()["orchestrator"], "opus")
+        self.assertFalse((self.fixture / "first-claude").read_text())
+        self.prompt = PROMPT
+        with patch.object(watch.time, "sleep"):
+            watch.continue_turns(self.cfg, lambda _: None)
+            self.assertEqual([a for a in self.calls if a[0] == "send-keys"], [])
+            self.assertEqual(watch.marked_line("fix-api"), watch.MOVED_LINE)
+            config.set_seat_paused("fix-api", False)
+            watch.continue_turns(self.cfg, lambda _: None)
+            watch.continue_turns(self.cfg, lambda _: None)
+        self.assertEqual([a[-1] for a in self.calls if a[0] == "send-keys"],
+                         [watch.MOVED_LINE, "Enter"])
 
     def test_a_seat_tmux_lost_starts_again_in_its_directory(self):
         with patch.object(orch, "sessions", return_value=[]):
