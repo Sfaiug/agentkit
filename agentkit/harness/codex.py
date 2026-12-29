@@ -609,7 +609,7 @@ def _read(paths, conversation, strict=False):
                     raise ValueError(f"{path}:{number}: invalid user message timestamp")
                 exchange.append(one)
             for card in card_answers(entry, calls, kept, replies):
-                if card["at"] is None:
+                if card["at"] is None and card["answer"].strip():
                     raise ValueError(f"{path}:{number}: invalid card answer timestamp")
                 answered.append(card)
             if summary := _summary(entry):
@@ -662,8 +662,8 @@ def picked(entry, calls):
     except (KeyError, TypeError, ValueError):
         return
     for question in asked:
-        try:    # a question with no answer under its id, or of any other shape, answers nothing
-            words = given[question["id"]]["answers"]
+        try:    # one with no answer under its id has a blank one; of any other shape, none
+            words = given[question["id"]]["answers"] if question["id"] in given else []
             if isinstance(words, list):
                 choices = [{"label": option["label"], "description": option.get("description", "")}
                            for option in question.get("options") or ()]
@@ -672,9 +672,8 @@ def picked(entry, calls):
                 labels = {choice["label"] for choice in choices}
                 answer = "\n".join(text if n == 0 and text in labels else text.removeprefix(NOTE)
                                    for n, text in enumerate(words))
-                if answer.strip():
-                    yield {"at": at, "question": question["question"], "answer": answer,
-                           "choices": choices}
+                yield {"at": at, "question": question["question"], "answer": answer,
+                       "choices": choices}
         except (AttributeError, KeyError, TypeError):
             continue
 

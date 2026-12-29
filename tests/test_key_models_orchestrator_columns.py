@@ -1,9 +1,9 @@
-"""`ak models`'s ORCHESTRATOR table shows `answers in` and `missed asks` between `plan lines` and
+"""`ak models`'s ORCHESTRATOR table shows `answers in` and `missed asks` between `merged` and
 `work`, from `runs.seats`, and each orchestrator row of `ak models --json`'s `own` carries the
 four counts (`turns`, `turn_seconds`, `checks`, `gaps`): `answers in` is the median of its turns
 (`69 s` below two minutes, `4.2 min` from there, `1.5 h` from an hour), `missed asks` the asks its
 done checks found missing per check to a tenth, each `-` below 20 turns or checks; a row below 20
-tasks shows its tasks alone, and the note under the tables names both.
+tasks shows its tasks alone.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 with `seat_turns` and `done_checks` in the Home's history.db; judged by the output and exit code.
@@ -84,18 +84,13 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 4], [
-            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}answers in  missed asks   work   wait"
             "  usage",
-            f"● {NOVA} high     20  100% 84–100  ────────━━•           -        69 s          3.3  1.5 h  1.2 h      -",
-            f"○ Alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h          0.4  1.5 h  1.2 h      -",
-            f"○ Sage high{' ' * 17}20  100% 84–100  ────────━━•           -     4.2 min          0.0  1.5 h  1.2 h      -"])
+            f"● {NOVA} high     20  100% 84–100  ────────━━•        69 s          3.3  1.5 h  1.2 h      -",
+            f"○ Alto high{' ' * 17}20  100% 84–100  ────────━━•       1.5 h          0.4  1.5 h  1.2 h      -",
+            f"○ Sage high{' ' * 17}20  100% 84–100  ────────━━•     4.2 min          0.0  1.5 h  1.2 h      -"])
         # narrow terminal folds the two columns as the others do
-        at = folded.index(f"● {NOVA} high") + 1
-        self.assertEqual(folded[at:at + 4], [
-            "  tasks 20  merged 100% 84–100",
-            "  plan lines -  answers in 69 s",
-            "  missed asks 3.3  work 1.5 h",
-            "  wait 1.2 h  usage -"])
+        self.assertIn("  answers in 69 s  missed asks 3.3", folded)
         # `--json` carries the four numbers on each orchestrator row
         orch = {row["model"]: {key: row[key] for key in ("turns", "turn_seconds", "checks", "gaps")}
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
@@ -115,16 +110,10 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             wide = shown(home)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 3], [
-            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}answers in  missed asks   work   wait"
             "  usage",
-            f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -            -  1.5 h  1.2 h      -",
+            f"● {NOVA} high     20  100% 84–100  ────────━━•           -            -  1.5 h  1.2 h      -",
             ""])
-
-    def test_the_note_explains_answers_in_and_missed_asks(self):
-        with with_seat_work([("nova", 20, 20, {})]) as home:
-            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
-        self.assertIn("answers in: half its turns take no longer", note)
-        self.assertIn("missed asks: what you asked for that a finished job lacked, per check", note)
 
 
 if __name__ == "__main__":

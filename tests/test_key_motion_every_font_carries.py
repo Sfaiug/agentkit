@@ -68,7 +68,7 @@ class MotionEveryFontCarries(unittest.TestCase):
         piped = self.home.tmux("pipe-pane", "-O", "-t", self.term.pane, f"cat >>{self.raw}",
                                server=SERVER)
         self.assertEqual(piped.code, 0, piped.err)
-        self.term.keys("c", "j", "j", "Enter")
+        self.term.keys("c", "j", "j", "j", "Enter")
         self.term.wait("› Claude Code")
 
     def at(self, seconds):

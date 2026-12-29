@@ -3,7 +3,7 @@ bar from 0 to 100%, aligned across the three tables: a dot at the rate, the cell
 bright (`text`) and the rest dim (`border`, as a meter's bar is drawn); a row of 40 tasks, 20 live
 has a longer bright part than one of 400, 200 live, and a row with no range draws none.  On a
 narrower terminal too short for every column and the bar, the bar drops first and every row keeps
-its numbers, the first line and the note staying as they are.
+its numbers, the first line staying as it is.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_likely_range.py's
 TEAMS, with a dead proxy; fails against /bin/false."""
 
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import ink, plain, settled
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, MERGED, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_likely_range import TEAMS
 
@@ -62,10 +62,8 @@ class YourRunsRangeBar(unittest.TestCase):
             text = plain(row(screen_lines, name)).rstrip()
             return text[2 + len(name):].split()
 
-        # The first line and the note stay as they are
         self.assertTrue(any(line.startswith("Your team now: 20 of 40 tasks merged,")
                             for line in wide_text), wide_text)
-        self.assertTrue(any(MERGED in line for line in wide_text), wide_text)
 
         # The frame's rule carries `border` (dim), and a row's numbers carry `text` (bright)
         dim_fg = fg(wide[1][0][1])

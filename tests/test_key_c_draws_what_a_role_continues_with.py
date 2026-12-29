@@ -75,7 +75,7 @@ class NewSeats(unittest.TestCase):
         self.term.wait(lambda screen: marks(screen, "Fable 5.1") == "■■■")
 
     def test_space_marks_it_main_and_again_takes_that_off_back_to_continue_with(self):
-        self.term.keys("j", "Right", "Space")
+        self.term.keys("j", "j", "Right", "Space")         # past Codex
         self.term.wait(lambda screen: marks(screen, "6 Astra") == "□■□")
         until(lambda: self.read("workers") == ["fable", "astra"])
         self.assertEqual(self.read("continue_with"), {"workers": ["astra", "fable"]})

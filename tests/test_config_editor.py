@@ -133,7 +133,7 @@ class Editor(unittest.TestCase):
         levels = [{"id": "gpt-x", "label": "GPT-X", "efforts": ["low", "high"]}]
         with patch.object(config, "catalog", return_value=levels), \
                 patch.object(menu, "read") as read:
-            self.drive(*["down"] * 7, "enter", "down", "enter", "up", "space", "esc", "esc")
+            self.drive(*["down"] * 12, "enter", "down", "enter", "up", "space", "esc", "esc")
         self.assertEqual(read.call_count, 0)
         models = tomllib.loads(self.path.read_text())["models"]
         self.assertEqual(models["gpt-x"], {"harness": "codex", "model": "gpt-x",

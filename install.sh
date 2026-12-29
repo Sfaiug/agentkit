@@ -16,6 +16,8 @@
 set -euo pipefail
 # Existing harnesses stay frozen even when this installer is run without a shell rc.
 export DISABLE_AUTOUPDATER=1 MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
+# A seat on a named account hands its account down; an install sets up the usual logins.
+unset AGENTKIT_ACCOUNT
 # cd looks a relative path up in CDPATH, printing where it went, unless it starts with ./
 REPO=$(dirname -- "${BASH_SOURCE[0]}"); case $REPO in /*) ;; *) REPO=./$REPO ;; esac
 REPO=$(cd -- "$REPO" && pwd)
@@ -1435,6 +1437,25 @@ elif { sudo -n true && sudo -n mkdir -p -- "${LIMA_CLOCK%/*}" &&
   echo "clock: NTP keeps the clock alone; Lima's guest agent may not set it"
 else
   note "clock: Lima's guest agent may still set the clock; run \`sudo -v\` and re-run $INSTALL_RERUN"
+fi
+
+# --- (g2d) a damaged disk is repaired as the machine starts ------------------
+# Debian's start repairs only what loses nothing, and opens a shell on the console for the rest.
+# Nobody sits at the console of a Mac's Linux machine: after the full Mac had refused one a write,
+# it stood there for six hours with its network down (28 Dec 2026).  With `fsck.repair=yes` the
+# start repairs the rest too, keeps in lost+found what lost its folder, and goes on.  The start line
+# update-grub made is what counts, so the next install finishes one that failed or was cut short.
+GRUB_REPAIR="${AK_GRUB_D:-/etc/default/grub.d}/agentkit-repair.cfg"
+if [ "$ROLE" != server ] || [ "$SANDBOX" = 1 ] || [ ! -e "$LIMA_UNIT" ] ||
+   grep -qs 'fsck\.repair=yes' "${AK_GRUB_CFG:-/boot/grub/grub.cfg}"; then
+  :
+elif { printf '%s\n' "# Written by agentkit's install.sh: a damaged disk is repaired at start" \
+         'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX fsck.repair=yes"' |
+         sudo -n tee "$GRUB_REPAIR" >/dev/null && sudo -n chmod 644 "$GRUB_REPAIR" &&
+       sudo -n update-grub; } >/dev/null 2>&1; then
+  echo "disk: this machine repairs a damaged disk as it starts"
+else
+  note "disk: this machine waits at its console if it starts with a damaged disk; run \`sudo -v\` and re-run $INSTALL_RERUN"
 fi
 
 # --- (g3) the ceiling for everything the toolkit starts ---------------------

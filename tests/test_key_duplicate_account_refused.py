@@ -65,7 +65,7 @@ class DuplicateAccountRefused(unittest.TestCase):
         self.term = measured_menu(self, self.home, env={"NO_COLOR": "1"})
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
-        self.term.keys(*["Down"] * (models + 1))        # past the models and `Models`
+        self.term.keys(*["Down"] * 2 * models)          # past each model, harness and `Models`
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait(on(PAGE, "[sign in]"))

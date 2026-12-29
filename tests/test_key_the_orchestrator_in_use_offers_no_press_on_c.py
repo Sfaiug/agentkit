@@ -82,7 +82,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
 
     calm, row_of = staticmethod(calm), staticmethod(row_of)
 
-    def check_c(self, term, tail, saved, opens="", marks=("■", "□"), says=""):
+    def check_c(self, term, tail, saved, opens="", marks=("■", "□"), says="", down=("Down",)):
         on, off = marks
         no_press = f"  ↑↓←→ move   {opens}{tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
@@ -109,13 +109,13 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.assertEqual(last_line(on_effort), orch_step_keys)
 
         # Down onto another model's orchestrator mark (6 Astra's ○): key line offers Space and `w`.
-        term.keys("Left", "Down")
+        term.keys("Left", *down)
         on_astra = self.calm(term, lambda s: starts(s, "› 6 Astra")
                              and orch_col in lit_rows(s).get(astra_row, []))
         self.assertEqual(last_line(on_astra), mark_keys)
 
         # Pointer on another model's orchestrator mark lights it, as today.
-        term.keys("Up")
+        term.keys(*["Up"] * len(down))
         self.calm(term, lambda s: starts(s, "› Fable 5.1") and last_line(s) == no_press)
         term.type(point(orch_col, astra_row))
         lit_astra = self.calm(term, lambda s: starts(s, "› 6 Astra")
@@ -146,18 +146,18 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
                                 and lit_rows(s) == lit_rows(first)
                                 and plain(s[fable_row - 1])[orch_col - 1] == on)    # shaken, back
             self.assertEqual(last_line(clicked), no_press)
-            term.keys("Down")       # off it, as a click that lights nothing leaves the keys
+            term.keys(*down)        # off it, as a click that lights nothing leaves the keys
         else:
             clicked = self.calm(term, lambda s: not starts(s, "›") and not lit_rows(s))
             self.assertEqual(unclocked(clicked), unclocked(blank))
         self.assertEqual([path.read_bytes() for path in saved], before)
 
         # Keys back on it: Space and `w` change nothing.
-        term.keys("Up")
+        term.keys(*["Up"] * len(down))
         back = self.calm(term, lambda s: starts(s, "› Fable 5.1")
                          and orch_col in lit_rows(s).get(fable_row, []))
         self.assertEqual(last_line(back), no_press)
-        term.keys("Space", "w", "Down")
+        term.keys("Space", "w", *down)
         after = self.calm(term, lambda s: starts(s, "› 6 Astra")
                           and orch_col in lit_rows(s).get(astra_row, []))
         self.assertEqual(plain(after[fable_row - 1])[orch_col - 1], on)
@@ -166,7 +166,7 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
     def test_new_seats_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         """It lights now, as a click on it says why it stays; still no Space or `w` is offered."""
         self.check_c(self.open_c(), NEW_TAIL, (self.config,), opens="⏎ efforts   ",
-                     says="Keep an orchestrator selected.")
+                     says="Keep an orchestrator selected.", down=("Down",) * 2)   # past Codex
 
     def test_seat_c_orchestrator_in_use_neither_lights_nor_offers_space_or_w(self):
         term = models_page(self, self.home, SEAT, env={"COLORTERM": "truecolor"})

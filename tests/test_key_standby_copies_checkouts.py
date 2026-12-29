@@ -175,7 +175,7 @@ class APassCopiesCheckouts(unittest.TestCase):
         self.git(home, "-C", AK, "worktree", "add", "-q", "--detach", f"{root}/{SESSION}")
         self.git(home, "-C", SESSION, "commit", "-qm", "on no branch", "--allow-empty")
         self.standby()
-        saved = here.path / ".agentkit/tmp/standby/worktrees" / Path(RUN).name
+        saved = here.path / ".agentkit/tmp/standby/agentkit.git/worktrees" / Path(RUN).name
         self.assertEqual({p.name for p in saved.iterdir()}, {"HEAD", "commondir", "gitdir"})
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(here.install.git("rev-parse", "ak/fix"), replaced)
@@ -244,7 +244,7 @@ class APassCopiesCheckouts(unittest.TestCase):
         self.git(home, "-C", RUN, "commit", "-qm", "on no branch", "--allow-empty")
         self.git(home, "-C", AK, "worktree", "add", "-q", "--detach", f"{root}/{SESSION}")
         self.standby()
-        saved = here.path / ".agentkit/tmp/standby/worktrees"
+        saved = here.path / ".agentkit/tmp/standby/agentkit.git/worktrees"
         self.assertEqual({p.name for p in saved.iterdir()}, {Path(RUN).name, Path(SESSION).name})
         self.assertFalse((here.path / AK / "worktrees" / Path(SESSION).name).exists())
         self.assertLess(len(list((here.path / AK / "objects/pack").glob("*.pack"))), 5)

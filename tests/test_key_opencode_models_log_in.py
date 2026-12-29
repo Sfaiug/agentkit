@@ -63,7 +63,7 @@ class OpenCodeModelsLogIn(unittest.TestCase):
         """The highlight moved, a line at a time, onto the line that starts `row`."""
         for _ in range(20):
             shown = lines(self.term.screen())
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+            now = next(n for n, line in enumerate(shown) if line[:2] == "› " or line[-2:] == " ›")
             if shown[now].startswith(f"› {row}"):
                 return
             there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
