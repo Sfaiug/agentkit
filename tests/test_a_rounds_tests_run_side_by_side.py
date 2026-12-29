@@ -243,7 +243,7 @@ class RoundsTestsSideBySide(Groups):
 
 
 class ElsewhereToo(Groups):
-    def machine(self):
+    def machine(self, places=2):
         def start(_cpus, mem_mb, cwd, *_args, files, one, **_kw):
             self.assertTrue(one)
             tests = files["AK_ONLY"].splitlines()
@@ -254,10 +254,10 @@ class ElsewhereToo(Groups):
                                    memory_mb=helper.each_mb(mem_mb, helper._least(repo)),
                                    tests=tests), ""
 
-        self.enterContext(patch.object(helper, "places", return_value=2))
+        self.enterContext(patch.object(helper, "places", return_value=places))
         self.start = self.enterContext(patch.object(helper, "start", side_effect=start))
         self.finish = self.enterContext(patch.object(helper, "finish"))
-        self.piece = self.enterContext(patch.object(helper, "piece", side_effect=lambda a, *_: a.tests))
+        self.piece = self.enterContext(patch.object(helper, "piece", return_value=["true"]))
         self.enterContext(patch.object(helper, "failed", side_effect=lambda a, _, name:
                           a.tests if name == "ran" else []))
 
@@ -326,8 +326,52 @@ class ElsewhereToo(Groups):
         self.assertEqual(sent, [([tip.encode(), self.head.encode()], b"a\n")])
         self.assertTrue(history.check_passed(self.run_id, "chosen", tip))
 
-    def test_two_there_one_here_and_only_the_local_retry_decides(self):
+    def test_initial_requests_use_only_the_helper_places_offered(self):
         self.machine()
+        tests = [f"test{i}" for i in range(18)]
+        self.seed_times(dict.fromkeys(tests, 10))
+        meet = threading.Barrier(3, timeout=15)
+        remote, local, room = [], [], self.start.side_effect
+        def start(*args, **kw):
+            name = kw["files"]["AK_ONLY"].strip()
+            remote.append(name)
+            if name not in tests[:2]:
+                return None, "machine full"
+            meet.wait()
+            return room(*args, **kw)
+        def here(*_args, only, **_kw):
+            local.extend(only)
+            if only == [tests[2]]:
+                meet.wait()
+            return True, "here"
+        self.start.side_effect = start
+        self.assertTrue(self.run_chosen(tests, cpus=len(tests), fake=here)[0])
+        self.assertCountEqual(remote, tests[:2])
+        self.assertCountEqual(local, tests[2:])
+
+    def test_waiting_groups_ask_one_at_a_time_after_an_initial_refusal(self):
+        self.machine(places=1)
+        self.seed_times({"a": 10, "b": 10})
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        asked, room, wait = [], self.start.side_effect, roundloop.wait
+        def start(*args, **kw):
+            asked.append(kw["files"]["AK_ONLY"].strip())
+            if len(asked) == 1:
+                return None, "machine full"
+            return room(*args, **kw)
+        def poll(watching, **_kw):
+            # Finish each pass's requests before the next look for room.
+            requests = set(watching) - {quick.promoted}
+            self.assertEqual(len(requests), 1)
+            return wait(requests, timeout=15)
+        self.start.side_effect = start
+        with patch.object(gate, "places", return_value=0), patch.object(gate, "GATE_POLL", 0), \
+                patch.object(roundloop, "wait", poll):
+            self.assertTrue(self.run_chosen(["a", "b"], fake=self.fail)[0])
+        self.assertEqual(asked, ["a", "a", "b"])
+
+    def test_two_there_one_here_and_only_the_local_retry_decides(self):
+        self.machine(places=3)
         self.seed_times({"a": 10, "b": 10, "full": 10})
         meet = threading.Barrier(3, timeout=15)
         local, run = [], gate.run_done_when
@@ -411,8 +455,7 @@ class ElsewhereToo(Groups):
             self.assertTrue(self.run_chosen(tests, fits=False, fake=here, **how)[0])
 
     def test_an_approved_group_starts_here_while_it_asks_and_the_late_answer_is_dropped(self):
-        self.machine()
-        self.enterContext(patch.object(helper, "places", return_value=0))
+        self.machine(places=0)
         ended, dropped, useful = threading.Event(), threading.Event(), []
         self.finish.side_effect = lambda *_: dropped.set()
         def start(approve, *_a, **kw):
@@ -438,8 +481,7 @@ class ElsewhereToo(Groups):
         self.assertEqual((exits, self.start.call_count), ([], 2))
 
     def test_a_refused_ask_leaves_the_wait_here_on_the_limit(self):
-        self.machine()
-        self.enterContext(patch.object(helper, "places", return_value=0))
+        self.machine(places=0)
         self.seed_times({"a": 10, "b": 10})
         now, limits, asked, ended = [0.0], {}, threading.Semaphore(0), threading.Event()
         def start(*_a, **_kw):
