@@ -889,7 +889,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
     cost_path, cpus, mem = gate.suite_cost(command, lp.wt, lp.run_dir)
     mem = max(gate.chosen_peaks(cost_path), default=mem)
     cost = cpus, mem
-    away = helper.places(*cost, lp.wt)
+    initial = helper.places(*cost, lp.wt)
     deadline = clock() + budget
     groups = _deal_chosen(tests, suite_times.read(times), host.cpu_count())
     common = dict(silence=lp.turn_limit, run_dir=lp.run_dir, shard="1/1", chosen=True, fill=fill,
@@ -994,16 +994,16 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
             else:
                 with suppress(InvalidStateError):
                     ask.set_result(result)
-        pending = deque([] if away else range(len(groups)))
+        indices = range(len(groups))
+        pending = deque(indices[initial:])
         here, results, next_fit = {}, [None] * len(groups), 0.0
         promotion = quick.promoted if quick else None
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
             running, asks = {}, {}
             try:
-                if away:
-                    for i in range(len(groups)):
-                        gone[i] = clock()
-                        running[pool.submit(run_group, i, Future())] = i
+                for i in indices[:initial]:
+                    gone[i] = clock()
+                    running[pool.submit(run_group, i, Future())] = i
                 while pending or running:
                     stop_check()
                     while pending:
@@ -1024,6 +1024,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             fits = gate._piece_fits(*cost, None)
                         if not fits:
                             next_fit = time.monotonic() + gate.GATE_POLL
+                            if initial:
+                                break    # already asked for every place offered on this pass
                             # A helper full as the review began has room minutes later: asked only
                             # once, 16 of 23 reviews passed before these had ended (29 Dec 2026).
                             index = next((i for i in pending
@@ -1043,6 +1045,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         future = pool.submit(run_group, index)
                         running[future] = index
                         here[future] = time.monotonic()
+                    initial = 0
                     watching = [*running, promotion] if promotion and pending else running
                     done, _ = wait(watching, timeout=CHOSEN_STOP_POLL, return_when=FIRST_COMPLETED)
                     done.discard(promotion)
