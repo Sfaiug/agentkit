@@ -2190,16 +2190,19 @@ def _start_reading(run_id, pid):
         if 0 <= time.time() - launched.st_mtime < gate.STARTING:
             return owner.stamp(launched)
 
+    reading, launch = {}, None
+    with contextlib.suppress(Exception):
+        launch = launch_memory.snapshot()
     with contextlib.suppress(Exception):    # a lost measurement must not cost the RSS sample
         from . import gate, worker
-        launch = launch_memory.snapshot()
         owner = launch_memory.identity(run_id, pid)
         if owner and (launched := starting()):
             mb = owner.measure()
             if mb and starting() == launched:
-                matched = launch if launch and launch.matches(owner, launched) else None
-                return {owner.step: mb, "boot": owner.boot}, matched
-    return {}, None
+                reading = {owner.step: mb, "boot": owner.boot}
+                if launch and launch.matches(owner, launched):
+                    return reading, launch
+    return reading, None
 
 
 def _unit_mb(run_id, pid):

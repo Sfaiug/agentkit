@@ -3,6 +3,7 @@ They share one immutable observation. A fork inherits the memory, but owns no la
 """
 
 from contextlib import suppress
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -20,13 +21,13 @@ CREATE TABLE IF NOT EXISTS launch_memory (
     boot TEXT,
     slot_started_at REAL,
     launched_ns INTEGER,
-    stamp_inode INTEGER,
+    observed_ns INTEGER,
     role TEXT,
     first INTEGER,
     baseline_mb REAL,
     peak_mb REAL,
     growth_mb REAL AS (MAX(0, peak_mb - baseline_mb)),
-    PRIMARY KEY (launched_ns, stamp_inode, run_id, boot, slot_started_at)
+    PRIMARY KEY (launched_ns, run_id, boot, observed_ns)
 ) WITHOUT ROWID
 """
 
@@ -53,11 +54,14 @@ class Identity(NamedTuple):
             return launched.st_ino, launched.st_mtime_ns
 
 
-class Observation(NamedTuple):
+@dataclass(frozen=True, slots=True)
+class Observation:
     identity: Identity
     stamp: tuple[int, int]
     mb: float
     first: bool
+    # Two touches of the same stamp may have the same filesystem timestamp.
+    observed_ns: int = field(default_factory=time.monotonic_ns)
 
     def matches(self, owner, stamp):
         # A retry clears _current before touching the stamp, even if its mtime won't change.
@@ -65,12 +69,11 @@ class Observation(NamedTuple):
 
     def keep(self, db, peak_mb, since):
         owner = self.identity
-        inode, launched_ns = self.stamp
         db.execute(SCHEMA)
         db.execute("INSERT INTO launch_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                   "ON CONFLICT(launched_ns, stamp_inode, run_id, boot, slot_started_at) "
+                   "ON CONFLICT(launched_ns, run_id, boot, observed_ns) "
                    "DO UPDATE SET peak_mb=excluded.peak_mb WHERE excluded.peak_mb > peak_mb",
-                   (owner.run_dir.name, owner.boot, owner.slot_started_at, launched_ns, inode,
+                   (owner.run_dir.name, owner.boot, owner.slot_started_at, self.stamp[1], self.observed_ns,
                     owner.step, self.first, self.mb, peak_mb))
         db.execute("DELETE FROM launch_memory WHERE launched_ns < ?", (int(since * 1_000_000_000),))
 

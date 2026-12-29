@@ -200,7 +200,8 @@ class WorkerCharge(Sandbox):
     def launches(self):
         with closing(sqlite3.connect(history.path())) as db:
             return db.execute("SELECT run_id, boot, slot_started_at, launched_ns, role, first, "
-                              "baseline_mb, peak_mb, growth_mb FROM launch_memory ORDER BY launched_ns").fetchall()
+                              "baseline_mb, peak_mb, growth_mb FROM launch_memory "
+                              "ORDER BY launched_ns, observed_ns").fetchall()
 
     def test_each_launch_measures_growth_from_its_own_baseline(self):
         self.stamp.unlink()
@@ -240,10 +241,22 @@ class WorkerCharge(Sandbox):
         self.assertEqual(self.sample(), (1000, None, self.boot))
         self.assertEqual(self.launches(), measured)
 
+        self.start_worker(150, age=5)    # another local launch with the very same stamp
+        self.sample()
+        self.holds(180)
+        self.sample()
+        self.assertEqual(self.launches(), measured + [
+            (RUN, self.boot, NOW - 100, (NOW - 5) * 10**9, "executor", 0, 150, 180, 30)])
+
     def test_missing_evidence_and_failed_recording_keep_the_ordinary_peaks(self):
+        self.start_worker(60)
+        self.launch(5)    # a valid stamp, but not the baseline's
+        self.assertEqual(self.sample(), (60, None, self.boot))
         self.start_worker(80)
         with patch.object(host, "held_mb", return_value=None):
-            self.assertEqual(self.sample(), (None, None, None))
+            self.assertEqual(self.sample(), (60, None, self.boot))
+        with patch.object(launch_memory, "snapshot", side_effect=RuntimeError):
+            self.assertEqual(self.sample(), (80, None, self.boot))
         with closing(sqlite3.connect(history.path())) as db:
             db.execute(launch_memory.SCHEMA)
             db.execute("CREATE TRIGGER full BEFORE INSERT ON launch_memory "
