@@ -2854,22 +2854,32 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     return "resumed" if resumed else "fresh"
 
 
-def reopen(cfg, name, **kw):
+def reopen(cfg, name, *, boot=None, line=None, **kw):
     """`resume`'s relaunch of that seat's ended harness, told what the end cut off
     (`watch.cut_off`), read before the relaunch moves its hook facts aside: as the first prompt
     where its conversation came back (`watch.relaunched`, so the tick types it for a harness
     that takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes
     it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
+    The boot pass already read `line` to decide whether to reopen the seat. A fresh launch
+    there carries only a prompt that was still waiting to go in before the reboot.
     """
     from . import watch   # here, not at the top: it imports this module
     at = time.time()
-    line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
+    if not boot:
+        line = None if watch.seat_ended_by_owner(name) else watch.cut_off(cfg, name)[1]
     watch.asking_again(name, line)
-    back = resume(cfg, name, hand_over=False, line=line, **kw)
-    if line and back == "resumed":
-        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, tick=True)
-    elif line and back == "fresh":
-        watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
+    paused = config.paused(name)
+    # A harness may have no history yet precisely because its first prompt is still waiting.
+    pending = line and watch.marked_line(name)
+    back = resume(cfg, name, hand_over=False, line=None if paused else line, **kw)
+    if back == "fresh":
+        if line and not (boot or pending):
+            watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
+        line = pending
+    if line and back:
+        deferred = paused or back == "fresh"
+        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, boot,
+                         launched=False if deferred else None, tick=not (boot or deferred))
     return back
 
 
