@@ -66,6 +66,50 @@ class WakeDelivery(Wait):
             self.reopens(KeyboardInterrupt())
         self.assertEqual(self.reopens(), (1, [ENDED]))
 
+    def test_a_tick_killed_after_a_launch_starts_still_counts_it(self):
+        (config.CODE / "acme" / ".git").rmdir()
+        with patch.object(watch.time, "time", return_value=NOW):
+            self.assertEqual(self.reopens(dies=True), (1, []))
+
+        def aborted(*_args, **_kw):
+            raise KeyboardInterrupt
+
+        # killed before the harness starts: not counted, tried again on the next tick
+        with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF), \
+                patch.object(orch, "_start_harness", aborted), \
+                patch.object(orch, "fresh_command", return_value=(["fixture"], None)), \
+                self.assertRaises(KeyboardInterrupt):
+            watch.wait_over(self.cfg, self.logs.append)
+        self.assertEqual(watch.seat_read(SEAT)["wait"]["reopened"], [NOW])
+
+        def start(name, cwd, cmd, session, started, *args, **kw):
+            session["exited"] = False
+            started()
+
+        update = config.update_session
+
+        def save(name, *args, **kw):
+            result = update(name, *args, **kw)
+            if "launched" in kw:
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF), \
+                patch.object(orch, "_start_harness", start), \
+                patch.object(orch, "fresh_command", return_value=(["fixture"], None)), \
+                patch.object(config, "update_session", save), \
+                self.assertRaises(KeyboardInterrupt):
+            watch.wait_over(self.cfg, self.logs.append)
+        self.assertFalse(self.seats[SEAT]["exited"])
+        self.assertEqual(config.session_record(SEAT)["launched"], NOW + watch.DEAD_BACKOFF)
+        # still alive on a fresh start: the next tick tells it so, with FRESH_NOTE already saved
+        self.assertTrue(watch.seat_read(SEAT)["wait"]["over"].endswith(watch.FRESH_NOTE))
+        # dead unheard instead: counted as the second launch, so backoff and the hourly cap hold
+        self.seats[SEAT]["exited"] = True
+        for offset in (180, watch.DEAD_BACKOFF):
+            with patch.object(watch.time, "time", return_value=NOW + watch.DEAD_BACKOFF + offset):
+                self.assertEqual(self.reopens(dies=True), (0, []))
+
     def test_where_its_card_fails_too_it_still_hears_once_when_it_is_back(self):
         with patch.object(notify, "post", side_effect=OSError("no route")) as post:
             self.assertEqual(self.reopens(config.Error("tmux exited")), (1, []))

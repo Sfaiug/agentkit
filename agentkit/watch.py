@@ -5165,19 +5165,31 @@ def wait_over(cfg, log):
                 continue        # back twice within the hour and dead again: its number is the way in
             if not same_wait(seat_read(name).get("wait"), wait):
                 continue
+            over, counted = wait["over"], False
+
+            def count(outcome=None):
+                nonlocal counted, wait
+                if counted:
+                    return
+                counted = True
+                if outcome == "fresh":
+                    wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
+                # counted once the harness runs: tried again next tick where it never came,
+                # and kept on the backoff where ak dies after starting it
+                wait_mark(name, wait, over=wait["over"], reopened=[*back, now])
+
             try:
-                fresh = orch.ensure(cfg, name, log, saved=True) == "fresh"
+                outcome = orch.ensure(cfg, name, log, saved=True, started=count)
             except (config.Error, OSError) as exc:
-                log(f"WARN {name}: could not be reopened to hear that {wait['over']}: {exc}")
+                log(f"WARN {name}: could not be reopened to hear that {over}: {exc}")
                 continue
-            log(f"{name}: reopened to hear that {wait['over']}")
-            if fresh:
-                wait = {**wait, "over": wait["over"].removesuffix(FRESH_NOTE) + FRESH_NOTE}
-            # counted once it is back: tried again next tick where it never came, or ak was cut off
-            wait_mark(name, wait, over=wait["over"], reopened=[*back, now])
+            if outcome is not False:
+                count(outcome)
+                log(f"{name}: reopened to hear that {over}")
             if owed:
                 continue        # the next tick finds it at its prompt and hands it back
-            time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
+            if outcome is not False:
+                time.sleep(INBOX_WARMUP)     # the TUI has to be listening before it is typed into
             session = orch.find(name)
             if not session or session.get("exited"):
                 continue

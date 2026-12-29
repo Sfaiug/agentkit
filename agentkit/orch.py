@@ -2677,7 +2677,7 @@ def attach(name, log=print, wait=False, session=None):
 
 def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand_over=True,
            account=None, model=None, still=None, line=None, give=lambda: None, home=False,
-           continuing=False):
+           continuing=False, started=lambda *_: None):
     """Put the orchestrator back in a seat whose process is gone, and hand the terminal over.
 
     Two ways in, and the same ownership check either way. A seat tmux is still holding -- the
@@ -2708,7 +2708,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     when its harness takes no initial `line`, so a guarded move off a removed login still
     requires a real resume when neither login now answers `opened`.  `give` gives back the
     terminal a caller holds, before the seat is attached to it: once its harness is back, where
-    it had none.
+    it had none.  `started` is called with the outcome ("resumed" or "fresh") once the new
+    harness runs (`launch`).
     """
     name = config.resolve_session(name)
     record = (config.session_records() if detached else records()).get(name) or {}
@@ -2737,7 +2738,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         home, moves = True, config.model(cfg, orchestrator)["harness"] != seat_harness(record, cfg)
     if hand_over and not (detached or dry_run):
         if not moves:
-            reopen(cfg, name, log=log, account=account, model=model, still=still)
+            reopen(cfg, name, log=log, account=account, model=model, still=still, started=started)
         elif note := switch_orchestrator(cfg, name, orchestrator):
             raise config.Error(note)
         config.update_session(name, seen=int(time.time()))
@@ -2845,14 +2846,24 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                  {"orchestrator": orchestrator, "home_account": account, "back_to": None} if home else {
                      "orchestrator": orchestrator, "auto_moved_at": time.time(),
                      "back_to": selection.get("back_to") or selection["orchestrator"]})
+        outcome = "resumed" if resumed else "fresh"
         saved = []
-        save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
+
+        def save():
+            if saved:
+                return
+            saved.append(1)
+            try:
+                config.update_session(name, **{**homed, **moved, "account": account})
+            finally:
+                started(outcome)
+
         launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
     save()
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
     # an id handed over as one to open (`resume_command`) comes back with no past
-    return "resumed" if resumed else "fresh"
+    return outcome
 
 
 def reopen(cfg, name, *, boot=None, line=None, **kw):
@@ -6169,7 +6180,7 @@ def create(cfg, name, cwd, forced=None, forced_workers=None, prompting=True, dry
     return cmd
 
 
-def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
+def ensure(cfg, name, log=print, saved=False, roles=None, repo=None, started=lambda *_: None):
     """The seat by that name, started with the default selection if it is not running.
 
     For a caller with no terminal and nobody to ask -- `ak watch`, from cron -- so nothing here
@@ -6184,7 +6195,8 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
 
     `roles` (`orchestrator`, `workers`, `reviewers`, the weekly audit's setting) is a fresh
     seat's selection in place of the default one, recorded as a seat's own and remembered as
-    nobody's default; `repo` is the project it is filed under.
+    nobody's default; `repo` is the project it is filed under.  `started` is called with the
+    outcome ("resumed", "fresh", or True) once the new harness runs (`launch`).
     """
     name = config.resolve_session(name)
     if saved:
@@ -6193,7 +6205,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
             return False
         if not session and not records().get(name):
             raise config.Error(f"no session {name!r} to reopen and no record of one")
-        return resume(cfg, name, log=log, hand_over=False)
+        return resume(cfg, name, log=log, hand_over=False, started=started)
     if find(name):
         return False
     refuse_held(name)
@@ -6220,7 +6232,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     with notify.name_lock(name):
         plan.forget(name)
     watch.forget(name, acknowledge=False)  # cron may reset a latch, never answer a question
-    launch(name, model, seat_cwd(), cmd, conversation)
+    launch(name, model, seat_cwd(), cmd, conversation, started=lambda: started(True))
     log(f"orch: started {name} on {model} ({reason})")
     return True
 
