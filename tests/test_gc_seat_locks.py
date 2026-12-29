@@ -15,7 +15,7 @@ class SeatLocks(Seats):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(orch, "sessions", return_value=[]))
-        self.enterContext(patch.object(gc, "gc_candidates", lambda: gc.stale_seat_files(time.time())))
+        self.enterContext(patch.object(gc, "gc_candidates", lambda **_kw: gc.stale_seat_files(time.time())))
         self.lock = config.notify_path(SEAT).with_suffix(".lock")
         self.lock.touch()
         os.utime(self.lock, (1, 1))

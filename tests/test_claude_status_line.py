@@ -104,7 +104,7 @@ class ClaudeStatusLine(Sandbox):
         self.assertEqual(list(gc.stale_model_reports()), [])
         config.update_session("renamed", conversation="conv-new")
         self.assertEqual([item["path"] for item in gc.stale_model_reports()], [str(self.report)])
-        with patch.object(gc, "gc_candidates", side_effect=gc.stale_model_reports), \
+        with patch.object(gc, "gc_candidates", lambda **_kw: gc.stale_model_reports()), \
                 patch.object(gc.jobs, "forget_owner_words"):
             self.assertEqual(gc.gc(lambda _: None), [str(self.report)])
         self.assertFalse(self.report.exists())

@@ -1,4 +1,4 @@
-"""A repository TMPDIR directly under /var/tmp is collected like /tmp.
+"""A repository TMPDIR directly under /var/tmp is collected even in automatic mode.
 
 Offline: /tmp, /var/tmp, /proc and HOME are all fixture-owned. A TMPDIR that is
 not a canonical path directly under /var/tmp is named once per pass and never
@@ -94,6 +94,7 @@ class GcRepoTmp(Sandbox):
         self.assertEqual(plan[str(old)]["kind"], "tmp-entry")
         dry = self.gc_out("--dry-run")
         self.assertIn(f"gc: would remove tmp-entry {old}: untouched for 3 days", dry)
+        self.assertIn(f"gc: would remove tmp-entry {old}:", self.gc_out("--dry-run", "--automatic"))
         self.assertTrue(old.exists())
         removed = gc.gc(lambda _: None, automatic=True)
         logged = (config.STATE / "gc.log").read_text()
@@ -163,7 +164,7 @@ class GcRepoTmp(Sandbox):
         self.assert_skipped_untouched(str(self.var_tmp / "sub" / ".." / "ak-thing"),
                                       base, old, old / "inner")
 
-    def test_tmp_tmpdir_is_skipped_while_tmp_pass_still_sweeps(self):
+    def test_setting_tmpdir_to_tmp_leaves_unclaimed_entries_for_manual_collection(self):
         self.repo("acme", "/tmp")
         old = self.entry(self.tmp, "old-dir")
         self.now += 3 * DAY
@@ -174,8 +175,12 @@ class GcRepoTmp(Sandbox):
         dry = self.gc_out("--dry-run")
         self.assertIn(f"gc: would remove tmp-entry {old}: untouched for 3 days", dry)
         self.assertIn("gc: would skip repo-tmp /tmp:", dry)
-        removed = gc.gc(lambda _: None, automatic=True)
-        self.assertEqual(removed, [str(old)])
+        automatic = self.gc_out("--dry-run", "--automatic")
+        self.assertIn("gc: would skip repo-tmp /tmp:", automatic)
+        self.assertNotIn(str(old), automatic)
+        self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertTrue(old.is_dir())
+        self.assertEqual(gc.gc(lambda _: None), [str(old)])
         self.assertFalse(old.exists())
 
 

@@ -113,9 +113,9 @@ class GcTmp(Sandbox):
             self.assertEqual(gc.cmd_gc(list(argv)), 0)
         return out.getvalue()
 
-    def test_stale_unopened_entry_goes_and_is_logged_once(self):
-        old_dir = self.entry("old-dir")
-        old_file = self.tmp / "old-file"
+    def test_only_manual_collection_walks_and_removes_unclaimed_entries(self):
+        old_dir = self.entry("acme-notes")
+        old_file = self.tmp / "ak-looking-name"
         old_file.write_text("temp\n")
         self.touch(old_file)
         self.now += 3 * DAY
@@ -125,24 +125,40 @@ class GcTmp(Sandbox):
             self.assertIn(f"gc: would remove tmp-entry {path}: untouched for 3 days", dry)
             self.assertTrue(path.exists())
 
+        with patch.object(gc, "tmp_tree_newest", wraps=gc.tmp_tree_newest) as inspected, \
+                patch.object(gc, "pack_repositories"):
+            automatic = self.gc_out("--dry-run", "--automatic")
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        for path in (old_dir, old_file):
+            self.assertNotIn(str(path), automatic)
+            self.assertNotIn(path, [call.args[0] for call in inspected.call_args_list])
+        self.assertEqual((old_dir / "inner").read_text(), "temp\n")
+        self.assertEqual(old_file.read_text(), "temp\n")
+        self.assertEqual(set(gc.gc(lambda _: None)), {str(old_dir), str(old_file)})
+        self.assertFalse(old_dir.exists() or old_file.exists())
+
+    def test_stale_scratch_goes_and_is_logged_once(self):
+        old = self.scratch().parents[1]
+        self.now += 3 * DAY
+        self.assertIn(f"gc: would remove tmp-entry {old}:", self.gc_out("--dry-run", "--automatic"))
+
         def disk_use(path):
             if path == config.HOME:
-                return (1000, 1456 if old_dir.exists() or old_file.exists() else 1123)
+                return (1000, 1456 if old.exists() else 1123)
 
         with patch.object(gc.host, "disk_use", side_effect=disk_use), \
                 patch.object(gc, "pack_repositories"):
             removed = gc.gc(lambda _: None, automatic=True)
             gc.gc(lambda _: None, automatic=True)
         logged = (config.STATE / "gc.log").read_text()
-        for path in (old_dir, old_file):
-            self.assertIn(str(path), removed)
-            self.assertFalse(path.exists())
-            self.assertEqual(logged.count(f"gc: remove tmp-entry {path}:"), 1)
+        self.assertIn(str(old), removed)
+        self.assertFalse(old.exists())
+        self.assertEqual(logged.count(f"gc: remove tmp-entry {old}:"), 1)
         self.assertEqual(logged.count("gc: automatic sweep finished"), 1)
         self.assertIn("gc: automatic sweep finished · 456 MiB free before, 123 MiB free after", logged)
 
     def test_unavailable_disk_readings_do_not_stop_the_sweep(self):
-        old = self.entry("old-dir")
+        old = self.scratch()
         self.now += 3 * DAY
         said = []
         with patch.object(gc, "disk_pressure", return_value=None), \
@@ -153,7 +169,7 @@ class GcTmp(Sandbox):
         self.assertIn("gc: automatic sweep finished · unknown before, unknown after", said)
 
     def test_a_failed_stamp_retry_still_logs_the_finished_sweep(self):
-        old = self.entry("old-dir")
+        old = self.scratch()
         self.now += 3 * DAY
         with patch.object(gc.host, "disk_use", return_value=(900, 900)), \
                 patch.object(gc, "_write_gc_stamp", side_effect=[False, OSError()]) as stamp, \
@@ -172,14 +188,16 @@ class GcTmp(Sandbox):
                     warnings.catch_warnings(action="ignore"):     # runpy's, of a module loaded already
                 runpy.run_module("agentkit.retention", run_name="__main__")
 
-        for ran, told in ((lambda: gc.cmd_gc(["--dry-run"]), "would remove"),
-                          (lambda: gc.cmd_gc([]), "remove"), (collect, "remove")):
-            paths = [self.entry(os.fsdecode(name)) for name in (b"caf\xe9", b"plain")]
-            self.now += 3 * DAY
+        for ran, told, make, kind, age in (
+                (lambda: gc.cmd_gc(["--dry-run"]), "would remove", self.entry, "tmp-entry", 3 * DAY),
+                (lambda: gc.cmd_gc([]), "remove", self.entry, "tmp-entry", 3 * DAY),
+                (collect, "remove", self.scratch, "claude-session", DAY + 3600)):
+            paths = [make(os.fsdecode(name)) for name in (b"caf\xe9", b"plain")]
+            self.now += age
             strict = io.TextIOWrapper(io.BytesIO(), "utf-8", write_through=True)
             with redirect_stdout(strict):
                 ran()
-            self.assertIn(f"gc: {told} tmp-entry {self.tmp}/caf\\xe9:", strict.buffer.getvalue().decode())
+            self.assertIn(f"gc: {told} {kind} {paths[0].parent}/caf\\xe9:", strict.buffer.getvalue().decode())
             self.assertEqual([path.exists() for path in paths], [told == "would remove"] * 2)
             for path in paths:
                 shutil.rmtree(path, ignore_errors=True)
@@ -414,6 +432,17 @@ class GcTmp(Sandbox):
             self.assertEqual(gc.gc(lambda _: None), [])
         self.assertTrue(old.is_dir())
         self.assertTrue(scratch.is_dir())
+
+    def test_automatic_recheck_keeps_scratch_no_harness_still_claims(self):
+        old = self.scratch().parents[1]
+        self.now += 3 * DAY
+        plan = gc.gc_plan(automatic=True)
+        self.assertEqual([item["path"] for item in plan], [str(old)])
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(gc, "tmp_harness_rules", return_value=[]), \
+                patch.object(gc, "pack_repositories"):
+            self.assertEqual(gc.gc(lambda _: None, automatic=True), [])
+        self.assertTrue(old.is_dir())
 
     def test_process_inventory_cost_is_per_batch(self):
         paths = [self.entry(f"old-{index}") for index in range(5)]
