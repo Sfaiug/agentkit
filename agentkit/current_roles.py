@@ -165,9 +165,9 @@ def noted(cfg, before, after):
     return {**after, GIVEN: [one for one in held if one in given or one in gone]}
 
 
-def differing(cfg, one, other):
-    """The roles two drafts show differently."""
-    return {role for role in config.ROLE_EFFORTS if _shown(cfg, one, role) != _shown(cfg, other, role)}
+def differing(cfg, one, other, was=None):
+    """The roles two drafts show differently, `one` over the config `was` if that is another."""
+    return {role for role in config.ROLE_EFFORTS if _shown(was or cfg, one, role) != _shown(cfg, other, role)}
 
 
 def either(cfg, original, draft, selected, after=None):

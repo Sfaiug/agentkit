@@ -5442,7 +5442,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
     save = sheet.save if sheet else (lambda changed: selected.update(changed) or "") if born else (
         lambda changed: defaults_saved(cfg, selected, changed))
     opened = None     # the model whose efforts are dropped open, and the column that opened them
-    worked = 0        # the role last worked in, as its mark's column, which `a` starts on
+    began = None      # the config as `c` opened or an Enter in `a` left it: `a` starts on the roles changed since
+    worked = 0        # else on the role last worked in, as its mark's column
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
@@ -5455,6 +5456,8 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
             here = sheet.follow(cfg, here)
         elif not born:
             marks_read(cfg, session, selected)
+        if under and not began:
+            began = copy.deepcopy(cfg)
         # the meter the highlight or the pointer is on, lit as the main screen lights one
         moves = []
         over, meters = config_meters(cfg, None if terminal.away() else here, moves)
@@ -5612,7 +5615,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
         try:
             if act == "a" and under:
                 clock.forget()            # what moved ends as the sessions open
-                refused = apply_defaults(cfg, grid, clock, (list(config.ROLE_EFFORTS)[worked],))
+                refused = apply_defaults(cfg, grid, clock, (list(config.ROLE_EFFORTS)[worked],), began)
                 continue
             if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -7968,14 +7971,16 @@ def defaults_saved(cfg, selected, changed, before=None):
 
 
 @terminal.clicks_its_own
-def apply_defaults(cfg, grid, clock=None, roles=()):
-    """`a` on new seats' `c`: apply ticked roles (`roles` first) of ticked sessions via `current_roles.batch`.
+def apply_defaults(cfg, grid, clock=None, roles=(), began=None):
+    """`a` on new seats' `c`: apply ticked roles of ticked sessions via `current_roles.batch`; first those
+    new seats' settings changed since the config `began`, which an Enter empties, else `roles` as a guess.
     `grid` runs new seats' page over a draft that follows new seats until edited; every press ticks its role."""
     from . import audit, watch     # both import this module
 
     listed, closed, labels = None, {}, None
     selection = apply_panel.SessionSelection()
-    included, guess = set(roles), set(roles)    # `a` ticks the role last worked in unasked
+    changed = began and current_roles.differing(cfg, began["defaults"], cfg["defaults"], began)
+    included, guess = set(changed or roles), set(() if changed else roles)
     # new seats' settings as last followed; and what the grid showed ticked then or at an Enter
     draft = copy.deepcopy(cfg["defaults"])
     original, edited = copy.deepcopy(draft), False
@@ -8220,6 +8225,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
                 if outcome[0]:
                     original = current_roles.either(cfg, original, draft, included)
                     guess.clear()
+                    began and began.clear()
             return here
         if act == "back" or here not in sheet.targets:
             return None

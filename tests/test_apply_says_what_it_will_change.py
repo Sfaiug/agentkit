@@ -37,6 +37,12 @@ class ApplySaysWhatItWillChange(Sessions):
             self.click("Apply to current", name)
             self.term.wait(name.translate({ord("■"): "□", ord("□"): "■"}))
 
+    def opus(self, mark, nth, ticked):
+        """Click the `nth` `mark` of Opus, until its row, whole again, has `ticked` marks on."""
+        self.click("Opus 5.5 ", mark, nth)
+        self.term.wait(lambda screen: [
+            line.count("■") for line in lines(screen) if line[2:].startswith("Opus 5.5 ")] == [ticked])
+
     def test_a_builder_added_to_three_and_taken_out_again(self):
         self.up({name: {"model": "fable", "record": CALM} for name in NAMES})
         self.roles("builds")
@@ -107,11 +113,29 @@ class ApplySaysWhatItWillChange(Sessions):
         self.term.wait("■ orchestrates   □ builds   □ reviews")
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
-        self.click("Opus 5.5 ", "□", 2)
-        self.term.wait(lambda screen: next(
-            line for line in lines(screen) if "Opus 5.5 " in line).count("■") == 1)
+        self.opus("□", 2, 1)
         self.term.keys(*["Down"] * 5, "a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def test_a_starts_on_every_role_changed_on_c_since_it_was_last_applied(self):
+        """The owner, 26 Dec 2026: "I updated the builder and review model to these. I applied to all, it
+        even says when I want to apply again 'Already up to date'", and the sessions had the old ones."""
+        self.up({name: {"model": "fable", "record": CALM} for name in NAMES[:2]})
+        self.opus("□", 1, 1)
+        self.opus("□", 1, 2)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+        self.term.keys("Enter")
+        self.term.wait("2 sessions updated")
+        self.assertEqual({(*record["workers"], "|", *record["reviewers"]) for record in self.records().values()},
+                         {("opus", "fable", "|", "opus", "astra")})
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+        self.opus("■", 1, 1)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+        self.opus("■", 0, 0)                # a role changed here joins it
+        self.term.wait("□ orchestrates   ■ builds   ■ reviews")
 
 
 class TheWords(unittest.TestCase):
