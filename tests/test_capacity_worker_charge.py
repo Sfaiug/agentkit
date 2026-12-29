@@ -324,7 +324,7 @@ class WorkerCharge(Sandbox):
         db.commit()
 
         first = dict(run_id=RUN, boot=self.boot, launched_ns=stamp, observed_ns=0, role="executor",
-                     first=1, slot_started_at=start, peak_mb=150, growth_mb=50)
+                     first=1, slot_started_at=start, finished_at=finished, peak_mb=150, growth_mb=50)
         retry = dict(first, observed_ns=1, first=0, role="reviewer", peak_mb=90, growth_mb=0)
         slots = {(RUN, self.boot, start): first}
         keys = {(RUN, self.boot, stamp, 0): first, (RUN, self.boot, stamp, 1): retry}
@@ -346,7 +346,7 @@ class WorkerCharge(Sandbox):
             db.execute("UPDATE runs SET finished_at=?, final_state='pass' WHERE run_id='pending'", (now,))
         self.assertEqual(launch_memory.completed(reader, since), (slots, keys))
         reader.rollback()
-        final = dict(first, run_id="pending", peak_mb=300, growth_mb=200)
+        final = dict(first, run_id="pending", finished_at=now, peak_mb=300, growth_mb=200)
         slots["pending", self.boot, start] = keys["pending", self.boot, stamp, 0] = final
         self.assertEqual(launch_memory.completed(reader, since), (slots, keys))
         self.assertEqual(launch_memory.completed(reader, 1e30), ({}, {}))

@@ -12,7 +12,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, gate, history, host, launch_memory, memory_forecast, record, stuck, waiter, worker  # noqa: E402
+from agentkit import config, gate, history, host, launch_memory, memory_comparison, memory_forecast  # noqa: E402
+from agentkit import record, stuck, waiter, worker  # noqa: E402
 
 NOW = 20 * 86400
 BIRTH = {"boot": "acme", "ticks": 1}
@@ -296,6 +297,89 @@ class CapacityProjectGrowth(Sandbox):
         with patch.object(memory_forecast, "project", side_effect=RuntimeError):
             self.assertFalse(self.probe(SMALL_REPO, self.unit_readings(1300))[0])
         self.assertEqual(len(rows()), 3)
+
+    def test_recorded_decisions_are_compared_with_later_memory(self):
+        at = NOW - 300
+        self.assertEqual(memory_comparison.evaluate(at), [])
+
+        def poll(offset, *, run="caller", boot="acme", queue=at, slot=None, slot_boot=None, startup=200,
+                 starters="[]", free=500, reserve=100):
+            memory_comparison._keep((run, queue, at + offset, boot, slot, (slot_boot or boot) if slot else None,
+                                     slot is not None, True, free, reserve, 400, 300, 1, startup, 50, 1,
+                                     startup, starters))
+
+        stamp, observed = (at - 10) * 10**9 + 1, 2**58 + 1
+        key = dict(run_id="peer", boot="acme", launched_ns=stamp, observed_ns=observed)
+
+        def growth(**changes):
+            projection = dict(key, growth_mb=50)
+            return dict(run_id="peer", role="reviewer", projection=dict(projection, **changes))
+
+        retry = growth()
+        first = dict(run_id="peer", role="executor",
+                     projection=dict(key, observed_ns=observed - 1, startup_mb=250))
+        bad = [dict(retry, role="executor"), dict(retry, projection=dict(key, startup_mb=50)),
+               dict(retry, run_id="other"), dict(growth(run_id="\ud800"), run_id="\ud800"), 1,
+               growth(observed_ns=2**90), growth(boot=[]), growth(growth_mb=True), growth(startup_mb=20),
+               growth(launched_ns=(at - gate.STARTING) * 10**9), growth(launched_ns=at * 10**9 + 1)]
+        fallback = dict(run_id="other", role=None, remaining_mb=300, projection=None)
+        poll(-1)
+        poll(0, starters=json.dumps([first, retry, fallback, *bad]))
+        self.assertIsNone(memory_comparison.evaluate(at)[0]["starters"][0])
+        conflict = json.dumps(retry).replace('"observed_ns":', f'"observed_ns": {observed - 1}, "observed_ns":')
+        poll(0, run="same-time", free=0, starters=f'[{conflict}, {json.dumps(first)}]')
+        poll(1, slot=at + 1, slot_boot="other", free=0, starters=json.dumps([retry]))
+        poll(2, boot="other", free=130)
+        poll(2, starters=json.dumps([retry]), free=-1)
+        poll(3, starters="[" * 20000, free=None)
+        poll(4, starters="{", reserve="bad")
+        poll(5, slot=at + 5.25, startup=310, starters=json.dumps([retry]))
+        poll(gate.STARTING, run="dip", free=150, reserve=175)
+        poll(gate.STARTING + 1, queue=at + 100, slot=at + 200, free=1)
+        self._sql("UPDATE memory_comparisons SET starters=CAST(X'FF' AS TEXT) WHERE run_id='dip'")
+
+        self._sql(launch_memory.SCHEMA)
+        for run in ("peer", "caller"):
+            self._sql("INSERT INTO runs (run_id, started_at, final_state, finished_at) VALUES (?, ?, 'pass', ?)",
+                      (run, at - 500, at + 4 if run == "peer" else NOW))
+
+        def launch(ns, obs, peak, first=False, run="peer", slot=at - 300):
+            self._sql("INSERT INTO launch_memory VALUES (?, 'acme', ?, ?, ?, ?, ?, 100, ?)",
+                      (run, slot, ns, obs, "executor" if first else "reviewer", first, peak))
+
+        launch(stamp, observed - 1, 220, True)
+        launch(stamp, observed, 260)
+        launch((at - gate.STARTING) * 10**9, observed, 900)
+        launch(at * 10**9 + 1, observed, 900)
+        launch((at + 6) * 10**9, 0, 300, True, "caller", at + 5.25)
+        held, same, restart, other, again, deep, broken, grant, dip, last = memory_comparison.evaluate(at)
+        self.assertEqual((held["admitted"], held["trial_admitted"], held["peak_mb"], held["trial_peak_mb"]),
+                         (0, 1, 400, 200))
+        self.assertEqual((held["sample_count"], held["min_headroom_mb"]), (2, -25))
+        self.assertEqual((restart["sample_count"], restart["min_headroom_mb"]), (1, 30))
+        self.assertEqual((other["sample_count"], other["min_headroom_mb"]), (0, None))
+        self.assertEqual((dip["sample_count"], dip["min_headroom_mb"]), (1, -99))
+        self.assertIsNone(dip["starters"])
+        self.assertEqual((held["startup"]["delayed"], held["startup"]["grant_at"],
+                          held["startup"]["shortfall_mb"]), (True, at + 5, 100))
+        self.assertEqual((grant["startup"]["delayed"], grant["startup"]["shortfall_mb"]), (False, 0))
+        self.assertEqual((same["startup"], last["startup"], deep["starters"], broken["starters"]), (None,) * 4)
+        start, growth, live, *unknown = held["starters"]
+        self.assertEqual(same["starters"], [None, start])
+        self.assertEqual(restart["starters"], [None])
+        self.assertEqual(grant["starters"], [None])   # the peer finished after the repeated poll
+        self.assertEqual((start["kind"], start["observed_mb"], start["observed_ns"]), ("startup", 220, observed - 1))
+        self.assertEqual(growth, dict(key, role="reviewer", kind="growth", estimate_mb=50,
+                                      observed_mb=160, shortfall_mb=110))
+        self.assertEqual(again["starters"], [growth])
+        self.assertEqual(live["kind"], "fallback")
+        self.assertEqual(unknown, [None] * len(bad))
+
+        poll(7, slot=at + 7)
+        self._sql("UPDATE runs SET final_state='running' WHERE run_id='peer'")
+        held = memory_comparison.evaluate(at)[0]
+        self.assertIsNone(held["startup"])    # two grants, even though only one has a measurement
+        self.assertIsNone(held["starters"][1])
 
     def test_sparse_history_and_missing_evidence(self):
         # Missing evidence: 75% unit cap, no peaks_so_far call, steady-readings poll spacing.
