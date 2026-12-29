@@ -152,6 +152,11 @@ def decided(body):
     return lines
 
 
+def settled(path):
+    """The `decided` lines of a run's saved task, none where it kept none."""
+    return decided(parse_task(path)[1]) if path.is_file() else []
+
+
 def _checks(body):
     """The first real `## Done when`'s command block, as a match on body: False without a
     block, None without the section.  The block is a backtick fence, so it starts on a line

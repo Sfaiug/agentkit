@@ -3,7 +3,8 @@
 The screen refreshes every provider's usage each minute, and each of OpenCode's answers boots
 servers of its own: some six seconds of CPU, a tenth of a core while a screen stayed open.
 Black-box: `AK_BIN` runs in a person's terminal (tests/fixtures/akterm.py), its one model on
-OpenCode, whose `opencode` is the Home's fake that logs each call (tests/fixtures/akbin.py).
+OpenCode under a provider that needs a login (its own needs none, and is not asked), whose
+`opencode` is the Home's fake that logs each call (tests/fixtures/akbin.py).
 """
 
 from pathlib import Path
@@ -24,8 +25,8 @@ PAST = 150        # two of the screen's minutes: a harness it asks each minute i
 class ScreenAsksOpenCodeRarely(unittest.TestCase):
     def test_a_screen_open_three_minutes_asks_opencode_once(self):
         with Home() as home:
-            akconfig.write(home, {"flash": {"harness": "opencode", "model": "opencode/flash-free",
-                                            "provider": "opencode"}})
+            akconfig.write(home, {"flash": {"harness": "opencode", "model": "acme/flash",
+                                            "provider": "acme"}})
             Terminal(home)
             asks = lambda: sum(call[:2] == ["auth", "list"] for call in home.calls("opencode"))
             deadline = time.monotonic() + BOUND

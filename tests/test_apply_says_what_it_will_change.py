@@ -105,6 +105,7 @@ class ApplySaysWhatItWillChange(Sessions):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
         self.term.keys("Right", "Right", "a")       # only the highlight moved: orchestrators
         self.term.wait("■ orchestrates   □ builds   □ reviews")
+        self.says("Up to date except builds and reviews")   # never up to date while a session has others
         self.term.keys("Escape")
         self.term.wait("a apply to current sessions")
         self.click("Opus 5.5 ", "□", 2)

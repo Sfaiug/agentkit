@@ -214,6 +214,24 @@ class CodexSeatStates(Sandbox):
             self.assertEqual(watch.screen_state("codex", tail(name))[2], words, name)
         self.assertEqual(self.screen("resumed-warning"), ("at_prompt", "prompt.suggestion"))
 
+    def test_a_prompt_nothing_was_sent_from_is_read_at_every_effort_and_width(self):
+        # the end of the screen Codex 0.180.0 opens on at `persistent`, 80 columns (29 Dec 2026)
+        drawn = tail("persistent-start")
+        footer, start = drawn.splitlines()[-1], "\x1b[2mAsk Codex to do anything\x1b[0m"
+        warned = "∞ Persistent · ⚠ 2 warnings · f2 to view"
+        # its last row at 80, 60, 44, 38, 32, 20 and 14 columns, and on another effort at 44 and 20
+        for row in (footer, f"  ← for agents    {warned}", "  ← for agents   ∞ Persistent · ⚠ 2 · f2",
+                    "  ← for agents     ∞ Persistent · ⚠ 2", "             ∞ Persistent · ⚠ 2",
+                    "       ∞ Persistent", "          ⚠ 2",
+                    "  ← for agents   ⚠ 2 warnings · f2 to view", "  ← for agents   ⚠ 2"):
+            self.assertEqual(self.screen("persistent-start", footer, row),
+                             ("at_prompt", "prompt.suggestion"), row)
+        typed = drawn.replace(footer, f"    {warned}").replace(start, "a draft")
+        self.assertEqual(watch.screen_state("codex", typed), ("draft", "prompt.draft", "a draft"))
+        # its own status row names that effort beside the model, and is known as at any other
+        typed = typed.replace("Context 0% used", "gpt-6.1 persistent · /home/acme/fix-api")
+        self.assertEqual(watch._composer_rows("codex", typed, exact=True), ["a draft"])
+
     def test_a_draft_cropped_above_the_tail_keeps_its_visible_rows(self):
         for name in ("tall-line", "tall-line-and-owner-words"):
             original = (REPO / f"tests/fixtures/codex-{name}-pane.txt").read_text()

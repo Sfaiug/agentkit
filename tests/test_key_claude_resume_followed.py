@@ -58,11 +58,7 @@ class ClaudeResumeFollowed(unittest.TestCase):
         home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED} · check: `true` · acme · "
                                                    "written 2026-11-05 10:05 · done 0123456789ab\n")
         self.checked = self.fake.dir / "checked.md"
-        self.gap = {"sh": f"cp conversation.md {shlex.quote(str(self.checked))}; "
-                          f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- "
-                          f"{shlex.quote(SECOND)} . | head -n 1):1\" 'no receipt email' "
-                          f"'the owner asked for it' --quote {shlex.quote(SECOND)}",
-                    "final": "Checked.", "hand_in": [["done"]]}
+        self.gap = fakeadapter.missing_receipt(AK, SECOND, self.checked)
         self.resume(B)
         self.assertEqual(self.record()["conversation"], B, "the resume did not move the seat")
 

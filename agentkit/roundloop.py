@@ -122,7 +122,7 @@ class Loop:
         """The preamble this run's workers get: a scratch run has no commits to talk about.
 
         A seat's own PR is reviewed as a task is: its writer is named in the task, and its
-        suite runs once at landing, which only the task reviewer's preamble says.
+        suite runs after a passing review, which only the task reviewer's preamble says.
         """
         if self.scratch:
             return f"{name}-scratch"
@@ -317,8 +317,10 @@ def _check_checkout(source, checkout, head):
 
 
 def check_fix_on_tip(lp):
-    """A given command passing on the target needs no model turn to fix it."""
-    from . import gate  # here, not at the top: it reaches run
+    """A given command passing on the target needs no model turn to fix it.  A failed night's
+    sharded suite goes as one piece handed its tests, and passes only by naming each as run and
+    nothing against it: every share would run the whole list again, and none says whether it ran."""
+    from . import gate, nightly  # here, not at the top: they reach run
     if (lp.scratch or not lp.fix_run or not lp.every or lp.state.get("split_suite")
             or lp.state.get("tidy_suite")
             or (lp.state.get("repair") or {}).get("flaky")):
@@ -334,10 +336,13 @@ def check_fix_on_tip(lp):
         with run_record.scratch(lp.run_dir) as tmp:
             checkout = Path(tmp) / "checkout"
             _check_checkout(lp.wt, checkout, tip)
-            ok, _ = gate.run_round(lp.every, checkout, lp.run_dir / "tip.log", set(),
-                                   lp.done_when_limit, lp.log, silence=lp.turn_limit,
-                                   run_dir=lp.run_dir,
-                                   checked=(lp.run_dir, 0, "done-when", tip))
+            check, cmds, how = gate.run_round, lp.every, {}
+            if night := nightly.target_check(lp.state, lp.run_dir / "task.md", lp.every):
+                check, cmds = gate.run_done_when, [night[0]]
+                how = {"only": night[1], "shard": "1/1", "heavy": True, "night": True}
+            ok, _ = check(cmds, checkout, lp.run_dir / "tip.log", set(), lp.done_when_limit,
+                          lp.log, silence=lp.turn_limit, run_dir=lp.run_dir,
+                          checked=(lp.run_dir, 0, "done-when", tip), **how)
     except (config.Error, OSError) as exc:
         lp.log(f"fix check unavailable: {exc}; continuing to the first executor turn")
         return
@@ -2065,14 +2070,12 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
     else:
         heading = (f"## Done-when output (run by the loop on commit "
                    f"{identity.get('head_sha', '')[:12]}; {passed} of {total} commands exited 0)")
+    # before the merge or behind it, as `deliver._merges_ahead` decides on the change that passed
+    later = getattr(lp, "once", ()) or (getattr(lp, "every", ()) if lp.state.get("review_pr")
+                                        and not lp.state.get("own_pr") else ())
     deferred = ""
-    if getattr(lp, "once", ()):
-        deferred = ("\n".join(f"runs once at landing on the commit to be merged: {cmd}"
-                               for cmd in lp.once)
-                    + "\nThese run at landing; their absence here is by design "
-                      "and is never a finding.")
-    elif lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "every", ()):
-        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in lp.every)
+    if later:
+        deferred = ("\n".join(f"runs after a passing review: {cmd}" for cmd in later)
                     + "\nThese run after a passing review; their absence here is by design "
                       "and is never a finding.")
     if deferred and gitcall.declared(lp.wt, "tests") in (*getattr(lp, "once", ()),
@@ -2442,7 +2445,9 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
         overridden_log = None
         lp.log(f"WARN {overridden}; overriding to FAIL")
     prompts.record_findings(lp, review_dir, submitted, verdict)
-    lp.state["notes"] = submitted.notes
+    unproven = {**(lp.state.get("unproven") or {}), **submitted.unproven}       # of every round
+    lp.state["unproven"] = unproven = {defect: items for defect, items in unproven.items() if items}
+    lp.state["notes"] = list(dict.fromkeys([*sum(unproven.values(), []), *submitted.notes]))
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
     # to what merges
@@ -2539,7 +2544,8 @@ def landing_fixer(lp, text, name):
     if failure:
         # Save the actual fixer with its summary before a check or review can stop.
         lp.state["waiting_on"]["fixed"] = True
-        lp.state["review_pending"]["summary"] = summary
+        if pending := lp.state.get("review_pending"):   # none in a round after the review it was for
+            pending["summary"] = summary
         lp.save()
     return summary
 
@@ -2606,9 +2612,10 @@ def rounds(lp):
     transitions.invalidate_saved_pass(lp.state, lp.cfg, lp.log)
     lp.rounds = lp.state["rounds"]
     lp.save()
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return     # the lander's verdict resumes delivery, never a task round
     pending = lp.state.get("review_pending")
+    if ((lp.state.get("waiting_on") or {}).get("line")
+            and (lp.state.get("verdict") == "PASS" or (pending or {}).get("record") is False)):
+        return     # the lander's verdict resumes delivery; a round begun on its re-review goes on
     if (pending and "record" not in pending and pending.get("round") == lp.rnd + 1
             and pending.get("reason", "").startswith("Re-review after the ")):
         # Older landing receipts reserved the next round before record=False existed.
@@ -2761,8 +2768,6 @@ def fix_after_failed_review(lp, upstream, how):
     none at all; a done-when that failed it comes with its output, so a PASS the gate
     overrode is fixed on what the gate said.
     """
-    if (lp.state.get("waiting_on") or {}).get("line"):
-        return False
     what = f"the {how} of {upstream}"
     while transitions.round_allowed(lp):
         fix = (f"{lp.context}\n\n{prompts.overridden_section(lp.state, with_log=True)}"

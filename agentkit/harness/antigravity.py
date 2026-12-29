@@ -375,7 +375,7 @@ def answers(record, cwd, conversation):
     its step's metadata 8, a Timestamp.  agy 1.5.2 keeps the card as answered in its payload's
     147 -> 2 -> 22, each question a 1 there holding its words (1), each choice (2: its id 1, its
     label 2), the id of the one picked (4) and the words written in (5).  A question with
-    neither, as Esc leaves one, answers nothing."""
+    neither, as Esc leaves one, has a blank answer."""
     for _kind, metadata, payload in steps(conversation, TOOL) or ():
         at = timestamp(field(metadata, 8))
         if at is None:
@@ -385,9 +385,8 @@ def answers(record, cwd, conversation):
             picked = field(asked, 4)
             given = [label for named, label in choices if picked is not None and named == picked]
             given = "\n".join(filter(None, [*given, decoded(field(asked, 5))]))
-            if given:
-                yield {"at": at, "question": decoded(field(asked, 1)), "answer": given,
-                       "choices": [{"label": label, "description": ""} for _, label in choices]}
+            yield {"at": at, "question": decoded(field(asked, 1)), "answer": given,
+                   "choices": [{"label": label, "description": ""} for _, label in choices]}
 
 
 class Timestamp(float):

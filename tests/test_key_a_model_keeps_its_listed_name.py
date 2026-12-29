@@ -60,7 +60,7 @@ class AModelKeepsItsListedName(unittest.TestCase):
             shown = lines(term.screen())
             if any(line.startswith(f"› {row}") for line in shown):
                 return
-            lit = next(line for line in shown if line.startswith("› "))
+            lit = next(line for line in shown if line.startswith("› ") or line.endswith(" ›"))
             term.keys("Down")
             term.wait(lambda screen: lit not in lines(screen))
         self.fail(f"the highlight never reached {row}")

@@ -265,9 +265,9 @@ def calls(record, cwd, conversation, after=None):
 
 
 def given(questions, message):
-    """Each of the card's `questions` an answered card's `message` answers, with its choices and
-    the owner's answer: the label picked or the labels ticked, then any words typed on a line of
-    their own.
+    """Each of the card's `questions` where an answered card's `message` reads whole, with its choices
+    and the owner's answer: the label picked or the labels ticked, then any words typed on a line
+    of their own, or "" for one it does not answer.
 
     Grok Build 1.0.46 lists the questions answered in the order asked, joined by ", ", each as
     `"<question>"="<chosen>"`, nothing escaped: the label picked, the labels ticked joined by
@@ -289,9 +289,8 @@ def given(questions, message):
     found = body and re.fullmatch(pattern, body[1], re.S)
     chosen = found.groups() if found else ()
     for (text, choices), picked, typed in zip(asked, chosen[::2], chosen[1::2]):
-        if picked is not None:
-            yield {"question": text, "choices": choices, "answer": "\n".join(filter(None, (
-                None if picked == "Other" and typed is not None else picked, typed)))}
+        yield {"question": text, "choices": choices, "answer": "\n".join(filter(None, (
+            None if picked == "Other" and typed is not None else picked, typed)))}
 
 
 def said(record, cwd, conversation):

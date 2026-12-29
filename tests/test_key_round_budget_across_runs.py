@@ -115,8 +115,8 @@ class OwnPullRequest(unittest.TestCase):
         # no extra round for the one finding its third review leaves
         akconfig.write(home, ["opus", "astra"], settings={"extra_rounds": 0})
         cls.fakes = fakeadapter.install(home, claude="pass", codex=REVIEW)
-        Seat(home, "acme", cwd=rig.path, alive=False, record={"workers": ["opus", "astra"]},
-             planned=True)
+        Seat(home, "acme", cwd=rig.path, alive=False, planned=True,
+             record={"workers": ["opus", "astra"], "asleep": time.time()})
         rig.branch("fix-api", {"retry.txt": "one\n"})
         cls.url = cls.gh.open_pr(rig, "fix-api", title="Add retry file")
         cls.done = cls.review(rig)

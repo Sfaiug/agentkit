@@ -826,7 +826,7 @@ def job_block_line(job):
     return f"job {job['job_id']}: {', '.join(parts) if parts else 'no tasks'}"
 
 
-def job_now(job, alive, cfg=None, index=None):
+def job_now(job, alive, cfg=None, index=None, *, reap=None):
     """The job as its runs stand now, for `ak run status`.
 
     A job writes a task's word and line when the task settles and never again, so a run
@@ -838,11 +838,12 @@ def job_now(job, alive, cfg=None, index=None):
     to its seat, or once the task's run is `settled`.  The job's record is never written; its
     runs are reaped as the listing reaps every run, so a dead loop reads as one.
     """
+    reap = reap or handback.reap
     handed = ((job.get("card_sent") or {}).get("kind") == "handback"
               or bool(job.get("handback_pending")))
     tasks = []
     for task in job["tasks"]:
-        run_state = handback.reap(config.RUNS / task["run_id"], {}) if task.get("run_id") else {}
+        run_state = reap(config.RUNS / task["run_id"], {}) if task.get("run_id") else {}
         if run_state.get("state") and (not alive or task.get("state") in JOB_TERMINAL):
             ended = run_state["state"] in record.ENDED
             # a merge is merged whatever today's config makes of its review's providers
@@ -1185,9 +1186,10 @@ def job_start_task(cfg, job_dir, task, opts, log, save=lambda: None):
     run_dir = job_allocate_run_dir(title)
     task["run_id"] = run_dir.name
     save()
-    extra = task.get("starting_branch")
+    extra = [f"Previous attempt {what}: {task[key]}" for key, what in
+             (("starting_branch", "branch"), ("starting_fault", "ended with")) if task.get(key)]
     if extra:
-        text = text.rstrip() + (f"\n\n## Starting point\nPrevious attempt branch: {extra}\n")
+        text = "\n".join([text.rstrip(), "\n## Starting point", *extra, ""])
     (run_dir / "task.md").write_text(text)
     run_opts = {"--rounds": opts.get("--rounds"), "--exec": task.get("exec_override") or opts.get("--exec"),
                 "--review": task.get("review_override") or opts.get("--review"),
@@ -1438,6 +1440,7 @@ def job_ladder(cfg, job_dir, job, task, run_dir, run_state, rc, log, lock):
             log(f"{task['name']}: still failing, rerunning on {nxt}")
             branch = run_state.get("branch")
             task["starting_branch"] = branch
+            task["starting_fault"] = handback.handback_reason(run_state, whole=True)
             task["exec_override"] = nxt
             task["run_id"] = None
             # a new run starts new episodes: the old outage counts stay with the old run

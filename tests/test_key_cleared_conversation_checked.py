@@ -31,10 +31,7 @@ AFTER = "c41f7a93-2e6b-4d8c-a5f0-9b3e1d7c2a68"
 FIRST = "Add a retry button to the upload page."
 SECOND = "Also email me a receipt after every upload."
 PLANNED = "The upload page has a retry button"
-GAP = {"sh": f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(SECOND)} . | "
-             f"head -n 1):1\" 'no receipt email' 'the owner asked for it' "
-             f"--quote {shlex.quote(SECOND)}",
-       "final": "Checked.", "hand_in": [["done"]]}
+GAP = fakeadapter.missing_receipt(AK, SECOND)
 # Claude Code in the seat's pane, as far as /clear goes: each SessionStart hook its settings
 # register, fired with the new conversation, then the screen it shows
 CLAUDE = '#!/bin/sh\n{fire}\ntouch {cleared}\nexec "$@"\n'

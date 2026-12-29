@@ -1,23 +1,56 @@
 """A nightly fix seeds its `AK_ONLY` command's CPU and memory from the suite under the same
 resolved launch checkout before launch, leaving other fields, stores and differing `# once`
-main checkouts alone."""
+main checkouts alone, and hands that command's names to every piece a suite helper runs. On the
+target a sharded one goes once, as one piece, and clears the fix only by naming each test as run,
+none of them as failed or not there too."""
 
+from contextlib import ExitStack, closing
+import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
+import threading
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.sandbox import Sandbox
-from agentkit import config, gate, gitcall, nightly, record, run, task as taskfile
+from fixtures.sandbox import Sandbox, account_home
+from agentkit import (config, gate, gitcall, helper, history, machines, nightly, record, roundloop,
+                      run, suite_times, task as taskfile, turns, worker)
 
 SUITE = 'cat "$AK_ONLY"'
+SHARDED = 'test -f "$AK_TIMES" -a -n "$AK_SHARD" && cat "$AK_ONLY"'
+ORDINARY = 'echo "handed ${AK_ONLY-nothing}"'
 FALLBACK = (gate.HEAVY_CPUS, gate.HEAVY_MEM_MB)
+# 120 names, the first ones shell to anything that reads them as more than data.
+NAMES = ["tests/it's.py::t", 'tests/a b.py::t["$HOME"]', "tests/a.py::$(exit 3)`exit 4`; exit 5 #",
+         "tests/a.py::\\t  *\t{a,b} \u00e9 'EOF'", *(f"tests/a.py::t{n}" for n in range(116))]
+LISTED = "".join(f"{name}\n" for name in NAMES[:100])
+# A helper of three places. A piece sees its own parcel's files, named as piece.sh names them,
+# and none of the home's tasks; what it says is kept by tree and piece.
+SSH = r"""#!/bin/bash
+here=$(dirname "$0")
+eval "set -- $2"
+echo "$5" >>"$here/calls"
+case $5 in
+probe) printf 'cpus 6\nload 0\nroom_mb 524288\n' ;;
+prepare) mkdir "$here/$6" && tar -x -C "$here/$6" ;;
+run) for name in AK_TIMES AK_ONLY; do [ ! -f "$here/$6/$name" ] || export "$name=$here/$6/$name"; done
+  AK_SHARD=${12} bwrap --dev-bind / / --tmpfs "$here/../home/tasks" bash -c "${16}" \
+    >"$here/said-$6-${12%/*}" ;;
+esac
+"""
 
 
 class NightlyFixCost(Sandbox):
     def setUp(self):
         super().setUp()
+        # A gate ends by killing what its run marked: never the run these tests are started in.
+        self.stack.enter_context(patch.dict(os.environ, {
+            worker.RUN_MARKER: "", "AK_PARENT_RUN": "", "AK_RUN_LOG": ""}))
+        self.stack.enter_context(patch.object(worker, "kill_marked"))
         self.repo = self.make_repo("acme", SUITE)
         self.linked = self.root / "linked"
         gitcall.git(self.repo, "worktree", "add", "-q", "-b", "side", str(self.linked), "HEAD")
@@ -37,7 +70,7 @@ class NightlyFixCost(Sandbox):
 
     def set_tests(self, repo, tests):
         (repo / "AGENTS.md").write_text(f"---\ntests: {tests}\nhealth: none\n---\n# acme\n")
-        gitcall.git(repo, "commit", "-aqm", "tests", env=gitcall.STAMP)
+        gitcall.git(repo, "commit", "--allow-empty", "-aqm", "tests", env=gitcall.STAMP)
         gitcall.git(repo, "push", "-q", "origin", "main")
 
     def cost_path(self, command, checkout):
@@ -168,6 +201,256 @@ class NightlyFixCost(Sandbox):
         with patch.object(gitcall, "common_dir", side_effect=gitcall.Stopped("timed out")), \
                 self.assertRaises(gitcall.Stopped):
             self.launch(self.repo, tests=tests, started="night-git-stop")
+
+    def on_helper(self):
+        """The repository's pieces can go to a helper, and none runs here unless a test lets it."""
+        self.fake = self.root / "fake"
+        self.fake.mkdir()
+        (self.fake / "ssh").write_text(SSH)
+        (self.fake / "ssh").chmod(0o755)
+        (self.repo / helper.RECIPE).parent.mkdir(parents=True)
+        (self.repo / helper.RECIPE).write_text("FROM acme/base\n")
+        gitcall.git(self.repo, "add", helper.RECIPE)
+        gitcall.git(self.repo, "commit", "-qm", "recipe", env=gitcall.STAMP)
+        for target, name, value in (
+                (machines, "ssh", lambda alias, *_: [str(self.fake / "ssh"), alias]),
+                (machines, "helpers", lambda: ["acme-box"]), (machines, "work", lambda _: ["tests"]),
+                (worker, "ACTIVITY_POLL", 0.01), (gate, "_acquire_gate_turn", lambda *_a, **_kw: None)):
+            self.stack.enter_context(patch.object(target, name, value))
+        self.home = self.stack.enter_context(patch.object(
+            worker, "boxed", side_effect=AssertionError("a piece ran at home")))
+
+    def said(self):
+        """What each piece there said, by tree in the order they were prepared."""
+        trees = {}
+        for path in sorted(self.fake.glob("said-*"), key=lambda path: path.stat().st_mtime_ns):
+            trees.setdefault(path.name.split("-")[1], []).append(path.read_text())
+        return list(trees.values())
+
+    def test_the_helper_receives_the_night_selection(self):
+        seen = self.launch(self.repo, names=NAMES)
+        home = subprocess.run(["bash", "-c", seen["cmd"]], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual((home.returncode, home.stdout), (0, LISTED))
+        self.on_helper()
+        for command, told in ((seen["cmd"], LISTED), (ORDINARY, "handed nothing\n")):
+            with self.subTest(command=command):
+                ok, text = gate.run_round([command], self.repo, self.root / "round.log", set(), 60,
+                                          None, 60, seen["run_dir"])
+                self.assertTrue(ok, text)
+                self.assertEqual(self.said()[-1], [f"--- $ {command} ---\n{told}"])
+
+    def test_a_split_night_and_the_suites_beside_it_each_read_their_own_tree(self):
+        # As a landing runs them: a `# once` line, a list's shared trees and no run directory.
+        night = self.launch(self.repo, tests=f"{SHARDED} # once", names=NAMES)["cmd"]
+        self.on_helper()
+        cmds = [f"{ORDINARY} # $AK_SHARD", night, f"{ORDINARY} # again $AK_SHARD"]
+        ok, text = gate.run_done_when(cmds, self.repo, self.root / "gate.log", set(), heavy=True)
+        self.assertTrue(ok, text)
+        ordinary = ["handed nothing\n"] * 6
+        self.assertEqual(self.said(), [ordinary, [LISTED] * 6, ordinary])
+        calls = (self.fake / "calls").read_text().split()
+        self.assertEqual((calls.count("prepare"), calls.count("finish")), (3, 3))
+
+    def test_a_helper_joining_a_split_night_late_reads_its_names_too(self):
+        seen = self.launch(self.repo, tests=SHARDED, names=NAMES)
+        self.on_helper()
+        there, limited = threading.Event(), worker.limited
+
+        def turn(*_args, **_kw):
+            files = ExitStack()
+            return gate._GateHold(files, [files.enter_context((self.root / "slot").open("a"))], pieces=2)
+
+        def piece(*args, **kwargs):
+            there.set()
+            return limited(*args, **kwargs)
+
+        # The home keeps its first piece until one starts there: a helper that only answered can
+        # still find no piece left.
+        self.home.side_effect = lambda *_a, **_kw: (0 if there.wait(120) else 1, "", False)
+        with patch.object(gate, "_acquire_gate_turn", turn), patch.object(gate, "GATE_POLL", 0.01), \
+                patch.object(worker, "limited", piece):
+            ok, text = gate.run_done_when([seen["cmd"]], self.repo, self.root / "gate.log", set(),
+                                          run_dir=seen["run_dir"], heavy=True)
+        self.assertTrue(ok, text)
+        self.assertEqual({told for tree in self.said() for told in tree}, {LISTED})
+
+    def test_only_a_night_under_way_ships_names_and_a_piece_without_them_runs_nothing(self):
+        seen = self.launch(self.repo, names=NAMES)
+        times = suite_times.handed(self.repo)
+        line, files = gate.pinned(seen["cmd"], times)
+        self.assertEqual(files, {"AK_TIMES": times, "AK_ONLY": LISTED})
+        self.assertNotIn(NAMES[4], line)
+        code = worker.limited(["bash", "-c", line.replace(SUITE, "echo broader")], 30,
+                              cwd=str(self.repo), activity=self.root / "piece.log",
+                              env=gate.suite_env())[0]
+        self.assertFalse(gate.ran_to_end(code), code)
+        # A red stack's probe run here keeps the line, and any other line its own list, whatever
+        # it exports.
+        line, files = gate.pinned(seen["cmd"], times, only=["t"], here=True)
+        self.assertEqual((".names" in line, files["AK_ONLY"]), (True, "t\n"))
+        other = f"export AK_ONLY={self.repo}/AGENTS.md; {SUITE}"
+        self.assertEqual(gate.pinned(other, times)[1], {"AK_TIMES": times})
+        self.assertEqual(gate.pinned(other, times, only=["t"])[1], {"AK_TIMES": times, "AK_ONLY": "t\n"})
+        path = seen["run_dir"] / "run.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "state": "stopped"}))
+        line, files = gate.pinned(seen["cmd"], times)
+        self.assertEqual(files, {"AK_TIMES": times})
+        self.assertIn(".names", line)
+
+    def fix(self, tests, started, names=NAMES, **changed):
+        """The loop of a night's fix run before its first turn, its record as launched but `changed`."""
+        self.set_tests(self.repo, tests)
+        directory = self.launch(self.repo, tests, started, names)["run_dir"]
+        state = record.read_state(directory)
+        state.update({"base": "main", "target": "main", "rounds": 2, "round_summaries": [],
+                      "base_sha": gitcall.git(self.repo, "rev-parse", "HEAD"), "executor": "opus",
+                      "branch": f"ak/{directory.name}", "reviewer": "astra", "state": "running",
+                      **changed})
+        record.save_state(directory, state)
+        run.history_start(state, lambda _: None)
+        return self.loop(directory, state)
+
+    def loop(self, directory, state):
+        task = directory / "task.md"
+        _, body, _ = taskfile.parse_task(task)
+        cmds = gitcall.round_commands(taskfile.done_when(body, task), self.repo, "main",
+                                      scratch=False, landing=not state.get("no_merge"))
+        return roundloop.Loop(self.cfg, directory, state, {}, lambda _: None, self.repo, body, cmds, "")
+
+    def cleared(self, loop):
+        try:
+            roundloop.check_fix_on_tip(loop)
+        except turns.NotNeeded:
+            return True
+        return False
+
+    def rows(self, query, loop):
+        with closing(history._connect(readonly=True)) as db:
+            return [tuple(row) for row in db.execute(query, (loop.run_dir.name,))]
+
+    def test_the_target_check_runs_the_list_once_and_clears_only_what_it_names_as_run(self):
+        work = self.root / "goes"
+        work.mkdir()
+        self.stack.enter_context(account_home(self.root, places=(work,)))
+        self.stack.enter_context(patch.dict(os.environ, {"AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=3))
+        self.stack.enter_context(patch.object(gate, "GATE_POLL", 0))
+        full, part = 'cat "$AK_ONLY" >"$AK_RAN"', 'head -n1 "$AK_ONLY" >"$AK_RAN"'
+        red = 'head -n1 "$AK_ONLY" >"$AK_FAILED"; exit 1'
+        once = "test -e seen-{0} || {{ touch seen-{0}; {1}; }}"
+        for name, body, clears, exits, reds in (
+                ("full", full, True, [0], []),
+                ("partial", part, False, [1], []),
+                ("silent", "true", False, [1], []),
+                ("failed", f"{full}; {red}", False, [1, 1], [(NAMES[0], 0)]),
+                ("recovered", f"{full}; {once.format('red', red)}", True, [1, 0], [(NAMES[0], 1)]),
+                ("half recovered", f"{once.format('half', f'{full}; {red}')}; {part}", False, [1, 1], []),
+                ("busy", f"{once.format('busy', 'exit 75')}; {full}", True, [75, 0], [])):
+            with self.subTest(name):
+                trace = work / name
+                tests = (f'{{ echo "$AK_SHARD"; cat "$AK_ONLY"; }} >>{shlex.quote(str(trace))}; '
+                         + body.replace("seen-", f"{work}/seen-"))
+                loop = self.fix(tests, name)
+                self.assertEqual(self.cleared(loop), clears, (loop.run_dir / "tip.log").read_text())
+                self.assertEqual(trace.read_text(), f"1/1\n{LISTED}" * len(exits))
+                tip = gitcall.git(self.repo, "rev-parse", "origin/main")
+                self.assertEqual(self.rows("SELECT round, kind, tree, command, exit FROM checks "
+                                           "WHERE run_id=? ORDER BY rowid", loop),
+                                 [(0, "done-when", tip, tests, code) for code in exits])
+                self.assertEqual(self.rows("SELECT test, flaky FROM test_reds WHERE run_id=?", loop),
+                                 reds)
+
+    def test_a_green_exit_that_contradicts_itself_clears_nothing_and_goes_once(self):
+        work = self.root / "replies"
+        work.mkdir()
+        self.stack.enter_context(account_home(self.root, places=(work,)))
+        self.stack.enter_context(patch.dict(os.environ, {"AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        self.stack.enter_context(patch.object(gate, "derived_heavy_limit", return_value=3))
+        names = ["tests/a.py::with spaces", "tests/b.py"]
+        failed, absent = 'echo "{}" >"$AK_FAILED"', 'echo "{}" >"$AK_NOT_THERE"'
+        both = f"{failed}; {absent}"
+        once = f"test -e {work}/seen || {{ touch {work}/seen; {failed.format(names[1])}; exit 1; }}; "
+        for name, reply, exits, said, reds in (
+                ("other order", "true", [0], None, []),
+                ("failed", failed.format(names[1]), [1], "as failed (AK_FAILED)", [(names[1], 0)]),
+                ("failed case", failed.format("tests/b.py::case"), [1], "as failed (AK_FAILED)", []),
+                ("failed part", failed.format("tests/a.py::with spaces#2"), [1],
+                 "as failed (AK_FAILED)", []),
+                ("absent", absent.format(names[1]), [1], "as not there (AK_NOT_THERE)", []),
+                ("failed and absent", both.format(names[1], names[1]), [1],
+                 "as not there (AK_NOT_THERE)", [(names[1], 0)]),
+                ("failed and absent case", both.format(*["tests/b.py::case"] * 2), [1],
+                 "as failed (AK_FAILED)", []),
+                ("contradicting re-run", once + failed.format("tests/b.py::case"), [1, 1],
+                 "as failed (AK_FAILED)", [])):
+            with self.subTest(name):
+                trace = work / name
+                loop = self.fix(f'echo "$AK_SHARD" >>{shlex.quote(str(trace))}; '
+                                f'tac "$AK_ONLY" >"$AK_RAN"; {reply}', name, names)
+                self.assertEqual(self.cleared(loop), exits == [0])
+                self.assertEqual(trace.read_text(), "1/1\n" * len(exits))
+                self.assertEqual(self.rows("SELECT exit FROM checks WHERE run_id=? ORDER BY rowid",
+                                           loop), [(code,) for code in exits])
+                self.assertEqual(self.rows("SELECT test, flaky FROM test_reds WHERE run_id=?", loop),
+                                 reds)
+                if said:
+                    self.assertIn(f"[named {said}", (loop.run_dir / "tip.log").read_text())
+
+    def test_a_quiet_list_on_the_target_has_the_whole_silence_and_ceiling(self):
+        gate.write_suite_cost(self.cost_path(SHARDED, self.repo), {"quiet": [100] * gate.QUIET_RUNS})
+        loop = self.fix(SHARDED, "night-quiet", silence_minutes=20, ceiling_hours=2)
+        self.assertEqual(gate.quiet_window(SHARDED, self.repo, loop.run_dir, 20 * 60), 5 * 60)
+        given = []
+
+        def quiet_for_18_minutes(_cmd, limit, *, silence, ran, only, on_timeout, **_kw):
+            given.append((-(-limit // 3600), silence))    # the hours begun: a slow host spends some
+            if silence < 18 * 60:
+                on_timeout("silence", os.getpid())
+                return worker.TIMEOUT, "", True
+            ran += only
+            return 0, "", False
+
+        with patch.object(worker, "boxed", quiet_for_18_minutes):
+            self.assertTrue(self.cleared(loop))
+        self.assertEqual(given, [(2, 20 * 60)])
+
+    def test_any_other_check_on_the_target_runs_as_it_is_written(self):
+        def extra(line):
+            def add(loop):
+                task = loop.run_dir / "task.md"
+                task.write_text(task.read_text().removesuffix("```\n") + f"{line}\n```\n")
+            return add
+
+        def names(data):
+            return lambda loop: nightly._names_file(loop.state["task_file"]).write_bytes(data)
+
+        def swap(loop):
+            task = loop.run_dir / "task.md"
+            task.write_text(task.read_text().replace(f"; {SHARDED}\n", f"; {SHARDED}; ./also\n"))
+
+        def same(_loop):
+            pass
+
+        listed = LISTED.encode()
+        for name, tests, change, changed in (
+                ("unsplit", SUITE, same, {}),
+                ("older", SHARDED, lambda loop: loop.state.pop("night_tests"), {}),
+                ("other names", SHARDED, same, {"night_names": NAMES[1:100]}),
+                ("no names", SHARDED, names(b""), {"night_names": []}),
+                ("unencodable", SHARDED, same, {"night_names": ["\ud800"]}),
+                ("cut", SHARDED, names(listed[:-1]), {}), ("bytes", SHARDED, names(b"\xff" + listed), {}),
+                ("gone", SHARDED, lambda loop: nightly._names_file(loop.state["task_file"]).unlink(), {}),
+                ("beside", SHARDED, extra("./also"), {}), ("landing", SHARDED, extra("./also # once"), {}),
+                ("longer", SHARDED, swap, {}),
+                ("once", f"{SHARDED} # once", same, {"no_merge": True})):
+            with self.subTest(name):
+                loop = self.fix(tests, name, **changed)
+                change(loop)
+                loop = self.loop(loop.run_dir, loop.state)
+                with patch.object(gate, "run_round", return_value=(True, "")) as written, \
+                        patch.object(gate, "run_done_when", side_effect=AssertionError(name)):
+                    self.assertTrue(self.cleared(loop))
+                self.assertEqual(written.call_args.args[0], loop.every)
 
 
 if __name__ == "__main__":

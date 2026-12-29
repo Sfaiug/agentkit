@@ -251,6 +251,13 @@ def batch(cfg, records, checked, original, draft, selected):
     return proposed, refused
 
 
+def unticked(cfg, records, original, draft, selected):
+    """The roles not `selected` in which some of `records` would change; none for a pool left empty."""
+    return [role for role in config.ROLE_EFFORTS if role not in selected
+            and (role != "orchestrator" or role_choices.marked(cfg, draft, role))
+            and batch(cfg, records, records, original, draft, {role})[0]]
+
+
 def kept(cfg, records, proposed, role):
     """{model: efforts} that some of `records` mark in `role` once `proposed` is applied."""
     return _grouped(dict.fromkeys(

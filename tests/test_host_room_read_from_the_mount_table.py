@@ -29,15 +29,16 @@ def holding(text):
     return lambda drive: drive.write_bytes(text)
 
 
-def statvfs(free_mb, blocks=1000):
-    return os.statvfs_result((MIB, MIB, blocks, free_mb, free_mb, 0, 0, 0, 0, 255))
+def statvfs(free_mb):
+    """A disk of 1050 MiB with `free_mb` left, beside the 50 it reserves for root."""
+    return os.statvfs_result((MIB, MIB, 1050, free_mb + 50, free_mb, 0, 0, 0, 0, 255))
 
 
 class MountTable(unittest.TestCase):
     def disk_use(self, table, shares, drive=lambda drive: None):
-        """`host.disk_use` of a 1000 MiB disk 400 used, beside this mount table, these shares'
-        free MiB by the path statvfs is handed and `host.HOST_DRIVE` as `drive` makes it,
-        leaving no descriptor open."""
+        """`host.disk_use` of a disk with 400 MiB used and 600 left, beside this mount table,
+        these shares' free MiB by the path statvfs is handed and `host.HOST_DRIVE` as `drive`
+        makes it, leaving no descriptor open."""
         with tempfile.TemporaryDirectory() as proc:
             (Path(proc) / "self").mkdir()
             (Path(proc) / "self/mounts").write_bytes(table)
@@ -64,7 +65,7 @@ class MountTable(unittest.TestCase):
                     unreadable + b"share " + written + b" virtiofs rw,relatime 0 0\n",
                     {path: 100}), (400, 500))
 
-    def test_no_share_leaves_the_disk_as_it_reads(self):
+    def test_no_share_leaves_the_disk_its_own_room(self):
         self.assertEqual(self.disk_use(b"/dev/vda1 / ext4 rw 0 0\n", {}), (400, 1000))
 
     def test_wsl2_s_room_is_the_windows_drive_its_disk_grows_on(self):

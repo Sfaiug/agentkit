@@ -162,7 +162,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.fakes["claude"].answer("models", CATALOG)
         self.term.keys("Escape")
         self.term.wait("c config")
-        self.term.keys("c", "j", "j")
+        self.term.keys("c", "j", "j", "j")
         self.term.wait(lambda screen: "› Models" in rows(screen))
         self.term.keys("Enter")
         self.term.wait(lambda screen: rows(screen)[0].startswith("agentkit · config · models")

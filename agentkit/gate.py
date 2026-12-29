@@ -648,7 +648,12 @@ def _host_admits(state, readings, is_first, holders):
 
     A run stalled first in line (`stuck.slot_stall`) goes past every gate but the host's strain
     (`_strain`), `slot_stall` naming the one it went past: the gates derived from those readings
-    were retuned again and again, and one held every run for 22 hours of a calm host."""
+    were retuned again and again, and one held every run for 22 hours of a calm host.  Nothing
+    goes past a disk about to fill (`gc.disk_short`)."""
+    from . import gc    # here, not at the top: it reaches run
+    if short := gc.disk_short():
+        free, needs = map(host._g, short)
+        return _held(state, f"waiting for disk · {free} G free, needs {needs} G", "disk")
     if readings is None:    # a run in its own scope starts work beside it; an unplaced one, here
         def units(run):
             return turns._scope_units(s) if turns.scope_is_real(s := run.get("scope")) else ()
@@ -1204,15 +1209,21 @@ def _unlock(slot):
     fcntl.flock(slot, fcntl.LOCK_UN)
 
 
+def _unseen(at, since):
+    """Whether a turn granted, or a piece started, at `at` (`_stamp`) shows its memory in no sample
+    begun at `since` yet: that takes a poll.  One a poll ahead is from before the clock was set back."""
+    return since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL
+
+
 def _held_cost(slot, since):
     """What one piece of the holder of the turn open at `slot` costs, the cgroup it runs in
     (`_say_cost`) and the MiB a sample begun at `since` may not show yet, or None where the file
     says nothing: a holder on code from before 11 Nov 2026.
     One on code from before groups names no cgroup: None in its place.
 
-    A measured piece's memory shows within a poll of its turn's grant or its own start, the
-    file's mtime: until then two holders each took two turns at 500 MiB in the same 1,050 free.
-    An mtime a poll ahead is from before the clock was set back; one unread may be new."""
+    For a poll from its turn's grant or its own start, the file's mtime (`_unseen`), a measured
+    piece's memory counts beside what the sample shows: without it two holders each took two turns
+    at 500 MiB in the same 1,050 free.  An mtime unread may be new."""
     try:
         said = json.load(slot)
     except (OSError, ValueError):
@@ -1221,8 +1232,7 @@ def _held_cost(slot, since):
     cost, group = (said.get("cpus"), said.get("mem_mb")), said.get("cgroup")
     if not all(map(_a_cost, cost)):
         return None
-    starting = said.get("measured") is True and (
-        (at := _stamp(slot)) is None or since - GATE_POLL < at / 1e9 < time.time() + GATE_POLL)
+    starting = said.get("measured") is True and ((at := _stamp(slot)) is None or _unseen(at, since))
     return (*cost, Path(group) if isinstance(group, str) and group and "\0" not in group else None,
             cost[1] if starting else 0)
 
@@ -1620,6 +1630,7 @@ class _GateHold:
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
+        self.looks = set()    # turns whose grant answers for no further piece (`take`)
         # A turn a piece gives back wakes the piece taking at once, not at the next poll.
         self.lock, self.taking, self.queue = threading.Condition(), threading.Lock(), ExitStack()
 
@@ -1631,6 +1642,7 @@ class _GateHold:
             # The costs lock itself can take the last descriptor.
             with host.pinned_cgroup(), _place_costs():
                 self.cost = cost
+                self.looks.update(self.slots)    # granted at another price
                 for slot in self.slots:
                     _say_cost(slot, cost)
             freed, self.pieces = self.more(self.slots, len(self.idle), cost)
@@ -1650,10 +1662,13 @@ class _GateHold:
         at once to the next holder in rank.  The place in line lasts from one piece to the next
         while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. It waits for room without
-        joining the host's line, since it already holds a turn. The next piece looks once this one
-        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
-        one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. The first piece on a
+        turn asks for neither while every other holder still counts the turn's price (`_held_cost`),
+        as the count that granted it stands: with half a minute each, the last of 11 started after
+        five. A later one asks, as the mtime then dates the last piece, not the grant. It waits for
+        room without joining the host's line, since it already holds a turn. The next piece looks
+        once this one has its turn, as a piece shows its threads only in a later look.  A turn
+        joining mid-suite, or one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
         A turn tries `claims`, which a stop check may hold, then `.heavy-costs`, waiting for either
@@ -1678,7 +1693,11 @@ class _GateHold:
                             return None
                         running, busy = len(self.slots) - len(self.idle), None
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
-                        if idle and (looked or not cost or not running):
+                        granted = (_stamp(self.idle[-1])
+                                   if idle and cost and self.stamp and _measured(cost)
+                                   and self.idle[-1] not in self.looks else None)
+                        if idle and (looked or not cost or not running
+                                     or granted is not None and _unseen(granted, time.time())):
                             with ExitStack() as held:
                                 if claims and not claims.acquire(blocking=False):
                                     busy = lambda: claims.acquire() and claims.release()
@@ -1695,6 +1714,7 @@ class _GateHold:
                                 if not busy:
                                     if claim():
                                         slot = self.idle.pop()
+                                        self.looks.add(slot)
                                         if self.stamp:
                                             with suppress(OSError):
                                                 os.utime(slot.fileno())    # its piece starts now
@@ -2825,18 +2845,22 @@ def suite_env():
     return env
 
 
-def pinned(command, times, only=None):
+def pinned(command, times, only=None, *, here=False):
     """`command` as a piece runs it on the suite helper, which hands it no environment, and as a
     red stack's probe runs it there or here (land._probe): (its line, the files its parcel takes
     there, each by the variable piece.sh names it in). AK_TIMES names the record `times`, and
     AK_ONLY one listing the tests `only` names, for a piece that runs just those. Neither is in
-    the line, which one argument must hold (helper.start).
+    the line, which one argument must hold (helper.start). The check of a night's fix run names
+    its own tests whatever `only` does, as its line does `here` (`nightly.selection`).
 
     No land._check looks at the checkout the piece runs in, a clone there or a probed stack's
     here: it checks that checkout itself and fails, as land._check does, if it changed, however
     the command exited, dropping the tests it named as not there, which say nothing of the tree
     it was given.
     """
+    from . import nightly
+    if night := None if here else nightly.selection(command):
+        command, only = night
     files = {"AK_TIMES": times}
     if only is not None:
         files["AK_ONLY"] = "".join(f"{test}\n" for test in only)
@@ -2852,7 +2876,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
     """Prepare one pinned piece. Yield its machine, why none took it and its one run.
     `asked` goes to `helper.start`.
     A local probe uses the same script and reports. The caller decides what they prove."""
-    script, files = pinned(command, times, only=tests)
+    script, files = pinned(command, times, only=tests, here=here)
     away, why = (None, "") if here else helper.start(
         *cost, cwd, lambda _: None, script, one=True, files=files, **asked)
 
@@ -2913,6 +2937,30 @@ def flaky_key(line):
 
 def names_shard(command):
     return re.search(r"\bAK_SHARD\b", command) is not None
+
+
+EXPORTS = "export AK_ONLY="
+
+
+def exporting(only, command):
+    """`command` running just the tests the file `only` names, wherever a shell runs the line."""
+    return f"{EXPORTS}{shlex.quote(str(only))}; {command}"
+
+
+def exported(cmds):
+    """Names handed to commands by `exporting`, or None to skip timing on a read error."""
+    asked = set()
+    for cmd in cmds:
+        if cmd.startswith(EXPORTS):
+            words = shlex.shlex(cmd.removeprefix(EXPORTS), posix=True, punctuation_chars=";")
+            words.whitespace_split = True
+            try:
+                asked.update(worker.names(Path(next(words, ""))))
+            except ValueError:      # a quote left open: no line of `exporting`'s
+                continue
+            except OSError:
+                return None
+    return asked
 
 
 def ran_to_end(code):
@@ -3097,8 +3145,10 @@ def check_suite_pieces(_argv=()):
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
     of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: each
     test once there and once among the pieces (`unlike`), so a split proves itself against its
-    own whole run.  Then as one piece with `AK_ONLY` listing named tests (one, and two where the
-    suite holds them), which must pass and name just those as run (`AK_RAN`) with none failed
+    own whole run.  All but that whole run get the recorded times as delivery hands them
+    (`AK_TIMES`): a share cut by them that loses a test differs from it.  Then as one piece with
+    `AK_ONLY` listing named tests (one, and two where the suite holds them), which must pass and
+    name just those as run (`AK_RAN`) with none failed
     (`AK_FAILED`) or not there (`AK_NOT_THERE`); listing just a test none of them named, ended by
     its runner (`ran_to_end`) and naming just it as not there; and listing both together, naming
     just the first as run, just the second as not there, and nothing else as failed, exiting 0 or
@@ -3108,6 +3158,7 @@ def check_suite_pieces(_argv=()):
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
     env = suite_env()
+    times = suite_times.handed(Path.cwd())
 
     def reported(path):
         # Each nonblank line as written, byte for byte, as often as written: a line ends at a
@@ -3120,9 +3171,15 @@ def check_suite_pieces(_argv=()):
             errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
+        def timed(label):
+            # A copy each: what one run writes there reaches no other.
+            path = Path(scratch, f"{label}-AK_TIMES")
+            path.write_text(times)
+            return {**env, "AK_TIMES": str(path)}
+
         files = {name: Path(scratch, name) for name in ("1", "2", "3", "whole")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
-            **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
+            **timed(index), "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
         if any([piece.wait() for piece in pieces]):
             raise SystemExit(1)
@@ -3144,7 +3201,8 @@ def check_suite_pieces(_argv=()):
             box["AK_ONLY"].write_bytes(
                 "".join(f"{test}\n" for test in tests).encode(errors="surrogateescape"))
             code = subprocess.run(["bash", "-c", command], env={
-                **env, "AK_SHARD": "1/1", **{key: str(path) for key, path in box.items()}
+                **timed(label), "AK_SHARD": "1/1",
+                **{key: str(path) for key, path in box.items()}
             }).returncode
             return code, {key: set(reported(box[key]))
                           for key in ("AK_RAN", "AK_FAILED", "AK_NOT_THERE")}
@@ -3195,9 +3253,12 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "Make the `tests:` line run only its `AK_SHARD=k/N` share (1-based), and "
             "everything when unset. Use the test runner's own sharding where it has one: "
             "jest, vitest and playwright take `--shard=k/N`; pytest can select by a "
-            "conftest option. Otherwise split the test file list by position. Pieces share "
-            "no temp dir, port, database or other file; together they run every test exactly "
-            "once.\n\n"
+            "conftest option. Otherwise split the test file list by position. Where the runner can "
+            "split by duration, balance the pieces by the file `AK_TIMES` names, ak's frozen "
+            "JSON map of each test's recorded label to its seconds, the same for every piece "
+            "and possibly empty. A test without a time there still runs; where the runner's own "
+            "split is safer, use that. Pieces share no temp dir, port, database or other file; "
+            "together they run every test exactly once.\n\n"
             f"For ak to know its tests, {suite_times.RUNNER}. It names them one a line, in the "
             "names the suite itself writes: each test it ran in the file `AK_RAN` names, "
             "each that failed in the file `AK_FAILED` names, and a test file that cannot be "
@@ -3207,9 +3268,10 @@ def split_suite_run(directory, state, command, seconds, path, log):
             "written only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
             "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
-            "`AK_SHARD=1/1`, which must pass and name each of its tests once: the pieces "
-            "together must name just those, each once. Last, the line as one piece with `AK_ONLY` "
-            "listing named tests (which must pass), one none of them named, and both together.\n")
+            "`AK_SHARD=1/1` without `AK_TIMES`, which must pass and name each of its tests once: "
+            "the pieces together must name just those, each once. Last, the line as one piece with "
+            "`AK_ONLY` listing named tests (which must pass), one none of them named, and "
+            "both together.\n")
     try:
         handback.start_followups(state, directory, log, split={
             "command": command, "text": text, "check": check, "cost": str(path)})
@@ -3542,10 +3604,11 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 
 def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
-              confirmed, flaky=None, named=None, checked=None, asked=None,
+              confirmed, flaky=None, named=None, requested=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, failures=None,
               replayed=None, used=None, known=(), chosen=None, blamed=False, clean_timings=None,
-              commit=None, clashed=None, before_replay=None, **kwargs):
+              commit=None, clashed=None, before_replay=None, spare_replay=None, helper_free=None,
+              clean_start=None, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -3582,6 +3645,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
     or `shard`) named as failed, confirmed or not.
+    `requested`, a set, collects every name handed in AK_ONLY, including a piece's retries.
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
@@ -3589,11 +3653,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     `failures`, lists, all tests it named as run (`AK_RAN`), those it named as not there and not
     as run, and those it named as failed (`AK_FAILED`), whatever its exit.  `replayed`, a list on
     the goes after an interrupted first go (`run_done_when`), what those before named as run or
-    showed ran failing (`_shown_run`): a test it names as not there that it or they named so, or a
-    part of one so named, was there, and a failure it does not name as not there and not as run,
-    nor as a part of one so named, or shows ran with them, is one (a handed group run failing a
-    part named as not there may have run it), so that go tells nothing its tree lacks and is red
-    where it exited 0.
+    showed ran failing (`_shown_run`), and empty on each go of a `night`: a test it names as not
+    there that it or they named so, or a part of one so named, was there, and a failure it does not
+    name as not there and not as run, nor as a part of one so named, or shows ran with them, is one
+    (a handed group run failing a part named as not there may have run it), so that go tells nothing
+    its tree lacks and is red where it exited 0.
     Every piece gets `times`, the file times recorded as the suite starts (`_record`), in the
     file AK_TIMES names: a record another suite changes meanwhile would cut a later piece's share
     differently.
@@ -3609,6 +3673,15 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     exit, row or pace.
     `before_replay` is called before each wave of whole pieces going again (`go_again`), with
     nothing running and no turn asked for it: what it raises ends the suite there.
+    `spare_replay`, a landing check's, is asked before the first such wave where one other piece's
+    confirmed red leaves it nothing to decide (`settled_by`), with that red's tests: a function
+    it answers is called as the wave is omitted, each of its pieces staying red as it first ended.
+    `helper_free` is called at most once, as a helper's place that passed its pieces ends with
+    none waiting, another piece still out and none known red: optional work may use the room.
+    Only a stop it raises counts.
+    `clean_start`, a list, gets with `shard` and `only` the byte of `activity` this go's own output
+    starts at, where it exited 0 naming as run just those tests and none as failed, flaky or not
+    there.
     """
     def observed(share, code, killed):
         if raw is not None and (code != SUITE_BUSY or killed):
@@ -3662,6 +3735,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                          .encode())
             code = 1
         if only is not None:
+            if requested is not None:
+                requested.update(only)
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
                                 else [test for test in only if code and ran_to_end(code)
                                       and not killed and test in ran and test in failed])
@@ -3682,6 +3757,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             named.extend(failed)
         if ran is not None:
             code = unnamed(code, only, ran, output)
+            if (clean_start is not None and code == 0 and not killed and set(ran) == set(only)
+                    and not (failed or gone or flaky)):
+                clean_start.append(start)
         if pieces is not None:
             pieces[shard] = None if killed else code
         return code, text, killed
@@ -3812,6 +3890,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             early = None
             failed_alone, passed_alone = Counter(), []
             starts, helper_starts, first_shards = 0, 0, set()
+            doubtful = False    # a go ended no plain way or named a flake, or a piece went whole again
 
             def over():
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
@@ -3824,7 +3903,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 `why` where its place gave one; a `first` go stopped for silence goes again, and
                 any go silence stops names as its failed tests what it had not ended
                 (`unfinished`)."""
-                nonlocal starts, helper_starts
+                nonlocal starts, helper_starts, doubtful
                 run_record.stop_check(run_dir)
                 with writing:
                     starts += 1
@@ -3903,7 +3982,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"AK_SHARD={label} on {machines.label(there.alias)}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
                 stream, tests, ran = Output(), [], []
-                reported = [] if speculative and flaky is not None else flaky
+                reported = None if flaky is None else []
                 own = {**env, "AK_SHARD": shard if only is None else "1/1"}
                 if own.get(worker.RUN_MARKER):
                     # A stop ends this piece's own processes, never a sibling's that runs on.
@@ -3930,6 +4009,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             if not speculative:
                                 raise
                         finally:
+                            if reported and not speculative:
+                                flaky.extend(reported)
                             # Only FULL guarantees no box could replace a previous receipt.
                             if there and (killed or code != helper.FULL):
                                 with writing:
@@ -3939,8 +4020,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
                             ended["prepare_seconds"] = prepared.pop(there.key, None)
-                    if used is not None:
-                        with writing:   # its siblings' threads add theirs
+                    with writing:   # its siblings' threads add theirs
+                        if only and requested is not None:
+                            requested.update(only)
+                        if used is not None:
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
                                                    + (ended.get("cpu_seconds") or 0))
                     if stops == ["silence"]:
@@ -3953,14 +4036,20 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         observed(shard, code, killed)
                     if there and code and ran_to_end(code) and not killed:
                         tests[:] = helper.failed(there, shard) or []
+                    # A test its own runner saw fail, then pass, may be any piece's: no plain end.
+                    if reported:
+                        doubtful = True
+                    unclear = (killed or not ran_to_end(code) or bool(code) != bool(tests)
+                               or only and (not set(tests) <= set(ran) <= set(only)
+                                            or not code and set(ran) != set(only)))
+                    if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
+                        doubtful = True
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
                         # An interrupted or misdirected go still leaves its row and raw exit,
                         # but the ordinary repeat is due and the first failure still stands.
-                        if (killed or not ran_to_end(code) or bool(code) != bool(tests)
-                                or not set(tests) <= set(ran) <= set(only)
-                                or not code and set(ran) != set(only)):
+                        if unclear:
                             return None
                         if flaky is not None:
                             flaky.extend(reported)
@@ -4010,6 +4099,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
                 (`_Pieces`): once none waits to start, a turn one ends on goes back to the host."""
+                nonlocal doubtful
+                doubtful = True
                 left, futures = _Pieces(which), []
                 left.hold = hold
 
@@ -4086,8 +4177,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     """A VM there takes piece after piece, to the one it gives back.  Here one place
                     at a time waits for a piece and its turn, and once it has them the next waits:
                     a thread for each waiting piece grew with the cut, not with the turns."""
-                    nonlocal early
-                    stays, alias = True, there and there.alias
+                    nonlocal early, helper_free, doubtful
+                    stays, alias, result = True, there and there.alias, None
                     while stays and (taken := pieces_left.next(over, alias)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
                         if index == pieces_left.early:
@@ -4114,7 +4205,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 if (stale := trees.get(there.alias)) and stale.key == there.key:
                                     retired.append(trees.pop(there.alias))
                         if there and not back and flaky is not None:
-                            flaky.extend(helper.failed(there, shard, "flaky") or [])
+                            reported = helper.failed(there, shard, "flaky")
+                            if reported != []:    # unread, it may have named some
+                                doubtful = True
+                            flaky.extend(reported or [])
                         if there and code and log is not None:
                             home_reasons[shard] = f"helper {machines.label(there.alias)} {helper.failure(code)}"
                         if back == helper.SHORT and (least := helper.short(request)) and log:
@@ -4126,6 +4220,19 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 "it starts no more, the check being red" if pieces_left.stopped else
                                 "it runs again on the first machine with room, this one included"))
                         stays = there and not back
+                    if not (there and stays and result):
+                        return
+                    with pieces_left.cond:
+                        if (not helper_free or pieces_left.waiting or not pieces_left.out or over()
+                                or any(went and (went[0] or went[2]) for went in results)):
+                            return
+                        offer, helper_free = helper_free, None
+                    try:
+                        offer()
+                    except (gitcall.Stopped, run_record.StopRequested):
+                        raise
+                    except Exception:
+                        pass
 
                 def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
@@ -4253,7 +4360,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 measure.save(path, len(ran), None if hold and hold.uneven else
                              min(len(ran), at_once),
                              not any(result[0] for result in results if result))
-            named = {}    # by index, a piece red on a machine: what it printed there, its tests
+            named = {}    # by index, a piece red on a machine naming tests: its result there
             if any(where) and log is not None and not pieces_left.lost and all(
                     result and not result[0] and not result[2] for result in results):
                 log(f"every piece passed on the suite helper {machines.label(next(filter(None, where)).alias)}"
@@ -4299,7 +4406,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
                     if ran_to_end(results[index][0]) and results[index][3]:
-                        named[index] = results[index][1], results[index][3]
+                        named[index] = results[index]
                 for index in sorted(set(named) - retried,
                                     key=lambda index: (index != pieces_left.early, index)):
                     if settled or pieces_left.waiting or (
@@ -4310,7 +4417,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     if early and index == pieces_left.early:
                         result, early = early.result(), None
                     while True:
-                        results[index] = result or run_alone(shard, named[index][1])
+                        results[index] = result or run_alone(shard, named[index][3])
                         code, _, killed, tests, _ = results[index]
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
@@ -4335,6 +4442,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 hold.alone()
             chunks, red, flakes, alones = [], [], [], {}
             repeated = {}    # by index, the last red of a piece that already went whole again
+            omitted = {}    # by share, why a confirmed red left out its whole go (`settled_by`)
             paused = {}    # confirmed pieces, until another piece passes their tests alone
             stopped_by = set().union(*confirmed.values())    # never reopen a check with unrun pieces
 
@@ -4357,7 +4465,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 elif shard in starved and not cancel.is_set():
                     code, piece, killed, tests, ran = yield None
                 if index in named:    # its tests the helper named, run alone here
-                    there, only = named[index]
+                    _, there, _, only, _ = named[index]
                     failed = there.read_bytes()
                     how = f"failed on the suite helper {machines.label(where[index].alias)}"
                 # a go killed here with no cancel was stopped for silence (`attempt`)
@@ -4442,6 +4550,21 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 # the named goes. Its siblings can start beside it under the usual rule.
                 running = {early: pieces_left.early} if early and pieces_left.early in going else {}
 
+                def settled_by():
+                    """The tests of the one confirmed red beside which the whole goes left decide
+                    nothing, or none: each is its piece's first after all its failed tests passed
+                    alone, no go ended unclear, and no other test failed alone."""
+                    if not blamed or known or doubtful or None in results or len(confirmed) != 1:
+                        return []
+                    tests, = confirmed.values()
+                    passed = {test for index in going
+                              for test in named.get(index, results[index])[3]}
+                    return tests if (
+                        tests and set(tests) == set(failed_alone)
+                        and min(failed_alone.values()) >= 2 and passed <= set(passed_alone)
+                        and not any(_in_tests(test, passed_alone) or _in_tests(other, [test])
+                                    for test in tests for other in passed_alone)) else []
+
                 def answer(index, ended=None):
                     try:
                         asked[index] = going[index].send(ended)
@@ -4497,14 +4620,27 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             answer(index, repeated[index])
                     elif pending and not over():    # a sibling passed what stopped these repeats
                         index = pending.pop()
-                        results[index] = run_alone(f"{index + 1}/{count}", named[index][1])
+                        results[index] = run_alone(f"{index + 1}/{count}", named[index][3])
                         going[index] = goes(index)
                         answer(index)
                         continue
                     if not going:
                         break
+                    spare = spare_replay and (tests := settled_by()) and spare_replay(tests)
                     if before_replay is not None:
                         before_replay()
+                    # Asked last: reading the records above can outlast the limit.
+                    if spare and not over() and not measure.short():
+                        spare()
+                        for index in going:
+                            shard = f"{index + 1}/{count}"
+                            results[index] = named.get(index, results[index])
+                            omitted[shard] = (
+                                "its failed tests passed run alone; its whole replay was omitted: "
+                                f"AK_SHARD={next(iter(confirmed))} already fails the check, "
+                                f"{' '.join(tests)} having failed again alone\n"
+                                "what it printed: the failed output its flaky record below names")
+                        break
                     if hold is None and not over():
                         turn_here(False)
                     if hold is not None:
@@ -4536,12 +4672,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
             reds = sum(1 for code, *_ in started.values() if code)
             red_share, share = shares(reds, len(started) - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
-            for shard, (code, piece, killed, _, _) in started.items():
+            # Diagnostics read the first failure line, or the last line, outside flaky records: an
+            # omitted piece's output stays in its record, and its note comes before any red.
+            for shard, (code, piece, killed, _, _) in sorted(
+                    started.items(), key=lambda item: item[0] not in omitted):
                 with piece.open("rb") as whole:
                     text = turns.cut_file(whole, 0, run_dir or activity.parent,
                                           f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
                                           red_share if code else share)
-                if code and not killed and alones[shard]:
+                if shard in omitted:
+                    text = omitted[shard]
+                elif code and not killed and alones[shard]:
                     text = f"{alones[shard]}\n{text}"
                 ended = ("killed at the limit" if killed else OUT_OF_MEMORY
                          if shard in starved else f"exit {code}")
@@ -4709,11 +4850,7 @@ def _update_artifacts(cwd, artifacts, before):
     if before is None:
         return
     after = set(gitcall.dirty_paths(cwd, check=True))
-    # A nested repository over a draft the before read named is the executor's, however
-    # new its listing or old its label; a path an earlier gate generated is no draft.
-    drafts = before - artifacts
-    artifacts.difference_update([p for p in artifacts if gitcall.nested_holds(p, drafts)])
-    artifacts.update(p for p in after - before if not gitcall.nested_holds(p, drafts))
+    gitcall.update_artifacts(artifacts, before, after)
 
 
 @contextmanager
@@ -4730,7 +4867,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                   confirmed=None, flaky=None, checked=None, exits=None, timings=None,
                   took=None, absent=None, known=(), blamed=False, chosen=False,
                   clean_timings=None, excluded=None, fill=(), deciding=None,
-                  before_replay=None):
+                  before_replay=None, spare_replay=None, helper_free=None, night=False):
     """Run commands while they produce output, with a ceiling on the whole list.
 
     Each command gets its own silence window. The list's ceiling never resets,
@@ -4818,7 +4955,15 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     `clean_timings`, a dict cleared on every use, gets after the whole list passes each
     unique, clean local full-landing split's `suite_times.inventory` tuple by command.
     `excluded` gets the seconds outside the ceiling and the cost of retrying the check,
-    spent waiting for turns and collecting those samples.  `before_replay` is `_run_suite`'s.
+    spent waiting for turns and collecting those samples.  `before_replay` and `spare_replay` are
+    `_run_suite`'s, and so is `helper_free`, for the first run of the first command alone.
+    With `night`, a failed night's tests on the target (`roundloop.check_fix_on_tip`, a `shard`
+    and `only`), the whole of `silence` holds: a pace the suite's small pieces set would stop a
+    list only slow.  Each go is held to what it reported by `run_suite`'s `replayed`, none
+    before it.  One exiting 0 that leaves a test unnamed as run, or names a failure or a test it
+    ran as not there, is red with no re-run, as its runner would report the same again.
+    A check of kind `chosen` that is one command, clean on its first go (`_run_suite`'s
+    `clean_start`), leaves in its `history.check` dict as `selected` the seconds of each of `only`.
     """
     if clean_timings is not None:
         clean_timings.clear()
@@ -4826,6 +4971,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
     before = _before_artifacts(cwd, artifacts)
     chunks, ok, held_none = [], True, False
+    # all commands and their retries share one log
+    requested = None if chosen else exported(cmds)
     fill_only = chosen and only and all(test in fill for test in only)
     spent, killed, kept = None, False, ""   # the command the limit ran out on, whether it had
                                             # begun, and the output it had produced by then
@@ -4863,7 +5010,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             flakes = [] if flaky is not None or checked is not None else None
             busy = False
             # stopped sooner at its suite's pace on its first go; a second has the rest
-            window = quiet_window(cmd, cwd, run_dir, silence) if heavy else None
+            window = quiet_window(cmd, cwd, run_dir, silence) if heavy and not night else None
             rest = silence - (window or 0)
             how = "failed"
             handed = only
@@ -4873,7 +5020,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             lacked, seen, missing, failures = ([], [], [], []) if chosen else (None,) * 4
             replayed = None     # after an interrupted first go, what its goes named as run
             flake = True        # a red go then a green one
-            raw = {} if exits is not None or timings is not None or fill_only else None
+            raw = {} if exits is not None or timings is not None or fill_only or night else None
             first_attempt = True
             last_go = None
 
@@ -4919,6 +5066,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     sample_clean = (clean if clean is not None and first_attempt
                                     and counts[cmd] == 1 and split(cmd)
                                     and reds is not None and flakes is not None else None)
+                    clean_start = ([] if chosen and first_attempt and only and shard == "1/1"
+                                   and len(cmds) == 1 and checked is not None
+                                   and checked[2] == "chosen" else None)
                     first_attempt = False
                     clashed = [] if deciding is not None else None
                     code, piece_text, killed = run_suite(
@@ -4929,15 +5079,23 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen_go,
+                        chosen=chosen_go, requested=requested,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing,
-                        failures=failures, replayed=replayed, used=ended,
+                        failures=failures, replayed=[] if night else replayed, used=ended,
                         known=known, blamed=blamed, clean_timings=sample_clean,
-                        clashed=clashed, before_replay=before_replay)
+                        clashed=clashed, before_replay=before_replay, spare_replay=spare_replay,
+                        helper_free=helper_free, clean_start=clean_start)
+                    helper_free = None
                     ended["exit"] = None if killed else code
                     end = progress.tell()
+                    if clean_start:
+                        began = clock()     # the go's own seconds leave this read out
+                        costs = suite_times.selected(log_path, only, clean_start[0])
+                        if costs is not None:
+                            ended["selected"] = costs
+                        waited(clock() - began)
                 go = left - (deadline - clock())
                 cpu[cmd] = cpu.get(cmd, 0) + (ended.get("cpu_seconds") or 0)
                 if log is not None and run_dir is not None:
@@ -4986,7 +5144,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 # Keep unnamed's failed coverage check on record, never a cached pass.
                 unreported = (fill_only and first_span is None and raw.get(shard) == [0]
                               and not (seen or missing or failures or flakes))
-                if unreported or code == 0 or first_span is not None or split(cmd):
+                unproven = night and raw[shard][-1] == 0    # its runner's own exit
+                if unreported or unproven or code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
                     if not window or reason[-1:] != ["silence"]:
@@ -5098,8 +5257,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
         if log is not None:
             log(stopped_line)
     text = "\n\n".join(chunks)
-    if not chosen:
-        suite_times.keep(cwd, log_path)
+    if requested is not None:
+        suite_times.keep(cwd, log_path, requested)
     log_path.write_text(text)
     # The gate is over and its children are not the round's: a command that exited 0 may
     # still have left processes behind, and they die with the gate, however detached.
@@ -5121,10 +5280,14 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
     say, there, asked = log or (lambda line: None), "", time.time()
     if cmds and not any(map(names_shard, cmds)):
         cost = suite_cost(gitcall.declared(cwd, "tests") or "", cwd, run_dir)[1:]
+        from . import nightly
+        # A night's check is its list's one command: beside it, another would read its names.
+        night = nightly.selection(cmds[0]) if len(cmds) == 1 else None
+        lines, only = ([night[0]], night[1]) if night else (cmds, None)
         # Each command's header is no record (`$ cmd`, then its exit): those are counted.
         script = "\n".join(f"printf '%s\\n' {shlex.quote(f'--- $ {cmd} ---')} && "
-                           f"bash -c {shlex.quote(cmd)} || exit" for cmd in cmds)
-        there_command, files = pinned(script, suite_times.handed(cwd))
+                           f"bash -c {shlex.quote(line)} || exit" for cmd, line in zip(cmds, lines))
+        there_command, files = pinned(script, suite_times.handed(cwd), only=only)
         away, why = helper.start(*cost, cwd, lambda line: None, there_command, files=files)
         if away:
             who = machines.label(away.alias)
@@ -5146,7 +5309,8 @@ def run_round(cmds, cwd, log_path, artifacts, limit, log, silence, run_dir, chec
             finally:
                 helper.finish(away)
             run_record.stop_check(run_dir)
-            suite_times.keep(cwd, log_path)
+            if (requested := exported(cmds)) is not None:
+                suite_times.keep(cwd, log_path, requested)
             with log_path.open("rb") as progress:
                 out = turns.cut_file(progress, 0, run_dir or log_path.parent, log_path.stem)
             there = (f"On the suite helper {who}, as one piece: "

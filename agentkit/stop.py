@@ -348,7 +348,7 @@ def stop_line(run_id, state):
     """The one line a stop prints of the run as `state` records it: what ended, and -- when
     kept -- the `from:` line.
 
-    The `from:` line is only advertised while its branch exists to relaunch from;
+    The `from:` line is only advertised while its branch exists to relaunch from, with a review left;
     a removed branch leaves the run's name on the line and nothing unusable after it.
     Removed is git's word, the branch it deleted as the stop that took it recorded it
     (`end`): until then -- that stop still cleaning up, a branch its lookup did not find, or
@@ -358,7 +358,9 @@ def stop_line(run_id, state):
     if not branch:
         return f"stopped {run_id}"
     if state.get("stop_kept"):
-        return f"stopped {run_id}: branch {branch} kept; relaunch with from: {branch}"
+        return f"stopped {run_id}: branch {branch} kept; " + (
+            "its reviews are spent: split or redesign the task" if transitions.change_spent(state)
+            else f"relaunch with from: {branch}")
     if state.get("branch_removed") == branch:
         return f"stopped {run_id}: branch {branch} removed"
     return f"stopped {run_id}: branch {branch} removal unconfirmed"

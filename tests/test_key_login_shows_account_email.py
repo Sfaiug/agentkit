@@ -25,7 +25,7 @@ class LoginShowsAccountEmail(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait("› Fable 5.1")
-        term.keys("Down", "Down", "Down")
+        term.keys("Down", "Down", "Down", "Down")     # past Codex, 6 Astra and `Models`
         term.wait("› Subscriptions")
         term.keys("Enter")
         term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "[sign in]" in s)

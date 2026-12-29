@@ -39,9 +39,8 @@ STUB = """#!/usr/bin/env bash
 # canned opencode for tests/test_opencode.py: run cats $STUB_EVENTS and exits $STUB_RC,
 # session export cats $STUB_EXPORT, auth list prints $STUB_AUTH_LIST and exits $STUB_AUTH_RC,
 # `api model.list` cats $STUB_MODEL_LIST and exits $STUB_LIST_RC (and fails without one), `api
-# integration.list` prints $STUB_INTEGRATION_LIST, after $STUB_COLD empty lists, as a service just
-# started does.  Every argv lands in $STUB_ARGV_LOG, and run's OPENCODE_CONFIG_CONTENT in
-# $STUB_ARGV_LOG.content.
+# integration.list` prints one line of $STUB_COLD per call, then $STUB_INTEGRATION_LIST.
+# Every argv lands in $STUB_ARGV_LOG, and run's OPENCODE_CONFIG_CONTENT in $STUB_ARGV_LOG.content.
 [ -n "${STUB_ARGV_LOG:-}" ] && printf '%s\\n' "$*" >>"$STUB_ARGV_LOG"
 [ "$1" = api ] && [ "${STUB_API_RC:-0}" -ne 0 ] && exit "$STUB_API_RC"
 case "$1 ${2:-}" in
@@ -49,8 +48,8 @@ case "$1 ${2:-}" in
         cat -- "$STUB_EVENTS"; exit "${STUB_RC:-0}" ;;
   "api model.list") cat -- "$STUB_MODEL_LIST" && exit "${STUB_LIST_RC:-0}" ;;
   "api integration.list")
-        [ -n "${STUB_COLD:-}" ] && [ "$(grep -cx "$*" "$STUB_ARGV_LOG")" -le "$STUB_COLD" ] \\
-          && echo '{"data":[]}' || printf '%s' "${STUB_INTEGRATION_LIST:-}" ;;
+        [ -n "${STUB_COLD:-}" ] && early=$(sed -n "$(grep -cx "$*" "$STUB_ARGV_LOG")p" <<<"$STUB_COLD")
+        printf '%s' "${early:-$STUB_INTEGRATION_LIST}" ;;
   session*) cat -- "$STUB_EXPORT" ;;
   "auth export"*) printf '%s' "${STUB_AUTH_EXPORT:-[]}" ;;
   auth*) printf '%s' "${STUB_AUTH_LIST:-[]}"; exit "${STUB_AUTH_RC:-0}" ;;
@@ -612,11 +611,12 @@ class OpenCode(OpenCodeFixture):
             ["vega", "Vega", "payg", ""], ["opencode", "Opencode", "free", ""],
             ["nova", "Nova", "", "sign-in"], ["coda", "Coda", "", "key"]])
         self.assertNotIn("dummy", proc.stdout + proc.stderr)
-        # the same from a service just started, whose first lists are empty
-        env["STUB_ARGV_LOG"] = str(self.argv_log)
-        self.assertEqual(self.adapter("providers", env={**env, "STUB_COLD": "2"}).stdout, proc.stdout)
+        # A new service lists nova before its sign-in or coda appears.
+        cold = '{"data":[]}\n' * 2 + json.dumps({"data": [{"id": "nova", "name": "Nova", "methods": [key]}]})
+        self.assertEqual(self.adapter("providers", env={**env, "STUB_ARGV_LOG": str(self.argv_log),
+                                                        "STUB_COLD": cold}).stdout, proc.stdout)
         # OpenCode's own needs no login, listed or not
-        proc = self.adapter("providers", env={**env, "STUB_COLD": "99"})
+        proc = self.adapter("providers", env={**env, "STUB_INTEGRATION_LIST": '{"data":[]}'})
         self.assertIn("opencode\topencode\tfree\t\n", proc.stdout)
         proc = self.adapter("providers", env={**env, "STUB_INTEGRATION_LIST": ""})
         self.assertEqual((proc.returncode, proc.stdout), (1, ""))
@@ -996,11 +996,13 @@ class OpenCode(OpenCodeFixture):
         proc, logins = login()
         self.assertEqual((proc.returncode, logins),
                          (0, [["auth", "login", "--method", "mimo-account", "mimo"]]), proc.stderr)
-        # a service just started answers an empty list first, and is asked again
-        self.assertEqual(login(STUB_COLD="2")[1], logins)
-        # a list that does not answer, or stays empty, starts no login, never the key prompt
-        for silent in ({"STUB_API_RC": "7"}, {"STUB_COLD": "99"}):
-            proc, logins = login(**silent)
+        # The provider list can stay the same size while sign-in methods appear.
+        partial = '{"data":[{"id":"mimo","methods":[{"type":"key"}]}]}'
+        self.assertEqual(login(STUB_COLD=partial)[1], logins)
+        # A failed, empty or still changing list must never start the key prompt.
+        for unavailable in ({"STUB_API_RC": "7"}, {"STUB_INTEGRATION_LIST": '{"data":[]}'},
+                            {"STUB_COLD": '{"data":[]}\n' * 4 + partial}):
+            proc, logins = login(**unavailable)
             self.assertEqual((proc.returncode, logins), (1, []))
             self.assertIn("did not list how mimo signs in", proc.stderr)
 

@@ -7,6 +7,8 @@ from contextlib import ExitStack, redirect_stdout
 import io
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,7 +18,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, deliver, gc, orch, record, roundloop, run, turns, worktrees
+from agentkit import config, deliver, gc, gitcall, orch, record, roundloop, run, turns, worktrees
 from fixtures.own_pr import OwnPr
 
 DAY = 86400
@@ -249,6 +251,220 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assertFalse((directory / "hook-called").exists())
                 self.assert_saved(wt, state)
 
+    def test_a_busy_ref_leaves_the_workers_staging_intact(self):
+        unlink, sigmask = Path.unlink, signal.pthread_sigmask
+        self.addCleanup(sigmask, signal.SIG_SETMASK, sigmask(signal.SIG_BLOCK, {signal.SIGHUP}))
+        mask = sigmask(signal.SIG_BLOCK, [])
+
+        def interrupt(how, signals):
+            old = sigmask(how, signals)
+            if how == signal.SIG_BLOCK and signals:
+                raise KeyboardInterrupt
+            return old
+
+        def refuse_release(path, **kw):
+            if path == index_lock:
+                raise PermissionError("cannot release index.lock")
+            unlink(path, **kw)
+
+        for name in ("ordinary", "split"):
+            with self.subTest(name):
+                directory, wt, state = self.checkout(name)
+                self.edit(wt)
+                if name == "split":
+                    self.git(wt, "config", "core.splitIndex", "true")
+                    self.git(wt, "update-index", "--split-index")
+                    self.git(wt, "config", "splitIndex.sharedIndexExpire", "now")
+                index = gitcall.git_dir(wt) / "index"
+                before = index.read_bytes(), index.stat().st_mtime_ns
+                index_lock = index.with_suffix(".lock")
+                ref_lock = self.repo / ".git/refs/heads" / (state["branch"] + ".lock")
+                with patch.object(signal, "pthread_sigmask", interrupt), self.assertRaises(KeyboardInterrupt):
+                    worktrees.preserve_checkout(state, wt, self.fail)
+                self.assertEqual(sigmask(signal.SIG_SETMASK, mask), mask)
+                for lock in (index_lock, index.parent / "HEAD.lock", ref_lock):
+                    lock.write_text("held\n")
+                    self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+                    if lock == ref_lock:
+                        warnings = []
+                        with patch.object(Path, "unlink", refuse_release):
+                            self.assertFalse(worktrees.preserve_checkout(state, wt, warnings.append))
+                        self.assertEqual(sigmask(signal.SIG_SETMASK, mask), mask)
+                        self.assertIn("cannot release index.lock", warnings[0])
+                        index_lock.unlink()
+                    self.assertEqual(lock.read_text(), "held\n")
+                    self.assertEqual(self.git(wt, "rev-parse", "HEAD"), state["base_sha"])
+                    self.assertEqual(self.git(wt, "show", ":tracked.txt"), "base")
+                    self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+                    lock.unlink()
+                self.assertTrue(record.read_state(directory)["checkout_kept"])
+                self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+                self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "fixed")
+                self.assertEqual(self.git(wt, "show", ":tracked.txt"), "fixed")
+                self.assertEqual(self.git(wt, "show", ":generated.txt"), "done-when output")
+                self.assertEqual(self.git(wt, "diff", "--cached", "--name-only").splitlines(),
+                                 ["generated.txt", "venv"])
+
+    def refusing_hooks(self, hooks):
+        hooks.mkdir(exist_ok=True)
+        for name in ("post-index-change", "reference-transaction"):
+            hook = hooks / name
+            hook.write_text('#!/bin/sh\ntouch "$HOME/called"\nexit 1\n')
+            hook.chmod(0o755)
+
+    def test_saving_in_place_keeps_staged_modes_and_applies_clean_filters(self):
+        state = {"repo": str(self.repo), "branch": "main"}
+        (self.repo / ".gitattributes").write_text("tracked.txt filter=save\n")
+        self.git(self.repo, "add", ".gitattributes")
+        self.git(self.repo, "commit", "-qm", "Clean tracked files")
+        self.git(self.repo, "config", "filter.save.clean", "sed s/raw/clean/")
+        self.git(self.repo, "config", "core.filemode", "false")
+        (self.repo / "run").write_text("#!/bin/sh\n")
+        self.git(self.repo, "add", "--chmod=+x", "run")
+        (self.repo / "tracked.txt").write_text("raw edit\n")
+        self.refusing_hooks(self.repo / ".git/hooks")
+        self.assertTrue(worktrees.preserve_checkout(state, self.repo, self.fail))
+        self.assertFalse((self.root / "called").exists())
+        self.assertEqual(self.git(self.repo, "show", "HEAD:tracked.txt"), "clean edit")
+        self.assertEqual(self.git(self.repo, "ls-tree", "HEAD", "run").split()[0], "100755")
+        self.assertEqual(self.git(self.repo, "diff", "--cached", "--name-only"), "")
+
+    def test_saving_respects_runtime_clean_filters(self):
+        hooks = self.root / "hooks"
+        self.refusing_hooks(hooks)
+
+        def parameters(clean):
+            return {"GIT_CONFIG_PARAMETERS": self.git(
+                self.repo, "-c", f"filter.save.clean={clean}", "-c", f"core.hooksPath={hooks}",
+                "-c", "core.splitIndex=true", "-c", 'alias.report=!printf "%s" "$GIT_CONFIG_PARAMETERS"',
+                "report")}
+
+        count = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "filter.save.required",
+                 "GIT_CONFIG_VALUE_0": "true", "GIT_CONFIG_KEY_1": "filter.save.clean",
+                 "GIT_CONFIG_VALUE_1": "sed s/raw/counted/"}
+        quoted = parameters("sed 's/raw/clean work/'")
+        other = self.repo / ".git/index"
+        inherited = {"GIT_DIR": str(other.parent), "GIT_WORK_TREE": str(self.repo),
+                     "GIT_INDEX_FILE": str(other)}
+        for name, env in (("count", count), ("quoted", quoted), ("both", {**count, **quoted}),
+                          ("failure", {**count, **parameters("false")})):
+            with self.subTest(name):
+                directory, wt, state = self.checkout(name)
+                (wt / ".gitattributes").write_text("*.txt filter=save\n")
+                paths = ("tracked.txt", "new.txt")
+                for path in paths:
+                    (wt / path).write_text(f"raw {path}\n")
+                self.git(wt, "rm", "deleted.txt")
+                index = gitcall.git_dir(wt) / "index"
+                before, outside = index.read_bytes(), other.read_bytes()
+                warnings = []
+                with patch.dict(os.environ, env):
+                    if name != "failure":
+                        expected = {p: self.git(wt, "hash-object", f"--path={p}", p) for p in paths}
+                    with patch.dict(os.environ, inherited):
+                        saved = worktrees.preserve_checkout(state, wt, warnings.append)
+                self.assertFalse((self.root / "called").exists())
+                self.assertFalse(list(index.parent.glob("sharedindex.*")))
+                self.assertEqual(other.read_bytes(), outside)
+                if name == "failure":
+                    self.assertFalse(saved)
+                    self.assertTrue(record.read_state(directory)["checkout_kept"])
+                    self.assertEqual(self.git(wt, "rev-parse", "HEAD"), state["base_sha"])
+                    self.assertEqual(index.read_bytes(), before)
+                else:
+                    self.assertTrue(saved, warnings)
+                    for path, blob in expected.items():
+                        self.assertEqual(self.git(wt, "rev-parse", f"HEAD:{path}"), blob)
+                        self.assertEqual(self.git(wt, "rev-parse", f":{path}"), blob)
+
+    def test_a_racy_index_still_saves_the_edit(self):
+        _, wt, state = self.checkout()
+        self.git(wt, "config", "core.trustctime", "false")
+        self.git(wt, "config", "core.checkStat", "minimal")
+        file, stamp = wt / "tracked.txt", 1600000000
+        os.utime(file, (stamp, stamp))
+        self.git(wt, "add", "tracked.txt")
+        os.utime(gitcall.git_dir(wt) / "index", (stamp, stamp))
+        file.write_text("edit\n")
+        os.utime(file, (stamp, stamp))
+        self.assertEqual(self.git(wt, "diff-files", "--name-only"), "tracked.txt")
+        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+        self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "edit")
+
+    def test_a_sparse_index_still_saves_the_edit(self):
+        (self.repo / "outside").mkdir()
+        self.git(self.repo, "mv", "deleted.txt", "outside/file")
+        self.git(self.repo, "commit", "-qm", "Outside")
+        _, wt, state = self.checkout()
+        self.git(wt, "sparse-checkout", "set", "--cone", "--sparse-index")
+        (wt / "tracked.txt").write_text("edit\n")
+        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+        self.assertEqual(self.git(wt, "show", "HEAD:tracked.txt"), "edit")
+        self.assertEqual(self.git(wt, "show", "HEAD:outside/file"), "delete me")
+
+    def test_a_writer_or_same_tip_switch_during_preparation_keeps_its_work(self):
+        git = gitcall.git
+        for change in ("stage", "mtime", "switch"):
+            with self.subTest(change):
+                _, wt, state = self.checkout(change)
+                (wt / "tracked.txt").write_text("fixed\n")
+                index = gitcall.git_dir(wt) / "index"
+                stamp = index.stat().st_mtime_ns
+                snapshots = []
+
+                def compete(repo, *args, **kw):
+                    result = git(repo, *args, **kw)
+                    if args[0] == "commit-tree":
+                        if change == "stage":
+                            (wt / "generated.txt").write_text("concurrent\n")
+                            self.git(wt, "add", "generated.txt")
+                            os.utime(index, ns=(stamp, stamp))
+                        elif change == "mtime":
+                            os.utime(index, (1600000000, 1600000000))
+                        else:
+                            self.git(wt, "symbolic-ref", "HEAD", "refs/heads/main")
+                        snapshots.append((index.read_bytes(), index.stat().st_mtime_ns))
+                    return result
+
+                with patch.object(gitcall, "git", compete):
+                    self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+                self.assertEqual(snapshots, [(index.read_bytes(), index.stat().st_mtime_ns)])
+                self.assertEqual(self.git(wt, "branch", "--show-current"),
+                                 "main" if change == "switch" else state["branch"])
+                self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+                self.assertEqual(self.git(wt, "show", ":tracked.txt"), "base")
+                if change == "stage":
+                    self.assertEqual(self.git(wt, "show", ":generated.txt"), "concurrent")
+
+    def test_a_changed_tip_refuses_the_update_without_publishing_the_index(self):
+        _, wt, state = self.checkout()
+        self.edit(wt)
+        git, index = gitcall.git, gitcall.git_dir(wt) / "index"
+        before = index.read_bytes()
+        tip = self.git(wt, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Other work")
+        locks = []          # still there when the stop sent under them arrives
+        sampler = run.history.Sampler(state["run_id"])
+        sampler.start()
+        self.addCleanup(sampler.join)
+        self.addCleanup(sampler.stop)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(
+            signal.SIGTERM, lambda *_: locks.append([*index.parent.glob("*.lock")])))
+
+        def advance(repo, *args, **kw):
+            if args[0] == "update-ref":
+                self.assertTrue(index.with_suffix(".lock").exists())
+                self.assertTrue((index.parent / "HEAD.lock").exists())
+                os.kill(os.getpid(), signal.SIGTERM)
+                self.git(self.repo, "update-ref", f"refs/heads/{state['branch']}", tip)
+            return git(repo, *args, **kw)
+
+        with patch.object(gitcall, "git", advance):
+            self.assertFalse(worktrees.preserve_checkout(state, wt, lambda _: None))
+        self.assertEqual(locks, [[]])
+        self.assertEqual(self.git(wt, "rev-parse", "HEAD"), tip)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertTrue(worktrees.preserve_checkout(state, wt, self.fail))
+
     def test_commit_refusal_keeps_checkout_and_collector_respects_the_clock(self):
         directory, wt, state = self.checkout()
         self.edit(wt)
@@ -330,6 +546,27 @@ class CheckoutRemoval(unittest.TestCase):
             self.assertFalse(wt.exists())
             self.assertNotEqual(self.git(self.repo, "rev-parse", "--verify", state["branch"],
                                          check=False).returncode, 0)
+
+    def test_an_inherited_git_dir_changes_only_the_runs_own_repository(self):
+        other, gone = self.root / "other", self.root / "gone"
+        self.git(self.root, "clone", "-q", str(self.repo), str(other))
+        self.git(other, "branch", "ak/shared")
+        self.git(other, "worktree", "add", "-q", "--detach", str(gone))
+        shutil.rmtree(gone)             # a prune in the other repository would forget it
+
+        def contents():
+            return self.git(other, "for-each-ref"), self.git(other, "worktree", "list")
+
+        before = contents()
+        for name in ("shared", "absent"):
+            with self.subTest(name):
+                _, wt, state = self.checkout(name)
+                with patch.dict(os.environ, GIT_DIR=str(other / ".git")):
+                    self.assertTrue(worktrees.stop_checkout(state, self.fail))
+                self.assertFalse(wt.exists())
+                self.assertEqual(contents(), before)
+                self.assertEqual(self.git(self.repo, "branch", "--list", state["branch"]), "")
+                self.assertEqual(len(self.git(self.repo, "worktree", "list").splitlines()), 1)
 
 
 class BlockedOwnPr(OwnPr):

@@ -11,7 +11,7 @@ COUNTS = """
 from agentkit import own
 
 def team(effort, reviewed, tasks):
-    return {**own.summed([]), "tasks": tasks, "outcomes": {},
+    return {**own.summed([]), "tasks": tasks,
             "orchestrator": {"name": "nova", "model": "nova", "effort": "high"},
             "executor": {"name": "bolt", "model": "bolt", "effort": "high"},
             "reviewer": {"name": "crux", "model": "crux", "effort": effort,

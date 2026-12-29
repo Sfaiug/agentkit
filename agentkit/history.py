@@ -39,8 +39,8 @@ STEP_COLUMNS = {"executor": "executor_seconds", "done-when": "done_when_seconds"
 # A landing check's wait for a heavy-suite turn is the lander's, inside the run's line wait.
 # Each counted in its `<wait>_wait_seconds` column (`waiter.add_wait`).
 WAITS = ("slot", "suite", "merge", "lander")
-SLOT_GATES = {"count": "admission", "load": "admission", "cpu": "admission", "memory": "memory",
-              "unit memory": "memory"}
+SLOT_GATES = {"count": "admission", "load": "admission", "cpu": "admission", "disk": "admission",
+              "memory": "memory", "unit memory": "memory"}
 _OPEN = {}     # run_id -> [step, since, opened]: the step this process runs, counted up to
                # `since`, and its phase row's start
 _OPEN_LOCK = threading.Lock()
@@ -98,13 +98,14 @@ MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
               ("first_approved_head", "TEXT"), ("has_shards", "INTEGER DEFAULT 0"),
               ("merge_observed_at", "REAL"), ("executor_start_mb", "REAL"),
               ("reviewer_start_mb", "REAL"), ("start_boot", "TEXT"),
-              ("rolled_back_at", "REAL"), ("restored_sha", "TEXT"))
+              ("rolled_back_at", "REAL"), ("restored_sha", "TEXT"),
+              ("suite_repository_id", "TEXT"))
 # Columns of runs kept only to measure, left out of a run's status: its delivery, the most
 # its unit held while each kind of worker was starting (`_start_reading`) on boot `start_boot`,
-# and its merge's first automatic rollback (`rolled_back`).
+# its merge's first automatic rollback (`rolled_back`) and its suite timing key.
 MEASURES = ("first_approved_at", "first_approved_head", "merge_observed_at",
             "executor_start_mb", "reviewer_start_mb", "start_boot",
-            "rolled_back_at", "restored_sha")
+            "rolled_back_at", "restored_sha", "suite_repository_id")
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -372,7 +373,7 @@ _SCHEMA_TABLES = frozenset((
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id",
-    "checks_split_times", "checks_split_runs", "sharded_runs",
+    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo",
 ))
 
 
@@ -422,6 +423,8 @@ def _connect(*, readonly=False):
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
                        "WHERE finished_at IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
+                       "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
@@ -634,6 +637,17 @@ def _repo_name(repo):
         return None
 
 
+def suite_repository(repo):
+    """The suite_times key of the recorded checkout, unknown until a strict read succeeds."""
+    checkout = _checkout_path(os.fspath(repo) if isinstance(repo, os.PathLike) else repo)
+    if checkout is None:
+        return None
+    try:
+        return gitcall.repository_ids(checkout, strict=True)[1]
+    except (config.Error, OSError, ValueError):
+        return None
+
+
 def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
               started_at=None, session=None, task_words=None, task_points=None,
               task_checks=None, task_files=None, orchestrator=None, orchestrator_effort=None,
@@ -659,16 +673,15 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
         _write(forget, log)
         return
     started_at = time.time() if started_at is None else started_at
-    # A repository is known by its folder name, the same on every machine that keeps this history, so two
-    # different repositories of one name share their rows: a hook-up asked for early, a quick set's extra test.
-    # Owner, 10 Dec 2026, asked whether ak should refuse the second one: "Leave it", as none of theirs share one.
+    suite = suite_repository(repo)    # Git may wait, so read before taking the history lock
+    # Ordinary reports and learning still group repositories by folder name.
     repo = _repo_name(repo) if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
               task_words, task_points, task_checks, task_files, orchestrator, 0.0, 0.0, 0.0, 0.0,
               change, 0, "", kind, 0, plan_line, no_review, orchestrator_effort,
               orchestrator_harness, orchestrator_model,
-              None if policy is None else json.dumps(policy, sort_keys=True))
+              None if policy is None else json.dumps(policy, sort_keys=True), suite)
 
     def insert(connection):
         connection.execute(
@@ -678,9 +691,10 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
             "task_words, task_points, task_checks, task_files, orchestrator, "
             "slot_wait_seconds, suite_wait_seconds, merge_wait_seconds, lander_wait_seconds, change, "
             "landing_breaks, broke_after_merge, kind, landing_flakes, plan_line, no_review, "
-            "orchestrator_effort, orchestrator_harness, orchestrator_model, policy) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "orchestrator_effort, orchestrator_harness, orchestrator_model, policy, suite_repository_id) "
+            f"VALUES ({','.join('?' * len(values))}) "
             "ON CONFLICT(run_id) DO UPDATE SET repo=COALESCE(excluded.repo,runs.repo), "
+            "suite_repository_id=COALESCE(runs.suite_repository_id,excluded.suite_repository_id), "
             "executor=COALESCE(excluded.executor,runs.executor), reviewer=COALESCE(excluded.reviewer,runs.reviewer), "
             "rounds_used=excluded.rounds_used, final_state='running', verdict=NULL, "
             "finished_at=NULL, total_seconds=NULL, "
@@ -768,11 +782,16 @@ def approved(run_id, at, head, *, log=None):
         "WHERE run_id=? AND first_approved_at IS NULL", (at, head, run_id)), log)
 
 
-def observed_merge(run_id, at):
-    """Keep the first local save of a reviewed merge. The server's merge time is unknown."""
-    _write(lambda connection: connection.execute(
-        "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
-        (at, run_id)))
+def observed_merge(run_id, at, *, line_since=None):
+    """Keep the first local save of a reviewed merge together with any wait it closes.
+    Once run.json says merged, a later save cannot recover either measurement."""
+    def keep(connection):
+        if line_since is not None:
+            waiter.add_wait(connection, run_id, "merge", max(0.0, at - line_since), line_since, at)
+        connection.execute(
+            "UPDATE runs SET merge_observed_at=? WHERE run_id=? AND merge_observed_at IS NULL",
+            (at, run_id))
+    _write(keep)
 
 
 def rolled_back(repo, sha, restored, at, *, log=None):
@@ -1223,29 +1242,37 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
-def _landings(db):
+def _landings(db, scope=""):
     by_run, _, _ = _check_tables(db)
     return (f"FROM {by_run} WHERE kind IN ('landing','tip') AND run_id IN "
-            "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
+            f"(SELECT run_id FROM runs WHERE repo=:repo AND finished_at IS NOT NULL{scope})")
 
 
 def has_landing_check(repo):
     """Whether a finished run of `repo` has even one landing check, before its merge or behind it."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
+            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", {"repo": repo}).fetchone())
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         return False
 
 
-def landing_checks(repo):
+def landing_checks(repo, suite=None):
     """`(run, tree, command, exit)` of each landing check under a finished run of the repository
     named `repo`: a run going may be between a red and its re-run, and its suite's times are kept
-    only as its whole list ends (`gate.run_done_when`)."""
+    only as its whole list ends (`gate.run_done_when`).  `suite`, a checkout's key
+    (`suite_repository`), leaves out the runs of every other checkout of that name: a run keeping
+    no key is this one's only while no run of the name, finished or going, keeps another."""
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            return db.execute(
-                f"SELECT run_id, tree, command, exit {_landings(db)}", (repo,)).fetchall()
+            # a history no run was written to since runs keep the key knows no other
+            keyed = suite is not None and "suite_repository_id" in {
+                row[1] for row in db.execute("PRAGMA table_info(runs)")}
+            scope = (" AND (suite_repository_id=:suite OR suite_repository_id IS NULL AND NOT EXISTS "
+                     "(SELECT 1 FROM runs WHERE repo=:repo AND suite_repository_id<>:suite))"
+                     if keyed else "")
+            return db.execute(f"SELECT run_id, tree, command, exit {_landings(db, scope)}",
+                              {"repo": repo, "suite": suite}).fetchall()
     except (OSError, sqlite3.Error, UnicodeEncodeError):
         return []
 
@@ -1677,7 +1704,7 @@ def broke_at_landing(row):
     return type(breaks) is int and breaks > 0
 
 
-def merged(row):
+def merged(row, receipts=None):
     """Whether the run merged, including after its record is gone."""
     if row.get("changed_lines") is not None:
         return True
@@ -1686,6 +1713,8 @@ def merged(row):
     flakes = row.get("landing_flakes")
     if type(flakes) is int and flakes >= 0 and (flakes > 0 or broke_at_landing(row)):
         return True
+    if receipts is not None and row["run_id"] in receipts:
+        return receipts[row["run_id"]].merged
     return bool((record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
 
 
@@ -2162,17 +2191,16 @@ def _start_reading(run_id, pid):
 
 
 def _unit_mb(run_id, pid):
-    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in and by the groups that loop
-    runs checks in beside the runs' slice (`roundloop._QuickTests`), None without such a unit."""
+    """MiB held by the unit of `run_id`'s own that its loop `pid` runs in, None without such a unit.
+
+    The groups that loop runs checks in beside the runs' slice (`roundloop._QuickTests`) are left
+    out: chosen tests wait for room of their own (`gate._piece_fits`), all but what an approved
+    change starts with, once its reviewer has ended.  Counted here, they were most of what a run
+    waited for: 1.7 and 6.3 GB in two projects, 0.4 and 2.9 without them (29 Dec 2026)."""
     unit = Path(host.process_cgroup(pid) or "/")
     if not re.fullmatch(rf"agentkit-run-{re.escape(run_id)}(-\d+)?\.(scope|service)", unit.name):
         return None
-    unit = host.cgroup_path(str(unit))
-    if (mb := host.held_mb(unit, swap=True)) is None:
-        return None
-    # A group can end between its listing and its reading: it holds nothing then.
-    return mb + sum(host.held_mb(group, swap=True) or 0
-                    for group in unit.parent.parent.glob(f"chosen-{pid}-*"))
+    return host.held_mb(host.cgroup_path(str(unit)), swap=True)
 
 
 def sample_rss(run_id, pid=None, *, log=None):
@@ -2568,14 +2596,21 @@ def machine_work(since, until):
     }
 
 
-def ended_runs(since, until):
+def ended_runs(since, until, receipts=None):
     """Real runs with a finish date in the inclusive range, read as plain mappings."""
+    def suite(run_id, repo):
+        if run_id in receipts:
+            return sandbox(repo) or receipts[run_id].sandbox
+        return suite_run(run_id, repo)
+
     _ensure_tokens_recounted()
     try:
         with _LOCK:
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
+                if receipts is not None:
+                    connection.create_function("suite_run", 2, suite)
                 # CASE checks the dates first. With the repository index SQLite otherwise
                 # opened every finished run's record in suite_run on each doctor probe.
                 return [_run_fields(row) for row in connection.execute(

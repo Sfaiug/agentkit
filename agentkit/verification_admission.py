@@ -1,4 +1,4 @@
-"""Bind a measured suite cost to its Git store and admit matching unsplit default checks."""
+"""Bind a measured suite cost to its Git store and admit default checks whose measured cost fits."""
 
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
@@ -6,7 +6,8 @@ from fractions import Fraction
 import hashlib, json, numbers, os, stat, tempfile
 from pathlib import Path
 
-from . import config, gate, gitcall, verification, verification_history, verification_inputs
+from . import (config, deliver, gate, gitcall, history, landing_history, verification,
+               verification_history, verification_inputs, verification_patterns, verification_result)
 
 
 def _exact(value):
@@ -138,29 +139,65 @@ def _pinned_dir(checkout, held, own_fd, store_fd):
         yield pin_env, unchanged
 
 
+def _split_files(checkout, env, target, tree, command, wall, cpu):
+    """The files a whole run of split-capable `command` must report at least, or None unless the
+    newest check of `tree` on `target`'s line, one clean split here, fits `wall`, `cpu` and one
+    spare turn even with its pieces end to end, each as long as the slowest.
+
+    That check may have run another commit of `tree`, so it only estimates the cost."""
+    url = gitcall.git(checkout, "remote", "get-url", "origin", env=env)
+    cost = verification_result.same_tree_cost(deliver.merge_lock_path(url, target).name, tree)
+    if not (cost and (found := landing_history._snapshot(checkout, tree, [command]))):
+        return None
+    (repository, _, pieces), (_, kept) = cost["split"], found
+    commands = hashlib.sha256(json.dumps([command], separators=(",", ":")).encode()).hexdigest()
+    slowest, spent, most, peak = (_exact(cost[key]) for key in (
+        "max_seconds", "box_cpu_seconds", "max_box_cpu_seconds", "peak_mb"))
+    cpus, memory = map(_exact, gate.suite_cost(command, checkout, None)[1:])    # what `gate.spare_turn` holds
+    if ((repository, pieces, cost["commands"], cost["place"])
+            != (kept["repository_id"], kept["pieces"], commands, history.machine_name())
+            or kept["shared"] or not 1 <= len(kept["single"]) <= verification_patterns.MAX_OUTPUT
+            or pieces * slowest > wall or spent > cpu or peak > memory or most > cpus * slowest):
+        return None
+    return sorted(kept["single"])
+
+
 def measured(repo, target, tip, wall_seconds, cpu_seconds):
-    """`tip`'s unsplit `tests:` command when the current fetched default is `(target, tip)` and
-    this store's last green whole measurement fits both `wall_seconds` and `cpu_seconds`."""
+    """`tip`'s `tests:` command when the current fetched default is `(target, tip)` and its
+    measured cost fits both `wall_seconds` and `cpu_seconds`: this store's last green whole
+    measurement, or for a split-capable suite what `_split_files` asks."""
+    priced = _priced(repo, target, tip, wall_seconds, cpu_seconds)
+    return priced and priced[0]
+
+
+def _priced(repo, target, tip, wall_seconds, cpu_seconds):
+    """(`measured`'s command, its `_split_files` or None for an unsplit suite), or None."""
     try:
         checkout = Path(p) if isinstance(p := os.fspath(repo), str) and p else None
         wall, cpu = _exact(wall_seconds), _exact(cpu_seconds)
         rule = checkout and wall and cpu and verification_history.subject(checkout, tip)
-        if not rule or gate.names_shard(command := rule[2]):
+        if not rule:
             return None
+        tree, _, command = rule
+        files = None
         with _store(checkout) as (held, own_fd, store_fd, digest, before):
-            main = gitcall._repository_paths(checkout, held)[0].resolve()
-            key = hashlib.sha256(f"{main}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
-            cost = gate.read_suite_cost(config.STATE / f"suite-{key}.json")
-            seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
-            if (None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu
-                    or cost.get("green_source") != digest(command, (seconds, cpus))):
-                return None
+            if gate.names_shard(command):
+                if not (files := _split_files(checkout, held, target, tree, command, wall, cpu)):
+                    return None
+            else:
+                main = gitcall._repository_paths(checkout, held)[0].resolve()
+                key = hashlib.sha256(f"{main}\n{command}".encode("utf-8", "surrogateescape")).hexdigest()
+                cost = gate.read_suite_cost(config.STATE / f"suite-{key}.json")
+                seconds, cpus = _exact(cost.get("green_seconds")), _exact(cost.get("green_cpus"))
+                if (None in (seconds, cpus) or seconds > wall or seconds * cpus > cpu
+                        or cost.get("green_source") != digest(command, (seconds, cpus))):
+                    return None
             with _pinned_dir(checkout, held, own_fd, store_fd) as (pin_env, unchanged):
                 request = verification._request(checkout, pin_env, None)
                 if not request or (request["target"], request["tip"]) != (target, tip) or not unchanged(target):
                     return None
         with _store(checkout) as (_, _, _, _, after):
-            return command if after == before else None
+            return (command, files) if after == before else None
     except gitcall.Stopped:
         raise
     except (config.Error, OSError, TypeError, ValueError, RecursionError):
@@ -169,16 +206,17 @@ def measured(repo, target, tip, wall_seconds, cpu_seconds):
 
 @contextmanager
 def turn(repo, row, log_path, wall, cpu):
-    """Held spare-turn environment while `row`'s fetched default keeps an affordable measured
-    command before and under `gate.spare_turn`, else None."""
+    """(held spare-turn environment, files its split suite must report or None) while `row`'s
+    fetched default keeps one affordable measured command and those same files before and under
+    `gate.spare_turn`, else None."""
     target = row.get("target") if isinstance(row, Mapping) else None
     tip = row.get("tip") if isinstance(row, Mapping) else None
-    command = (measured(repo, target, tip, wall, cpu)
-               if type(target) is str and target and type(tip) is str and tip else None)
-    if type(command) is str and command:
+    priced = (_priced(repo, target, tip, wall, cpu)
+              if type(target) is str and target and type(tip) is str and tip else None)
+    if priced:
+        command, files = priced
         with gate.spare_turn(repo, log_path, command) as env:
-            if (env is not None and type(again := measured(repo, target, tip, wall, cpu)) is str
-                    and again == command):
-                yield env
+            if env is not None and _priced(repo, target, tip, wall, cpu) == priced:
+                yield env, files
                 return
     yield None

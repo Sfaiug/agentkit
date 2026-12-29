@@ -1,10 +1,8 @@
 """A fix run's review starts no further fix runs: follow-ups go one level deep.
 
-A task's run whose review hands in a follow-up merges, and its seat gets a fix run of its own
-for the follow-up, as `test_key_a_follow_up_is_no_plan_line` proves.  That fix run is reviewed
-too, and its review hands in a follow-up of its own; the fix run merges, and nothing more: the
-seat's plan holds no line for the new follow-up, no run starts for it, and the fix run's result
-lists it and says it starts no run.
+The install advances during the first turn. Its merge starts a fix run on the new install,
+leaving the seat's plan alone. The fix run itself merges with a follow-up, recorded in its
+result without starting another run.
 A chain of fix runs, each starting more, would keep a seat's work from ever ending.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, from a
 seat of akseat.py, against the origin of gitrig.py and the GitHub of fakegh.py, with scripted
@@ -12,23 +10,21 @@ harnesses from fakeadapter.py; this test fails against `/bin/false`.
 """
 
 import json
-import os
 import sys
-import time
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
-from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akbin import REAL_TMUX, Home, rerun_boxed
+from fixtures.akinstall import Install
 from fixtures.akseat import PLAN_LINE, Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 
-CHECK = "test -f sturdy.txt"
-REVIEW = {"final": "One more defect.", "hand_in": [
-    ["follow-up", "retry.txt:1", "flimsy widget", "it breaks later", "--run", CHECK],
-    ["done"]]}
+from test_key_a_follow_up_is_no_plan_line import CHECK, REVIEW, SeatWithExecutors, alive, held, state
+from test_key_run_keeps_its_version import AK, notes, wait_for
+
 # failing on the fix run's base and on its commit alike: beside the fix, not caused by it
 AGAIN = "grep -qx tight gears.txt"
 FIX_REVIEW = {"final": "Another defect beside the fix.", "hand_in": [
@@ -37,49 +33,58 @@ FIX = {"write": {"sturdy.txt": "ok\n"}, "commit": "make the widget sturdy",
        "final": "## Summary\nsturdy", "hand_in": [["done"]]}
 
 
-def wait_for(read, bound=600):
-    """`read()` once it is true, or the last thing it said after `bound` seconds."""
-    deadline = time.monotonic() + bound
-    while not (seen := read()) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    return seen
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, TypeError):
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
-def state(run_dir):
-    return json.loads((run_dir / "run.json").read_text())
-
-
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class AFixRunStartsNoFixRuns(unittest.TestCase):
+class AFixRunStartsNoFixRuns(SeatWithExecutors, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
-        cls.addClassCleanup(cls.home.close)
+        home = cls.home = cls.enterClassContext(Home())
+        # As in test_key_run_keeps_its_version, each ak logs its commit and arguments.
+        install = Install(home)
+        cls.noted = home.root / "adapters/noted"
+        ak = install.seed / "bin/ak"
+        ak.rename(ak.with_name("program"))
+        ak.write_text(AK.format(noted=str(cls.noted)))
+        ak.chmod(0o755)
+        first = install._push("note each step's ak version")
+        install.git("fetch", "-q", "origin")
+        install.git("reset", "--hard", first)
         cls.rig = Rig(cls.home, "widgets", files={"gears.txt": "loose\n"})
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
         Seat(cls.home, "acme", cwd=cls.rig.path, record={"reviewers": ["astra"]}, planned=True)
-        fakeadapter.install(cls.home, claude=["work", FIX], codex=[REVIEW, FIX_REVIEW, "pass"])
-        task = taskfile.write(cls.home, cls.rig.path, "Add retry file")
-        cls.done = cls.home.ak("run", str(task), env={"AGENTKIT_SESSION": "acme"}, timeout=600)
+        plan = home.path / ".agentkit/state/plan-acme.md"
+        cls.before = plan.read_text()
+        moved, go = (home.root / "adapters" / name for name in ("moved", "go"))
+        fakes = fakeadapter.install(home, claude=[held(moved, fakeadapter.WORK), held(go, FIX)],
+                                    codex=[REVIEW, FIX_REVIEW, "pass"])
+        task = taskfile.write(home, cls.rig.path)
+        cls.done = home.run(install.ak, "run", task, "--bg", env={"AGENTKIT_SESSION": "acme"},
+                            timeout=300)
+        assert cls.done.code == 0, cls.done.out + cls.done.err
         cls.addClassCleanup(cls.settle)
-        runs = taskfile.runs(cls.home)
-        cls.parent_dir = next((run for run in runs if not state(run).get("followup")), None)
-        fixes = [run for run in runs if state(run).get("followup")]
-        cls.fix_dir = fixes[0] if len(fixes) == 1 else None
-        # the fix run's ending is over once its process is: every run it would start is started
-        cls.ended = cls.fix_dir and wait_for(lambda: state(cls.fix_dir).get("merged")
-                                             and not alive(state(cls.fix_dir).get("pid")))
+        cls.parent_dir = taskfile.only_run(home)
+        wait_for(lambda: fakes["claude"].n == 1)
+        cls.second = install.advance()
+        tick = home.run(install.ak, "watch", timeout=300)
+        assert tick.code == 0, tick.out + tick.err
+        assert install.head() == cls.second
+        moved.touch()
+        wait_for(lambda: state(cls.parent_dir).get("finished_at")
+                 and not alive(state(cls.parent_dir).get("pid")))
+        fix, = state(cls.parent_dir)["followup_runs"]
+        cls.fix_dir = cls.parent_dir.parent / fix
+        cls.at_merge = plan.read_text()
+        cls.started = state(cls.fix_dir)
+        go.touch()
+        # Only after the process exits have all the runs it might start started.
+        cls.ended = wait_for(lambda: state(cls.fix_dir).get("finished_at")
+                             and not alive(state(cls.fix_dir).get("pid")))
+
+    def test_a_fix_run_its_merge_starts_launches_on_the_install_moved_since_admission(self):
+        launches = [note[0] for note in notes(self.noted)
+                    if note[1:] == ["run", str(self.fix_dir / "task.md")]]
+        self.assertTrue(launches, notes(self.noted))
+        self.assertEqual(set(launches), {self.second}, json.dumps(notes(self.noted), indent=1))
 
     @classmethod
     def settle(cls):
@@ -127,4 +132,5 @@ class AFixRunStartsNoFixRuns(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()

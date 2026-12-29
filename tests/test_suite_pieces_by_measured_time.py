@@ -3,23 +3,26 @@
 Offline: a temporary checkout and HOME, stand-in test runs with injected times and host readings.
 """
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import every_file
 import suite_shares
-from agentkit import config, gate, history, land, suite_times, turns, worker
+from agentkit import (config, gate, gitcall, helper, history, land, nightly, suite_times,
+                      task as taskfile, transitions, turns, worker)
+from fixtures.live_runs import LiveRuns
 
 # name: (bytes, seconds it takes); by size test_big.py would fill a piece alone
 FILES = {"test_slow.py": (300, 60), "test_mid_a.py": (300, 30), "test_mid_b.py": (300, 30),
@@ -104,6 +107,97 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         self.assertEqual(suite_times.measured(log, len(before)),
                          {"file::part": 0, "\ufffd": 4, "final": 6.125})
 
+    def test_a_pinned_case_cannot_reprice_its_file_or_parts(self):
+        file, other = "tests/test_slow.py", "tests/test_big.py"
+        group = file + "::group"
+        part = group + "::part"
+        case = part + "#case"
+        log = self.sandbox / "gate.log"
+
+        def check(only, reports):
+            def piece(_cmd, _limit, *, output, only, ran, **_kw):
+                if only:
+                    ran.extend(only)
+                for name, seconds in reports.items():
+                    output.write((suite_times.passed(name, seconds) + "\n").encode())
+                return 0, "", False
+
+            timings = {}
+            with patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "kill_marked"):
+                ok, text = gate.run_done_when(["check"], self.root, log, None, 60, shard="1/1",
+                                              only=only, timings=timings)
+            self.assertTrue(ok, text)
+            self.assertEqual(timings["check"], (reports, 1))
+            return suite_times.read(suite_times.handed(self.root))
+
+        original = {file: 18.2, group: 10, part: 8.7}
+        self.assertEqual(check(None, original), original)
+        exact = {case: 0.7, part + "2": 3, other: 11}
+        kept = check([case, other], {file: 0.7, group: 0.7, part: 0.7, **exact})
+        self.assertEqual(kept, original | exact)
+        self.assertEqual(check([part], {file: 2, part: 2}), kept | {part: 2})
+        self.assertEqual(check(None, {file: 20}), kept | {part: 2, file: 20})
+
+    def test_a_named_retry_keeps_the_other_pieces_file_time(self):
+        case = "tests/test_slow.py#case"
+        retried = []
+
+        def piece(_cmd, _limit, *, env, output, only, ran, failed, **_kw):
+            if env["AK_SHARD"] == "2/2":
+                output.write(b"PASS  tests/test_big.py (11.4s)\n")
+            elif only:
+                retried.extend(only)
+                ran.extend(only)
+                output.write(b"PASS  tests/test_slow.py (0.7s)\n")
+            elif not retried:
+                failed.append(case)
+                return 1, "", False
+            else:
+                # Even a later whole go shares this log with the restricted one.
+                output.write(b"PASS  tests/test_slow.py (18.2s)\n")
+            return 0, "", False
+
+        with patch.object(gate, "derived_heavy_limit", return_value=2), \
+                patch.object(worker, "boxed", side_effect=piece), \
+                patch.object(worker, "kill_marked"):
+            ok, text = gate.run_done_when(['check "$AK_SHARD"'], self.root,
+                                          self.sandbox / "gate.log", None, 60)
+        self.assertTrue(ok, text)
+        self.assertEqual(retried, [case])
+        self.assertEqual(suite_times.read(suite_times.handed(self.root)),
+                         {"tests/test_big.py": 11.4})
+
+    def test_a_night_fix_cannot_reprice_the_file_of_a_case_it_names(self):
+        slow, big = "tests/test_slow.py", "tests/test_big.py"
+        log = self.sandbox / "gate.log"
+        task = nightly._write_task(self.sandbox / "acme's; app", "night-1",
+                                   [f"{slow}::case", big], "check")
+        night = taskfile.done_when(taskfile.parse_task(task)[1], task)
+
+        def go(route, seconds, cmds):
+            def piece(_cmd, _limit, *, output, **_kw):
+                for name in (slow, big):
+                    output.write((suite_times.passed(name, seconds) + "\n").encode())
+                return 0, "", False
+
+            with patch.object(worker, "boxed", side_effect=piece), \
+                    patch.object(worker, "limited", side_effect=piece), \
+                    patch.object(worker, "kill_marked"), \
+                    patch.object(helper, "start", return_value=(Mock(alias="acme-mac"), "")), \
+                    patch.object(helper, "piece"), patch.object(helper, "finish"):
+                ok, text = route(cmds, self.root, log, None, 60, None, 60, None)
+            self.assertTrue(ok, text)
+            return suite_times.read(suite_times.handed(self.root))
+
+        for route in (gate.run_done_when, gate.run_round):
+            with self.subTest(route=route.__name__):
+                self.assertEqual(go(route, 18.2, ["check"]), {slow: 18.2, big: 18.2})
+                self.assertEqual(go(route, 0.7, night), {slow: 18.2, big: 0.7})
+                with patch.object(worker, "names", side_effect=OSError):
+                    self.assertEqual(go(route, 0.2, night), {slow: 18.2, big: 0.7})
+        self.assertEqual(gate.exported(["export AK_ONLY='open", "export AK_ONLY=", "check"]), set())
+
     def test_reported_times_need_no_landing_history(self):
         log = self.sandbox / "piece.log"
         log.write_text("PASS  tests/test_big.py (0.0s)\n")
@@ -111,16 +205,16 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
         history.start_run("fix-api", repo=self.root.name)
         with history.check(("fix-api", None, "landing", "cedar"), "suite", 1) as outcome:
             outcome["exit"] = 0
-        with patch.object(suite_times, "handed") as handed:
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected Git call")):
             self.assertFalse(suite_times.unreported(self.root))
-            handed.assert_not_called()
         history.finish_run("fix-api", final_state="pass")
         with patch.object(history, "landing_checks", return_value=[]) as checks:
             self.assertFalse(suite_times.unreported(self.root))
             checks.assert_not_called()
-            with patch.object(suite_times, "handed", return_value='{"broken": false}'):
-                self.assertFalse(suite_times.unreported(self.root))
-                checks.assert_called_once()
+            project, _ = suite_times.snapshot(self.root)
+            suite_times._path(project).write_text('{"broken": false}')
+            self.assertFalse(suite_times.unreported(self.root))
+            checks.assert_called_once_with("acme", project)
 
     def test_times_from_a_finished_pieces_log_survive_a_new_box(self):
         self.keep_a_suite()
@@ -171,6 +265,110 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                          ["test_mid_a.py", "test_mid_b.py", "test_new.py"])
         self.assertEqual(self.piece("1/1", times)[0], sorted(
             FILES, key=lambda name: -FILES[name][1]))
+
+
+class SilentLandings(LiveRuns):
+    """`suite_times.unreported` of a checkout, an unrelated clone sharing its name, and the
+    checkout's linked worktree."""
+
+    def setUp(self):
+        super().setUp()
+        self.other, self.linked = (self.root / name / "acme" for name in ("other", "linked"))
+        self.declare("check")
+        self.git(self.root, "clone", "-q", self.repo, self.other)
+        self.git(self.repo, "worktree", "add", "--detach", "-q", self.linked, "HEAD")
+        self.log = self.root / "times"
+        self.log.write_text("PASS  api.py (1.0s)\n")
+
+    def declare(self, suite):
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {suite}\n---\n")
+        self.git(self.repo, "add", "AGENTS.md")
+        self.git(self.repo, "commit", "-qm", suite)
+        self.git(self.repo, "update-ref", config.RULES_REF, "HEAD")
+
+    def landed(self, run, repo, *commands):
+        transitions.history_start({"run_id": run, "repo": str(repo)})
+        for command in commands or ("check",):
+            with history.check((run, None, "landing", self.base), command, 1) as ended:
+                ended["exit"] = 0
+        history.finish_run(run, final_state="pass")
+
+    def silent(self):
+        return tuple(map(suite_times.unreported, (self.repo, self.other, self.linked)))
+
+    def sql(self, statement):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(statement)
+
+    def test_only_its_own_landings_suite_and_times_answer_for_a_checkout(self):
+        self.landed("first", self.repo)
+        self.assertEqual(self.silent(), (True, False, True))
+        self.landed("second", self.other)
+        self.assertEqual(self.silent(), (True, True, True))
+        suite_times.keep(self.repo, self.log)
+        self.assertEqual(self.silent(), (False, True, False))
+        self.declare("new check")
+        spawn, prompts, shown = subprocess.Popen, set(), []
+
+        def observe(cmd, *args, **kw):
+            prompts.add((kw["env"].get("GIT_TERMINAL_PROMPT"), kw["env"].get("GH_PROMPT_DISABLED")))
+            if "show" in cmd:     # may fetch in a partial clone: with the caller's credentials
+                shown.append((kw["env"].get("GIT_ASKPASS"), kw["env"].get("GIT_CONFIG_COUNT")))
+            return spawn(cmd, *args, **kw)
+
+        store = str(self.repo / ".git")
+        with patch.dict(os.environ, GIT_DIR=store, GIT_COMMON_DIR=store,
+                        GIT_WORK_TREE=str(self.repo), GIT_ASKPASS="/acme/askpass",
+                        GIT_CONFIG_COUNT="0", GIT_TERMINAL_PROMPT="1"), \
+                patch.object(subprocess, "Popen", observe):
+            self.assertEqual(self.silent(), (False, True, False))
+        self.assertEqual(prompts, {("0", "1")})
+        self.assertEqual(shown, [("/acme/askpass", "0")])
+
+    def test_a_run_keeping_no_key_counts_until_another_checkout_of_the_name_is_known(self):
+        self.landed("old", self.repo)
+        self.sql("UPDATE runs SET suite_repository_id=NULL")
+        self.assertEqual(self.silent(), (True, True, True))
+        # a history no run was written to since runs keep the key
+        self.sql("DROP INDEX suite_keys_by_repo")
+        self.sql("ALTER TABLE runs DROP COLUMN suite_repository_id")
+        self.assertEqual(self.silent(), (True, True, True))
+        # known from its start, before it lands; a run of another name says nothing
+        transitions.history_start({"run_id": "elsewhere", "repo": str(self.root / "web")})
+        self.sql("UPDATE runs SET suite_repository_id='bbbbbbbbbbbb' WHERE run_id='elsewhere'")
+        self.assertEqual(self.silent(), (True, True, True))
+        transitions.history_start({"run_id": "going", "repo": str(self.other)})
+        self.assertEqual(self.silent(), (False, True, False))
+        self.landed("new", self.repo)
+        self.assertEqual(self.silent(), (True, False, True))
+        self.assertEqual({row[0] for row in history.landing_checks("acme")}, {"old", "new"})
+
+    def test_a_checkout_git_cannot_identify_is_not_named(self):
+        self.landed("old", self.repo)
+        self.sql("UPDATE runs SET suite_repository_id=NULL")
+        for stop in (gitcall.Stopped("timeout"), OSError("cannot fork")):
+            with patch.object(gitcall, "repository_ids", side_effect=stop) as read:
+                self.assertFalse(suite_times.unreported(self.repo))
+                read.assert_called_once_with(str(self.repo), strict=True)
+
+    def test_pieces_of_two_checkouts_never_make_one_whole_suite(self):
+        one, two = "AK_SHARD=1/2 check", "AK_SHARD=2/2 check"
+        self.landed("first", self.repo, one)
+        self.landed("second", self.other, two)
+        self.assertEqual(self.silent(), (False, False, False))
+        self.landed("third", self.other, one, two)
+        self.assertEqual(self.silent(), (False, True, False))
+
+    def test_times_kept_while_the_landings_are_read_count(self):
+        self.landed("first", self.repo)
+        declared = gitcall.declared_suite
+
+        def publish(*args, **kw):
+            suite_times.keep(self.repo, self.log)
+            return declared(*args, **kw)
+
+        with patch.object(gitcall, "declared_suite", publish):
+            self.assertFalse(suite_times.unreported(self.repo))
 
 
 if __name__ == "__main__":

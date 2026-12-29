@@ -19,7 +19,7 @@ import sys
 import time
 
 from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
-               notify, orch, owner, proc_snapshot, record, retention, run, stop,
+               notify, orch, owner, proc_snapshot, readings, record, retention, run, stop,
                transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
@@ -38,6 +38,7 @@ TMP_BASE = Path("/tmp")         # seats and hand-run tools leave RAM-disk files 
 VAR_TMP_BASE = Path("/var/tmp")  # a repository's TMPDIR is swept only directly under here
 TMP_AGE = 2 * 86400             # a /tmp entry nothing changed for two days goes
 DISK_LIMIT = 85                 # pressure shortens retention, never below one day
+DISK_FLOOR_MB = 5 * 1024        # room new work needs on a disk past it, however little an hour took
 TEST_UNIT_AGE = 86400           # no suite runs a day: a test-slice unit this old was left
 ENDED_LOGIN_AGE = 86400         # what a login still runs a day after it ended was forgotten
 SPACE_ERRNOS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None))
@@ -60,6 +61,19 @@ def disk_pressure():
     used, size = disk
     pct = 100.0 * used / size if size else 0.0
     return (pct, limit) if pct > limit else None
+
+
+def disk_short():
+    """(free, needs) in MiB while the disk, full enough to be cleared every hour (`gc_due`), has
+    less room than two bad hours of work take (`readings.disk_hour`), the one until it is next
+    cleared and the one that may take, or than `DISK_FLOOR_MB`; else None.  On 28 Dec 2026 work
+    filled a disk to its end: the write that failed broke its file system, and ak stood still for
+    five hours."""
+    disk = host.disk_use(config.HOME) if disk_pressure() else None
+    if disk is None:
+        return None
+    free, needs = disk[1] - disk[0], max(DISK_FLOOR_MB, 2 * readings.disk_hour(time.time()))
+    return (free, needs) if free < needs else None
 
 
 def collectible_worktree(directory, state):
@@ -600,7 +614,7 @@ def drop_remote_branch(state, report):
     ref = f"refs/heads/{branch}"
     try:
         code, out = gitcall.git_out(repo, "push", f"--force-with-lease={ref}:{sha}",
-                                    "origin", "--delete", ref)
+                                    "origin", "--delete", ref, env=gitcall.project_env(repo))
     except (gitcall.Stopped, config.Error, OSError, subprocess.SubprocessError) as exc:
         code, out = 1, exc
     if code != 0:
@@ -1159,11 +1173,14 @@ def pack_repositories(report):
             _clear_pack_leftovers(common)
             env = {**clean,
                    "GIT_CEILING_DIRECTORIES": os.fsdecode(os.path.dirname(os.path.abspath(repo)))}
+            options = {"stdin": subprocess.DEVNULL, "env": env}
             for args in PACK_COMMANDS:
-                result = subprocess.run(
-                    ["nice", "-n", "19", "git", "-C", str(repo),
-                     "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args],
-                    stdin=subprocess.DEVNULL, capture_output=True, env=env)
+                cmd = ["nice", "-n", "19", "git", "-C", str(repo),
+                       "-c", "pack.threads=1", "-c", "pack.windowMemory=256m", *args]
+                if args[0] == "commit-graph":
+                    result = gitcall.run_capped(cmd, gitcall.local_cap(), **options)
+                else:
+                    result = subprocess.run(cmd, capture_output=True, **options)
                 if result.returncode != 0:
                     report(f"WARN git {args[0]} failed in {repo} (exit {result.returncode})")
                     break

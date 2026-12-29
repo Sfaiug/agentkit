@@ -6,9 +6,7 @@ whose review_rounds is 3 so only the seat's empty reviewers list turns review of
 
 import contextlib
 import json
-import os
 from pathlib import Path
-import shlex
 import sqlite3
 import sys
 import time
@@ -20,6 +18,7 @@ from fixtures.akbin import Home
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
+from test_key_a_follow_up_is_no_plan_line import alive, held, state, wait_for
 
 RULES = ("---\ntests: test ! -f bad.txt\nhealth: none\nusers: real\nreview_rounds: 3\n---\n"
          "Suite-Passed-Tree\n# Widgets\n")
@@ -28,7 +27,7 @@ FAILING = {"final": "Found one.", "hand_in": [
 
 
 class SeatWithNoReviewer(unittest.TestCase):
-    def staged(self, *, workers=("opus",), work="work", planned=True):
+    def staged(self, *, workers=("opus",), work="work", planned=True, reviewers=()):
         home = Home()
         self.addCleanup(home.close)
         home.env.update(AK_NOTIFY_SINK=None,
@@ -36,12 +35,11 @@ class SeatWithNoReviewer(unittest.TestCase):
         akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
                        settings={"review_rounds": 3})
         rig = Rig(home, "widgets", files={"AGENTS.md": RULES})
-        rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         gh = GitHub(home)
         gh.grant(rig.slug, "WRITE")
         fakes = fakeadapter.install(home, claude=work, codex=FAILING)
         Seat(home, "acme", model="opus", cwd=rig.path, alive=False, planned=planned,
-             record={"workers": list(workers), "reviewers": []})
+             record={"workers": list(workers), "reviewers": list(reviewers), "asleep": time.time()})
         return home, rig, gh, fakes
 
     def launch(self, *, workers=("opus",), pr=False, work="work",
@@ -126,39 +124,16 @@ class SeatWithNoReviewer(unittest.TestCase):
         self.assertNotIn("bad.txt", rig.files())
 
     def test_a_followup_run_of_a_seat_with_no_reviewer_lands_on_its_checks(self):
-        home = Home()
-        self.addCleanup(home.close)
-        home.env.update(AK_NOTIFY_SINK=None,
-                        AK_HOST_READINGS=json.dumps({"cpus": 4, "load": 0, "free_mb": 16000}))
-        akconfig.write(home, ["opus", "astra"], workers=["opus"], reviewers=["astra"],
-                       settings={"review_rounds": 3})
-        rig = Rig(home, "widgets", files={"AGENTS.md": RULES})
-        rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-        GitHub(home).grant(rig.slug, "WRITE")
-        release = home.root / "adapters" / "release"
-        wait = (f"i=0; while [ ! -f {shlex.quote(str(release))} ] && [ $i -lt 1000 ]; "
-                "do sleep 0.1; i=$((i+1)); done")
+        home, rig, _, fakes = self.staged(reviewers=("astra",))
+        release = fakes["claude"].dir / "release"
         fix_work = {"write": {"sturdy.txt": "sturdy\n"}, "commit": "add sturdy.txt",
                     "final": "## Summary\nwrote sturdy.txt", "hand_in": [["done"]]}
         followup_review = {"final": "One more defect.", "hand_in": [
             ["follow-up", "retry.txt:1", "flimsy widget", "it breaks later", "--run",
              "test -f sturdy.txt"], ["done"]]}
-        fakes = fakeadapter.install(home, claude=[{"sh": wait, **fakeadapter.WORK}, fix_work],
-                                    codex=[followup_review, FAILING])
-        Seat(home, "acme", model="opus", cwd=rig.path, alive=False, planned=True,
-             record={"workers": ["opus"], "reviewers": ["astra"]})
-        task = taskfile.write(home, rig.path, done_when=("test -f retry.txt",))
-
-        def alive(pid):
-            if not isinstance(pid, int):
-                return False
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False
-            except PermissionError:
-                return True
-            return True
+        fakes["claude"].behave(held(release, fakeadapter.WORK), fix_work)
+        fakes["codex"].behave(followup_review, FAILING)
+        task = taskfile.write(home, rig.path)
 
         def settle():
             release.write_text("")
@@ -169,9 +144,7 @@ class SeatWithNoReviewer(unittest.TestCase):
         self.addCleanup(settle)
 
         proc = home.spawn("run", str(task), env={"AGENTKIT_SESSION": "acme"})
-        deadline = time.monotonic() + 120
-        while fakes["claude"].n < 1 and proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
+        wait_for(lambda: fakes["claude"].n or proc.poll() is not None, 120)
         self.assertEqual(fakes["claude"].n, 1, home.log("spawn-1.err").read_text())
         # The owner unmarks the seat's reviewers while its run is in flight.
         seat_file = home.path / ".agentkit/state/session-acme.json"
@@ -186,13 +159,9 @@ class SeatWithNoReviewer(unittest.TestCase):
         parent = json.loads((parent_dir / "run.json").read_text())
         self.assertEqual(parent.get("followup_runs"), [fix_dir.name])
 
-        deadline = time.monotonic() + 300
-        fix = {}
-        while time.monotonic() < deadline:
-            fix = json.loads((fix_dir / "run.json").read_text())
-            if fix.get("finished_at") is not None and not alive(fix.get("pid")):
-                break
-            time.sleep(0.1)
+        self.assertTrue(wait_for(lambda: state(fix_dir).get("finished_at")
+                                  and not alive(state(fix_dir).get("pid")), 300))
+        fix = state(fix_dir)
         self.assertEqual((fix.get("verdict"), fix.get("merged")), ("PASS", True), fix)
         self.assertEqual((fix.get("workers"), fix.get("reviewers"), fix.get("reviewer")),
                          (["opus"], [], None))

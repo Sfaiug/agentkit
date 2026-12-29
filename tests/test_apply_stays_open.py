@@ -40,7 +40,7 @@ class ApplyStaysOpen(Sessions):
                          ([["opus", "fable"]] * 2, [self.before[n] for n in ("acme-c", "acme-d")]))
 
         self.term.keys("Left")
-        self.assertNotIn("✓ 2 sessions updated", self.term.wait("Already up to date"))
+        self.assertNotIn("✓ 2 sessions updated", self.term.wait("Up to date except reviews"))
 
         self.click("□ reviews", "reviews")
         self.term.wait(lambda s: "■ reviews" in s and "\n  2 sessions  + 6 Astra medium" in s
@@ -64,13 +64,15 @@ class ApplyStaysOpen(Sessions):
                  "acme-bad": {"model": "astra", "alive": False,
                               "record": {"workers": ["astra"], "reviewers": ["astra"]}}})
         self.asked(); self.term.wait("⏎ apply to 2")
-        before_auth = len(self.fakes["claude"].calls("auth"))
+        # a seat's login alone: the meters ask for theirs whenever they are read
+        tried = lambda: [call["argv"] for call in self.fakes["claude"].calls("auth")].count(["seat"])
+        before_auth = tried()
         self.term.type("\r\r")
         shown = lines(self.term.wait(lambda s: "✓ 1 session updated" in s and "signed out" in s))
         self.assertEqual(key_line("\n".join(shown)), "  ↑↓←→ move   ␣ mark   ⏎ apply to 1   esc back")
         self.assertLessEqual({"  ✓ 1 session updated", "  acme-bad: Fable 5.1: Claude is signed out"}, set(shown))
         self.assertEqual((self.seats["acme-ok"].wait_lines(1),
-                          len(self.fakes["claude"].calls("auth")) - before_auth,
+                          tried() - before_auth,
                           self.records()["acme-bad"]), (["/effort xhigh"], 1, self.before["acme-bad"]))
 
         self.term.keys("Down")
@@ -81,7 +83,7 @@ class ApplyStaysOpen(Sessions):
 
         self.term.keys("Enter")
         self.assertNotIn("updated", self.term.wait("signed out"))
-        self.assertEqual(len(self.fakes["claude"].calls("auth")) - before_auth, 2)
+        self.assertEqual(tried() - before_auth, 2)
 
     def test_mixed_outcome_keeps_count_and_reason_when_list_scrolls(self):
         self.fakes["claude"].answer("auth", NO_LOGIN, 1)

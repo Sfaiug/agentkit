@@ -620,8 +620,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                f"Done-when commands, all must exit 0 (run them in {wt}):\n"
                + "\n".join(f"  $ {c}" for c in every))
     if once:
-        context += ("\nThe loop runs these once at landing on the commit to be merged; "
-                    "do not run them yourself:\n"
+        context += ("\nThe loop runs these once your work is done; do not run them yourself:\n"
                     + "\n".join(f"  $ {c}" for c in once))
     lp.body, lp.cmds, lp.context = body, cmds, context
     lp.every, lp.once = every, once
@@ -3095,10 +3094,22 @@ def follow_run(run_dir, cfg, offset=0):
 def pr_view(url, *, observe=None):
     """The PR as GitHub describes it, its state, base and head as one `pr_head` read gives them:
     a state from another read beside that head could name a merge of a commit that never merged."""
-    data, why = gh_json(config.RUNS, "pr", "view", url, "--json", "number,title,body,author,url,isDraft")
-    if not isinstance(data, dict):
-        raise config.Error(f"gh pr view {url} failed: {why}")
-    author, current = data.get("author") or {}, pr_head(config.RUNS, url, observe=observe)
+    current = pr_head(config.RUNS, url, observe=observe)
+    author = current.get("user")
+    # The head read already describes a user's PR. Other actors can have a different
+    # login in pr view, which decides whether this is a seat's own review.
+    if (isinstance(author, dict) and author.get("type") == "User"
+            and isinstance(author.get("login"), str) and author["login"]
+            and current.get("html_url") == url and type(current.get("number")) is int
+            and isinstance(current.get("title"), str) and "body" in current
+            and isinstance(current["body"], (str, type(None))) and type(current.get("draft")) is bool):
+        data = dict(number=current["number"], url=url, title=current["title"],
+                    body=current["body"] or "", isDraft=current["draft"])
+    else:
+        data, why = gh_json(config.RUNS, "pr", "view", url, "--json", "number,title,body,author,url,isDraft")
+        if not isinstance(data, dict):
+            raise config.Error(f"gh pr view {url} failed: {why}")
+        author = data.get("author") or {}
     data.update(author=author.get("login") or "?", headRefOid=current["head"]["sha"],
                 baseRefName=(current.get("base") or {}).get("ref"),
                 state="MERGED" if current.get("merged") else (current.get("state") or "?").upper())
@@ -3765,8 +3776,6 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     ok = None
     if not tests:
         dw_log = "(AGENTS.md declares no `tests:` command; nothing was run)"
-    elif is_own or lp.once:
-        dw_log = "(the repository suite runs once at landing; nothing was run before this review)"
     else:
         dw_log = "(the repository suite runs after a passing review; nothing was run before this review)"
     log(dw_log)

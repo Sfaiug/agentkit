@@ -11,7 +11,7 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 from test_health_after_merge import NOW, PR, HealthAfterMerge
-from agentkit import history, record, watch
+from agentkit import config, handback, history, record, watch
 
 DEPLOYED = "exit 0"
 KEY = watch.after_merge_repo(PR)[3]
@@ -152,14 +152,124 @@ class ExpiredSample(HealthAfterMerge):
         self.assertEqual((self.lines, self.state["after_merge"]), ([], {}))
         self.assertIn("output", record.read_state(older)["health"])
 
+    def two_projects(self):
+        first = self.expired("first project expired", deployed=None, pid=1234)
+        self.expired("second project expired", name="run-b", age=watch.AFTER_MERGE_WINDOW + 30,
+                     pr="https://github.com/acme/z-tool/pull/8")
+        return first
+
+    def test_a_fallback_hears_the_notice_once_and_leaves_the_merge_owed(self):
+        first = self.two_projects()
+        with record.record(first) as current:
+            current.update(launched_session="damaged", handed_back=None, reported=False,
+                           handback_pending=True)
+        config.session_path("damaged").write_text("{")
+        self.merged(current["merge_sha"], name="older", age=watch.AFTER_MERGE_WINDOW + 900)
+
+        self.tick()
+        self.state = watch.load_state()
+        self.tick(NOW + 1)
+        self.assertEqual(len(self.lines), 2)
+        self.assertIn("first project expired", self.lines[0][1])
+        self.assertIn("second project expired", self.lines[1][1])
+        self.assertTrue(handback.owes_ending(record.read_state(first)))
+
+    def test_a_sent_notice_marks_only_the_merge_its_seat_heard(self):
+        for change in ("directory", "missing", "broken", {"pid": 4242}, {"run_id": "run-c"},
+                       {"process_identity": {"boot": "other", "ticks": 42}},
+                       {"merged": False}, {"merge_sha": "a" * 40}, {"delivery_sha": "b" * 40},
+                       {"launched_session": "other"}, {"launched_session": "damaged"}, None):
+            with self.subTest(change=change):
+                self.setUp()
+                first = self.two_projects()
+                config.session_path("damaged").write_text("{")
+                path = first / "run.json"
+                with record.record(first) as current:
+                    current.pop("handed_back")
+                    current.pop("reported")
+                    current["handback_pending"] = True
+
+                def answer(*args, **kwargs):
+                    sent = self.send(*args, **kwargs)
+                    if len(self.lines) == 1:
+                        if change == "directory":
+                            first.rename(self.root / "archived")
+                        elif change == "missing":
+                            path.unlink()
+                        elif change == "broken":
+                            path.write_text("{")
+                        elif change:
+                            with record.record(first) as replacement:
+                                replacement.update(change)
+                    return sent
+
+                with patch.object(watch, "type_at_prompt", answer):
+                    self.tick()
+                self.assertEqual(len(self.lines), 2)
+                self.assertIn("first project expired", self.lines[0][1])
+                self.assertIn("second project expired", self.lines[1][1])
+                self.state = watch.load_state()
+                self.assertEqual(self.state["after_merge"][KEY]["notified"], current["merge_sha"])
+                self.tick(NOW + 1)
+                self.assertEqual(len(self.lines), 2)
+                if change == "directory":
+                    self.assertFalse(first.exists())
+                elif change == "missing":
+                    self.assertFalse(path.exists())
+                elif change == "broken":
+                    self.assertEqual(path.read_text(), "{")
+                elif change:
+                    saved = record.read_state(first)
+                    self.assertEqual({key: saved[key] for key in change}, change)
+                    self.assertNotIn("handed_back", saved)
+                    self.assertNotIn("reported", saved)
+                    self.assertTrue(saved["handback_pending"])
+                else:
+                    saved = record.read_state(first)
+                    self.assertEqual(saved["handed_back"], NOW)
+                    self.assertTrue(saved["reported"])
+                    self.assertNotIn("handback_pending", saved)
+
+    def test_a_pending_notice_settles_the_ending_when_its_seat_is_renamed(self):
+        for confirming in (False, True):    # before its seat is found, or as its Enter is confirmed
+            with self.subTest(confirming=confirming):
+                self.setUp()
+                directory = self.expired("site is down", deployed=None, handed_back=None,
+                                         reported=False, handback_pending=True)
+                with patch.object(watch, "type_at_prompt", return_value=False):
+                    self.tick()
+                self.assertIn("pending", self.state["after_merge"][KEY])
+
+                def rename():
+                    # A rename moves the seat before it rewrites each run's receipt.
+                    config.rename_session("fix-api", "fix-web")
+                    self.rows[0] = dict(self.rows[0], name="fix-web")
+
+                def typing(seat, line, log, confirming=confirming, rename=rename,
+                           directory=directory, **_kw):
+                    sent = self.send(seat, line, log)
+                    if confirming:
+                        rename()
+                    with record.record(directory) as current:
+                        current["launched_session"] = "fix-web"
+                    return sent
+
+                if not confirming:
+                    rename()
+                with patch.object(watch, "type_at_prompt", typing):
+                    self.tick(NOW + 1)
+                self.assertEqual([seat for seat, _ in self.lines],
+                                 ["fix-api" if confirming else "fix-web"])
+                saved = record.read_state(directory)
+                self.assertEqual(saved["handed_back"], NOW + 1)
+                self.assertNotIn("handback_pending", saved)
+                self.assertFalse(handback.owes_ending(saved))
+
     def test_a_record_archived_after_its_notice_holds_no_other_repository_back(self):
         for archive in ("run.json", ""):    # the record alone, or its whole directory
             with self.subTest(archive=archive):
                 self.setUp()
-                first = self.expired("first project expired", deployed=None)
-                self.expired("second project expired", name="run-b",
-                             age=watch.AFTER_MERGE_WINDOW + 30,
-                             pr="https://github.com/acme/z-tool/pull/8")
+                first = self.two_projects()
                 deliver = watch.after_merge_deliver
 
                 def archived(directory, *args, first=first, archive=archive, **kwargs):

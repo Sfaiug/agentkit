@@ -79,6 +79,25 @@ class RepoCleanup(unittest.TestCase):
         [line] = self.cleanup_lines(run_dir)
         self.assertIn("exited 0", line)
 
+    def test_cleanup_uses_its_own_checkout_when_git_variables_are_inherited(self):
+        other = self.root / "other"
+        self.git("clone", "-q", ".", other)
+        self.git("branch", "cleanup-helper")
+        self.git("-C", other, "branch", "cleanup-helper")
+        wt, run_dir, _ = self.make_run(
+            "cleanup-git",
+            "---\ncleanup: git rev-parse --show-toplevel && git ls-files AGENTS.md && "
+            'git -C "$OTHER" rev-parse --absolute-git-dir && git branch -q -D cleanup-helper\n---\n')
+        with patch.dict(os.environ, {
+                "OTHER": str(other), "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other),
+                "GIT_INDEX_FILE": str(other / ".git" / "index")}):
+            worktrees.run_repo_cleanup(wt, run_dir)
+
+        self.assertEqual((run_dir / "cleanup.log").read_text().splitlines()[1:],
+                         [str(wt), "AGENTS.md", str(other / ".git")])
+        self.assertEqual(self.git("branch", "--list", "cleanup-helper"), "")
+        self.assertEqual(self.git("-C", other, "branch", "--list", "cleanup-helper"), "cleanup-helper")
+
     def test_failing_cleanup_still_removes_and_keeps_result(self):
         for name, cmd in (("cleanup-fails", "exit 3"),
                           ("cleanup-missing", "ak-missing-cleanup-tool-99 --drop")):

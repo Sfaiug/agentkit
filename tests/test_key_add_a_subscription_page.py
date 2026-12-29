@@ -44,7 +44,7 @@ class AddASubscriptionPage(unittest.TestCase):
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
-        self.term.keys("Down", "Down", "Down")        # past 6 Astra and `Models`
+        self.term.keys("Down", "Down", "Down", "Down")   # past Codex, 6 Astra and `Models`
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE and "› Claude I " in screen)

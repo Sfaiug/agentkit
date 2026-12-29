@@ -1,6 +1,6 @@
 # CLI design
 
-Every screen uses `terminal.py`'s drawing helpers. Code and tests define behaviour.
+Screens use `terminal.py`'s drawing helpers. Code and tests define behaviour.
 
 ## Frame
 
@@ -12,8 +12,8 @@ glides along it while a screen waits. Helpers:
 
 ## Width and rhythm
 
-Layout is at most 120 columns, listings 100, drawn for 40 and wider (owner, 18 Nov
-2026): below 40 gets no fix. A project's, harness's or company's name is bold, flush left over
+Layout is 40 to 120 columns, listings to 100 (owner, 18 Nov
+2026): narrower gets no fix. A project's, harness's or company's name is bold, flush left over
 its seats, models or subscriptions (`+ add a subscription`'s too), two spaces in; a blank
 line parts projects.
 
@@ -27,23 +27,25 @@ line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.p
 
 ## Words
 
+Words are plain and explain themselves.
+
 - **Glyphs:** each is followed by its word (`● working`).
 - **Marks:** `●`/`○` pick one, `■`/`□` any, `−` some have it, `▒` continue with; on accent, off dim
   (`terminal.toggle`).
 - **Models:** named in full, version included: `Opus 5.5`, `gpt-6.1-sol`
   (`config.model_name`).
-- **Subscriptions:** named by provider, with a roman numeral among
+- **Subscriptions:** named by provider, a roman numeral among
   several (`Claude II`), never by key or account (`config.account_label`).
 - **Ages:** `<1m`, `5m`, `2h` or `3d`, never seconds (`terminal.format_age`).
-- **Tasks, runs and estimates:** no screen names a task or a run, nor says when work
+- **Tasks, runs and estimates:** no screen names a task or run, nor says when work
   will finish.
 - **Progress:** every bar is a seat's progress line (`terminal.share_line`, `terminal.plan_bar`),
   on main all to one edge: `3 of 8   2 tasks   ━━━━╸────` (owner, 25 Dec 2026).
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
-Hover moves and explains nothing: options replace the lit row's model, its models under usage
-(owner, 9, 17 Nov, 21, 25 Dec 2026).
+Hover moves and explains nothing: options replace the lit row's model, its models under usage,
+window-wide (owner, 9, 17 Nov, 21, 25 Dec 2026).
 
 ## Characters
 
@@ -53,10 +55,10 @@ only the words remain.
 
 ## States
 
-Six words are a seat's whole vocabulary (`terminal.STATES`): `● working`, `║ paused`,
-`! needs you`, `✓ done`, `○ idle` and `○ out of usage`. `watch.session_state` decides which a seat is, for
-every screen, its own bar included. A state never colours its row: the word
-carries the colour (`terminal.state_text`, `terminal.state_colour`).
+A seat has six words (`terminal.STATES`): `● working`, `║ paused`,
+`! needs you`, `✓ done`, `○ idle` and `○ out of usage`. `watch.session_state` decides it for
+every screen, the seat's bar included. A state colours its word, never its row
+(`terminal.state_text`, `terminal.state_colour`).
 
 ## Keys
 
@@ -71,13 +73,15 @@ Screens read single keys.
 - **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** open that seat.
-- **Pointer:** clicks do what keys do, and press the buttons of a seat's own bar. The
+- **Pointer:** clicks do what keys do, and press a seat's bar buttons. The
   pointer lights what a click acts on, never a second highlight; a page whose body is the lit
   row's keeps one lit off its rows. A meter opens its subscription.
 
 An ignored key says nothing. Keys answer within 100 ms. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
+
+Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 ## Colour
 

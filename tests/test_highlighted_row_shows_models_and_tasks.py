@@ -85,10 +85,10 @@ class RowOpens(Sandbox):
         self.assertEqual(" ".join(self.opened(lines)), f"¶ {UNSENT}")
         self.assertEqual(seat_models(lines), self.models("acme-plan"))
 
-    def test_its_models_stand_in_the_same_two_lines_under_the_usage(self):
+    def test_its_models_stand_in_the_same_two_lines_as_wide_as_the_window(self):
         self.metered()
         says = {"opus": "Opus 5.5 xhigh", "astra": "6 Astra xhigh", "fable": "Fable 5.1 xhigh",
-                "spark": "Spark 1.3 Contributor xhigh"}
+                "spark": "Spark 1.3 Contributor xhigh", "grok": "Grok 4.7 xhigh"}
         crews = {"acme-same": ("opus", ["astra"], ["astra"]), "acme-solo": ("astra", [], ["opus"]),
                  "acme-wide": ("astra", [*says], ["fable"])}
         for name, (main, builds, reviews) in crews.items():
@@ -104,7 +104,7 @@ class RowOpens(Sandbox):
                     lines = self.screen(name, width=width)
                     at = 2 if width < 60 else 7
                     self.assertEqual(lines[top:top + 2], [" " * at + (
-                        f"{who:<14}  {role}  {menu.listed(models, min(width, 120) - at - 24)}"
+                        f"{who:<14}  {role}  {menu.listed(models, width - at - 24)}"
                         if models else who) for who, role, models in (
                             (name, "build ", [*map(says.get, builds)]),
                             (says[main], "review", [*map(says.get, reviews)]))])

@@ -643,7 +643,7 @@ class Screens(Sandbox):
         def screen():
             menu.config_page("money", lambda: (
                 [("Currency", value[0], ("mark", flip)),
-                 ("Model", "alpha", (lambda: [("alpha", lambda: "", True)], False))], ""))
+                 ("Model", "alpha", (lambda: [("alpha", lambda: "", True, "alpha")], False))], ""))
 
         with patch.object(menu, "blink"):
             col, row = at(run(screen, ESC)[1][0], "␣ mark")

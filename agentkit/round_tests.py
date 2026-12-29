@@ -35,8 +35,8 @@ import tempfile
 import time
 
 from . import (alike_tests, batch_replay, config, delivery_latency, gitcall, history, landing_history,
-               record, suite_times, verification_coedit, verification_delta, verification_patterns,
-               verification_repair)
+               record, suite_times, verification_coedit, verification_delta, verification_history,
+               verification_patterns, verification_repair)
 
 WINDOW = batch_replay.WINDOW
 # The most recorded seconds of them a round runs, however long a piece of the suite takes.  A piece
@@ -432,21 +432,39 @@ def chosen(lp):
         # A whole file can replace a scored part. It still owes proof the part ran.
         required = taken.keys() | _files(taken)
         take(sorted(set(times).difference(ranked, extra), key=lambda n: (times[n], n)))
+    fill = taken.keys() - required
     for name, reason in taken.items():
         if "::" not in name or name.partition("::")[0] not in taken:
             tests.append(name)
-            proposals.append((name, reason, times[name]))
+            proposals.append((name, "fill" if name in fill else reason, times[name]))
     if context is not None:
         def observe():
             excluded = (held | moved | origins.keys() | set(tests)
                         | _files(name for name, why, _ in proposals if why != "edited"))
             found = _observed(verification_patterns.matches,
                               lp.wt, tree, times, origins.keys(), held | moved) or {}
+            references = found.get("references")
+
+            def removed():
+                if not references or not edited_in_place:
+                    return
+                readers = [name for name in references if name not in excluded and landing_history._label(name)]
+                edited = [name for name in edited_in_place if origins.get(name) == name
+                          and record.finite_number(times.get(name)) and landing_history._label(name)]
+                if not readers or not edited:
+                    return
+                # The target supplied the candidates. Only the round's own commits can show a loss.
+                before = verification_history.root(lp.wt, lp.base_sha)
+                after = before and verification_history.root(lp.wt, context[-1])
+                if after:
+                    return verification_patterns.removed_references(lp.wt, before, after, edited, readers)
+
             return {
                 "path_matches": _observed(_path_matches, times, origins.keys(), excluded),
-                "pattern_matches": found.get("patterns"), "reference_matches": found.get("references"),
+                "pattern_matches": found.get("patterns"), "reference_matches": references,
+                "removed_reference_matches": _observed(removed),
                 "basename_matches": found.get("basenames"),
                 "coedit_matches": _observed(verification_coedit.matches,
                                             lp.wt, lp.base_sha, times, files, excluded)}
         _publish(context, decided_at, repository_id, line, proposals, observe)
-    return (line, _Chosen(tests, taken.keys() - required)) if tests else None
+    return (line, _Chosen(tests, fill)) if tests else None

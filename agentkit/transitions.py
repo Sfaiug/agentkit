@@ -1209,6 +1209,19 @@ def supersession_index(states):
     return index
 
 
+def seat_candidates(name, records):
+    """Those of `records`, in their order, that can decide for that seat: its own runs, and every
+    run of one's title or launched `from:` one's branch.  Which of these replaced one is
+    `superseded_by`'s to say, so a repository, an ending or a time leaves none out here."""
+    mine = runs_by_seat(records).get(name, [])
+    own = {run_dir for run_dir, _ in mine}
+    titles, branches = ({run_record.text(state, key) for _, state in mine} - {None}
+                        for key in ("title", "branch"))
+    return [(run_dir, state) for run_dir, state in records
+            if run_dir in own or run_record.text(state, "title") in titles
+            or run_record.text(state, "from") in branches]
+
+
 def superseded_by(state, records=None, index=None, merged_only=False):
     """The later run that replaced this one, or None. Read-only.
 
@@ -1743,6 +1756,18 @@ def change_budget(state, run_dir, asked, own=0):
 def lineage_cap(state, run_dir):
     """The rounds that run may have in all: the change's budget less what other runs spent."""
     return change_budget(state, run_dir, run_record.policy_of(state)["review_rounds"])[0]
+
+
+def change_spent(state):
+    """Whether a launch `from:` that run's branch would be refused, every review of its change
+    spent.  A budget that cannot be read may have one left, and somebody else's pull request has none."""
+    if state.get("review_pr") and not state.get("own_pr"):
+        return False
+    try:
+        return change_budget(state, config.RUNS / (state.get("run_id") or "-"), 1,
+                             rounds_spent(state, reserved=False))[1] is not None
+    except config.Error:
+        return False
 
 
 def allowed_rounds(lp):

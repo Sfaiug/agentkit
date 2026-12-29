@@ -287,19 +287,39 @@ class DeliveryReceipts(Sandbox):
         self.failed_tip()
         self.approve()
         self.propose(["fee.t::a", "fee.t::b", "ok.t"], coedit_matches=["worker.t", "volatile.t", "fee.t"],
+                     reference_matches=["worker.t", "bad.t"], removed_reference_matches=["worker.t"],
                      path_matches=[{"name": "worker.t::x", "estimated_seconds": 1}])
-        extra = dict.fromkeys(verification_selection.PANELS, 0) | {"coedit_matches": 1, "path_matches": 1}
+        extra = dict.fromkeys(verification_selection.PANELS, 0)
+        extra.update(coedit_matches=1, path_matches=1, reference_matches=2, removed_reference_matches=1)
         expected = dict(outcome="fail", clean=False, members=2, observed=1, alerts=3, selected=1, extra=extra,
                         choices=2, distinct=2)
         self.assertEqual(verification_selection.compare(1), expected)
         with history.check(("land", 1, "chosen", "d" * 40), SUITE, 20):
             pass    # a retry is no second choice
         self.approve("older")
-        self.propose(["fee.t", "./bad.t"], "older")
+        self.propose(["fee.t", "./bad.t"], "older", reference_matches=["bad.t"])
         self.assertEqual(verification_selection.compare(1), dict(expected, observed=2, choices=4, distinct=3))
         with patch.object(verification_selection, "MEMBERS", 1):
             self.assertEqual(verification_selection.compare(1),
-                             dict(expected, extra=dict.fromkeys(extra, 0)))
+                             dict(expected, extra=dict.fromkeys(extra, 0) | {"reference_matches": 1}))
+
+    def test_a_damaged_case_suffix_cannot_turn_into_a_file_match(self):
+        self.failed_tip()
+        self.approve("older")
+        self.propose(["bad.t::good"], "older")
+        self.approve()
+        for suffix in ("\0tail", "\nworker.t", "\ufffd", "\ud800", "é" * 2048):
+            for key in ("tests", "path_matches", "reference_matches"):
+                with self.subTest(key=key, suffix=suffix[:10]):
+                    name = "fee.t#case" + suffix
+                    entry = name if key == "reference_matches" else {"name": name}
+                    self.propose(["worker.t"], **{key: [entry]})
+                    found = verification_selection.compare(1)
+                    self.assertEqual((found["observed"], found["selected"], found["choices"]), (1, 1, 1))
+                    self.assertFalse(any(found["extra"].values()))
+        self.propose(["fee.t#café", "./worker.t"])
+        found = verification_selection.compare(1)
+        self.assertEqual((found["observed"], found["selected"], found["choices"]), (2, 2, 3))
 
     def test_a_receipt_or_check_that_does_not_match_leaves_its_run_unknown(self):
         self.failed_tip()

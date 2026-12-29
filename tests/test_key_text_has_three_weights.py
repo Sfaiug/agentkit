@@ -161,7 +161,8 @@ class TextHasThreeWeights(unittest.TestCase):
         self.rest(menu, lambda text: "› " in text and "Notifications" in text, OPENED + 20, c)
 
         def pointed(text):    # the highlighted row
-            return next((line for line in text.split("\n") if line.startswith("› ")), None)
+            return next((line for line in text.split("\n")
+                         if line[:2] == "› " or line[-2:] == " ›"), None)    # a harness's too
         while "Subscriptions" not in (row := pointed(menu.screen())):
             menu.keys("Down")
             menu.wait(lambda text: pointed(text) not in (None, row), 30)

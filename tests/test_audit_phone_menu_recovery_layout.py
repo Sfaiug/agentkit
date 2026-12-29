@@ -664,15 +664,16 @@ class Phone(Sandbox):
         screen = phone.until("agentkit · new session", "orchestrates", "builds", "reviews",
                              prompt="esc back")
         self.fits(screen, width, height)
-        phone.keys("Down", "Down", "Space")  # astra orchestrates, two rows below fable, the first
+        # a phone gives each role a line of its own, which Up and Down take one by one
+        lines, builds = (3, ("Down",)) if narrow else (1, ("Right", "Right"))
+        phone.keys(*("Down",) * 2 * lines, "Space")  # astra orchestrates, two below fable, the first
         screen = self.picked(phone, "6 Astra", "●■■")
-        phone.keys("Right", "Right")         # past its orch effort to the executor column, then
-                                             # every worker added
+        phone.keys(*builds)                  # to the executor's mark, then every worker added
         # each by its full name, as much of it as a phone's screen holds
         for title, steps, want in (("Fable", ("Up", "Up"), "○■□"),
                                    ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■□"),
                                    ("4 Hyd", ("Down",), "○■□"), ("MiMo", ("Down",), "○■□")):
-            phone.keys(*steps, "Space")
+            phone.keys(*steps * lines, "Space")
             screen = self.picked(phone, title, want)   # executing, not reviewing
         self.fits(screen, width, height)
         phone.keys("Escape")                 # the picks back on the row, where Enter starts

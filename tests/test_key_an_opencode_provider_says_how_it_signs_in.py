@@ -83,12 +83,13 @@ class OpenCodeProviderSaysHowItSignsIn(unittest.TestCase):
     def to(self, row):
         """The highlight moved, a line at a time, onto the line that reads `row`."""
         for _ in range(20):
+            lit = lambda line: line.startswith("› ") or line.endswith(" ›")    # a harness's too
             screen = self.term.wait(lambda screen: row_at(screen, row) is not None and sum(
-                line.startswith("› ") for line in lines(screen)) == 1)
+                map(lit, lines(screen))) == 1)
             if row_at(screen, row, "›") is not None:
                 return
             shown = lines(screen)
-            now = next(n for n, line in enumerate(shown) if line.startswith("› "))
+            now = next(n for n, line in enumerate(shown) if lit(line))
             self.term.keys("Down" if row_at(screen, row) > now else "Up")
             self.term.wait(lambda screen: lines(screen)[now] != shown[now])
         self.fail(f"the highlight never reached {row}")

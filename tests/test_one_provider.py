@@ -417,7 +417,8 @@ class OneProvider(unittest.TestCase):
     def test_job_rerun_defers_usage_collection_to_the_run_picker(self):
         lp = self.loop()
         state = {**lp.state, "state": "fail", "verdict": "FAIL", "rounds": 1,
-                 "round_summaries": [{}]}
+                 "round_summaries": [{}], "review": {"overridden": "its tests failed"},
+                 "done_when_failure": {"every": [["./export.sh", "no header"]]}}
         task_path = self.root / "task.md"
         task_path.write_text("---\nrepo: none\n---\n# Fixture\n\n## Done when\n```bash\ntrue\n```\n")
         rerun_dir = self.root / "rerun"
@@ -429,6 +430,7 @@ class OneProvider(unittest.TestCase):
             self.cfg["models"]["alpha"]["reviews_own_provider"] = reviews_own_provider
             task = {"name": "fixture", "task_file": str(task_path), "resume_attempted": True,
                     "review_override": "delta"}
+            state["branch"] = reviewer and "ak/fixture"     # a task of no repository has none
             job = {"opts": {"--review": reviewer}}
             with self.subTest(reviewer=reviewer, reviews_own_provider=reviews_own_provider), \
                     patch.object(staffing, "collect_usage", side_effect=AssertionError("no new probe")), \
@@ -443,6 +445,9 @@ class OneProvider(unittest.TestCase):
                                  ("beta", wanted or "gamma"))
                 self.assertNotIn("review_override", task)
                 self.assertTrue(task["rerun_attempted"])
+                self.assertEqual((rerun_dir / "task.md").read_text().split("## Starting point\n")[1],
+                                 "Previous attempt branch: ak/fixture\n" * bool(reviewer) + "Previous attempt ended "
+                                 "with: its tests failed; the done-when failed: `./export.sh` \u2014 no header\n")
 
     def test_job_start_keeps_explicit_reviewer_with_an_empty_override(self):
         directory = self.root / "run"

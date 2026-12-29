@@ -79,7 +79,7 @@ class NoFamilyWord(unittest.TestCase):
         term.wait("esc leave", bound=OPENS)
         term.keys("c")
         term.wait("› Opus 5.5")
-        term.keys("j", "j", "j")
+        term.keys(*"jjjjj")                     # past each harness's name and model
         term.wait("› Models")
         term.keys("Enter")
         term.wait("› Claude Code  Opus 5.5")

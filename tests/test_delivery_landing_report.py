@@ -54,6 +54,53 @@ class LandingFixture(unittest.TestCase):
 
 
 class LandingReport(LandingFixture):
+    def test_after_merge_only_counts_batches_on_this_line_in_the_last_day(self):
+        t, line = self.now - 600, self.line()
+        with self.connect() as db:
+            for start, end, outcome, batch in (
+                    (t, t + 120, "pass", 4), (t, t + 240, "fail", 5),
+                    ("bad", t + 30, "fail", 0), (t, None, None, 6), (t, t + 60, None, 7),
+                    (t - 86400, t - 86300, "pass", 500), (t, t + 86400, "fail", 500)):
+                self.add_dec(db, line, decision="behind", start=start, end=end, outcome=outcome, batch=batch)
+            self.add_dec(db, self.line("origin/elsewhere"), decision="behind", start=t, end=t + 10, batch=500)
+        for width in (40, 120):
+            out = self.run_cli(columns=width)
+            self.assertTrue(all(len(row) <= width and row == row.rstrip() for row in out.splitlines()), out)
+            flat = " ".join(out.split())
+            self.assertIn("Landing (last 24h) origin/main after merge 3 completed (1 pass, 2 fail); "
+                          "2 lacking outcome elapsed median 3m, p90 4m (n=2/3; 1 unknown) "
+                          "batch size 9 attempts covered, median 4.5, max 5 (n=2/3; 1 unknown)", flat)
+            self.assertIn("tests/test_slow.py", flat)
+            self.assertNotIn("\nretries", out)
+            for text in ("0 completed", "covered runs"):
+                self.assertNotIn(text, flat)
+
+    def test_before_and_after_merge_keep_separate_samples_retries_and_covered_runs(self):
+        t, line = self.now - 600, self.line()
+        with self.connect() as db:
+            self.add_dec(db, line, start=t, end=t + 10, outcome="over")
+            row = self.add_check(db, "fix-b", narrow=1, rerun=1, req=t, start=t + 120)
+            self.add_dec(db, line, "fix-b", members='["fix-b","fix-other"]', batch=2, decision="behind",
+                         start=t, end=t + 180, through=row)
+            self.add_dec(db, line, decision="probe", start=t)
+        flat = " ".join(self.run_cli().split())
+        self.assertIn("before merge 1 completed (0 pass, 0 fail, 1 over (known target)) "
+                      "elapsed median 10s, p90 10s (n=1) batch size 1 attempt covered, median 1, max 1 (n=1) "
+                      "retries 0 recorded", flat)
+        self.assertIn("after merge 1 completed (1 pass, 0 fail) elapsed median 3m, p90 3m (n=1) "
+                      "batch size 2 attempts covered, median 2, max 2 (n=1) other 1 probe", flat)
+        self.assertIn("covered runs 1 distinct run, 1 without a recorded live time "
+                      "per run Final passing check before merge (pass or over)", flat)
+
+    def test_unresolved_after_merge_without_completed_checks(self):
+        t, line = self.now - 600, self.line()
+        with self.connect() as db:
+            for outcome, end in (("short", t + 2), ("pass", "bad"), ("over", t + 3), (None, None)):
+                self.add_dec(db, line, decision="behind", start=t, end=end, outcome=outcome)
+        flat = " ".join(self.run_cli(columns=40).split())
+        self.assertIn("after merge 0 completed; 1 short (out of memory); 2 lacking outcome; "
+                      "1 unknown completion time", flat)
+
     def test_shared_batch_interleaving_other_branch_nested_widths_and_readonly(self):
         self.rig.git("checkout", "-q", "-b", "release"); self.rig.git("push", "-q", "-u", "origin", "release")
         self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")

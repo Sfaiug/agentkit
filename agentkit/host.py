@@ -1685,19 +1685,17 @@ def disk_use(path):
     only while its host has room, and stops the guest mid-write once it has none.  A folder
     the host shares through `virtiofs`, and WSL2's mount of the Windows drive its disk grows on
     (`_wsl_host_drive`), report that volume's free space: the disk has the least of its own free
-    space and each such mount's left.  Where a host has less than the disk, the disk is as large
-    as what it holds and that room, its reserved blocks no room it can use, so a fill reads as
-    on a disk of that size; elsewhere it reads as it says.
+    space and each such mount's left.  The disk is as large as what it holds and that room, as
+    `df` counts it: the blocks it reserves for root are no room ak can use.
     """
     readings = _injected()
     if readings is None:
         readings = _disk_readings(path)
-    total, used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("total", "used", "free"))
-    if None in (total, used, free):
+    used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("used", "free"))
+    if None in (used, free):
         return None
     hosts = [room for room in readings.get("virtiofs_free_mb") or () if _number(room) is not None]
-    room = min((free, *hosts))
-    return used, total if room >= free else used + room
+    return used, used + min((free, *hosts))
 
 
 def _disk_readings(path):
@@ -1731,8 +1729,8 @@ def _disk_readings(path):
                 hosts.append(shutil.disk_usage(share).free / mib)
             except OSError:
                 continue
-    return {"disk_total_mb": disk.total / mib, "disk_used_mb": disk.used / mib,
-            "disk_free_mb": disk.free / mib, "virtiofs_free_mb": hosts}
+    return {"disk_used_mb": disk.used / mib, "disk_free_mb": disk.free / mib,
+            "virtiofs_free_mb": hosts}
 
 
 def _wsl_host_drive():

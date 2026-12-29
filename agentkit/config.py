@@ -1057,7 +1057,7 @@ def add_model(cfg, entry, label, row=None):
         name = next(iter(running(now, entry["harness"], entry["model"])), None)
         if name is None:
             name = short_name(now, label, entry)
-            now["models"][name] = entry
+            bring_in(now, {name: entry})
             if row:
                 take_in(now, entry, row)
             model(now, name)
@@ -1114,6 +1114,40 @@ def _runs_on(cfg):
     entries = [*cfg["models"].values(), *(models.values() if isinstance(models, dict) else ())]
     return [(entry.get("provider"), entry["harness"]) for entry in entries
             if isinstance(entry, dict) and isinstance(entry.get("harness"), str)]
+
+
+def model_harnesses(cfg, stood=()):
+    """{harness: the login a model runs on there while none of its is kept} of each harness that
+    stands on `c`: each a login of the config's runs, by its own models, the shipped default's or
+    one taken out (removed_models), and one that lists providers whose own login, a free one,
+    went with its last model (drop_bare_free).  In `offered`'s order, one with no model behind
+    those it stood behind in `stood`, the page's last draw, else in the shipped default."""
+    runs, ran = {}, [was[:2] for was in _removed_models(cfg).values() if isinstance(was, list)
+                     and len(was) == 3 and all(isinstance(part, str) for part in was)]
+    for login, harness in [*_runs_on(cfg), *ran]:
+        if isinstance(login, str) and (login in cfg["providers"] or (
+                login == harness and harness in provider_hosts())):
+            runs.setdefault(harness, login)
+    order = list(dict.fromkeys(cfg["models"][name]["harness"] for name in offered(cfg)))
+    stood = [*stood, *(harness for _, harness in _runs_on({"models": {}})), *runs]
+    for at, harness in enumerate(stood):
+        if harness in runs and harness not in order:
+            order.insert(max((order.index(name) + 1 for name in stood[:at] if name in order),
+                             default=0), harness)
+    return {harness: runs[harness] for harness in order}
+
+
+def bring_in(cfg, entries, stood=()):
+    """`entries`, {name: entry} of one harness, in `cfg` after its harness's others, or with none
+    where its name stands in `stood`, else as model_harnesses has it, so no name changes places."""
+    stood = [*(stood or model_harnesses(cfg))]
+    harness, here = next(iter(entries.values()))["harness"], offered(cfg)
+    behind = stood[stood.index(harness) + 1:] if harness in stood else ()
+    held = [*cfg["models"].items()]      # one whose login is gone holds no place
+    runs = [entry["harness"] if name in here else None for name, entry in held]
+    at = (len(runs) - runs[::-1].index(harness) if harness in runs else
+          next((at for at, on in enumerate(runs) if on in behind), len(runs)))
+    cfg["models"] = dict([*held[:at], *entries.items(), *held[at:]])
 
 
 def provider_hosts():

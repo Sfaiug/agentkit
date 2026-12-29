@@ -3,9 +3,11 @@ tests, and only the go handed just the tests the first named failed those failed
 handed too those the first never ran, its failed and unrun tests.
 
 Offline: Sandbox HOME, a stand-in shell command driven through real `gate.run_done_when` with
-`chosen=True`, the gate log read as each go ends, before the check's text takes it.
+`chosen=True`, the gate log read as each go ends, before the check's text takes it. A clean first
+go also leaves what each of its tests took.
 """
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -15,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 from fixtures.sandbox import Sandbox
-from agentkit import config, gate, gitcall, history
+from agentkit import config, gate, gitcall, history, suite_times
 from agentkit import record as run_record
 
 ALONE, UNRUN = "its failed tests alone", "its failed and unrun tests"
@@ -80,6 +82,64 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
         self.assertIn(f"[exit 1]\n{gate.PASSED_WITH_UNRUN}\n{CHOSEN}\n", text)
         self.assertNotIn(gate.NEEDS_BEFORE, text)
         self.assertNotIn(ALONE, "\n".join(here))
+
+    def measured(self, script, *, kind="chosen", cmds=("exec bash suite.sh",), shard="1/1",
+                 only=("a", "b"), chosen=True):
+        """Whether the check of `script` passed, and what each go left as `selected`."""
+        (self.root / "suite.sh").write_text(script)
+        left, real = [], history.check
+
+        @contextmanager
+        def check(*args, **kwargs):
+            with real(*args, **kwargs) as ended:
+                yield ended
+                left.append(ended.get("selected", "absent"))
+
+        with patch.object(history, "check", check):
+            ok, _ = gate.run_done_when(
+                list(cmds), self.root, self.run_dir / "donewhen.log", set(), limit=30,
+                run_dir=self.run_dir, shard=shard, only=list(only),
+                checked=(self.run_dir, 1, kind, "a" * 40), chosen=chosen)
+        return ok, left
+
+    RAN = 'cp "$AK_ONLY" "$AK_RAN"\n'
+    A, B = (f"echo '{suite_times.passed(*each)}'\n" for each in (("a", 2), ("b", 5.4)))
+    CLEAN = RAN + A + "printf '%42000s\\n' .\n" + B
+
+    def test_each_clean_first_go_leaves_what_its_tests_took(self):
+        for _ in range(2):      # the same tree and command again is another check
+            self.assertEqual(self.measured(self.CLEAN), (True, [{"a": 2, "b": 5.4}]))
+        # the command's own header is no report
+        command = "exec bash suite.sh\n" + suite_times.passed("a", 9)
+        self.assertEqual(self.measured(self.CLEAN, cmds=[command]), (True, [{"a": 2, "b": 5.4}]))
+
+    def test_anything_but_a_clean_first_go_leaves_nothing(self):
+        once = "[ -e once ] || { touch once; %s; }\n"
+        for script, ok, goes in (
+                (self.CLEAN + 'echo a >"$AK_FLAKY"\n', True, 1),
+                (self.CLEAN + 'echo a >"$AK_NOT_THERE"\n', True, 1),
+                (self.CLEAN + 'echo c >>"$AK_RAN"\n', True, 1),
+                (self.CLEAN + self.A, True, 1),
+                (self.RAN + self.A + "echo 'PASS  b (fast)'\n", True, 1),
+                (self.CLEAN + "printf 'PASS  c (1.0s)'\n", True, 1),
+                (self.CLEAN + 'echo a >"$AK_FAILED"\n', False, 2),
+                (once % f"exit {gate.SUITE_BUSY}" + self.CLEAN, True, 2),
+                (once % 'cp "$AK_ONLY" "$AK_RAN"; echo a >"$AK_FAILED"; exit 1' + self.CLEAN,
+                 True, 3)):
+            with self.subTest(script=script), \
+                    patch.object(gate, "busy_turn", return_value=0):
+                (self.root / "once").unlink(missing_ok=True)
+                self.assertEqual(self.measured(script), (ok, ["absent"] * goes))
+
+    def test_other_checks_are_never_read(self):
+        with patch.object(suite_times, "selected") as read:
+            for other in ({"kind": "chosen-rest"}, {"shard": "1/2"}, {"chosen": False},
+                          {"cmds": ("exec bash suite.sh", "exec bash ./suite.sh")}):
+                with self.subTest(other=other):
+                    ok, left = self.measured(self.CLEAN, **other)
+                    self.assertTrue(ok)
+                    self.assertEqual(set(left), {"absent"})
+            read.assert_not_called()
 
 
 if __name__ == "__main__":

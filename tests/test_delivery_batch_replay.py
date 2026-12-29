@@ -1,4 +1,4 @@
-"""A new hold keeps only what the line could tell it when it began."""
+"""Landing decisions keep only what the line could tell them when they began."""
 
 from contextlib import closing
 import hashlib
@@ -188,6 +188,137 @@ class BatchReplay(Sandbox):
         expected = [("check", None, None, n, None, None)
                     for n in range(501 - batch_replay.LIMIT, 500)]
         estimate.assert_called_once_with([*expected, ("hold", None, None, 2, None, None)], 2, 600)
+
+
+class FocusPrediction(Sandbox):
+    HEAD, TREE, BASE = "a" * 40, "b" * 40, "c" * 40
+
+    def setUp(self):
+        super().setUp()
+        history.start_run("fix-api", repo="acme")
+        self.db = self.enterContext(closing(sqlite3.connect(history.path(), isolation_level=None, timeout=0)))
+        self.db.row_factory = sqlite3.Row
+        self.enterContext(patch.object(landing_history.time, "time", return_value=20))
+        self.db.executemany("INSERT INTO checks (run_id, tree, kind, exit, rerun, narrow, "
+                            "requested_at, started_at, finished_at) VALUES ('fix-api', ?, ?, 0, 0, 0, ?, ?, ?)",
+                            [(self.HEAD, "rules", 8, 9, 10), (self.HEAD, "done-when", 10, 11, 14)])
+
+    def latest(self):
+        return dict(self.db.execute("SELECT * FROM landing_decisions ORDER BY rowid DESC LIMIT 1").fetchone())
+
+    def start(self, head=HEAD, batch=ONE, decision="check", scratch=None):
+        return landing_history.check(self.root / "fix-api", {"waiting_on": {"line": "main"}},
+                                     {"tree_sha": self.TREE, "head_sha": head}, decision, batch,
+                                     shadow=(self.BASE, self.TREE, ("suite",)), scratch=scratch)
+
+    def check(self, **kwargs):
+        with self.start(**kwargs) as result:
+            row = self.latest()
+            self.assertIsNone(row["outcome"])
+            self.assertIsNotNone(row["verification_shadow"])
+            result.outcome = "fail"
+            return row.get("verification_focus_s")
+
+    def test_only_the_lone_run_on_this_head_predicts_before_dispatch(self):
+        for batch in (TWO, (["fix-web", "fix-api"], 1), (["fix-web"], 1)):
+            self.assertIsNone(self.check(batch=batch))
+        self.assertIsNone(self.check(decision="behind"))
+        self.assertIsNone(self.check(head="d" * 40))
+        self.assertNotIn("verification_focus_s", self.latest())
+        with self.start() as result:
+            self.assertEqual(self.latest()["verification_focus_s"], 6.)
+            self.db.execute("UPDATE checks SET exit=1")
+            result.outcome = "fail"
+        self.assertEqual((self.latest()["verification_focus_s"], self.latest()["outcome"]), (6., "fail"))
+        self.assertIsNone(self.check())
+        self.db.execute("UPDATE checks SET exit=0, requested_at=20, started_at=20, finished_at=20")
+        self.assertEqual(self.check(), 0.)
+        self.assertEqual([r[0] for r in self.db.execute(
+            "SELECT verification_focus_s FROM landing_decisions ORDER BY rowid")], [None] * 5 + [6., None, 0.])
+
+    def test_every_focused_row_must_be_clean_and_both_kinds_present(self):
+        self.db.execute("UPDATE checks SET kind='rules'")
+        self.assertIsNone(self.check())
+        self.db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=1")
+        self.db.execute("UPDATE checks SET kind='done-when' WHERE rowid=2")
+        self.assertEqual(self.check(), 8.)
+        for change in ("exit=1", "rerun=1", "narrow=1", "exit=NULL", "requested_at=0",
+                       "requested_at=10", "started_at=11", "finished_at=NULL", "finished_at=21",
+                       "finished_at=1e999", "started_at='invalid'"):
+            with self.subTest(change=change):
+                self.db.execute(f"UPDATE checks SET {change} WHERE rowid=3")
+                self.assertIsNone(self.check())
+                self.db.execute("DELETE FROM checks WHERE rowid=3")
+                self.db.execute("INSERT INTO checks SELECT * FROM checks WHERE rowid=1")
+
+    def test_bounded_seek_ignores_other_runs_and_never_loads_unrelated_clocks(self):
+        self.db.execute("ANALYZE checks")
+        self.db.execute("BEGIN")
+        self.db.executemany("INSERT INTO checks (run_id) VALUES (?)", ((f"older-{n}",) for n in range(5000)))
+        self.db.executemany("INSERT INTO checks (run_id, kind, tree, started_at) VALUES "
+                            "('fix-api', ?, ?, zeroblob(2000000))", [("rules", "d" * 40), ("landing", self.HEAD)])
+        self.db.commit()
+        focus, ticks, locks = landing_history._focus, [], []
+
+        def bounded(db, *args):
+            locks.append((db.in_transaction, db.execute("PRAGMA busy_timeout").fetchone()[0]))
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 10 ** 6)
+            db.set_progress_handler(lambda: ticks.append(1), 100)
+            try:
+                return focus(db, *args)
+            finally:
+                db.set_progress_handler(None, 0)
+
+        with patch.object(landing_history, "_focus", bounded):
+            self.assertEqual(self.check(), 6.)
+            for key in ("kind", "run_id, kind", "run_id COLLATE NOCASE"):
+                self.db.execute("DROP INDEX checks_run_id")
+                self.db.execute(f"CREATE INDEX checks_run_id ON checks({key})")
+                self.assertIsNone(self.check())
+        self.assertEqual(locks, [(True, 0)] * 4)
+        self.assertLess(len(ticks), 20)
+        self.db.execute("DROP INDEX checks_run_id")
+        insert = "INSERT INTO checks (run_id) VALUES ('fix-api')"
+        self.db.executemany(insert, [()] * 124)
+        self.assertEqual(self.check(), 6.)
+        self.db.execute(insert)
+        self.assertIsNone(self.check())
+
+    def test_only_the_unchanged_open_seal_can_receive_a_prediction_once(self):
+        self.db.execute(landing_history.SCHEMA)
+        self.db.execute("ALTER TABLE landing_decisions ADD COLUMN verification_shadow TEXT COLLATE NOCASE")
+        # A check inserted by the seal itself is beyond the original bound.
+        self.db.execute("CREATE TRIGGER later AFTER UPDATE OF verification_shadow ON landing_decisions "
+                        "BEGIN INSERT INTO checks SELECT * FROM checks WHERE rowid=1; END")
+        self.assertEqual(self.check(), 6.)
+        for change in ("after_check=after_check+1", "through_check=after_check", "finished_at=20",
+                       "head_sha='other'", "verification_shadow=upper(verification_shadow)",
+                       "verification_focus_s=7"):
+            with self.subTest(change=change):
+                self.db.execute("CREATE TRIGGER race AFTER UPDATE OF verification_shadow ON landing_decisions "
+                                f"BEGIN UPDATE landing_decisions SET {change} WHERE rowid=NEW.rowid; END")
+                self.assertEqual(self.check(), 7 if change == "verification_focus_s=7" else None)
+                self.db.execute("DROP TRIGGER race")
+
+    def test_failure_keeps_the_forecast_and_stops_still_propagate(self):
+        self.db.execute(landing_history.SCHEMA)
+        self.db.execute("CREATE TRIGGER refuse BEFORE UPDATE OF verification_focus_s ON landing_decisions "
+                        "BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        with patch.object(landing_history, "_forecast", return_value=("{}", ("one.py",))):
+            with self.start(scratch=self.root) as result:
+                self.assertEqual(result.sample[-1], ("one.py",))
+                self.assertIsNotNone(self.latest()["verification_shadow"])
+                result.outcome = "fail"
+            row = self.latest()
+            self.assertEqual((row["verification_forecast"], row["outcome"]), ("{}", "fail"))
+            self.assertNotIn("verification_focus_s", row)
+            self.db.execute("DROP TRIGGER refuse")
+            self.assertEqual(self.check(scratch=self.root), 6.)
+        with (patch.object(landing_history, "_focus", side_effect=record.StopRequested),
+              self.assertRaises(record.StopRequested)):
+            self.check()
+        self.assertIsNone(self.latest()["outcome"])
+        self.assertIsNotNone(self.latest()["verification_shadow"])
 
 
 class RepairSignals(Sandbox):

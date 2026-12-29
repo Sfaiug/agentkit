@@ -209,6 +209,7 @@ class FollowupRule(unittest.TestCase):
         output, flake = self.gate()
         self.lp.once = ["fixture check"]
         with patch.object(gitcall, "git", return_value="abc123"), \
+                patch.object(gitcall, "commit_identity", return_value=dict(head_sha="abc123", tree_sha="tree")), \
                 patch.object(gitcall, "git_out", return_value=(0, "")), \
                 patch.object(gate, "run_done_when", return_value=(True, output)):
             self.assertTrue(run.final_check(self.lp, "origin/main"))

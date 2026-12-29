@@ -84,10 +84,9 @@ class DeferredChecks(unittest.TestCase):
 
     def test_reviewer_body_lists_each_deferred_command_and_explanation(self):
         prompt = self.reviewer_prompt(("bash tests/smoke.sh", "python3 tests/test_extra.py"))
-        first = "runs once at landing on the commit to be merged: bash tests/smoke.sh"
-        second = ("runs once at landing on the commit to be merged: "
-                  "python3 tests/test_extra.py")
-        sentence = ("These run at landing; their absence here is by design "
+        first = "runs after a passing review: bash tests/smoke.sh"
+        second = "runs after a passing review: python3 tests/test_extra.py"
+        sentence = ("These run after a passing review; their absence here is by design "
                     "and is never a finding.")
         self.assertIn(first, prompt)
         self.assertIn(second, prompt)
@@ -99,7 +98,7 @@ class DeferredChecks(unittest.TestCase):
 
     def test_review_without_deferred_commands_adds_no_deferred_note(self):
         prompt = self.reviewer_prompt()
-        self.assertNotIn("runs once at landing", prompt)
+        self.assertNotIn("runs after a passing review", prompt)
         self.assertNotIn("Their absence here is by design", prompt)
 
     def test_reviewer_preambles_explain_deferred_commands(self):
