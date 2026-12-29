@@ -119,6 +119,23 @@ class ScratchWithWorkers(Sandbox):
             listed.assert_called_once_with(self.tmp)
         self.assertTrue(root.is_symlink())
 
+    def test_scratch_walk_stops_if_root_becomes_a_link_between_sessions(self):
+        first = self.scratch(None, "sess-ended", "a")
+        self.scratch(None, "sess-gone", "b")
+        root = first.parents[1]
+        self.now += DAY + 3600
+        why, entries = claude.tmp_rule({})(root, self.now, set(), top=True)
+        self.assertIsNone(why)
+        self.assertEqual(next(entries)["path"], str(first))
+
+        target = self.root / "other"
+        (target / "b" / "unrelated").mkdir(parents=True)
+        root.rename(self.root / "saved")
+        root.symlink_to(target)
+        with patch.object(gc, "tmp_listdir", wraps=gc.tmp_listdir) as listed:
+            self.assertEqual(list(entries), [])
+            listed.assert_not_called()
+
     def test_gone_sessions_go_while_a_headless_worker_runs(self):
         live_seat = self.scratch(self.seat_cwd, "sess-seat")
         live_worker = self.scratch(self.worker_cwd, "sess-worker")
