@@ -1338,7 +1338,7 @@ def _asked(session, event, answer):
     """Does what an event asks still stand, read under `outbox_lock` before it goes out late?
     A sole legacy SQLite question (`sole_question`) while the card decision `answer`, read off
     that lock, names that sole question too: not where it names another or none was read.
-    Native forms (`form_ids`) a minute after a look last found one in their conversation's list:
+    Native forms (`form_ids`) a minute after a look last found one in any of the seat's lists:
     not while none is published, and OSError where unreadable, so a later retry reads it again.
     A queue's as `_queue_asked` reads it."""
     if sole := _sole_question(event):
@@ -1350,7 +1350,7 @@ def _asked(session, event, answer):
     found = watch._stamp(shown.get("word_since")) or 0 if shown.get("word") == "needs you" else now
     return any(isinstance(form, dict) and form.get("id") in event["form_ids"]
                and not any(0 <= now - since < CARD_WAIT for since in (found, watch._stamp(form.get("at")) or 0))
-               for form in (seat and seat[0].forms(*seat[1:])) or ())
+               for form in (seat and (seat[0].forms(*seat[1:3], "every") or seat[0].forms(*seat[1:]))) or ())
 
 
 def _queue_settled(card):
@@ -1591,8 +1591,11 @@ def _replaced(session, card, answer, *, pending_sole=True, notice=None):
     """
     from . import watch
     event = _read_event(_card_key(card["episode"])) or {}
-    if event.get("form_ids") and (forms := _form_ids(answer)):
-        return set(event["form_ids"]).isdisjoint(forms)
+    forms, aside, shown = _form_ids(answer), answer.get("aside") or (), card.get("displayed")
+    asked = event.get("form_ids") or watch._question_ids(isinstance(shown, dict) and shown.get("ids"))
+    # One left open in another tab shares neither its alert nor its minute with any other need.
+    if event.get("form_ids") and forms or (event or asked) and not {*asked, *forms}.isdisjoint(aside):
+        return set(asked).isdisjoint(forms)
     if (prev := _sole_question(event)) and (cur := _sole_question(answer)):
         if prev[:2] != cur[:2] or prev[2] == cur[2]:
             return False
@@ -1675,6 +1678,9 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
             for field in DELIVERED:
                 if field in answer:
                     event[field] = answer[field]
+            took, aside = card.get("delivered_form") or (), [q for q in answer.get("aside", ()) if q not in forms]
+            if forms and (left := [q for q in took if q in aside]):     # taken already, they stay known (`_carry_card`)
+                event["current_form"] = [*event.get("current_form", [q for q in took if q in forms]), *left]
             _write_event(event)
         card["sent"] = True
         if kind == "done" and event.get("completion"):
@@ -1688,7 +1694,7 @@ def _send_card(session, kind, card, answer, completion=None, *, hold=False, rech
                 enabled = channels.settings()[kind]
             if enabled and not already:
                 if terminal_notice(session, title(kind, session)) is True and terminal_queue:
-                    card["terminal_queue"] = terminal_queue
+                    card["terminal_queue"] = [*terminal_queue, *(q for q in aside if isinstance(prior, list) and q in prior)]
                     with suppress(OSError):
                         _card_write(session, card)
         elif _dropped(event, session) or _asked(session, event, answer) is False:

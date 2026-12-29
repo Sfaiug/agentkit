@@ -512,7 +512,7 @@ class OpencodeLiveQuestions(Sandbox):
             notify._card_write(SEAT, {**notify._card_read(SEAT), "sent": False})
             unavailable()
             self.assertEqual((self.look(CLIPPED)["reason"], self.card_pass(), retry()), ("Which color?", [CARD] * 4, [CARD] * 4))
-        forms.write_text(listed)
+        forms.write_text(json.dumps({SESSION: [], "every": json.loads(listed)[SESSION]}))     # open still, in a tab it left
         self.status = "delivered"
         self.assertEqual((retry(), retry()), ([CARD] * 5, [CARD] * 5))
         # One that cannot be read is no proof SQLite's leftover part asks anything.
@@ -576,6 +576,16 @@ class OpencodeLiveQuestions(Sandbox):
             check(posts, color)
         notify._card_write(SEAT, dict(notify._card_read(SEAT), delivered_form=[color["id"], color["at"]]))   # an older ak's
         check(15, color, opened=shape), check(15, color)
+        # A tab the seat left asks on: alerted once, and behind whatever else needs its owner.
+        left = dict(shape, id="frm_left", text="Which edge?")
+        listed = lambda *own: forms.write_text(json.dumps({SESSION: own, "every": [*own, left]}))
+        for posts, late, *own in (16, []), (17, [], size), (17, []), (18, [shape], size), (18, []), (18, [], size), (18, []), (19, [], shape), (19, []):
+            for _ in range(2):
+                listed(*own), (got := self.look(CLIPPED)), listed(*own, *late), (sent := self.card_pass())
+            self.assertEqual((got["reason"], bool(got.get("in_turn")), sent), ([*own, left][0]["text"], not own, [CARD] * posts))
+        with patch.object(watch.time, "time", return_value=self.now), notify.session_lock(SEAT):
+            notify._said(SEAT, "needs", "Which port?")
+        self.assertEqual([len(self.card_pass(advance=wait)) for wait in (0, 59, 1)], [19, 19, 20])
 
     def test_form_read_error(self):
         """A sole form Discord took, seen again after its list was unread, is no news, whatever its
