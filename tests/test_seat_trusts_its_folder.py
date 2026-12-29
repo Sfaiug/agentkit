@@ -515,22 +515,27 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 self.assertFalse(dir_target.exists())
 
         # A concurrent rename can make Linux count links twice in one lookup.
-        # Resolve ordinary opens one link at a time so all 40 links exercise
-        # exclusive creation even when the host is busy.
+        # Only shortcut ordinary opens of these exact links. An extra link
+        # in the launch path would exceed Linux's limit even on an idle host.
         cfg.unlink()
+        links = {}
         link = cfg
         for i in range(40):
-            link.symlink_to(f"version-{i}")
-            link = link.with_name(f"version-{i}")
+            name = f"version-{i}"
+            links[link] = name
+            link.symlink_to(name)
+            link = link.with_name(name)
 
         def open_chain(target, flags, *args):
-            if not flags & (os.O_CREAT | os.O_NOFOLLOW):
-                target = os.path.realpath(target)
+            if not flags & (os.O_CREAT | os.O_NOFOLLOW) and Path(target) in links:
+                target = link
             return real_open(target, flags, *args)
 
         with patch.object(codex.os, "open", open_chain):
             self.codex_launch()
-        self.assertEqual(cfg.resolve(), link.resolve())
+        for path, name in links.items():
+            self.assertEqual(os.readlink(path), name)
+        self.assertTrue(stat.S_ISREG(link.lstat().st_mode))
         self.assertEqual(tomllib.loads(link.read_text())["projects"][self.here],
                          {"trust_level": "trusted"})
 
