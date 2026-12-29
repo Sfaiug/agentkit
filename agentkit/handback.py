@@ -268,6 +268,10 @@ def _publish(result, raw, text, added=""):
     if re.sub(rb"\r\n?", b"\n", raw) == text.encode():
         with result.open("ab") as fh:
             fh.write(_as_saved(added).encode())
+        if added:
+            # Appending in place leaves the directory mtime alone; undated old-run expiry reads it.
+            with suppress(OSError):
+                os.utime(result.parent)
     else:
         orch.replace_file(result, _as_saved(text + added).encode())
 

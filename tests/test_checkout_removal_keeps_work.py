@@ -654,6 +654,62 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertTrue(linked_dir.is_dir())
         self.assertFalse(outside.exists())
 
+    def test_undated_run_survives_a_seat_notice_appended_after_planning(self):
+        delivery = gc.handback.delivery_lock
+        for automatic in (False, True):
+            for mode in ("after-plan", "existing-recovery", "unchanged-mtime", "during-delivery-lock",
+                         "first-delivery-lock"):
+                with self.subTest(automatic=automatic, mode=mode):
+                    directory, wt, state = self.checkout(
+                        f"notice-{mode}-{automatic}", started_at=None, finished_at=None,
+                        handed_back=False, launched_session=None)
+                    if mode != "first-delivery-lock":
+                        gc.handback.save_result(directory, "prior")
+                    if mode == "existing-recovery":
+                        with record.recovery_lock(directory):
+                            pass
+                    self._age_dir(directory, 34 * DAY)
+                    plan = [item for item in gc.gc_plan(automatic=automatic)
+                            if item.get("run") == str(directory)]
+                    self.assertEqual([item["kind"] for item in plan], ["old-run"])
+
+                    def save_notice():
+                        gc.handback.save_result(directory, notices=["new handback notice"])
+
+                    if mode == "unchanged-mtime":
+                        stamp = directory.stat().st_mtime_ns
+                        with patch.object(os, "utime", side_effect=OSError):
+                            save_notice()
+                        self.assertEqual(directory.stat().st_mtime_ns, stamp)
+                    elif mode in ("after-plan", "existing-recovery"):
+                        save_notice()
+
+                    raced = []
+
+                    def append_before_lock(path, *args, **kw):
+                        if path == directory and not raced and mode in ("during-delivery-lock", "first-delivery-lock"):
+                            raced.append(True)
+                            with patch.object(gc.handback, "delivery_lock", delivery):
+                                save_notice()
+                        return delivery(path, *args, **kw)
+
+                    with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                            patch.object(gc, "gc_due", return_value=True), \
+                            patch.object(gc.handback, "delivery_lock", append_before_lock):
+                        removed = self._auto_gc() if automatic else gc.gc(lambda _: None)
+                    self.assertEqual(removed, [])
+                    result = directory / "result.md"
+                    self.assertIn("new handback notice", result.read_text())
+                    self.assertEqual(record.read_state(directory)["run_id"], directory.name)
+                    self.assertTrue(wt.is_dir())
+                    self.assertEqual(self.git(self.repo, "rev-parse", state["branch"]), state["base_sha"])
+                    if mode in ("after-plan", "existing-recovery"):
+                        # A fresh pass also spares the run whose notice was just saved.
+                        with patch.object(gc, "gc_due", return_value=True):
+                            self.assertNotIn(str(directory),
+                                             self._auto_gc() if automatic else gc.gc(lambda _: None))
+                        self.assertIn("new handback notice", result.read_text())
+
     def mixed_edit(self, wt):
         (wt / "tracked.txt").write_text("only in index\n")
         self.git(wt, "add", "tracked.txt")
