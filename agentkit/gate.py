@@ -1625,6 +1625,7 @@ class _GateHold:
         self.files, self.slots, self.context = files, slots, context
         self.pieces, self.more, self.queued, self.cost = pieces or len(slots), more, queued, cost
         self.idle, self.waiting, self.uneven, self.shown = list(slots), 0, False, False
+        self.looks = set()    # turns whose grant answers for no further piece (`take`)
         # A turn a piece gives back wakes the piece taking at once, not at the next poll.
         self.lock, self.taking, self.queue = threading.Condition(), threading.Lock(), ExitStack()
 
@@ -1636,6 +1637,7 @@ class _GateHold:
             # The costs lock itself can take the last descriptor.
             with host.pinned_cgroup(), _place_costs():
                 self.cost = cost
+                self.looks.update(self.slots)    # granted at another price
                 for slot in self.slots:
                     _say_cost(slot, cost)
             freed, self.pieces = self.more(self.slots, len(self.idle), cost)
@@ -1655,12 +1657,13 @@ class _GateHold:
         at once to the next holder in rank.  The place in line lasts from one piece to the next
         while any is wanted: given up between two, a check behind it took a turn they waited for.
         Beside a piece of its own it takes an idle turn only while CPU and memory still fit
-        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. While every other holder
-        still counts the turn's price (`_held_cost`), the count that granted it stands and it asks
-        for neither: with half a minute each, the last of 11 started after five. It waits for room without
-        joining the host's line, since it already holds a turn. The next piece looks once this one
-        has its turn, as a piece shows its threads only in a later look.  A turn joining mid-suite, or
-        one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
+        one more piece (`_piece_fits`), a free core only until `CORE_WAIT`. The first piece on a
+        turn asks for neither while every other holder still counts the turn's price (`_held_cost`),
+        as the count that granted it stands: with half a minute each, the last of 11 started after
+        five. A later one asks, as the mtime then dates the last piece, not the grant. It waits for
+        room without joining the host's line, since it already holds a turn. The next piece looks
+        once this one has its turn, as a piece shows its threads only in a later look.  A turn
+        joining mid-suite, or one left idle for room, leaves the suite's pieces at once `uneven`.  A taker that exits
         without claiming a turn sheds any idle surplus before releasing `taking`, retaining one
         turn for the suite.
         A turn tries `claims`, which a stop check may hold, then `.heavy-costs`, waiting for either
@@ -1686,7 +1689,8 @@ class _GateHold:
                         running, busy = len(self.slots) - len(self.idle), None
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         granted = (_stamp(self.idle[-1])
-                                   if idle and cost and self.stamp and _measured(cost) else None)
+                                   if idle and cost and self.stamp and _measured(cost)
+                                   and self.idle[-1] not in self.looks else None)
                         if idle and (looked or not cost or not running
                                      or granted is not None and _unseen(granted, time.time())):
                             with ExitStack() as held:
@@ -1705,6 +1709,7 @@ class _GateHold:
                                 if not busy:
                                     if claim():
                                         slot = self.idle.pop()
+                                        self.looks.add(slot)
                                         if self.stamp:
                                             with suppress(OSError):
                                                 os.utime(slot.fileno())    # its piece starts now

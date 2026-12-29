@@ -73,6 +73,15 @@ class SiblingMemory(unittest.TestCase):
                     pieces = [hold.take(lambda: wait.called) for _ in range(4)]
                 self.assertEqual((4 - pieces.count(None), hold.uneven), (start, not start))
 
+    def test_a_grant_answers_for_one_piece_at_its_own_price(self):
+        for name, spend in (("a short piece ended", lambda hold: hold.give(hold.take(lambda: False))),
+                            ("a new price", lambda hold: hold.suite((1, 600)))):
+            with self.subTest(name), self.running() as (hold, _):
+                reserve.age_turns(hold, 0)
+                spend(hold)
+                with patch.object(hold.lock, "wait") as wait:
+                    self.assertIsNone(hold.take(lambda: wait.called))
+
     def test_recheck_without_waiting_when_one_of_two_siblings_finishes(self):
         with self.running() as (hold, first):
             self.sample(free=3500, cpu_wanted=0)
