@@ -37,7 +37,7 @@ from . import land as landing
 from . import record as run_record
 
 _GATE_HELD = threading.local()     # the gate turn this thread holds now, if any
-# This claim's gate and what its relief is judged by: places ahead, CPUs, a pinned load or a launch.
+# This claim's gate and what its relief is judged by: places ahead, CPUs, a launch or a cheap probe.
 _REFUSAL = threading.local()
 _CPU_RETRY_ENV = "AK_SLOT_CPU_DEADLINE"  # a front pickup's wait, named as the code it moves from wrote it
 
@@ -807,7 +807,7 @@ def _gates_admit(state, readings, is_first, holders):
         reason, kind = _wait_reason(readings, minimum, maximum, peak, frozen, starting)
         # The kernel's load average tells nothing of a frozen run or an injected load.
         if kind == "load" and not frozen and host._injected() is None:
-            _REFUSAL.bound = maximum
+            _REFUSAL.probe = functools.partial(_load_state, maximum)
     else:
         reason, kind = _wait_reason(readings, minimum, 0, peak, starting=starting)
     cpu_exempt = None
@@ -825,6 +825,8 @@ def _gates_admit(state, readings, is_first, holders):
     if reason:
         if kind in MEMORY_KINDS:
             _REFUSAL.bound = _relief(readings, minimum, peak, growing)
+            if kind == "memory" and _REFUSAL.bound is None and host._injected() is None:
+                _REFUSAL.probe = functools.partial(_memory_state, minimum, peak, starting)
         admitted = _held(state, reason, kind)
     elif (task_reason := _task_room_reason(readings, holders))[0]:
         task_blocked, admitted = True, _held(state, *task_reason)
@@ -991,30 +993,41 @@ def _load_state(maximum):
     return "wake" if load <= maximum else "busy"
 
 
+def _memory_state(minimum, peak, starting):
+    """Only the physical gates, priced as they were at refusal. Missing data cannot signal relief."""
+    free = host.memory_mb("MemAvailable")
+    if not host._usable_mb(free):
+        return None
+    readings = {"free_mb": free}
+    if (_free_reason(readings, minimum, starting, peak)[0]
+            or _overlap_reason(readings, minimum, peak, starting)[0]):
+        return "busy"
+    return "wake"
+
+
 def _can_probe():
     return run_record.finite_number(SLOT_POLL) and SLOT_POLL > 0 and waiter.PROBE_PARTS > 1
 
 
 def _sleep_poll(kind, bound):
-    """Sleep up to SLOT_POLL; after a front refusal for CPU or load, given with the `bound` its
-    relief is judged by, look per step and return the poll's deadline once it may have eased.
-    One for memory, given with the launch in its way (`_relief`), sleeps until that ages out."""
-    if not (run_record.finite_number(bound) and bound > 0 and _can_probe()):
+    """Return the poll deadline on early relief. A known reservation expiry takes precedence
+    over probing for available memory, which like load and CPU is sampled once per step."""
+    probe = bound if callable(bound) else None
+    if not (_can_probe() and (probe or run_record.finite_number(bound) and bound > 0)):
         return time.sleep(SLOT_POLL)
-    if kind in MEMORY_KINDS:
+    if not probe and kind in MEMORY_KINDS:
         deadline = time.monotonic() + SLOT_POLL
         # The wall clock ages a launch and may drift from the one slept by: ask it again.
         while (left := min(STARTING - (time.time() - bound), deadline - time.monotonic())) > 0:
             time.sleep(left)
         return deadline if time.monotonic() < deadline else None
-    on_load = kind == "load"
-    t0, before, t1 = time.monotonic(), None if on_load else host.idle_reading(), time.monotonic()
+    t0, before, t1 = time.monotonic(), None if probe else host.idle_reading(), time.monotonic()
     deadline, step = t0 + SLOT_POLL, SLOT_POLL / waiter.PROBE_PARTS
-    if on_load or _valid_idle(before):
+    if probe or _valid_idle(before):
         for _ in range(waiter.PROBE_PARTS - 1):
             if deadline - t1 <= step:
                 break
-            if on_load:
+            if probe:
                 time.sleep(step)
                 used = waited = None
             else:
@@ -1024,12 +1037,12 @@ def _sleep_poll(kind, bound):
             t2 = time.monotonic()
             if not t1 < t2 < deadline:
                 break
-            after, t3 = _load_state(bound) if on_load else host.idle_reading(), time.monotonic()
-            verdict = after if on_load else _cpu_idle_state(
+            after, t3 = probe() if probe else host.idle_reading(), time.monotonic()
+            verdict = after if probe else _cpu_idle_state(
                 before, after, bound, step, SLOT_POLL, t2 - t1, t3 - t0)
             if t3 >= deadline or verdict is None:
                 break
-            if (verdict == "wake" or not on_load and verdict == "busy"
+            if (verdict == "wake" or not probe and verdict == "busy"
                     and run_record.finite_number(used) and run_record.finite_number(waited)
                     and 0 <= waited <= used and used > 0):
                 return deadline
@@ -1178,12 +1191,12 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 wait_kind = "count"
                 behind = False
             first_poll = False
-            _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.ahead = None
+            _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.probe = _REFUSAL.ahead = None
             try:
                 admitted = claim_slot(state)
             finally:
-                refusal, bound, ahead = _REFUSAL.kind, _REFUSAL.bound, _REFUSAL.ahead
-                _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.ahead = None
+                refusal, bound, ahead = _REFUSAL.kind, _REFUSAL.probe or _REFUSAL.bound, _REFUSAL.ahead
+                _REFUSAL.kind = _REFUSAL.bound = _REFUSAL.probe = _REFUSAL.ahead = None
             if admitted:
                 run_record.save_state(run_dir, state)
                 break
