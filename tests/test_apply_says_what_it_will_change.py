@@ -116,6 +116,12 @@ class ApplySaysWhatItWillChange(Sessions):
         self.click(row, mark, nth)
         self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith(row)] == [ticked])
 
+    def enter(self):        # apply to the one session, and back to new seats' page
+        self.term.keys("Enter")
+        self.term.wait("1 session updated")
+        self.term.keys("Escape")
+        self.term.wait("a apply to current sessions")
+
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
         akconfig.write(self.home, MODELS, **marks)
@@ -139,10 +145,7 @@ class ApplySaysWhatItWillChange(Sessions):
         self.opus("□", 0, 2)            # Opus orchestrates and builds
         self.term.keys("a")
         self.term.wait("■ orchestrates › ■ builds   □ reviews")
-        self.term.keys("Enter")         # changes its builders alone
-        self.term.wait("1 session updated")
-        self.term.keys("Escape")
-        self.term.wait("a apply to current sessions")
+        self.enter()                    # changes its builders alone
         self.opus("■", 0, 1)            # orchestrates put back
         self.opus("□", 1, 2)            # and Opus reviews
         self.term.keys("a")
@@ -157,10 +160,7 @@ class ApplySaysWhatItWillChange(Sessions):
                 self.opus(*click)
             self.term.keys("a")
             self.term.wait("■ orchestrates   □ builds   □ reviews")
-            self.term.keys("Enter")
-            self.term.wait("1 session updated")
-            self.term.keys("Escape")
-            self.term.wait("a apply to current sessions")
+            self.enter()
         page, self.term = self.term, models_page(self, self.home, "acme-a", env={"NO_COLOR": "1"})
         self.term.wait("acme-a · models")       # in another window its owner moves it to Opus
         self.click("Opus 5.5 ", "○")
@@ -171,6 +171,37 @@ class ApplySaysWhatItWillChange(Sessions):
         self.opus("□", 2, 1)
         self.term.keys("a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def test_a_role_changed_in_apply_alone_is_not_ticked_again(self):
+        self.up({"acme-a": {"model": "fable", "record": CALM}})
+        self.term.keys("a")
+        self.term.wait("■ orchestrates   □ builds   □ reviews")
+        self.opus("□", 0, 1)
+        self.opus("■", 0, 1, "Fable 5.1 ")
+        self.term.wait("→ Opus 5.5")
+        self.enter()                    # acme-a gets Opus, new seats keep Fable
+        self.opus("□", 2, 1)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   □ builds › ■ reviews")
+
+    def test_a_builder_an_enter_gave_is_taken_back_beside_one_its_owner_added(self):
+        self.up({"acme-a": {"model": "fable", "record": {
+            **CALM, "workers": ["fable"], "reviewers": ["astra"]}}}, own=False)
+        self.opus("□", 1, 1)
+        self.term.keys("a")
+        self.term.wait("□ orchestrates › ■ builds   □ reviews")
+        self.enter()
+        page, self.term = self.term, models_page(self, self.home, "acme-a", env={"NO_COLOR": "1"})
+        self.term.wait("acme-a · models")
+        self.click("6 Astra ", "□", 0)
+        self.term.wait(lambda _: "astra" in self.records()["acme-a"]["workers"])
+        self.term = page
+        self.opus("■", 0, 0)            # Opus moves from builds
+        self.opus("□", 2, 1)            # to reviews
+        self.term.keys("a")
+        self.term.wait("□ orchestrates   ■ builds › ■ reviews")
+        self.enter()
+        self.assertEqual(self.records()["acme-a"]["workers"], ["fable", "astra"])
 
 
 class TheWords(unittest.TestCase):

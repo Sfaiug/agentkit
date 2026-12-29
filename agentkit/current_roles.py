@@ -167,8 +167,32 @@ def noted(cfg, before, after):
 
 def differing(cfg, one, other, was=None):
     """The roles two drafts show differently in any order, as Apply gives none; `one` over config `was` if given."""
-    shown = lambda cfg, record, role: [*map(set, _shown(cfg, record, role))]
-    return {role for role in config.ROLE_EFFORTS if shown(was or cfg, one, role) != shown(cfg, other, role)}
+    return {role for role in config.ROLE_EFFORTS if _held(was or cfg, one, role) != _held(cfg, other, role)}
+
+
+def _held(cfg, record, role):
+    """What `_shown` lists, in no order: a mark as its pair, a model to continue with as its name."""
+    return {one for part in _shown(cfg, record, role) for one in part}
+
+
+def remembered(cfg, role, before, after, marks=()):
+    """`marks`, {mark: whether an Enter left it on}, once one made a session's record `before` `after`.  Only
+    what new seats' settings say too: what Apply's own draft alone gave is that session's to keep."""
+    had, has, new = (_held(cfg, one, role) for one in (before, after, cfg["defaults"]))
+    moved = had ^ has
+    if role == "orchestrator" and any(isinstance(one, tuple) for one in (moved & has) - new):
+        return {}
+    return {**{one: on for one, on in dict(marks).items() if one not in moved},
+            **{one: one in has for one in moved if (one in has) == (one in new)}}
+
+
+def owed(cfg, role, left, now, marks):
+    """Whether a session has one of `marks` (`remembered`) still as an Enter left it and new seats' settings
+    otherwise.  Its orchestrator is one pick: another than the Enter `left` is its owner's own."""
+    if role == "orchestrator" and _shown(cfg, left, role)[0] != _shown(cfg, now, role)[0]:
+        return False
+    has, new = _held(cfg, now, role), _held(cfg, cfg["defaults"], role)
+    return any(on == (one in has) != (one in new) for one, on in marks.items())
 
 
 def either(cfg, original, draft, selected, after=None):
