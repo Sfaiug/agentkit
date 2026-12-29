@@ -4507,13 +4507,13 @@ def _model_folded(places, mine):
     return len(mine) >= 4 and not places[mine[0]][1]
 
 
-def _role_lined(places, shows, was, here, column, act, top, page):
-    """Take the next role on the page just drawn before accepting matrix_key's page or row
-    change. Once past the roles (page is None), let it turn back or leave the row."""
+def _role_lined(places, shows, was, here, column, act, top, first, on_page):
+    """Take the next role before accepting matrix_key's page or row change. When the wheel
+    has hidden the current role, ↓ still takes the next one and ↑ turns back to it."""
     if not (way := {"up": -1, "k": -1, "down": 1, "j": 1}.get(act)):
         return here, column, top
     for row in (was, here):
-        if row[0] != "model" or row == was and page is None:
+        if row[0] != "model" or row == was and way < 0 and not on_page:
             continue
         mine = [line for line, (at, _) in places.items() if at == row]
         if not _model_folded(places, mine):
@@ -4522,7 +4522,7 @@ def _role_lined(places, shows, was, here, column, act, top, page):
         for role in shows[row[1]][::way]:
             if role < 3 and (row != was or (role - column % 3) * way > 0):
                 # The name takes the top line, even on a page turned down to `in use`.
-                return row, role + (3 if column >= 3 else 0), min(page if row == was else top, mine[role])
+                return row, role + (3 if column >= 3 else 0), min(first if row == was else top, mine[role])
     return here, column, top
 
 
@@ -5598,7 +5598,7 @@ def _config_matrix(cfg, keyboard, session, selected, providers, born, hub, sheet
                                             decorate=keep_in_use if in_use else None,
                                             wake=hub.fd, beside=listed and drop_list.BESIDE)
         column = opened[1] if here[0] == "effort" else column if clicked is None else clicked
-        here, column, top = _role_lined(places, shows, was, here, column, act, top, first if on_page else None)
+        here, column, top = _role_lined(places, shows, was, here, column, act, top, first, on_page)
         if act is None:
             here = was if here == drop_list.BESIDE else here    # the pointer off an open list
             hub.drain()               # the warm server's word, if one woke it, taken

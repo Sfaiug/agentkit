@@ -68,13 +68,28 @@ week = {"name": "weekly_all", "used": 25, "window_secs": 604800}
         self.assertRegex(screen.through(UP * 9)[2], r"Claude .*75% left")
         screen.leave()
 
+    def test_down_takes_the_next_role_even_when_the_wheel_hid_the_current_one(self):
+        for rows, keys, role, cell in ((11, b"", "builds", "■"), (12, DOWN + RIGHT, "reviews", "max")):
+            with self.subTest(rows=rows):
+                screen = self.screen(rows, WIDE, WIDE)
+                screen.frame()
+                turned = screen.through(keys + b"\x1b[<65;5;5M")
+                self.assertIsNone(turned.lit, turned)
+                self.assertIn("› Fable 5.1", turned)
+                lines = screen.through(DOWN)
+                self.assertTrue(lines[2].startswith("› Fable 5.1"), lines)
+                self.assertEqual(lines.lit, (3, cell), lines)
+                self.assertEqual(lines[3].split()[0], role)
+                screen.leave()
+
     def test_a_press_turns_the_page_to_the_status_on_its_own_line(self):
         screen = self.screen(12, WIDE, WIDE)
         screen.frame()
         self.check_page(screen.through(DOWN * 2 + RIGHT), (5, "max"), "› Fable 5.1",
                         "orchestrates ▒ xhigh in use", "builds ■ low, high – max", "reviews ■ low, high – max")
         self.check_page(screen.through(DOWN), None, "› Fable 5.1", "in use", "Opus 5.5", "orchestrates ○")
-        self.assertIn("› Opus 5.5", screen.through(DOWN))
+        self.assertEqual(screen.through(UP).lit, (5, "max"))
+        self.assertIn("› Opus 5.5", screen.through(DOWN * 2))
         for role in ("reviews", "builds", "orchestrates"):
             lines = screen.through(UP)
             self.assertIn("› Fable 5.1", lines)
