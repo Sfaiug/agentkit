@@ -2405,55 +2405,82 @@ def _config_lock(path):
     return config.harness_lock(path)
 
 
-def _trailing_comment(value):
-    """The `# ...` a TOML value line ends with, with the spacing before it, or ''.
-
-    Rewriting a key must not throw away what the user wrote next to it, and a `#` inside the
-    value is part of the value, not the start of a comment -- so quoting is tracked.
-    """
-    quote = None
-    for i, ch in enumerate(value):
-        if quote:
-            quote = None if ch == quote else quote
-        elif ch in "\"'":
-            quote = ch
-        elif ch == "#":
-            head = value[:i]
-            return (head[len(head.rstrip()):] or "  ") + value[i:].rstrip("\n")
-    return ""
+def _same_toml(a, b):
+    """Exact TOML value equality: distinct types never match, and unchanged NaNs do."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return ((math.isnan(a) and math.isnan(b) or a == b)
+                and math.copysign(1.0, a) == math.copysign(1.0, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_toml(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same_toml(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def install_defaults():
     """Merge install.sh's top-level defaults without losing a seat's trust entries."""
+    from .. import retention
     path = config_entries()["file"]
-    want = {"approval_policy": '"never"', "sandbox_mode": '"danger-full-access"',
-            "check_for_update_on_startup": "false"}
-    with _config_lock(path):
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raw = ""
-        lines = raw.splitlines(keepends=True)
-        seen, at = set(), 0
-        # Only lines above the first table can hold a top-level key. Insert missing
-        # defaults after the last one or model_reasoning_effort, else at the top.
-        for i, line in enumerate(lines):
-            if line.lstrip().startswith("["):
-                break
-            key, sep, value = line.partition("=")
-            key = key.strip().strip("\"'") if sep else ""
-            if key in want:
-                lines[i] = f"{key} = {want[key]}{_trailing_comment(value)}\n"
-                seen.add(key)
-            if key in want or key == "model_reasoning_effort":
-                at = i + 1
-        missing = [f"{k} = {v}\n" for k, v in want.items() if k not in seen]
-        if missing and at and not lines[at - 1].endswith("\n"):
-            lines[at - 1] += "\n"   # the old last line can lack its newline
-        lines[at:at] = missing
-        text = "".join(lines)
-        if text != raw:
-            _replace(path, text)
+    want = {"approval_policy": ("never", '"never"'),
+            "sandbox_mode": ("danger-full-access", '"danger-full-access"'),
+            "check_for_update_on_startup": (False, "false")}
+    try:
+        with _config_lock(path):
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raw = ""
+            except UnicodeDecodeError as exc:
+                raise config.Error(f"{path} is not valid TOML, so nothing was changed: {exc}")
+            try:
+                before = tomllib.loads(raw)
+                statements = retention.toml_statements(raw)
+            except (tomllib.TOMLDecodeError, ValueError, IndexError, RecursionError) as exc:
+                raise config.Error(f"{path} is not valid TOML, so nothing was changed: {exc}")
+            edits, seen, at = [], set(), 0
+            # Only statements before the first table header are top-level keys; lines inside
+            # multiline strings or arrays belong to their pair, not here.
+            for kind, key, _, end, value in statements:
+                if kind == "header":
+                    break
+                if kind != "pair" or len(key) != 1:
+                    continue
+                name = key[0]
+                if name in want:
+                    seen.add(name)
+                    target, literal = want[name]
+                    if not _same_toml(before.get(name), target):
+                        edits.append((value, retention.toml_value_end(raw, value), literal))
+                if name in want or name == "model_reasoning_effort":
+                    at = end
+            missing = [f"{name} = {literal}\n"
+                       for name, (_, literal) in want.items() if name not in seen]
+            if missing:
+                prefix = "\n" if at and not raw[:at].endswith("\n") else ""
+                edits.append((at, at, prefix + "".join(missing)))
+            if edits:
+                parts, cursor = [], 0
+                for start, stop, replacement in edits:
+                    parts.append(raw[cursor:start])
+                    parts.append(replacement)
+                    cursor = stop
+                text = "".join(parts) + raw[cursor:]
+                try:
+                    after = tomllib.loads(text)
+                except tomllib.TOMLDecodeError as exc:
+                    raise config.Error(f"{path}: merging defaults would break TOML, so nothing "
+                                       f"was changed: {exc}")
+                expected = {**before, **{name: target for name, (target, _) in want.items()}}
+                if not _same_toml(after, expected):
+                    raise config.Error(f"{path}: merging defaults would change other settings, "
+                                       "so nothing was changed")
+                _replace(path, text)
+            else:
+                text = raw
+    except OSError as exc:
+        raise config.Error(f"cannot update {path}: {exc}") from None
     already = "already " if text == raw else ""
     return f"yolo: {path} {already}approval_policy=never, sandbox_mode=danger-full-access"
 
