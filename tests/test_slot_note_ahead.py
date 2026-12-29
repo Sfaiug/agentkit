@@ -39,6 +39,19 @@ class SlotNoteAhead(unittest.TestCase):
         line = "waiting for a slot · 1 ahead"
         self.assertEqual(self.lines(4, 1, first=True), (line, line))
 
+    def test_first_place_drops_the_old_count(self):
+        state = {"run_id": "fix-api", "slot_wait_kind": "count",
+                 "slot_wait_reason": gate.slot_line(3)}
+        gate._save_queue(2, ["fix-search", "fix-api"])
+        self.assertEqual(gate.slot_note(state), gate.slot_line(1))
+        gate._save_queue(3, ["fix-api"])
+        self.assertEqual(gate.slot_note(state), gate.slot_line(0))
+        # A thread limit also records a count wait.
+        for reason in ("waiting for thread slots · 0 left", "waiting for steady readings · 8 G free"):
+            self.assertEqual(gate.slot_note({**state, "slot_wait_reason": reason}), reason)
+        gate._save_queue(3, [])
+        self.assertEqual(gate.slot_note(state), gate.slot_line(3))
+
 
 if __name__ == "__main__":
     unittest.main()
