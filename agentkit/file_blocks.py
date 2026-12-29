@@ -66,7 +66,9 @@ def estimate(plan):
     roots = {}
     incomplete = False
     for item in plan:
-        if item["action"] != "remove" or "id" in item or item.get("kind") in ("branch", "remote-branch"):
+        if (item["action"] != "remove" or "id" in item
+                or item.get("kind") in ("branch", "remote-branch")
+                or item.get("empty")):
             continue
         if not os.path.isabs(item["path"]):
             continue

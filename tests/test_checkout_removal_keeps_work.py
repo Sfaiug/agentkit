@@ -579,6 +579,187 @@ class CheckoutRemoval(unittest.TestCase):
                 self.assertEqual(self.git(self.repo, "branch", "--list", state["branch"]), "")
                 self.assertEqual(len(self.git(self.repo, "worktree", "list").splitlines()), 1)
 
+    def _age_dir(self, path, age=2 * DAY):
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp), follow_symlinks=False)
+        return path
+
+    def _auto_gc(self, report=None):
+        with patch.object(gc, "pack_repositories"), patch.object(gc, "forget_failed_units"), \
+                patch.object(gc, "stop_test_units"), \
+                patch.object(gc.retention, "process_dirs", return_value=[]):
+            return gc.gc(report or (lambda _: None), automatic=True)
+
+    def _auto_preview(self):
+        out = io.StringIO()
+        with patch.object(gc.retention, "process_dirs", return_value=[]), redirect_stdout(out):
+            self.assertEqual(gc.cmd_gc(["--automatic", "--dry-run"]), 0)
+        return out.getvalue()
+
+    def test_automatic_orphan_cleanup_keeps_unexplained_contents_and_removes_empty(self):
+        docs = config.WT / "acme-docs"
+        hidden = config.WT / "acme-hidden"
+        links = config.WT / "acme-links"
+        nested = config.WT / "acme-nested"
+        unreadable_child = config.WT / "acme-unreadable-child"
+        broken_git = config.WT / "acme-broken-git"
+        cut = config.WT / "acme-cut"
+        empty = config.WT / "acme-empty"
+        fresh = config.WT / "acme-fresh"
+        writing = config.WT / "acme-writing"
+        busy = config.WT / "acme-busy"
+        leftover = config.WT / "acme-leftover"
+        seat = config.WT / "acme-seat"
+        for folder in (docs, hidden, links, nested, unreadable_child, broken_git,
+                       empty, fresh, writing, busy, leftover):
+            folder.mkdir(parents=True)
+        (docs / "only.txt").write_bytes(b"draft")
+        (hidden / ".secret").write_bytes(b"hidden")
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"keep")
+        (links / "ext").symlink_to(outside)
+        (links / "broken").symlink_to(self.root / "missing")
+        # Plain folder with bare-repo-looking files: Git must not probe HEAD or follow commondir.
+        head = links / "HEAD"
+        head.write_text("ref: refs/heads/main\n")
+        (links / "commondir").symlink_to(outside)
+        deep = nested / "group" / "repo"
+        deep.mkdir(parents=True)
+        self.git(deep, "init", "-q")
+        locked = unreadable_child / "locked"
+        locked.mkdir()
+        (locked / "inside").write_bytes(b"locked")
+        locked.chmod(0o000)
+        self.addCleanup(lambda p=locked: os.path.lexists(p) and p.chmod(0o700))
+        (broken_git / ".git").symlink_to(self.root / "missing-git")
+        # Interrupted removal (`.git` already gone) and a real clean linked worktree.
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"@{int(time.time() - 2 * DAY)}"}):
+            self.git(self.repo, "worktree", "add", "-q", "--detach", str(cut))
+            self.git(self.repo, "worktree", "add", "-qb", "seat/acme", str(seat))
+        (cut / "leftover.txt").write_bytes(b"interrupted")
+        (cut / ".git").unlink()
+        (config.RUNS / writing.name).mkdir()
+        (config.RUNS / writing.name / "run.tmp").write_text("{")
+        config._write_json(config.STATE / "gc-leftovers.json", {str(leftover): time.time()})
+        extra_kept = []
+        if os.geteuid() != 0:
+            for name, mode in (("acme-shut", 0o000), ("acme-exec", 0o100), ("acme-read", 0o400)):
+                folder = config.WT / name
+                folder.mkdir()
+                (folder / "hidden.txt").write_bytes(b"unreadable")
+                self._age_dir(folder)
+                folder.chmod(mode)
+                self.addCleanup(lambda p=folder: os.path.lexists(p) and p.chmod(0o700))
+                extra_kept.append(folder)
+            bad_git = config.WT / "acme-bad-git"
+            bad_git.mkdir()
+            (bad_git / ".git").write_bytes(b"gitdir: /nowhere\n")
+            (bad_git / ".git").chmod(0o000)
+            self.addCleanup(lambda p=bad_git / ".git": os.path.lexists(p) and p.chmod(0o600))
+            self._age_dir(bad_git)
+            extra_kept.append(bad_git)
+        for folder in (docs, hidden, links, nested, unreadable_child, broken_git, cut,
+                       empty, writing, busy, leftover, seat):
+            self._age_dir(folder)
+        index = Path(self.git(seat, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        self._age_dir(index)
+        for f in (head, outside):
+            os.utime(f, (1000000000, 1000000000))
+        atimes = {p: p.lstat().st_atime_ns for p in (docs, hidden, links, nested, head, outside)}
+        kept = [docs, hidden, links, nested, unreadable_child, broken_git, cut,
+                fresh, writing, busy, leftover, *extra_kept]
+        with patch.object(gc.retention, "process_paths", return_value={str(busy)}):
+            preview = self._auto_preview()
+            for folder in (empty, seat):
+                self.assertIn(f"gc: would remove orphan-worktree {folder}: no run record", preview)
+            for folder in kept:
+                self.assertNotIn(str(folder), preview)
+            removed = self._auto_gc()
+        self.assertEqual(set(removed), {str(empty), str(seat)})
+        self.assertFalse(empty.exists())
+        self.assertFalse(seat.exists())
+        self.assertNotIn(str(seat), self.git(self.repo, "worktree", "list", "--porcelain"))
+        for folder in kept:
+            self.assertTrue(folder.is_dir(), folder)
+        for folder, before in atimes.items():
+            self.assertEqual(folder.lstat().st_atime_ns, before, folder)
+        self.assertEqual((docs / "only.txt").read_bytes(), b"draft")
+        self.assertEqual((hidden / ".secret").read_bytes(), b"hidden")
+        self.assertEqual(outside.read_bytes(), b"keep")
+        self.assertTrue((deep / ".git" / "HEAD").is_file())
+        # Explicit manual cleanup preserves its handling of interrupted worktree removal
+        # and still checks Git activity (`last_used`) for folders without `.git`.
+        bare = config.WT / "acme.git"
+        self.git(self.root, "init", "-q", "--bare", "-b", "main", str(bare))
+        self.git(self.repo, "push", "-q", str(bare), "main")
+        self.git(bare, "update-ref", "--create-reflog", "HEAD", "refs/heads/main")
+        self._age_dir(bare)
+        with patch.object(gc.retention, "process_dirs", return_value=[]):
+            manual = gc.gc(lambda _: None)
+        self.assertIn(str(cut), manual)
+        self.assertFalse(cut.exists())
+        self.assertNotIn(str(bare), manual)
+        self.assertTrue((bare / "HEAD").is_file())
+
+    def test_automatic_empty_orphan_becoming_populated_stays_without_recursing(self):
+        planned_dir = config.WT / "acme-planned"
+        planned_dir.mkdir()
+        self._age_dir(planned_dir)
+        with patch.object(gc.retention, "process_dirs", return_value=[]):
+            plan = [item for item in gc.gc_plan(automatic=True) if item["path"] == str(planned_dir)]
+        self.assertEqual(len(plan), 1)
+        (planned_dir / "draft.txt").write_bytes(b"arrived-after-plan")
+        with patch.object(gc, "gc_candidates", return_value=iter(plan)), \
+                patch.object(gc, "clear_tree", side_effect=AssertionError("must not recurse")):
+            self.assertEqual(self._auto_gc(), [])
+        self.assertEqual((planned_dir / "draft.txt").read_bytes(), b"arrived-after-plan")
+        # Even if a file arrives after the final recheck, rmdir refuses and never recurses.
+        (config.STATE / "gc.json").unlink(missing_ok=True)
+        raced = config.WT / "acme-raced"
+        raced.mkdir()
+        self._age_dir(raced)
+        real_rmdir = os.rmdir
+        calls = []
+
+        def populate_then_rmdir(target, *args, **kwargs):
+            if target == raced.name:
+                calls.append(target)
+                (raced / ".late").write_bytes(b"arrived-before-rmdir")
+            return real_rmdir(target, *args, **kwargs)
+
+        with patch.object(os, "rmdir", side_effect=populate_then_rmdir), \
+                patch.object(gc, "clear_tree", side_effect=AssertionError("must not recurse")), \
+                patch.object(gc, "left_behind", side_effect=AssertionError("must not fall back")):
+            self.assertEqual(self._auto_gc(), [])
+        self.assertEqual(calls, [raced.name])
+        self.assertEqual((raced / ".late").read_bytes(), b"arrived-before-rmdir")
+        self.assertEqual(gc.leftovers(), {})
+        # An empty-only plan must neither count newly arrived data nor escalate to clear_tree.
+        (config.STATE / "gc.json").unlink(missing_ok=True)
+        restored = config.WT / "acme-restored"
+        with patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"@{int(time.time() - 2 * DAY)}"}):
+            self.git(self.repo, "worktree", "add", "-qb", "seat/restored", str(restored))
+        (self.repo / ".git" / "info" / "exclude").write_text("*.local\n")
+        (restored / "draft.local").write_bytes(b"x" * 16384)
+        self._age_dir(restored)
+        self._age_dir(Path(self.git(restored, "rev-parse", "--path-format=absolute",
+                                    "--git-path", "index")))
+        saved = restored.rename(self.root / "saved-checkout")
+        restored.mkdir()
+        self._age_dir(restored)
+        with patch.object(gc.retention, "process_dirs", return_value=[]):
+            empty_plan = [item for item in gc.gc_plan(automatic=True)
+                          if item["path"] == str(restored)]
+        self.assertEqual(len(empty_plan), 1)
+        shutil.copytree(saved, restored, dirs_exist_ok=True)
+        shutil.rmtree(saved)
+        with patch.object(gc, "gc_plan", return_value=empty_plan):
+            self.assertIn("estimate of 0 bytes of file data", self._auto_preview())
+        with patch.object(gc, "gc_candidates", return_value=iter(empty_plan)), \
+                patch.object(gc, "clear_tree", side_effect=AssertionError("must not recurse")):
+            self.assertEqual(self._auto_gc(), [])
+        self.assertEqual((restored / "draft.local").read_bytes(), b"x" * 16384)
+
 
 class BlockedOwnPr(OwnPr):
     def test_blocked_own_pr_fixer_saves_work_at_handback(self):
