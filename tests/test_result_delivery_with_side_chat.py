@@ -218,7 +218,8 @@ class SideChat(MainResult):
 
         def refused(at):
             config.record_hook_fact("acme", {"event": "Stop", "at": at})
-            turn = failed("codex", "server_overloaded", None, "Overloaded.")
+            turn = failed("codex", "server_overloaded", None,
+                          f"unexpected status 503 Service Unavailable: overloaded, request id: req_{at}")
             with self.path.open("a") as out:
                 out.writelines(json.dumps(entry | {"timestamp": at}) + "\n" for entry in turn)
 

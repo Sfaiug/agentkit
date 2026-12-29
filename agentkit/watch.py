@@ -5299,10 +5299,10 @@ def observe(entry, pane, harness, now, name=None):
     changed = entry.get("pane") != said
     if changed:
         entry.update(pane=said, changed_at=now)
-        if not side:    # a newer turn ending on the same recorded error restarts only the quiet wait
+        if not side:
             entry["since"] = now
     if "stall_line" not in entry or entry["stall_line"] != line:
-        entry.update(stall_line=line, stall_at=now, since=now)
+        entry.update(stall_line=line, stall_at=now)
         entry.pop("reset_nudged_at", None)
         return True
     return changed
@@ -9001,6 +9001,9 @@ def health(cfg, state, dry_run, log, names=None):
                 stalls.pop(name)    # a quiet or login episode is over; this stall is a new one
             entry = stalls.setdefault(name, {"since": now})
             observe(entry, pane, harness, now, name)
+            # A refused retry can have a new request id every time without moving past the same stall.
+            if entry.get("signature", mark) != mark:
+                entry["since"] = now
             entry["signature"] = mark
             quiet = now - max(entry["stall_at"], entry["changed_at"])
             quota = failed_on(harness, content_lines(harness, tail), name)[0] in (SPENT, LIMITED)
