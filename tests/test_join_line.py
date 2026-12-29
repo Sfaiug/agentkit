@@ -87,7 +87,7 @@ class JoinLine(Sandbox):
         state = self.saved()
         self.assertFalse(record.process_active(state))
         self.assertEqual(transitions.tick_admission(state), "in line to land")
-        self.assertEqual(menu.run_state_word(state), "working")
+        self.assertEqual(menu.run_state_word(state), "waiting")
         self.assertEqual(handback.seat_tallies([state]), {"acme": (1, 0, 0)})
         self.assertTrue(handback.followup_open(state))
         found = watch.session_state(
@@ -148,7 +148,7 @@ class JoinLine(Sandbox):
                 state = self.saved()
                 self.assertEqual(state["waiting_on"]["ref"], "origin/main")
                 self.assertTrue(transitions.tick_admission(state))
-                self.assertEqual(menu.run_state_word(state), "working")
+                self.assertEqual(menu.run_state_word(state), "waiting")
                 with patch.object(transitions, "upstream_sha", return_value="a" * 40), \
                         patch.object(run, "spawn_bg") as spawn:
                     watch.resume_waiting(log=self.lp.log, run=self.directory)

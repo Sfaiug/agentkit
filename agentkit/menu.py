@@ -1409,7 +1409,81 @@ def seat_progress(name):
 
 # The three squares of a task in flight: build (its executor, its checks, a fix after review),
 # review, land (the line, the merge, the deploy until it proves itself live).
-STAGES = {"executor": 0, "done-when": 0, "reviewer": 1, "merge": 2}
+STAGES = {"executor": 0, "fixer": 0, "done-when": 0, "reviewer": 1, "merge": 2}
+
+
+def task_stage(state):
+    """The stage square (0 build, 1 review, 2 land) of an in-flight run.
+
+    A real fixer stays at build (`step` executor/fixer, or an own PR waiting on its fixer);
+    a `review_pr` with no step yet, a run parked before review, or one waiting on a reviewer
+    belongs at review.
+    """
+    try:
+        if not isinstance(state, dict):
+            return 0
+        if state.get("own_pr") and state.get("own_pr_wait"):
+            return 0
+        step = state.get("step")
+        pending = state.get("review_pending")
+        if isinstance(step, str) and step in STAGES:
+            if step == "done-when" and (
+                    (isinstance(pending, dict) and pending.get("parked"))
+                    or transitions.exhausted_wait(state) == "reviewer"):
+                return 1
+            return STAGES[step]
+        if (transitions.exhausted_wait(state) == "reviewer"
+                or (state.get("review_pr") and not record.review_off(state))
+                or (isinstance(pending, dict) and pending)):
+            return 1
+        return 0
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def _worker_moving(state, now):
+    from . import gate, host, watch   # here, not at the top: watch imports this module
+    try:
+        # Ask about the wait first: if the delivery owner dies between reads, the
+        # loss of its wait must not look like a return to work.
+        if gate.gate_turn_note(state) or watch.loop_wait(state) > now:
+            return False
+        if handback.pending_handoff(state) or state.get("slot_waiting") or state.get("frozen_since"):
+            return False
+        if "pid" not in state:
+            return "process_identity" not in state
+        # Recovery spares a PID when /proc is unreadable. Showing work needs
+        # a recorded birth we can still confirm.
+        birth = handback._birth(state)
+        if birth is None or not record.process_active(state):
+            return False
+        pid, boot, ticks = birth
+        stat = host.proc_stat(pid)
+        return (stat is not None and not stat.exited and stat.start == ticks
+                and host.boot_id() == boot and not host.frozen_cgroup(pid))
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        return False
+
+
+def task_projection(state, now=None, run_dir=None):
+    """The one in-flight projection shared by the bar (`own_tasks`) and listings (`run_state_word`):
+    `(stage, activity)` where `activity` is `moving`, `waiting` or `spent`, or None when not in
+    flight.  Only a `running` run can move: a live launcher never makes a queued run active.
+    """
+    from . import watch   # here, not at the top: watch imports this module
+    if not isinstance(state, dict):
+        return None
+    now = time.time() if now is None else now
+    if transitions.landing_line(state):
+        return 2, "waiting"
+    if state.get("state") == "running":
+        return task_stage(state), "moving" if _worker_moving(state, now) else "waiting"
+    if transitions.going(state, now=now):
+        spent = transitions.exhausted_wait(state) == "window"     # every pick out of usage
+        return task_stage(state), "spent" if spent else "waiting"
+    if run_dir is not None and state.get("state") != "stopped" and watch.awaiting_live(state, now=now):
+        return 2, "moving" if watch.verifying(run_dir, state) else "waiting"
+    return None
 
 
 class Task(tuple):
@@ -1437,43 +1511,12 @@ def own_tasks(mine, now=None):
     model it may go on with is out of usage, `waiting` while it waits -- for a slot, behind an
     older change, for a login, for its turn in the line, for the live check.  A run that ended is no task in flight, whatever it delivered:
     the owner's word of 19 Oct 2026, as red squares of ended runs read as work still going."""
-    from . import gate, host, watch   # here, not at the top: watch imports this module
-
-    def worker_moving(state):
-        try:
-            # Ask about the wait first: if the delivery owner dies between reads, the
-            # loss of its wait must not look like a return to work.
-            if gate.gate_turn_note(state) or watch.loop_wait(state) > now:
-                return False
-            if handback.pending_handoff(state) or state.get("slot_waiting") or state.get("frozen_since"):
-                return False
-            if "pid" not in state:
-                return "process_identity" not in state
-            # Recovery spares a PID when /proc is unreadable. Showing work needs
-            # a recorded birth we can still confirm.
-            birth = handback._birth(state)
-            if birth is None or not record.process_active(state):
-                return False
-            pid, boot, ticks = birth
-            stat = host.proc_stat(pid)
-            return (stat is not None and not stat.exited and stat.start == ticks
-                    and host.boot_id() == boot and not host.frozen_cgroup(pid))
-        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
-            return False
-
     now = time.time() if now is None else now
     found = []
     for run_dir, state in mine:
-        stage, run = STAGES.get(state.get("step"), 0), Path(run_dir).name
-        if transitions.landing_line(state):
-            found.append(Task(2, "waiting", run))
-        elif state.get("state") == "running":
-            found.append(Task(stage, "moving" if worker_moving(state) else "waiting", run))
-        elif transitions.going(state, now=now):
-            spent = transitions.exhausted_wait(state) == "window"     # every pick out of usage
-            found.append(Task(stage, "spent" if spent else "waiting", run))
-        elif state.get("state") != "stopped" and watch.awaiting_live(state, now=now):
-            found.append(Task(2, "moving" if watch.verifying(run_dir, state) else "waiting", run))
+        projected = task_projection(state, now=now, run_dir=run_dir)
+        if projected is not None:
+            found.append(Task(*projected, Path(run_dir).name))
     return sorted(found, key=lambda task: (task[0], task[1] == "waiting"))
 
 
@@ -4061,29 +4104,21 @@ def meter_lines(cfg, number, widths, layout, now, rows, ending):
             for head, notes in ((label, first), ("", second))]
 
 
-def run_state_word(state):
-    """The listings' word for a run, read from terminal.STATES.
+def run_state_word(state, now=None):
+    """The listings' word for a run, read from terminal.STATE_STYLES.
 
-    A run is working, needs you or done, like everything else here. Still queued or
-    running, and parked on a provider window, a dead reviewer, a stall or a scheduled
-    error retry it resumes itself from, is `working`; an interruption, a FAIL, an
-    unscheduled error, a `blocked` and an `exhausted` run nothing resumes are `needs
-    you`, because nobody is going to take them up unless
-    he does; a run that passed, one stopped on purpose, or a merge wait the tick no
-    longer admits is `done`. The last is history, not a fresh ending to page him for. What it is
-    waiting for, what failed, or what blocked it, lives on its note line, since the
-    column stays glyph and word from STATES on every row.
-
-    One run says more than a word: a login expired under it, and until somebody logs in
-    again neither the loop nor the tick can move it, so the column reads `waiting for
-    <harness> login` under `waiting`'s open circle rather than claiming it is working.
-    It is still nobody's to take up -- the tick resumes it the moment the `auth` verb
-    passes -- which is what the circle, and not `needs you`, says.
+    Shares `task_projection` with the bar: an active worker and a run waiting out spent
+    model usage read `working`; a queued, waiting, stalled or paused run reads `waiting`
+    (with `waiting_login` keeping its specific login sentence first); an interruption, a
+    FAIL, an unscheduled error, a `blocked` and an `exhausted` run nothing resumes read
+    `needs you`; a run that passed, one stopped on purpose, or a merge wait the tick no
+    longer admits reads `done`.
     """
     if state.get("state") == "waiting_login":
         return staffing.waiting_word(state)
-    if transitions.going(state):
-        return "working"
+    projected = task_projection(state, now=now)
+    if projected is not None:
+        return "waiting" if projected[1] == "waiting" else "working"
     if transitions.needs_recovery(state) or state.get("state") in record.FAILED:
         return "needs you"
     return "done"

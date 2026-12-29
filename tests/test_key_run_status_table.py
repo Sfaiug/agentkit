@@ -31,7 +31,7 @@ from fixtures.akterm import SERVER, Terminal
 HOUR, DAY = 3600, 86400
 READINGS = {"cpus": 8, "free_mb": 7168, "mem_total_mb": 16384, "slice_cpu_pressure": 12}
 PROCESSES = re.compile(r"  \d+ process(es)? · \d+(\.\d+)? [KMG]B")
-WORD = re.compile(r"[●!✓] (working|needs you|done)")
+WORD = re.compile(r"[●○!✓] (working|waiting|needs you|done)")
 HIDDEN = "{} older run(s) hidden; ak run status --history [--json] shows full history"
 
 
@@ -44,7 +44,7 @@ HOST = host(8, 7, 3.2, 9)
 
 WIDE = """\
 id                                 title                     state        worker      round      age
-20260101-0900-ship-the-tally       Ship the tally so every   ● working    opus/astra  round 1/3  2h
+20260101-0900-ship-the-tally       Ship the tally so every   ○ waiting    opus/astra  round 1/3  2h
                                    seat row says what the …
   <processes>
 20260101-0830-fix-the-parser       Fix the parser            ! needs you  opus/astra  round 0/2  20m
@@ -57,7 +57,7 @@ SIXTY = """\
 id               title
 20260101 0900 …  Ship the tally so every seat row says what
                  the run did
-  ● working  opus/astra  round 1/3  2h
+  ○ waiting  opus/astra  round 1/3  2h
   <processes>
 20260101 0830 …  Fix the parser
   ! needs you  opus/astra  round 0/2  20m
@@ -72,7 +72,7 @@ FORTY = """\
 id               title
 20260101 0900 …  Ship the tally so every
                  seat row says what …
-  ● working  opus/astra  round 1/3  2h
+  ○ waiting  opus/astra  round 1/3  2h
   <processes>
 20260101 0830 …  Fix the parser
   ! needs you  opus/astra
@@ -202,10 +202,10 @@ class Order(unittest.TestCase):
             self.assertEqual(done.code, 0, done.err)
             rows = [(line.split()[0], WORD.search(line).group())
                     for line in done.out.splitlines() if line.startswith("2026")]
-            # the stalled run is `working` too, yet the newer failure sits above it
+            # the stalled run is waiting too, yet the newer failure sits above it
             self.assertEqual(rows, [("20260101-0600-start-early", "● working"),
                                     ("20260101-0800-fail-late", "! needs you"),
-                                    ("20260101-0700-stall-midway", "● working"),
+                                    ("20260101-0700-stall-midway", "○ waiting"),
                                     ("20260101-0900-merge-last", "✓ done")])
 
 

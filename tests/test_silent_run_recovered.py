@@ -395,8 +395,8 @@ class V5X(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(status.cmd_status([parked_dir.name]), 0)
         body = out.getvalue()
-        # A parked run resumes itself, so it is still working; the note says what for.
-        self.assertIn("● working", body)
+        # A parked run is waiting, not active; the note says what resumes it.
+        self.assertIn("○ waiting", body)
         self.assertIn(f"continue: ak run resume {parked_dir.name}", body)
 
     def test_v5x_runs_do_not_make_projects(self):

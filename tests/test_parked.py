@@ -103,11 +103,11 @@ class Parked(unittest.TestCase):
         run_dir = self.receipt("20260922-1200-err")
         run.mark_state(run_dir, "error", "executor astra died on API/transport errors")
         state = record.read_state(run_dir)
-        # the first rung is the loop's own: a minute out, rung zero, working already
+        # the first rung is the loop's own: a minute out, rung zero, waiting for retry
         self.assertEqual(state["error_retries"], 0)
         self.assertAlmostEqual(state["error_retry_at"], state["finished_at"] + 60, delta=5)
         self.assertTrue(transitions.going(state))
-        self.assertEqual(menu.run_state_word(state), "working")
+        self.assertEqual(menu.run_state_word(state), "waiting")
         calls = []
         with patch.object(run, "spawn_bg", side_effect=lambda d, a, expected=None, park_as=False:
                           calls.append((d, a, expected)) or 0):
@@ -751,7 +751,7 @@ class Parked(unittest.TestCase):
                     "joined": self.now - 30}
                 record.save_state(directory, state)
                 self.assertTrue(transitions.going(state, now=self.now))
-                self.assertEqual(menu.run_state_word(state), "working")
+                self.assertEqual(menu.run_state_word(state), "waiting")
                 self.assertIn("in line to land on main", status.parked_line(state, now=self.now))
                 before = (directory / "run.json").read_bytes()
                 self.lander.reset_mock()
