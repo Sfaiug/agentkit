@@ -116,7 +116,7 @@ class Screens(unittest.TestCase):
         screens["c on"] = cls.point(screens["c away"], "Gemini")
         term.keys("Escape")
         cls.rest(lambda text: "esc leave" in text)
-        term.keys("c", *["Down"] * len(MODELS))             # past the models
+        term.keys("c", *["Down"] * (2 * len(MODELS) - 1))   # past the models and harnesses
         cls.rest(lambda text: "› Models" in text)
         term.keys("Enter")
         ready = cls.rest(lambda text: "config · models" in text
@@ -125,7 +125,7 @@ class Screens(unittest.TestCase):
         for back in ("Your runs", "esc leave"):        # onto `c`, then the ak screen
             term.keys("Escape")
             cls.rest(lambda text: back in text)
-        term.keys("c", *["Down"] * (len(MODELS) + 1))       # past the models and `Models`
+        term.keys("c", *["Down"] * 2 * len(MODELS))         # and `Models`
         cls.rest(lambda text: "› Subscriptions" in text)
         term.keys("Enter")
         ready = cls.rest(lambda text: "config · subscriptions" in text and "40%" in text)

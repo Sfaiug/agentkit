@@ -30,7 +30,7 @@ class CPageOverAConfigThatWillNotLoad(unittest.TestCase):
         self.broken = self.path.read_text() + "\n[unfinished\n"
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
-        self.term.keys("c", *["j"] * 5)     # the two models, Models, Subscriptions, Discord
+        self.term.keys("c", *["j"] * 6)     # Codex, the two models, Models, Subscriptions, Discord
         self.term.wait("› Machines")
 
     def breaks(self):

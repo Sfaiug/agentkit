@@ -50,7 +50,7 @@ class ModelsPageDefaults(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         screen = term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        term.keys("j", "j")
+        term.keys("j", "j", "j")                # past Codex and 6 Astra
         term.wait(lambda screen: "› Models" in lines(screen))
         term.keys("Enter")
         term.wait(lambda screen: "› Claude Code  Fable 5.1" in lines(screen))

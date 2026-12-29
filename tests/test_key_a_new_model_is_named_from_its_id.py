@@ -94,7 +94,7 @@ class NamedFromItsId(unittest.TestCase):
         term.wait("esc leave", bound=OPENS)
         term.keys("c")
         term.wait("› Opus 5.5")
-        term.keys("j", "j")
+        term.keys("j", "j", "j")
         term.wait("› Models")
         term.keys("Enter")
         term.wait("› Claude Code  Opus 5.5")

@@ -74,12 +74,12 @@ class NewSeatsMayStartWithNoReviewer(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         term.wait(lambda screen: "a apply to current sessions   esc back" in screen)
-        term.keys("Down", "Right", "Right", "Right")  # past Astra's build mark and effort
+        term.keys("Down", "Down", "Right", "Right", "Right")  # Codex, Astra's build mark, effort
         term.wait(lambda screen: cells(screen, "6 Astra")[3:4] == ["[■]"])
         term.keys("Space")
         term.wait(lambda screen: cells(screen, "6 Astra")[3:] == ["[□]"])
         until(lambda: self.defaults().get("reviewers") == [])
-        term.keys("Up", "Left")                       # Opus's build mark, none reviewing
+        term.keys("Up", "Up", "Left")                 # Opus's build mark, none reviewing
         term.wait(lambda screen: cells(screen, "Opus 5.5")[2:] == ["[□]", "□"])
         term.keys("Space")
         term.wait(lambda screen: cells(screen, "Opus 5.5")[2:3] == ["[■]"])
