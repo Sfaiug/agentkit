@@ -3357,15 +3357,17 @@ def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     facts = fact, previous.get("opened_at"), previous, at, ended
     found = drawn = classify(harness, pane, *facts)
     # What a pane that draws a side chat shows, or a busy row after its Stop, need not be the seat's:
-    # its server says, or beside a side chat the hooks.  Text typed in either chat still shows.
+    # its server says, or beside a side chat the hooks.  Such a pane takes no key (`off_composer`), so
+    # no turn or text in it holds a line for the seat; text typed in either chat still shows (`unsent`).
     side, busy = side_chat(harness, pane), drawn["authority"] == "screen" and drawn["state"] in ("working", "asking")
     stopped = busy and drawn["state"] == "working" and str(drawn["hooked_event"]).partition("/")[0] == "Stop"
     main = _main_state(name, harness, record) if side or stopped else None
     if (side or stopped) and hook_state(harness, seat_fact(name, harness, record))[:2] != hook_state(harness, fact)[:2]:
         return observed(name, harness, pane, previous, at, saw=saw, record=record)      # its hooks say another by now
-    if side and (drawn["state"], main or drawn["hooked"] or "at_prompt") != ("draft", "at_prompt") or stopped and main == "at_prompt":
+    if side or stopped and main == "at_prompt":
         found = {**classify(harness, "", *facts, main), "screen_working": drawn["screen_working"]}
-    found["side"], found["screen_busy"] = side, busy and found["state"] == "at_prompt"
+    found["side"], found["screen_busy"] = side, busy and not side and found["state"] == "at_prompt"
+    found["side_draft"] = drawn["evidence"] if side and drawn["state"] == "draft" else None
     # read off this same capture, so a turn since answers it as soon as the screen does; a
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
@@ -3420,7 +3422,7 @@ def word_from(found, asks=None):
     typed past, its login words among them, and the questions a short launch still hides
     (`_first_asks`) -- never a spinner's own line, which a harness redraws with its timer."""
     said = (found.get("evidence") if found.get("state") in ("asking", "draft")
-            else found.get("stall") or found.get("login")) or ""
+            else found.get("stall") or found.get("login") or found.get("side_draft")) or ""
     hidden = _question_ids(found.get("hidden_questions"))
     clipped = _question_ids(found.get("clipped_questions"))
     return [found.get("state"), found.get("rule"), said, *([hidden] if hidden else ()),
@@ -3800,13 +3802,14 @@ def unsent(name, harness, found, session, cfg=None):
     each had their message.  While a client is attached it is their typing; a Stop on
     background work is a quiet prompt, its composer open, and so is a turn refused for usage,
     whose hooks never saw it end (`usage_wait`)."""
+    text = found.get("evidence") if found.get("state") == "draft" else found.get("side_draft")
     if (not harness or any(session.get(key) for key in orch.CLOSED) or session.get("attached")
-            or found.get("state") != "draft"
+            or not text
             or not (seat_read(name).get("usage_wait") or _composer_open(harness, found))):
         return ""
     if own_line(name, harness, session):
         return ""
-    return " ".join(str(found.get("evidence") or "").split())
+    return " ".join(str(text).split())
 
 
 def session_state(name, now=None, session=None, cfg=None, records=None, number=None,
@@ -6165,11 +6168,14 @@ def quiet_prompt(session, held, cfg=None, *, switch=False):
 
     One capture under that lock, right before the first key, says all of it: the seat at its
     prompt, no question up, and its composer read empty -- never onto the owner's draft, short
-    or wrapped, a dialog, or a screen whose composer cannot be read.
+    or wrapped, a dialog, or a screen whose composer cannot be read.  A side chat's own say nothing
+    of it: no key goes into a pane that draws one (`off_composer`).
     """
     pane = pane_text(session)
     try:
         harness = seat_model(config.load() if cfg is None else cfg, held)[0]
+        if harness and side_chat(harness, pane):
+            return takes_line(session, cfg=cfg, pane=pane, switch=switch)
     except (config.Error, OSError):
         return False
     return bool(harness and takes_line(session, cfg=cfg, pane=pane, switch=switch)
@@ -7486,7 +7492,7 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
         return False
     pane = pane_text(seat)
     fresh = observed(name, harness, pane, seat_read(name), time.time(), record=record)
-    return (quiet and fresh["state"] == "at_prompt" and not fresh.get("screen_busy")
+    return (quiet and fresh["state"] == "at_prompt" and not (fresh.get("screen_busy") or fresh.get("side"))
             and field_clear(harness, pane) and not fresh.get("holds")
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
 
@@ -7692,7 +7698,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         background work, its conversation its own.  Whether that settled the seat."""
         moves = sorted((a for a in orch.account_order(cfg, model, readings, home) if takes(a)),
                        key=unread)
-        if not (moves and live.get("state") == "at_prompt" and not live.get("screen_busy")
+        if not (moves and live.get("state") == "at_prompt" and not (live.get("screen_busy") or live.get("side"))
                 and not holding(cfg, name, hook_facts(name), harness, record)
                 and not _turn_in_flight(harness, live)[0] and orch.resumable(record)):
             return False

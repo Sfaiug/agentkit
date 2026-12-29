@@ -225,9 +225,11 @@ class CodexMainActivity(LocalPeer, FreshStart):
                 self.hook(event)
                 self.serve_thread(*server)
                 live, decision = self.observe(shown)
-                self.assertEqual((decision["word"], watch._free("codex", live)), (word, False), (event, server, shown))
+                self.assertEqual((decision["word"], watch._free("codex", live)), (word, word == "idle"), (event, server, shown))
         self.hook("Stop")
-        self.assertEqual(self.observe(draft)[0]["state"], "draft")      # text left there is still marked
+        self.assertTrue(watch.unsent("acme", "codex", live := self.observe(draft)[0], SEAT))     # text left there is marked
+        watch.seat_write("acme", word_from=watch.word_from(live), looked_from=watch.word_from(live))
+        self.assertEqual([watch.unseen("acme", "codex", pane) for pane in (draft, draft.replace("redirect", "page"))], [False, True])
 
     def test_beside_a_side_chat_a_question_it_queued_needs_its_owner(self):     # its hook kept it: no server or pane says so
         works = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()
