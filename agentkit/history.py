@@ -11,7 +11,6 @@ import socket
 import sqlite3
 import threading
 import time
-from collections import deque
 from pathlib import Path
 from statistics import median
 
@@ -2880,7 +2879,7 @@ def forecast_inputs(prices, wanted):
 
     if not prices.runs or not wanted:
         return {}
-    streams = {repo: (deque(maxlen=prices.k), deque(maxlen=prices.k)) for repo in wanted}
+    streams = {repo: ([], []) for repo in wanted}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             db.text_factory = text
@@ -2890,7 +2889,7 @@ def forecast_inputs(prices, wanted):
                     (starts if first else growth).append(mb)
     except (OSError, sqlite3.Error):
         return {}
-    return {repo: (list(starts), list(growth)) for repo, (starts, growth) in streams.items()}
+    return streams
 
 
 def peaks_so_far(run_ids):

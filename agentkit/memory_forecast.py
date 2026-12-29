@@ -1,7 +1,7 @@
 """Comparison estimates for one checkout's first-worker size and later growth in MiB."""
 
-from collections import deque
 from contextlib import closing, suppress
+import math
 import sqlite3
 
 from . import history, launch_memory, record
@@ -12,24 +12,23 @@ def forecast(lifetime_mb, k, starts, growth):
 
     None in either position leaves that reservation at its existing value.
     """
-    if not record.finite_number(lifetime_mb) or lifetime_mb <= 0:
+    if not record.finite_number(lifetime_mb) or lifetime_mb <= 0 or type(k) is not int or k <= 0:
         return None, None
 
     def estimate(readings, *, allow_zero=False):
-        window = deque(maxlen=k)
-        for mb in readings:
-            if record.finite_number(mb) and (mb > 0 or allow_zero and mb == 0):
-                window.append(mb)
-        if len(window) < k:
+        valid = [mb for mb in readings
+                 if record.finite_number(mb) and (mb > 0 or allow_zero and mb == 0)]
+        if len(valid) < k:
             return None
 
-        floor = sorted(window)[(3 * k - 1) // 4]  # nearest-rank upper quartile
+        floor = sorted(valid[-k:])[(3 * k - 1) // 4]  # nearest-rank upper quartile
         estimate_mb = lifetime_mb
-        for mb in window:
+        for i, mb in enumerate(valid, 1):
             if mb > estimate_mb:
                 estimate_mb = mb
-            else:
-                estimate_mb -= (estimate_mb - max(mb, floor)) / k
+            elif estimate_mb > floor:
+                # Step size follows this reading's index so growing k never undoes earlier release.
+                estimate_mb -= (estimate_mb - max(mb, floor)) / max(4, math.ceil(math.sqrt(i)))
         return estimate_mb
 
     return estimate(starts), estimate(growth, allow_zero=True)

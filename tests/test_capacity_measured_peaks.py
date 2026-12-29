@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, history, launch_memory, record  # noqa: E402
+from agentkit import config, history, launch_memory, memory_forecast, record  # noqa: E402
 
 NOW = 20 * 86400
 WINDOW_START = NOW - 7 * 86400
@@ -217,7 +217,7 @@ class CapacityMeasuredPeaks(unittest.TestCase):
             self.write_receipt("b", a)
             with patch.object(history.time, "time", return_value=NOW + 86400):
                 self.assertEqual(history.forecast_inputs(prices, {a, b}), {
-                    a: ([204, 203, 202, 201, 200], [11, 12, 13, 51, 0]),
+                    a: ([205, 204, 203, 202, 201, 200], [10, 11, 12, 13, 51, 0]),
                     b: ([300], [30])})
             receipts.assert_not_called()
             self.assertEqual(len(queries), 2)
@@ -236,6 +236,106 @@ class CapacityMeasuredPeaks(unittest.TestCase):
         self.assertEqual(prices, {})
         self.assertEqual(prices.runs, {})
         self.assertFalse(history.path().exists())
+
+    def test_trial_learns_past_the_first_window(self):
+        repo = "/home/fixture/team-a/acme"
+        sparse = "/home/fixture/team-b/acme"
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(launch_memory.SCHEMA)
+
+        def add_measured(index, start_mb, growth_mb, *, checkout=repo, with_growth=True):
+            run_id = f"{'a' if checkout == repo else 'b'}-{index:02d}"
+            slot = NOW - 5000 + index * 20
+            finished = slot + 10
+            self.add_run(run_id, peak=500.0, finished=finished, receipt_repo=checkout)
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("INSERT INTO launch_memory VALUES (?, 'boot', ?, ?, 1, 'executor', 1, 100, ?)",
+                           (run_id, slot, (slot + 1) * 10**9, start_mb))
+                if with_growth:
+                    db.execute("INSERT INTO launch_memory VALUES (?, 'boot', ?, ?, 2, 'reviewer', 0, 100, ?)",
+                               (run_id, slot, (slot + 2) * 10**9, 100 + growth_mb))
+
+        def read_trial(checkout=repo):
+            prices = history.PeakPrices()
+            peak = history.recent_peak_rss_mb(prices)
+            inputs = history.forecast_inputs(prices, {checkout})
+            streams = inputs.get(checkout, ([], []))
+            lifetime = prices.get(checkout, prices.global_peak)
+            return prices, peak, memory_forecast.forecast(lifetime, prices.k, *streams)
+
+        # Missing evidence before k=4 observations leaves both streams unknown.
+        prices, peak, pair = read_trial()
+        self.assertIsNone(peak)
+        self.assertEqual(pair, (None, None))
+        for i in range(1, 4):
+            add_measured(i, 180, 20)
+        prices, peak, pair = read_trial()
+        self.assertEqual((peak, prices.k, pair), (500.0, 4, (None, None)))
+        self.assertEqual(memory_forecast.project(prices, {"repo": repo}, 500.0, [])[:2], (500.0, (0, 0)))
+
+        # Repeated low starts (180) and growth (20) from lifetime 500 keep falling across k=4..7.
+        seen = {}
+        prev_start = prev_growth = None
+        for i in range(4, 38):
+            add_measured(i, 180, 20)
+            prices, _, (start, growth) = read_trial()
+            seen[i] = (prices.k, start, growth)
+            self.assertGreater(start, 180.0)
+            self.assertGreater(growth, 20.0)
+            if prev_start is not None:
+                self.assertLess(start, prev_start)
+                self.assertLess(growth, prev_growth)
+            prev_start, prev_growth = start, growth
+
+        self.assertEqual(seen[4], (4, 281.25, 171.875))
+        self.assertEqual(seen[16][0], 4)
+        self.assertLess(seen[16][1], 184.0)
+        self.assertLess(seen[16][2], 25.0)
+        self.assertEqual(seen[17][0], 5)
+        self.assertLess(seen[17][1], seen[16][1])
+        self.assertLess(seen[17][2], seen[16][2])
+        self.assertEqual(seen[37][0], 7)
+        self.assertLess(seen[37][1], seen[36][1])
+        self.assertLess(seen[37][2], seen[36][2])
+        self.assertLess(seen[37][1], 181.0)
+        self.assertLess(seen[37][2], 21.0)
+
+        # Repeated polls without new launches return identical estimates and never reread receipts.
+        with patch.object(record, "saved_repo", wraps=record.saved_repo) as receipts:
+            first_prices, _, first_pair = read_trial()
+            receipt_reads = receipts.call_count
+            again_inputs = history.forecast_inputs(first_prices, {repo})
+            self.assertEqual(receipts.call_count, receipt_reads)
+        self.assertEqual(memory_forecast.forecast(first_prices[repo], first_prices.k, *again_inputs[repo]),
+                         first_pair)
+        self.assertEqual(read_trial()[2], first_pair)
+        self.assertEqual(memory_forecast.project(first_prices, {"repo": repo}, 500.0, [])[0], first_pair[0])
+
+        # A new high startup observation raises startup immediately while growth keeps falling.
+        add_measured(38, 350, 20)
+        prices, _, (start_38, growth_38) = read_trial()
+        self.assertEqual(start_38, 350.0)
+        self.assertGreater(growth_38, 20.0)
+        self.assertLess(growth_38, seen[37][2])
+
+        # A new high growth observation raises growth immediately while startup steps back down.
+        add_measured(39, 180, 140)
+        prices, _, (start_39, growth_39) = read_trial()
+        self.assertAlmostEqual(start_39, 350.0 - (350.0 - 180.0) / 7)
+        self.assertEqual(growth_39, 140.0)
+
+        # Another checkout stays unknown until k launches per stream; missing table falls back cleanly.
+        for i in range(1, 4):
+            add_measured(i, 180, 0, checkout=sparse, with_growth=False)
+        self.assertEqual(read_trial(sparse)[2], (None, None))
+        for i in range(4, 8):
+            add_measured(i, 180, 0, checkout=sparse, with_growth=i <= 6)
+        sparse_start, sparse_growth = read_trial(sparse)[2]
+        self.assertIsNotNone(sparse_start)
+        self.assertIsNone(sparse_growth)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("DROP TABLE launch_memory")
+        self.assertEqual(read_trial()[2], (None, None))
 
     def test_forecast_inputs_skip_damaged_text_without_losing_other_launches(self):
         repo = "/home/fixture/code/acme"
