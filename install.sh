@@ -733,13 +733,16 @@ python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from agentkit import gu
 # --- (3b) the shared browser: the stack and MCP servers on the server only ----
 # Two halves with two homes.  The stack is the machine's -- apt packages, systemd units, a
 # Chromium holding real logins -- so it is stood up on the server only, never under a sandbox
-# HOME. The bootstrap checks ownership before touching the machine's shared stack.
+# HOME, and stopped on a Linux client: a machine that takes over starts it again. The bootstrap
+# checks ownership before touching the machine's shared stack.
 # Registration writes this HOME's harness configs, sandbox HOME included on a server.
 # The shared browser MCP server is the machine's too: one pinned install and one unit for
 # every seat, set up here once rather than fetched per session.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   bash "$REPO/browser/install.sh" || note "browser step did not finish; continuing install; \`ak browser status\` says what is missing"
   ak browser install || note "ak browser install did not finish; the browser tool has no shared server"
+elif [ "$SANDBOX" = 0 ] && [ "$OS" = Linux ]; then
+  bash "$REPO/browser/install.sh" --client || note "the shared browser still runs here, on a client of ak's home"
 fi
 if [ "$ROLE" = server ] && { have claude || have codex || have agy; }; then
   ak browser mcp-register || note "ak browser mcp-register did not finish; a harness it names has no browser tool"
