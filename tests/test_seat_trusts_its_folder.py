@@ -4,9 +4,12 @@ Offline: a temporary HOME and working directory, invented names, the plugins' re
 `account_config` and `main`.
 """
 
+from contextlib import chdir
+import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -15,7 +18,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from agentkit import config, retention
 from agentkit.harness import claude, codex
+from test_capacity_reserve_before_slots import nfs_flock
 
 
 class SeatTrustsItsFolder(unittest.TestCase):
@@ -52,8 +57,7 @@ class SeatTrustsItsFolder(unittest.TestCase):
 
     def test_codex_trusts_the_folder_once_in_a_file_it_appends_to(self):
         config = self.root / ".codex" / "config.toml"
-        self.codex_launch()                       # no ~/.codex yet: made, then written
-        self.codex_launch()
+        self.launch_after(self.codex_launch, self.codex_launch)  # no ~/.codex yet
         self.assertEqual(tomllib.loads(config.read_text())["projects"],
                          {self.here: {"trust_level": "trusted"}})
         head = 'model = "gpt"   # the owner\'s\n'
@@ -88,6 +92,79 @@ class SeatTrustsItsFolder(unittest.TestCase):
                 self.codex_launch()
                 self.assertEqual(config.read_text(), text)
 
+    def launch_after(self, launch, *writers):
+        """Other writers finish as this launch asks for the same lock."""
+        locks = []
+
+        def acquire(fh, operation):
+            if operation == fcntl.LOCK_EX:
+                locks.append(os.fstat(fh.fileno()))
+                if len(locks) == 1:
+                    for write in writers:
+                        write()
+            return nfs_flock(fh, operation)
+
+        with patch.object(fcntl, "flock", acquire):
+            launch()
+        self.assertEqual(len(locks), 1 + len(writers))
+        self.assertTrue(all(os.path.samestat(locks[0], lock) for lock in locks))
+
+    def test_opened_twice_at_once_neither_launch_undoes_the_other_s(self):
+        def other(launch):
+            with chdir(self.root):
+                launch()
+
+        path = self.root / ".codex/config.toml"
+        path.parent.mkdir()
+        servers = {"browser": {"url": "http://localhost:8931/mcp"}}
+        with patch.object(config, "HOME", self.root / ".agentkit"):
+            path.write_text(f'[projects."{config.WT}/gone"]\ntrust_level = "trusted"\n')
+            self.launch_after(self.codex_launch, lambda: other(codex.trust_here),
+                              lambda: retention.prune_harness(path),
+                              lambda: codex.register_mcp(servers), codex.install_defaults)
+        data = tomllib.loads(path.read_text())
+        self.assertEqual(data["approval_policy"], "never")
+        self.assertEqual(data["mcp_servers"], servers)
+        folders = (self.here, str(self.root.resolve()))
+        self.assertEqual(data["projects"], {folder: {"trust_level": "trusted"} for folder in folders})
+
+        self.root.chmod(0o300)   # Claude can replace its file but cannot list HOME
+        self.addCleanup(self.root.chmod, 0o700)
+        self.launch_after(claude.account_config, lambda: other(claude.account_config))
+        projects = json.loads((self.root / ".claude.json").read_text())["projects"]
+        self.assertEqual(projects, {folder: {"hasTrustDialogAccepted": True} for folder in folders})
+
+    def test_launches_need_only_their_own_config_and_ak_state_writable(self):
+        state = self.root / ".agentkit/state"
+        state.mkdir(parents=True)
+        codex_file = self.root / ".codex/config.toml"
+        named = self.root / ".claude-harbor/.claude.json"
+        for path, text in ((codex_file, ""), (named, "{}")):
+            path.parent.mkdir()
+            path.write_text(text)
+        for directory in (self.root, codex_file.parent):
+            directory.chmod(0o555)
+            self.addCleanup(directory.chmod, 0o700)
+        for folder, mask in ((self.work, 0o200), (self.root, 0o022)):
+            for script, account in ((REPO / "tools/codex-seat.py", ""), (claude.__file__, "harbor")):
+                if folder == self.work:
+                    state.chmod(0o600)   # another launch made state under umask 0177
+                subprocess.run([sys.executable, script, "--", "true"], cwd=folder, check=True,
+                               env=dict(os.environ, AGENTKIT_ACCOUNT=account), umask=mask)
+            for lock in state.glob("*.lock"):
+                self.assertTrue(os.access(lock, os.W_OK))
+                if folder == self.work:
+                    lock.chmod(0)   # another launch made the lock under umask 0777
+        folders = {self.here, str(self.root.resolve())}
+        self.assertEqual(tomllib.loads(codex_file.read_text())["projects"].keys(), folders)
+        self.assertEqual(json.loads(named.read_text())["projects"].keys(), folders)
+
+    def test_claude_never_writes_without_the_lock(self):
+        path = self.root / ".claude.json"
+        path.write_text("{}")
+        with patch.object(fcntl, "flock", side_effect=OSError), self.assertRaises(OSError):
+            claude.account_config()
+        self.assertEqual(path.read_text(), "{}")
 
     def test_codex_opens_on_a_config_it_cannot_read_or_write(self):
         if os.geteuid() == 0:
