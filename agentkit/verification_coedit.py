@@ -178,8 +178,8 @@ def reintroduced(checkout, base, head, times, excluded=()):
                 return None
             candidates = [(src, test, *entries[src][2:4]) for entries in history if len(entries) == 2
                           for src in entries.keys() & sources.keys() if edited(entries[src])
-                          for test, entry in entries.items() if test in candidate_tests
-                          if edited(entry) or (entry[4] == b"A" and entry[1] in _REGULAR)]
+                          for test, (old, new, _, _, status) in entries.items() if test in candidate_tests
+                          if new in _REGULAR and (status == b"A" or (status == b"M" and old in _REGULAR))]
             tests = {test for _, test, _, _ in candidates}
             base_tests, head_tests = (verification_patterns._lookup(git, empty, t[0], tests) for t in trees)
             live = {t for t in tests if t in base_tests and base_tests[t] == head_tests.get(t)}

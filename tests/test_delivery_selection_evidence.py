@@ -870,8 +870,9 @@ class SelectionEvidence(Selection):
         broad, fixed, probe = "a > * {\nb > * {\n", "a .ok\nb .ok\n", verification_coedit.reintroduced
         bad_names = ("bad:t", "bad t", "bad\\t", "bad#1")
         self._commit({src: broad, gone: "1", link: "1", moved: "1", **dict.fromkeys(bad_names, "1")}, "seed")
-        self._commit({src: fixed, test: "ok", "extra": "3rd"}, "three")
+        self._commit({src: fixed, test: "ok", "run.sh": "#!/bin/sh\n"}, "three")
         for prep, files in (
+            (lambda: (self.wt / "run.sh").chmod(0o755), {}),
             (lambda: self.git(self.wt, "rm", "-q", gone), {}),
             (lambda: None, {gone: "3"}),
             (lambda: self.git(self.wt, "rm", "-q", gone), {}),
@@ -889,18 +890,18 @@ class SelectionEvidence(Selection):
         self._commit({src: broad}, "vp")
         self._commit({src: fixed, test: "vf"}, "valid")
         base = self.head()
+        self._commit({"u": "1"}, "push")
+        after = self.head()
         self._commit({src: broad}, "re")
         head = self.head()
         times = dict.fromkeys((test, gone, link, "tests/m2.t", *bad_names, f"./{test}", f"{test}::c1"), 2)
         self.assertEqual(probe(self.wt, base, head, times), [test])
+        self.assertEqual(probe(self.wt, base, head, {"run.sh": 2}), ["run.sh"])
+        self.assertEqual(probe(self.wt, base, head, times | {"run.sh": 2}), [])
         self.assertEqual(probe(self.wt, early_base, head, {test: 2}), [])
         with patch.object(verification_coedit, "COMMITS", 1):
             self.assertEqual(probe(self.wt, base, head, {test: 2}), [test])
-            self._commit({"u": "1"}, "push")
-            after = self.head()
-            self._commit({src: fixed}, "c")
-            self._commit({src: broad}, "re2")
-            self.assertEqual(probe(self.wt, after, self.head(), {test: 2}), [])
+            self.assertEqual(probe(self.wt, after, head, {test: 2}), [])
         for bad_times in ({src: 1, test: 2}, {f"./{src}": 1, test: 2}, {f"{src}::c": 1, test: 2},
                           {src: 0, test: 2}, {f"./{test}": 2}, {f"{test}::c": 2},
                           *({test: val} for val in (0, -1, True, float("inf"), float("nan"), 10 ** 400, "2"))):
