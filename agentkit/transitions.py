@@ -1558,45 +1558,48 @@ def parkable_conflict(state, run_dir=None, now=None):
     return _integration_fail_guards(state, run_dir)
 
 
-def upstream_sha(wt, ref):
-    """What `ref` points at on origin now, or None when that cannot be read.
+def _origin_url(wt, env):
+    # With only remote.origin.fetch, get-url prints "origin" and ls-remote can
+    # read ./origin. That path is legitimate when the URL is explicitly "origin".
+    url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
+    configured = gitcall.git(wt, "config", "--get", "remote.origin.url", env=env, decode=bytes)
+    if not configured.strip() or not url.strip():
+        raise config.Error(f"origin URL is empty in {wt}")
+    return url
 
-    Reads origin's advertised `refs/heads/<branch>` directly (`deliver.remote_tip`), scoped to
-    `wt` (`gitcall.base_env`) so an inherited `GIT_DIR` cannot redirect it while URL rewrites
-    still apply.  Requires a configured `origin` remote first, because `ls-remote` otherwise
-    treats `"origin"` as a relative path.  A missing, unreadable or non-`origin/` branch, a
-    failed read, or anything other than a full commit ID (40 or 64 hex digits) returns None:
-    tags, stale tracking refs and longer branches sharing the suffix never match, and no fetch
-    is needed to compare tips.
-    """
+
+def origin_branch_sha(wt, ref):
+    """Read the exact branch advertised by origin, propagating a stopped Git."""
     from . import deliver  # here, not at the top: deliver imports transitions
     if not isinstance(wt, (str, os.PathLike)) or not str(wt):
-        return None
+        raise config.Error("missing checkout")
     if not isinstance(ref, str) or not ref.startswith("origin/"):
-        return None
+        raise config.Error(f"invalid origin ref: {ref!r}")
     branch = ref.removeprefix("origin/")
     if not deliver._head_ref(branch):
-        return None
+        raise config.Error(f"invalid origin ref: {ref!r}")
+
+    env = gitcall.base_env(wt)
+    url = _origin_url(wt, env)
+
+    def same_origin():
+        if _origin_url(wt, env) != url:
+            raise config.Error("origin changed")
+
+    rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
+                                    env=env, before_retry=same_origin)
+    same_origin()
+    if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
+        raise config.Error(f"cannot read a commit for {ref} from origin")
+    return sha
+
+
+def upstream_sha(wt, ref):
+    """What `ref` points at on origin now, or None when that cannot be read."""
     try:
-        env = gitcall.base_env(wt)
-        url = gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes)
-        if not url.strip():
-            return None
-
-        def same_origin():
-            # Recheck before any timeout retry and after ls-remote so a removed or renamed
-            # origin cannot resolve "origin" as a nested ./origin repository.
-            if gitcall.git(wt, "remote", "get-url", "origin", env=env, decode=bytes) != url:
-                raise config.Error("origin changed")
-
-        rc, sha, _ = deliver.remote_tip(wt, "origin", f"refs/heads/{branch}",
-                                        env=env, before_retry=same_origin)
-        same_origin()
+        return origin_branch_sha(wt, ref)
     except (config.Error, OSError):
         return None
-    if rc != 0 or not isinstance(sha, str) or not deliver._COMMIT_OID.fullmatch(sha):
-        return None
-    return sha
 
 
 def landing_line(state):

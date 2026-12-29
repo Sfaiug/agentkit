@@ -957,8 +957,7 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         run.git(narrow, "remote", "set-url", "origin", str(self.root / "missing"))
         self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
-        # Without a configured `origin`, a nested `./origin` repo must never be read as origin,
-        # including if `origin` is renamed while a first ls-remote attempt times out.
+        # A nested ./origin is a valid remote only with an explicit URL.
         run.git(narrow, "remote", "remove", "origin")
         nested = narrow / "origin"
         run.git(narrow, "init", "-b", "main", "origin")
@@ -967,21 +966,44 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         with patch.dict(os.environ, GIT_DIR=str(owner / ".git")):
             self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
 
-        run.git(narrow, "remote", "add", "origin", str(self.root / "missing"))
-        real_run, attempts = gitcall.run_capped, []
+        run.git(narrow, "remote", "add", "origin", "origin")
+        fetch = run.git(narrow, "config", "--get", "remote.origin.fetch")
+        self.assertEqual(transitions.upstream_sha(narrow, "origin/main"),
+                         run.git(nested, "rev-parse", "HEAD"))
+        remote_tip = delivery.remote_tip
 
-        def rename_on_timeout(cmd, *args, **kwargs):
+        def lose_url(*args, **kwargs):
+            reply = remote_tip(*args, **kwargs)
+            run.git(narrow, "config", "--unset-all", "remote.origin.url")
+            return reply
+
+        with patch.object(delivery, "remote_tip", side_effect=lose_url) as read:
+            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+            read.assert_called_once()
+        with patch.object(delivery, "remote_tip", side_effect=AssertionError("no URL")):
+            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+            run.git(narrow, "config", "remote.origin.url", "")
+            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+        self.assertEqual(run.git(narrow, "config", "--get", "remote.origin.fetch"), fetch)
+
+        real_run = gitcall.run_capped
+
+        def change_on_timeout(cmd, *args, **kwargs):
             if "ls-remote" in cmd:
                 attempts.append(cmd)
                 if len(attempts) == 1:
-                    run.git(narrow, "remote", "rename", "origin", "retired")
+                    run.git(narrow, *change)
                     raise subprocess.TimeoutExpired(cmd, 60)
             return real_run(cmd, *args, **kwargs)
 
-        with patch.object(gitcall, "run_capped", side_effect=rename_on_timeout), \
-                patch.object(gitcall.time, "sleep"):
-            self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
-        self.assertEqual(len(attempts), 1)
+        for url, change in (("origin", ("config", "--unset-all", "remote.origin.url")),
+                            (str(self.root / "missing"), ("remote", "rename", "origin", "retired"))):
+            run.git(narrow, "config", "remote.origin.url", url)
+            attempts = []
+            with patch.object(gitcall, "run_capped", side_effect=change_on_timeout), \
+                    patch.object(gitcall.time, "sleep"):
+                self.assertIsNone(transitions.upstream_sha(narrow, "origin/main"))
+            self.assertEqual(len(attempts), 1, change)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
