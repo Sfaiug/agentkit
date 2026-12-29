@@ -1775,23 +1775,22 @@ def disk_use(path):
             return None
         used, free = disk.used / _MIB, disk.free / _MIB
     else:
-        used, free = (_number(readings.get(f"disk_{name}_mb")) for name in ("used", "free"))
-        if None in (used, free):
-            return None
-    hosts = (room for room in _backing_readings(readings) if _number(room) is not None)
-    return used, used + min((free, *hosts))
+        used, free = (readings.get(f"disk_{name}_mb") for name in ("used", "free"))
+    if not (_usable_mb(used) and _usable_mb(free)):
+        return None
+    return used, used + min((free, *_backing_readings(readings)))
 
 
 def backing_free_mb():
     """Free MiB on the tightest backing volume alone, or None without a reading."""
-    return min(filter(_usable_mb, _backing_readings(_injected())), default=None)
+    return min(_backing_readings(_injected()), default=None)
 
 
 def _backing_readings(readings):
     if readings is not None:
         rooms = readings.get("virtiofs_free_mb")
         if isinstance(rooms, list):
-            yield from rooms
+            yield from filter(_usable_mb, rooms)
         return
     try:
         mounts = (PROC / "self/mounts").read_bytes().split(b"\n")
@@ -1812,9 +1811,11 @@ def _backing_readings(readings):
             if windows and share != host_drive():
                 continue
             try:
-                yield shutil.disk_usage(share).free / _MIB
+                room = shutil.disk_usage(share).free / _MIB
             except OSError:
                 continue
+            if _usable_mb(room):
+                yield room
 
 
 def _wsl_host_drive():
