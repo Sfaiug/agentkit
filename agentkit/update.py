@@ -1464,11 +1464,11 @@ def live_tick(log, now, fetched, pushes=None):
         started, check, code = candidates[-1]
         failed = _live_failed(check)
         base = [(s, c, rc) for s, commit, c, rc in done if commit == head
-                and _live_ended(c, rc) >= started]
+                and int(_live_ended(c, rc)) > started]     # the tick that stops one can start the next
         # Without an exit code or failed label no comparison could pass this check.
         needs_base = (head and not base and code is not None and bool(failed)
                       and not _git("cat-file", "-e", f"{head}:tests/live.sh")[0])
-        if base and code is not None and failed and base[-1][2] is not None:
+        if base and code is not None and failed:
             s, other, rc = base[-1]
             # Upgrades between the two checks make them incomparable, even after a revert.
             try:
