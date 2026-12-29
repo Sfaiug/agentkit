@@ -111,6 +111,46 @@ class OwnPrSizeBeforeSlot(OwnPr):
         self.assertEqual((why, spawned), (None, 1))
         self.assertNotIn("repo", state)
 
+    def _make_checkout(self, folder, slug, *, rounds=None):
+        config.CODE.mkdir(parents=True, exist_ok=True)
+        path = config.CODE / folder
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(path)], check=True)
+        subprocess.run(["git", "-C", str(path), "checkout", "-q", "main"], check=True)
+        subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin",
+                        f"https://github.com/{slug}.git"], check=True)
+        if rounds is not None:
+            subprocess.run(["git", "-C", str(path), "config", "user.name", "Fixture"], check=True)
+            subprocess.run(["git", "-C", str(path), "config", "user.email", "fixture@localhost"], check=True)
+            (path / "AGENTS.md").write_text(
+                f"---\nusers: real\ntests: test -f fence.txt\nhealth: none\nreview_rounds: {rounds}\n---\n")
+            subprocess.run(["git", "-C", str(path), "commit", "-qam", "Policy"], check=True)
+            tip = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(path), "update-ref", "refs/remotes/origin/main", tip], check=True)
+        subprocess.run(["git", "-C", str(path), "symbolic-ref", config.RULES_REF,
+                        "refs/remotes/origin/main"], check=True)
+        return path
+
+    def _launch_external(self, *, session=None, seat=False, state_name="queued"):
+        env = {} if session is None else {"AGENTKIT_SESSION": session}
+        with patch.dict(os.environ, env), \
+                patch.object(run, "checkout_for", side_effect=AssertionError("external checkout")):
+            if not seat:
+                why, spawned, state = self.launch()
+                self.assertEqual((why, spawned, state["state"]), (None, 1, state_name))
+                return state
+            end_runs_going()
+            directory = config.RUNS / f"seat-ext-{len(list(config.RUNS.iterdir()))}"
+            directory.mkdir()
+            (directory / "log.txt").touch()
+            with patch.object(run, "spawn_bg", return_value=0) as spawned:
+                run.launch_for_seat(directory, {"launched_session": "fix-api"},
+                                    {"followup": {"run": "own-pr-rounds", "text": "Review PR",
+                                                  "place": "fence.txt:1"}},
+                                    self.cfg, {"--review-pr": URL})
+            self.assertEqual(spawned.call_count, 1)
+            return record.read_state(directory)
+
     def test_trial_prices_another_authors_review_at_its_checkout(self):
         now = 20 * 86400
         birth = {"boot": "acme", "ticks": 1}
@@ -127,26 +167,6 @@ class OwnPrSizeBeforeSlot(OwnPr):
             self.enterContext(ctx)
         with closing(history._connect()) as db, db:
             db.execute(launch_memory.SCHEMA)
-
-        def make_checkout(folder, slug, *, rounds=None):
-            config.CODE.mkdir(parents=True, exist_ok=True)
-            path = config.CODE / folder
-            subprocess.run(["git", "clone", "-q", str(self.repo), str(path)], check=True)
-            subprocess.run(["git", "-C", str(path), "checkout", "-q", "main"], check=True)
-            subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin",
-                            f"https://github.com/{slug}.git"], check=True)
-            if rounds is not None:
-                subprocess.run(["git", "-C", str(path), "config", "user.name", "Fixture"], check=True)
-                subprocess.run(["git", "-C", str(path), "config", "user.email", "fixture@localhost"], check=True)
-                (path / "AGENTS.md").write_text(
-                    f"---\nusers: real\ntests: test -f fence.txt\nhealth: none\nreview_rounds: {rounds}\n---\n")
-                subprocess.run(["git", "-C", str(path), "commit", "-qam", "Policy"], check=True)
-                tip = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True,
-                                     capture_output=True, text=True).stdout.strip()
-                subprocess.run(["git", "-C", str(path), "update-ref", "refs/remotes/origin/main", tip], check=True)
-            subprocess.run(["git", "-C", str(path), "symbolic-ref", config.RULES_REF,
-                            "refs/remotes/origin/main"], check=True)
-            return path
 
         seq = [0]
 
@@ -182,35 +202,15 @@ class OwnPrSizeBeforeSlot(OwnPr):
                 row = dict(db.execute("SELECT * FROM memory_comparisons ORDER BY rowid DESC LIMIT 1").fetchone())
             return admitted, copy, row, [call.args for call in setup.call_args_list]
 
-        def launch_external(*, session=None, seat=False):
-            env = {} if session is None else {"AGENTKIT_SESSION": session}
-            with patch.dict(os.environ, env), \
-                    patch.object(run, "checkout_for", side_effect=AssertionError("external checkout")):
-                if not seat:
-                    why, spawned, state = self.launch()
-                    self.assertEqual((why, spawned, state["state"]), (None, 1, "queued"))
-                    return state
-                end_runs_going()
-                directory = config.RUNS / f"seat-ext-{seq[0]}-{len(list(config.RUNS.iterdir()))}"
-                directory.mkdir()
-                (directory / "log.txt").touch()
-                with patch.object(run, "spawn_bg", return_value=0) as spawned:
-                    run.launch_for_seat(directory, {"launched_session": "fix-api"},
-                                        {"followup": {"run": "own-pr-rounds", "text": "Review PR",
-                                                      "place": "fence.txt:1"}},
-                                        self.cfg, {"--review-pr": URL})
-                self.assertEqual(spawned.call_count, 1)
-                return record.read_state(directory)
-
         self.pr.update(author="stranger")
         # Same-named checkout for another owner, plus launch cwd inside it: never borrowed.
-        impostor = make_checkout("widget", "other/widget")
+        impostor = self._make_checkout("widget", "other/widget")
         seed(impostor, 2048.0, 1800.0)
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(impostor)
-        unknown = launch_external(session="")
-        unknown_seat = launch_external(seat=True)
+        unknown = self._launch_external(session="")
+        unknown_seat = self._launch_external(seat=True)
         for state in (unknown, unknown_seat):
             self.assertNotIn("repo", state)
             self.assertNotIn(memory_forecast.TRIAL_REPO, state)
@@ -221,11 +221,11 @@ class OwnPrSizeBeforeSlot(OwnPr):
                           row["trial_peak_mb"], row["startup_mb"]), (0, 0, 2048.0, 2048.0, None))
 
         # Exact local checkout for acme/widget (different folder name, custom policy).
-        matched = make_checkout("acme-widget", "acme/widget", rounds=2)
+        matched = self._make_checkout("acme-widget", "acme/widget", rounds=2)
         seed(matched, 512.0, 256.0)
-        cli = launch_external(session="")
-        seat_cli = launch_external(session="fix-api")
-        seat_tick = launch_external(seat=True)
+        cli = self._launch_external(session="")
+        seat_cli = self._launch_external(session="fix-api")
+        seat_tick = self._launch_external(seat=True)
         for state, expected_session in ((cli, None), (seat_cli, "fix-api"), (seat_tick, "fix-api")):
             self.assertNotIn("repo", state)
             self.assertEqual(state["launched_session"], expected_session)
@@ -259,7 +259,7 @@ class OwnPrSizeBeforeSlot(OwnPr):
 
         # CLI outside a seat treats even the viewer's PR as non-own (hint only); a seat publishes repo.
         self.pr.update(author="owner")
-        cli_owner = launch_external(session="")
+        cli_owner = self._launch_external(session="")
         self.assertNotIn("repo", cli_owner)
         self.assertEqual(cli_owner[memory_forecast.TRIAL_REPO], str(matched))
         with patch.dict(os.environ, {"AGENTKIT_SESSION": "fix-api"}):
@@ -288,6 +288,150 @@ class OwnPrSizeBeforeSlot(OwnPr):
             self.assertEqual((fallback["admitted"], fallback["trial_admitted"], fallback["peak_mb"],
                               fallback["trial_peak_mb"], fallback["startup_mb"]),
                              (0, 0, 1280.0, 1280.0, None))
+
+    def test_trial_hint_cannot_refuse_a_review_launch(self):
+        self.pr.update(author="stranger")
+        flushes, writes, txs = {}, {}, {}
+        real_flush, real_write, real_record = record.Record.flush, record._write_state, record.record
+
+        def counting_record(run_dir):
+            txs[Path(run_dir).name] = txs.get(Path(run_dir).name, 0) + 1
+            return real_record(run_dir)
+
+        def guarded_flush(rec):
+            changed = {k for k, v in rec.items() if k not in rec.written or rec.written[k] != v}
+            removed = rec.written.keys() - rec.keys()
+            if changed == {memory_forecast.TRIAL_REPO} and not removed:
+                raise OSError("hint-only record flush failed")
+            flushes.setdefault(rec.run_dir.name, []).append((changed, removed))
+            return real_flush(rec)
+
+        def guarded_write(run_dir, state, temp=record._RUN_TEMP, onto=None):
+            before = record.read_state(run_dir) or {}
+            wrote = real_write(run_dir, state, temp=temp, onto=onto)
+            if wrote:
+                after = record.read_state(run_dir) or {}
+                changed = {k for k, v in after.items() if k not in before or before[k] != v}
+                removed = before.keys() - after.keys()
+                if changed == {memory_forecast.TRIAL_REPO} and not removed:
+                    raise OSError("hint-only state write failed")
+                writes.setdefault(Path(run_dir).name, []).append((changed, removed))
+            return wrote
+
+        def launch_counted(**kw):
+            state = self._launch_external(**kw)
+            run_id = state["run_id"]
+            return state, txs.get(run_id, 0), list(flushes.get(run_id, ())), list(writes.get(run_id, ()))
+
+        with patch.object(record, "record", counting_record), \
+                patch.object(record.Record, "flush", guarded_flush), \
+                patch.object(record, "_write_state", guarded_write):
+            base_cli, base_cli_txs, base_cli_flushes, base_cli_writes = launch_counted(
+                session="", state_name="running")
+            base_seat, base_seat_txs, base_seat_flushes, base_seat_writes = launch_counted(seat=True)
+            self.assertNotIn("repo", base_cli)
+            self.assertNotIn(memory_forecast.TRIAL_REPO, base_cli)
+            self.assertNotIn("repo", base_seat)
+            self.assertNotIn(memory_forecast.TRIAL_REPO, base_seat)
+
+            matched = self._make_checkout("acme-widget", "acme/widget")
+            cli, cli_txs, cli_flushes, cli_writes = launch_counted(session="", state_name="running")
+            seat_cli, seat_cli_txs, seat_cli_flushes, seat_cli_writes = launch_counted(
+                session="fix-api", state_name="running")
+            seat_tick, seat_tick_txs, seat_tick_flushes, seat_tick_writes = launch_counted(seat=True)
+
+        for state, got_txs, got_flushes, got_writes, exp_txs, exp_flushes, exp_writes in (
+                (cli, cli_txs, cli_flushes, cli_writes, base_cli_txs, base_cli_flushes, base_cli_writes),
+                (seat_cli, seat_cli_txs, seat_cli_flushes, seat_cli_writes,
+                 base_cli_txs, base_cli_flushes, base_cli_writes),
+                (seat_tick, seat_tick_txs, seat_tick_flushes, seat_tick_writes,
+                 base_seat_txs, base_seat_flushes, base_seat_writes)):
+            self.assertNotIn("repo", state)
+            self.assertEqual(state[memory_forecast.TRIAL_REPO], str(matched))
+            self.assertTrue(state.get("judged_on"))
+            self.assertEqual(got_txs, exp_txs)
+            self.assertEqual(len(got_flushes), len(exp_flushes))
+            self.assertEqual(len(got_writes), len(exp_writes))
+            hint_writes = [changed for changed, _ in got_writes
+                           if memory_forecast.TRIAL_REPO in changed]
+            self.assertEqual(len(hint_writes), 1)
+            self.assertIn("judged_on", hint_writes[0])
+
+        # Recheck without a new hint preserves trial_repo, keeps repo absent, and does no discovery.
+        seat_dir = config.RUNS / seat_tick["run_id"]
+        with patch.object(run, "local_checkout", side_effect=AssertionError("discovered on recheck")), \
+                patch.object(run, "checkout_for", side_effect=AssertionError("cloned on recheck")):
+            run.preflight(seat_dir, {"--review-pr": URL}, lambda _: None, inherit_cwd=False,
+                          validate=self.assertIsNotNone)
+        rechecked = record.read_state(seat_dir)
+        self.assertNotIn("repo", rechecked)
+        self.assertEqual(rechecked[memory_forecast.TRIAL_REPO], str(matched))
+
+        # Stop protection still guards preflight's validated final save and direct launches.
+        stopped_dir = config.RUNS / "stopped-before-final-save"
+        stopped_dir.mkdir()
+        (stopped_dir / "log.txt").touch()
+        run.capture_launch(stopped_dir, {"--review-pr": URL})
+
+        def stop_at_banner(message):
+            if message == "--- preflight":
+                with record.record(stopped_dir) as saved:
+                    saved["state"] = "stopped"
+
+        def reject_stopped(current):
+            if not current or current.get("state") == "stopped":
+                raise record.StopRequested("stopped")
+
+        with self.assertRaises(record.StopRequested):
+            run.preflight(stopped_dir, {"--review-pr": URL}, stop_at_banner,
+                          validate=reject_stopped, trial_checkout=matched)
+        stopped_validated = record.read_state(stopped_dir)
+        self.assertEqual(stopped_validated["state"], "stopped")
+        self.assertNotIn("judged_on", stopped_validated)
+        self.assertNotIn(memory_forecast.TRIAL_REPO, stopped_validated)
+
+        real_pr_writer = run.pr_writer
+
+        def stop_during_pr_writer(*args, **kw):
+            for directory in record.run_dirs():
+                state = record.read_state(directory) or {}
+                if state.get("state") not in record.ENDED:
+                    with record.record(directory) as saved:
+                        saved["state"] = "stopped"
+            return real_pr_writer(*args, **kw)
+
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": ""}), \
+                patch.object(run, "pr_writer", side_effect=stop_during_pr_writer):
+            why, spawned, stopped = self.launch()
+        self.assertEqual((why, spawned, stopped["state"]), (None, 0, "stopped"))
+        self.assertNotIn(memory_forecast.TRIAL_REPO, stopped)
+
+        real_save = record.save_state
+
+        def fail_final_save(run_dir, state):
+            if "judged_on" in state and state.get("state") != "error":
+                raise OSError("disk full")
+            return real_save(run_dir, state)
+
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": ""}), \
+                patch.object(record, "save_state", side_effect=fail_final_save):
+            end_runs_going()
+            before = set(config.RUNS.iterdir())
+            with patch.object(run, "spawn_bg", return_value=0) as spawned, \
+                    self.assertRaisesRegex(OSError, "disk full"):
+                run.review_pr_main(self.cfg, {"--review-pr": URL, "--review": None},
+                                   {"--bg": True}, ["--review-pr", URL, "--bg"], None)
+        failed = record.read_state((set(config.RUNS.iterdir()) - before).pop())
+        self.assertEqual((spawned.call_count, failed["state"]), (0, "error"))
+        self.assertIn("disk full", failed["error"])
+
+        # Own-PR launches still publish repo and omit trial_repo.
+        self.pr.update(author="owner")
+        with patch.dict(os.environ, {"AGENTKIT_SESSION": "fix-api"}):
+            why, spawned, own_state = self.launch()
+        self.assertEqual((why, spawned, own_state["state"]), (None, 1, "running"))
+        self.assertEqual(own_state["repo"], str(self.repo))
+        self.assertNotIn(memory_forecast.TRIAL_REPO, own_state)
 
 
 if __name__ == "__main__":
