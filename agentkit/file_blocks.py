@@ -1,11 +1,11 @@
 """Read-only estimate of file data in automatic removals.
 
-Walk once from / through no-follow descriptors. Only directory listings read data,
-with access times suppressed. Watch directories and directly named files until the
-walk ends so a rename between trees cannot earn the same blocks twice, even within
-one filesystem timestamp tick.
+List directories once through no-follow descriptors with access times suppressed.
+Watch directories, directly named files and shared inodes through the final name
+checks so a rename cannot earn extra blocks even within one timestamp tick.
 """
 
+from collections import namedtuple
 from contextlib import contextmanager, suppress
 import ctypes
 import os
@@ -13,6 +13,12 @@ from pathlib import Path
 import stat
 
 from . import retention
+
+
+_Shared = namedtuple("_Shared", "info watch names")
+_MOVED = 0xc00  # IN_MOVE_SELF | IN_DELETE_SELF
+_FILE_CHANGED = _MOVED | 0x006  # IN_ATTRIB | IN_MODIFY
+_TREE_CHANGED = _MOVED | 0x3c4  # IN_ATTRIB and child moves, creation or deletion
 
 
 def _mount(fd):
@@ -29,9 +35,10 @@ def _verify(info, other):
         raise OSError("entry moved")
     if stat.S_ISREG(info.st_mode):
         blocks = getattr(info, "st_blocks", None)
-        if (info.st_nlink != 1 or other.st_nlink != 1 or info.st_ctime_ns != other.st_ctime_ns
+        if (info.st_nlink < 1 or info.st_nlink != other.st_nlink or info.st_ctime_ns != other.st_ctime_ns
+                or info.st_size != other.st_size or info.st_mtime_ns != other.st_mtime_ns
                 or blocks is None or blocks < 0 or blocks != getattr(other, "st_blocks", None)):
-            raise OSError("shared or changing file")
+            raise OSError("changing file")
 
 
 @contextmanager
@@ -43,6 +50,15 @@ def _opened(parent, name, flags):
         _verify(info, os.lstat(name, dir_fd=parent))
     finally:
         os.close(fd)
+
+
+def _walk(root):
+    stack = [root]
+    while stack:
+        if child := next(stack[-1], None):
+            stack.append(child)
+        else:
+            stack.pop()
 
 
 def estimate(plan):
@@ -71,6 +87,24 @@ def estimate(plan):
     if queue < 0:
         return 0, True
     watched, file_parents, sizes = set(), {}, {}
+    shared, folders = {}, {}
+
+    def add_watch(fd, events):
+        nonlocal incomplete
+        # IN_ONESHOT removes the watch at the first matching change.
+        watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000000 | events)
+        if watch < 0:
+            incomplete = True
+            return None
+        return watch
+
+    def unchanged(watch):
+        nonlocal incomplete
+        # Test the watch itself so a full event queue cannot lose unrelated totals.
+        if watch is None or libc.inotify_rm_watch(queue, watch):
+            incomplete = True
+            return False
+        return True
 
     def entries(fd, info, planned, mount, watch):
         nonlocal incomplete
@@ -93,10 +127,11 @@ def estimate(plan):
         # A failed listing can still allow lookup of explicitly planned names.
         yield from planned.items()
 
-    def visit(parent, name, planned, tree, mount=None, parent_watch=None):
+    def visit(parent, name, planned, tree, links, mount=None, parent_watch=None):
         nonlocal incomplete
         take = planned.pop(".", False)
         children = {}
+        descendants = None
         watch = None
         try:
             before = os.lstat(name, dir_fd=parent)
@@ -112,26 +147,34 @@ def estimate(plan):
                     mount = mount or _mount(parent)
                     if mount is None or _mount(fd) != mount:
                         raise OSError("unknown or nested mount")
-                if take and (directory or parent_watch is None):
-                    key = info.st_dev, info.st_ino
+                key = info.st_dev, info.st_ino
+                multiple = not directory and info.st_nlink > 1
+                if key in shared:
+                    # Re-adding the inode watch after a move could hide the
+                    # invalidation of the first name.
+                    _verify(shared[key].info, info)
+                elif multiple:
+                    if key in watched:
+                        raise OSError("link count changed")
+                    shared[key] = _Shared(info, add_watch(fd, _FILE_CHANGED), set())
+                elif take and (directory or parent_watch is None):
                     if key in watched:
                         raise OSError("duplicate entry")
-                    # IN_ONESHOT removes the watch on attribute, name or directory changes.
-                    watch = libc.inotify_add_watch(queue, f"/proc/self/fd/{fd}".encode(), 0x80000fc4)
-                    if watch < 0:
-                        incomplete = True
-                        watch = None
-                    else:
+                    watch = add_watch(fd, _TREE_CHANGED)
+                    if watch is not None:
                         watched.add(key)
                         sizes[watch] = 0
                 if directory:
+                    descendants = {}
                     for child, branch in entries(fd, info, planned, mount, watch):
-                        yield visit(fd, child, branch, children, mount, watch)
+                        yield visit(fd, child, branch, children, descendants, mount, watch)
                 elif watch is not None:
                     # A bind alias can name a file under a directory we also list.
                     folder = os.fstat(parent)
                     file_parents[watch] = folder.st_dev, folder.st_ino
-            if not directory and (watch or parent_watch):
+            if multiple or descendants:
+                links[name] = info, mount, descendants
+            elif not directory and (watch or parent_watch):
                 sizes[watch or parent_watch] += info.st_blocks * 512
             if watch is None:
                 tree.update(children)
@@ -140,24 +183,54 @@ def estimate(plan):
         except (OSError, ValueError):
             incomplete = True
 
+    def confirm(parent, links, verified):
+        nonlocal incomplete
+        for name, (expected, mount, descendants) in links.items():
+            try:
+                with _opened(parent, name, os.O_PATH) as (fd, info):
+                    _verify(expected, info)
+                    if mount is not None and (_mount(parent) != mount or _mount(fd) != mount):
+                        raise OSError("mount changed")
+                    key = info.st_dev, info.st_ino
+                    children = None
+                    if descendants is not None:
+                        # A parent can move after we check its leaf. Watch only
+                        # moves/deletion here so sibling changes stay local.
+                        if key not in folders:
+                            folders[key] = add_watch(fd, _MOVED)
+                        children = {}
+                        yield confirm(fd, descendants, children)
+                verified[name] = key, children
+            except (OSError, ValueError):
+                incomplete = True
+
     try:
-        tree = {}
-        stack = [visit(None, "/", roots, tree)]
-        while stack:
-            if child := next(stack[-1], None):
-                stack.append(child)
-            else:
-                stack.pop()
+        tree, links = {}, {}
+        _walk(visit(None, "/", roots, tree, links))
         total = 0
         pending = [tree]
         while pending:
             for watch, children in pending.pop().items():
-                # Test the watch itself so a full event queue cannot lose unrelated totals.
-                if libc.inotify_rm_watch(queue, watch):
-                    incomplete = True
-                elif file_parents.get(watch) not in watched:
+                if unchanged(watch) and file_parents.get(watch) not in watched:
                     total += sizes[watch]
                     pending.append(children)
+
+        verified = {}
+        _walk(confirm(None, links, verified))
+        stable = {key for key, watch in folders.items() if unchanged(watch)}
+        pending = [(None, verified)]
+        while pending:
+            folder, branch = pending.pop()
+            for name, (key, children) in branch.items():
+                if children is None:
+                    shared[key].names.add((folder, os.fsencode(name)))
+                elif key in stable:
+                    pending.append((key, children))
+        for info, watch, names in shared.values():
+            if len(names) != info.st_nlink or not unchanged(watch):
+                incomplete = True
+            else:
+                total += info.st_blocks * 512
         return total, incomplete
     finally:
         os.close(queue)
