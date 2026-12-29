@@ -11075,15 +11075,12 @@ def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, 
     try:
         with tempfile.TemporaryFile() as output, \
                 history.check(checked, command, time.time(), changes=True) as ended:
-            scope = _probe_scope(checked, sha, attempt)
-            with ExitStack() as running:
+            with _probe_scope(checked, sha, attempt):
                 proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
                                         env={**os.environ, "AK_MERGE_SHA": sha},
                                         stdin=subprocess.DEVNULL, stdout=output,
                                         stderr=subprocess.STDOUT, start_new_session=True)
                 try:
-                    # Launch first so the display lock cannot take a descriptor Popen needs.
-                    running.enter_context(scope)
                     reaped = box.reaped(proc.pid, timeout)
                 finally:
                     # Even a shell that exited can have left children in its process group.

@@ -3,8 +3,10 @@ caller. Each has its own file under the run, visible whole and current only whil
 holds the lock, so even a killed process leaves no work showing."""
 
 from contextlib import ExitStack, contextmanager, suppress
+import ctypes
 import fcntl
 import json
+import mmap
 import os
 from pathlib import Path
 import tempfile
@@ -24,12 +26,26 @@ _FOLDER = ".activity"
 _LIMIT = 4096
 
 
+def _lock(fd, held):
+    """A mapping keeps the open file description and its lock until unmap or process death,
+    without spending a descriptor another command needs to launch. Python 3.11's mmap always
+    duplicates the descriptor, so ask the kernel directly. No bytes need to be accessible."""
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    libc, size = ctypes.CDLL(None), ctypes.c_size_t(1)
+    libc.mmap.restype = ctypes.c_void_p
+    address = libc.mmap(None, size, 0, mmap.MAP_PRIVATE, fd, ctypes.c_long(0))
+    if address == ctypes.c_void_p(-1).value:
+        raise OSError("cannot map activity")
+    pointer = ctypes.c_void_p(address)
+    held.callback(libc.munmap, pointer, size)
+    if libc.madvise(pointer, size, mmap.MADV_DONTFORK):
+        raise OSError("cannot keep activity local to its writer")
+
+
 @contextmanager
 def scope(run_dir, kind, **identity):
     """Report one operation for the duration of the block, best effort on either side of it."""
     def release():
-        with suppress(OSError):
-            os.close(fd)
         with suppress(OSError):
             os.unlink(path)
 
@@ -39,14 +55,15 @@ def scope(run_dir, kind, **identity):
             folder = Path(run_dir) / _FOLDER
             if len(data) <= _LIMIT and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
-                fd, path = tempfile.mkstemp(dir=folder)
-                held.callback(release)
-                if os.write(fd, data) != len(data):
-                    raise OSError("short activity write")
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as report:
+                    path = report.name
+                    held.callback(release)
+                    report.write(data)
+                    report.flush()
+                    _lock(report.fileno(), held)
                 os.rename(path, path + ".json")
                 path += ".json"
-        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError, AttributeError):
             held.close()
         yield
 

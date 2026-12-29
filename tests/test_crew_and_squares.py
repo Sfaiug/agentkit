@@ -14,6 +14,7 @@ from pathlib import Path
 import fcntl
 import json
 import os
+import select
 import subprocess
 import sys
 import unittest
@@ -74,21 +75,35 @@ class CrewAndSquares(Sandbox):
 
     def test_landing_moves_only_during_its_own_health_and_deployment_commands(self):
         sha = "a" * 40
+        command = "echo ready >started && read <go"
         with patch.object(watch, "start_live_probe"):
             directory = self.ended("merge", SEAT, merged=True, merge_sha=sha, pid=42,
-                                   repo=str(self.root), health={"command": "read <go && false"},
-                                   deployed="read <go")
+                                   repo=str(self.root), health={"command": command + " && false"},
+                                   deployed=command)
         state = record.read_state(directory)
-        os.mkfifo(self.root / "go")
-        go = os.open(self.root / "go", os.O_RDWR)
-        self.addCleanup(os.close, go)
+
+        def pipe(name):
+            os.mkfifo(self.root / name)
+            fd = os.open(self.root / name, os.O_RDWR)
+            self.addCleanup(os.close, fd)
+            return fd
+
+        started, go = pipe("started"), pipe("go")
 
         def tasks(**changes):
             return menu.own_tasks([(directory, {**state, **changes})])
 
-        seen, reaped = [], watch.box.reaped
+        seen, launch = [], subprocess.Popen
 
-        def running(*args):
+        def running(*args, **kw):
+            child = launch(*args, **kw)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            # The child can run before its parent gets back from Popen.
+            poll = select.poll()
+            poll.register(started, select.POLLIN)
+            self.assertTrue(poll.poll(10000))
+            os.read(started, 100)
             seen.append((activity.current(directory)[0].kind, tasks()))
             for other in ({"pid": 43}, {"finished_at": 9995}, {"interrupted_at": 9991},
                           {"merge_sha": "b" * 40}):
@@ -97,13 +112,13 @@ class CrewAndSquares(Sandbox):
                          {"finished_at": 9999 - watch.AFTER_MERGE_WINDOW}):
                 self.assertEqual(tasks(**gone), [])
             os.write(go, b"done\n")
-            return reaped(*args)
+            return child
 
         def history(*_args):
             seen.append(("history", tasks()))
 
         self.assertEqual(tasks(), [(2, "waiting")])
-        with patch.object(watch.box, "reaped", running), patch.object(watch.history, "update_run"), \
+        with patch.object(subprocess, "Popen", running), patch.object(watch.history, "update_run"), \
                 patch.object(watch.history, "_write", history):
             watch.after_merge_health(directory, state, "acme", sha, None, 10000, False, print, {})
         self.assertEqual(seen, [("health", [(2, "moving")]), ("history", [(2, "waiting")]),
@@ -132,7 +147,9 @@ class CrewAndSquares(Sandbox):
 
     def test_activity_leaves_the_descriptors_the_command_needs(self):
         directory, sha = self.ended("checks"), "a" * 40
-        with patch.object(watch.history, "_write", return_value=None), descriptors(4):
+        with patch.object(watch.history, "_write", return_value=None), descriptors(4), \
+                activity.scope(directory, "other"):
+            self.assertEqual(len(activity.current(directory)), 1)
             for kind in ("health", "deployed"):
                 checked = directory, None, kind, sha
                 self.assertEqual(watch.health_command(self.root, sha, "echo ok", checked), (True, "ok"))
