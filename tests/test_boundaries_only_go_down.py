@@ -3,6 +3,7 @@ running its code."""
 
 from contextlib import redirect_stdout
 import io
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -26,7 +27,7 @@ class Maxima(unittest.TestCase):
         output = io.StringIO()
         result = unittest.TestResult()
         with patch.object(boundaries, "RULES", rules), \
-                patch.object(boundaries, "outside", return_value=[]), \
+                patch.object(boundaries, "counter", return_value=lambda rule: []), \
                 patch.object(boundaries.subprocess, "run", side_effect=answer) as git, \
                 redirect_stdout(output):
             unittest.defaultTestLoader.loadTestsFromTestCase(boundaries.Boundaries).run(result)
@@ -38,6 +39,10 @@ class Maxima(unittest.TestCase):
                 rules = [dict(rule, max=maximum) for rule, maximum in zip(BASE, maxima)]
                 result, _, _ = self.check(rules)
                 self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+
+    def test_current_rules_can_be_the_baseline(self):
+        result, _, _ = self.check(boundaries.RULES, Path(boundaries.__file__).read_text())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
 
     def test_each_existing_max_cannot_rise(self):
         for index, rule in enumerate(BASE):

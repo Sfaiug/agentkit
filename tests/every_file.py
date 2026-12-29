@@ -74,7 +74,7 @@ RECOVERY = {"agentkit.worktrees": {"run_repo_cleanup", "_run_cleanup_line", "pre
 # The names ak calls those modules by, through which tests/test_boundaries.py counts the helpers:
 # under any other, or through another of agentkit's own, a use would go uncounted.
 CALLED = {"agentkit.worktrees": ("worktrees",), "agentkit.job": ("jobs", "job"),
-          "agentkit.watch": ("watch", "_watch"), "agentkit": ()}
+          "agentkit.watch": ("watch", "_watch"), "agentkit": ("agentkit",)}
 PRODUCT = ("agentkit", "tools", "bin")   # the folders of ak's own code: tests/ only tests it
 
 
@@ -100,21 +100,24 @@ def python_files(folder):
         yield path
 
 
-def _import_nodes(tree):
+def _import_nodes(tree, exporter):
     # An expression cannot contain an import statement; traverse statement containers
     # generically in breadth-first order without descending into expressions.
-    todo = deque([tree])
+    todo = deque([(tree, exporter)])
     iter_child_nodes = ast.iter_child_nodes
     expr = ast.expr
     imports = (ast.Import, ast.ImportFrom)
+    scopes = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     while todo:
-        node = todo.popleft()
+        node, exporter = todo.popleft()
         if isinstance(node, imports):
-            yield node
+            yield node, exporter
             continue
+        if isinstance(node, scopes):
+            exporter = None   # a local import is not a name of the module
         for child in iter_child_nodes(node):
             if not isinstance(child, expr):
-                todo.append(child)
+                todo.append((child, exporter))
 
 
 def import_errors(root):
@@ -126,6 +129,7 @@ def import_errors(root):
         local.update(path.relative_to(root).parts[:-1])
     allowed = sys.stdlib_module_names | local
     errors = []
+    imports = {}
     for folder in (*PRODUCT, "tests"):
         owners = RECOVERY if folder in PRODUCT else {}
         for path in python_files(root / folder):
@@ -138,27 +142,33 @@ def import_errors(root):
             package = ".".join(path.relative_to(root).parts[:-1])
             # Only a module's own .py file is its owner; a script beside it is a caller.
             own = f"{package}.{path.stem}" if path.suffix == ".py" else None
+            if path.name == "__init__.py":
+                own = package
             recovery = {}   # line: owners of the helpers it from-imports
-            for node in _import_nodes(tree):
+            for node, exporter in _import_nodes(tree, own):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
-                    modules = names
+                    module = None
                 else:
                     names = [] if node.level else [node.module]
                     try:
                         module = importlib.util.resolve_name(
                             "." * node.level + (node.module or ""), package)
                     except ImportError:   # past the top-level package: it names no module
-                        module = None
+                        continue
+                if owners:
                     helpers = owners.get(module, ()) if module != own else ()
-                    modules = [f"{module}.{alias.name}" for alias in node.names]
                     for alias in node.names:
                         if alias.name in helpers:
                             recovery.setdefault(alias.lineno, set()).add(module)
-                for alias, name in zip(node.names, modules):
-                    if owners and alias.asname not in (None, *CALLED.get(name, (alias.asname,))):
-                        errors.append(f"{path.relative_to(root)}:{alias.lineno}: calls {name} "
-                                      f"{alias.asname}, a name no boundary counts its helpers by")
+                        # Without "as", import a.b binds a.
+                        if module:
+                            name = f"{module}.{alias.name}"
+                        else:
+                            name = alias.name if alias.asname else alias.name.partition(".")[0]
+                        called = alias.asname or name.rpartition(".")[2]
+                        where = f"{path.relative_to(root)}:{alias.lineno}"
+                        imports.setdefault(name, []).append((where, called, exporter))
                 for name in names:
                     if name.split(".")[0] not in allowed:
                         errors.append(f"{path.relative_to(root)}:{node.lineno}: import {name} "
@@ -166,6 +176,17 @@ def import_errors(root):
             errors += [f"{path.relative_to(root)}:{line}: from-imports a recovery helper owned by "
                        f"{' and '.join(sorted(modules))}"
                        for line, modules in sorted(recovery.items())]
+    # A module can pass on a name it imports (from agentkit.run import jobs).
+    # Follow each such name once, independent of file order.
+    pending = deque(CALLED.items())
+    while pending:
+        name, receivers = pending.popleft()
+        for where, called, exporter in imports.pop(name, ()):
+            if called not in receivers:
+                errors.append(f"{where}: calls {name} {called}, "
+                              "a name no boundary counts its helpers by")
+            elif exporter:
+                pending.append((f"{exporter}.{called}", receivers))
     return errors
 
 

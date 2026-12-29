@@ -22,8 +22,6 @@ TREE = {
     "agentkit/job": "#!/usr/bin/env python3\n"
                     "from agentkit.job import save_job; from agentkit.job import spawn_job_bg\n",
     "agentkit/panel.py": "import os\nfrom .watch import wait_mark\nwait_mark = os.getpid\n",
-    "agentkit/pool.py": "from . import job as scheduler, watch as _watch, worktrees as checkouts\n"
-                        "import agentkit.watch as watcher, agentkit.job as jobs, agentkit as ak\n",
     "agentkit/view/rows.py": "from ..job import (\n    load_job,\n    save_job,\n"
                              "    run_job_loop as loop, spawn_job_bg,\n)\n",
     # Controls: a sibling job module, the owner itself, readers going through the owner, words
@@ -43,12 +41,8 @@ FOUND = [f"{where}: from-imports a recovery helper owned by {owners}" for where,
     ("agentkit/view/rows.py:4", "agentkit.job"),
     ("tools/acme_sweep.py:1", "agentkit.watch and agentkit.worktrees"),
 )]
-FOUND[2:2] = [f"agentkit/pool.py:{what}, a name no boundary counts its helpers by" for what in (
-    "1: calls agentkit.job scheduler", "1: calls agentkit.worktrees checkouts",
-    "2: calls agentkit.watch watcher", "2: calls agentkit ak")]
-# Lines reaching a helper through its owner, in calls, callbacks and values, one helper in other
-# letters Python reads as it and one script in another encoding: none imports one, and no older
-# rule finds one.
+# Lines reaching a helper through its owner, in calls, callbacks and values, including names Python
+# normalizes and a script in another encoding.
 QUALIFIED = {
     "agentkit/pool.py": "from . import job as jobs, watch, worktrees\n"
                         "pool.submit(jobs.job_start_task, cfg)\n"
@@ -57,10 +51,10 @@ QUALIFIED = {
                         "cleanup = (worktrees\n"
                         "           .preserve_checkout)\n"
                         "jobs.spawn_job_bg(job_dir) or jobs.run_job_loop(cfg, job_dir, job)\n",
-    "agentkit/menu.py": "import agentkit.job, agentkit.watch\n"
-                        "from . import watch as _watch\n"
-                        "ready = _watch.wait_over(run_dir)\n"
-                        "marks = [agentkit.watch.wait_mark]\n"
+    "agentkit/menu.py": "import agentkit.job, agentkit.w\u00aatch\n"
+                        "from . import watch as _w\u00aatch\n"
+                        "ready = _w\u00aatch.wait_over(run_dir)\n"
+                        "marks = [agentkit.w\u00aatch.wait_mark]\n"
                         "result = (agentkit.job\n"
                         "          .cmd_job_resume(argv))\n"
                         "late = _watch.w\u00aait_over\n",
@@ -74,16 +68,16 @@ QUALIFIED = {
     # Controls: owners, other receivers, readers, words that only look like one, and a test.
     "agentkit/job.py": "jobs.save_job(job_dir, job)\njob.spawn_job_bg(job_dir)\n",
     "agentkit/worktrees.py": "worktrees.run_repo_cleanup(repo, run_dir)\n",
-    "agentkit/export.py": "exporter.save_job(job)\nself.jobs.save_job(job)\njobs.read_job(job_dir)\n"
-                          "# jobs.save_job(job_dir, job)\nNOTE = 'watch.wait_mark'\n"
-                          "w\u00aatch.wait_mark\n",
+    "agentkit/export.py": "from agentkit import w\u00aatch\nw\u00aatch.wait_mark\n"
+                          "exporter.save_job(job)\nself.jobs.save_job(job)\njobs.read_job(job_dir)\n"
+                          "# jobs.save_job(job_dir, job)\nNOTE = 'watch.wait_mark'\n",
     "tests/test_acme.py": "jobs.save_job(job_dir, job)\n",
 }
 REFERENCES = {
     "job recovery helpers": ["agentkit/menu.py:6", "agentkit/pool.py:2", "agentkit/pool.py:4",
                              "agentkit/pool.py:7", "agentkit/watch.py:2", "bin/acme:4"],
-    "watch recovery helpers": ["agentkit/menu.py:3", "agentkit/menu.py:4", "agentkit/menu.py:7",
-                               "agentkit/pool.py:3", "agentkit/pool.py:4"],
+    "watch recovery helpers": ["agentkit/export.py:2", "agentkit/menu.py:3", "agentkit/menu.py:4",
+                               "agentkit/menu.py:7", "agentkit/pool.py:3", "agentkit/pool.py:4"],
     "worktree recovery helpers": ["agentkit/acme.py:1", "agentkit/pool.py:6",
                                   "tools/acme_sweep.py:3"],
 }
@@ -120,6 +114,35 @@ class Recovery(unittest.TestCase):
             self.assertEqual(import_errors(root), FOUND)
             (root / "agentkit/panel.py").write_text("pass\n")
             self.assertEqual(import_errors(root), FOUND[:1] + FOUND[2:])
+
+    def test_only_names_the_rules_count_even_through_another_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {
+                "agentkit/pool.py": "from . import job as scheduler, watch as _watch, "
+                                    "worktrees as checkouts\n"
+                                    "import agentkit.watch as watcher, agentkit.job as jobs, "
+                                    "agentkit as ak\n",
+                "agentkit/run.py": "from . import job as jobs, watch, worktrees\n",
+                "agentkit/lease.py": "def watch(): pass\ndef read():\n    from . import watch\n",
+                "agentkit/view/__init__.py": "from ..run import watch as _watch\n",
+                "tools/acme.py": "import agentkit as agentkit\n"
+                                 "from agentkit.lease import watch as observe\n"
+                                 "from agentkit.run import watch as _watch, jobs as job\n"
+                                 "from agentkit.run import watch as watcher, jobs as scheduler, "
+                                 "worktrees as checkouts\n"
+                                 "from agentkit.view import _watch as observe\n",
+            })
+            self.assertCountEqual(import_errors(root), [
+                f"{what}, a name no boundary counts its helpers by" for what in (
+                    "agentkit/pool.py:1: calls agentkit.job scheduler",
+                    "agentkit/pool.py:1: calls agentkit.worktrees checkouts",
+                    "agentkit/pool.py:2: calls agentkit.watch watcher",
+                    "agentkit/pool.py:2: calls agentkit ak",
+                    "tools/acme.py:4: calls agentkit.run.watch watcher",
+                    "tools/acme.py:4: calls agentkit.run.jobs scheduler",
+                    "tools/acme.py:4: calls agentkit.run.worktrees checkouts",
+                    "tools/acme.py:5: calls agentkit.view._watch observe")])
 
     def test_qualified_references(self):
         with tempfile.TemporaryDirectory() as tmp:

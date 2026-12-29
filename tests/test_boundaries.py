@@ -5,9 +5,9 @@ and `max`: the count of matching lines outside that home on the day the rule was
 A rule's `names` are what the pattern also finds that is not that knowledge, such as ak's own
 names or another rule's: a line counts only if the pattern still finds something once they are
 taken out of it.
-A rule with `receivers` instead counts the lines of ak's own Python, as on disk, where an
-attribute on one of those spellings of its home's module, as written, names one of that module's
-recovery helpers (tests/every_file.py RECOVERY), each at the line the attribute ends on.
+A rule with `receivers` names a module. It counts lines of ak's own Python, as on disk, reaching
+one of its recovery helpers through that module's full name or any name ak imports it by
+(tests/every_file.py RECOVERY and CALLED), each at the line the attribute ends on.
 A rule with `statements` matches its pattern in each statement of that Python, its lines joined,
 for knowledge named by two words that wrapping a call puts on two lines.
 A count above `max` fails with every path:line; a count below it passes and says which `max`
@@ -306,20 +306,20 @@ RULES = [
      "max": 2},
     # A recovery helper is its module's alone: each call of one elsewhere, or use as a callback,
     # is one more way into recovery that a change to it has to find (a from-import of one fails
-    # tests/every_file.py).  A spelling counts whatever it is bound to: following Python's
+    # tests/every_file.py).  A name counts whatever it is bound to: following Python's
     # aliases misled three rounds, and the names ak gives each module reach every site.  Five on
     # the day written, all a job's: run.py's resume, background start and job loop, stop.py's
     # explicit stop and the watcher's relaunch of a job whose launcher is gone.
     {"name": "job recovery helpers",
-     "receivers": (*CALLED["agentkit.job"], "agentkit.job"),
+     "receivers": "agentkit.job",
      "home": ("agentkit/job.py",),
      "max": 5},
     {"name": "watch recovery helpers",
-     "receivers": (*CALLED["agentkit.watch"], "agentkit.watch"),
+     "receivers": "agentkit.watch",
      "home": ("agentkit/watch.py",),
      "max": 0},
     {"name": "worktree recovery helpers",
-     "receivers": (*CALLED["agentkit.worktrees"], "agentkit.worktrees"),
+     "receivers": "agentkit.worktrees",
      "home": ("agentkit/worktrees.py",),
      "max": 0},
     # Typing into a seat is the tick's, under its lock: a second typer needs claims and
@@ -378,11 +378,6 @@ RULES = [
 WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1775}
 
 
-# Each recovery helper's home: the file of the module owning it.
-HOMES = {helper: (module.replace(".", "/") + ".py",)
-         for module, helpers in RECOVERY.items() for helper in helpers}
-
-
 def product_python():
     """Each `(path, text)` of ak's own Python, as on disk."""
     for path in (path for folder in PRODUCT for path in python_files(REPO / folder)):
@@ -406,8 +401,7 @@ def references(rules):
     """By rule name, each `path:line` outside a rule's home where one of its home's recovery
     helpers is reached through one of the rule's receivers: one scan serves every rule given."""
     found = {rule["name"]: set() for rule in rules}
-    helpers = {helper: rule for helper, home in HOMES.items() for rule in rules
-               if rule["home"] == home}
+    helpers = {helper: rule for rule in rules for helper in RECOVERY[rule["receivers"]]}
     for where, text in product_python():
         # A helper may be written in other letters NFKC turns into it; most files still name
         # none and need no parse.
@@ -417,11 +411,8 @@ def references(rules):
         for node in ast.walk(ast.parse(text, where)):
             rule = helpers.get(node.attr) if isinstance(node, ast.Attribute) else None
             if rule and where not in rule["home"]:
-                receiver = ast.unparse(node.value)
-                # Python reads each name as NFKC normalizes it (`wªtch` is `watch`): that is no
-                # spelling of ak's.
-                written = re.sub(r"#.*|[\s()\\]", "", ast.get_source_segment(text, node.value))
-                if receiver == written and receiver in rule["receivers"]:
+                module = rule["receivers"]
+                if ast.unparse(node.value) in (module, *CALLED[module]):
                     found[rule["name"]].add((where, node.end_lineno))
     return {name: [f"{where}:{line}" for where, line in sorted(lines)]
             for name, lines in found.items()}
