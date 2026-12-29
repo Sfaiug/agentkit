@@ -64,9 +64,9 @@ def chromium_binary():
     return '/usr/bin/chromium'
 
 
-def installed_units():
+def installed_units(units=UNITS):
     found = {}
-    for unit in UNITS:
+    for unit in units:
         # systemctl cat includes drop-ins and units from /run or the vendor directories,
         # so a foreign stack is not missed just because it is outside /etc.
         result = capture(['systemctl', 'cat', '--no-pager', unit])
@@ -349,8 +349,9 @@ def main():
         warn(f'HOME expected {account.pw_dir!r} for {account.pw_name}; sandbox HOME cannot install system units')
         return
     installed = installed_units()
+    ours = {**installed, **installed_units([TOOL])}     # what a client stops and ak's home starts
     # Ownership is checked before Tailscale, secrets, packages, or any other writes.
-    for unit, text in installed.items():
+    for unit, text in ours.items():
         user = service_values(text).get('User', ())
         if user != (account.pw_name,):
             warn(f'{unit}: User expected {account.pw_name!r}, found {shlex.join(user)!r}; '
@@ -363,9 +364,8 @@ def main():
             return
     if client:
         # Sessions run on ak's home alone: a browser here would hold memory and logins for none.
-        if installed:
-            tool = [TOOL] * (capture(['systemctl', 'cat', TOOL]).returncode == 0)
-            switch('disabled', 'disable', [*installed, *tool])
+        if ours:
+            switch('disabled', 'disable', ours)
         return
     try:
         if installed and missing_plaintext():
@@ -389,10 +389,12 @@ def main():
         matching = False
     if installed:
         # Only a matching stack gets package repair, and none an install or restart. But as the
-        # client step stops every stack this account owns, each one that is off comes on again.
-        if matching:
-            ensure_packages()
-        switch('enabled', 'enable', installed)
+        # client step stops whatever is ours, all of it comes on again, even if the repair fails.
+        try:
+            if matching:
+                ensure_packages()
+        finally:
+            switch('enabled', 'enable', ours)
         if matching:
             check_running()
         return

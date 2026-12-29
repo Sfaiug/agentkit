@@ -1,5 +1,5 @@
 """Bootstrap regressions. All writes stay in temporary directories inside this checkout."""
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -50,12 +50,15 @@ class Bootstrap(unittest.TestCase):
     def rendered(self, address='100.80.90.10'):
         return bootstrap.render(self.account, address, self.ports)
 
-    def run_main(self, installed, address='100.80.90.10'):
+    def run_main(self, installed, address='100.80.90.10', repair=None):
+        def installed_units(units=bootstrap.UNITS):
+            return {unit: installed[unit] for unit in units if unit in installed}
+
         output = io.StringIO()
-        with patch.object(bootstrap, 'installed_units', return_value=installed), \
+        with patch.object(bootstrap, 'installed_units', installed_units), \
                 patch.object(bootstrap, 'tailscale_ipv4', side_effect=[address]) as tailscale, \
                 patch.object(bootstrap, 'settings', return_value=self.ports), \
-                patch.object(bootstrap, 'ensure_packages') as packages, \
+                patch.object(bootstrap, 'ensure_packages', side_effect=repair) as packages, \
                 patch.object(bootstrap, 'check_running') as running, \
                 patch.object(bootstrap, 'install') as install, redirect_stdout(output), redirect_stderr(output):
             bootstrap.main()
@@ -338,18 +341,22 @@ class Bootstrap(unittest.TestCase):
             {'enable': on.update, 'disable': on.difference_update}[command[3]](command[5:])
 
         whole, address = self.rendered(), '100.80.90.10'
-        for stack, units, tailscale in (
-                ('matching', whole, address),
-                ('address changed', self.rendered('100.80.90.20'), address),
-                ('no Tailscale', self.rendered('127.0.0.1'), bootstrap.TailscaleUnavailable('no tailnet')),
-                ('partial', {unit: whole[unit] for unit in bootstrap.UNITS[:-1]}, address)):
-            on = {*units, 'browser-bridge-mcp.service'}
+        locked = ValueError('apt-get is locked')
+        for stack, units, tailscale, repair in (
+                ('matching', whole, address, None),
+                ('repair fails', whole, address, locked),
+                ('address changed', self.rendered('100.80.90.20'), address, None),
+                ('no Tailscale', self.rendered('127.0.0.1'), bootstrap.TailscaleUnavailable('no tailnet'), None),
+                ('partial', {unit: whole[unit] for unit in bootstrap.UNITS[:-1]}, address, None)):
+            units = {**units, 'browser-bridge-mcp.service': '[Service]\nUser=new-agent\n'}
+            on = set(units)
             with self.subTest(stack), patch.object(bootstrap, 'capture', capture), \
                     patch.object(bootstrap.subprocess, 'run', run):
                 with patch.object(sys, 'argv', ['bootstrap.py', '--client']):
                     self.run_main(units)
                 self.assertEqual(on, set())
-                self.run_main(units, tailscale)
+                with self.assertRaisesRegex(ValueError, 'locked') if repair else nullcontext():
+                    self.run_main(units, tailscale, repair)
                 self.assertEqual(on, set(units))
 
     def test_package_repair_verifies_apt_result(self):
