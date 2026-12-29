@@ -32,7 +32,7 @@
 // And ak's title, on the session this launch's receipt names: the directory
 // agentkit/harness/opencode.py named in $AGENTKIT_OPENCODE_RECEIPT, into which ak alone writes
 // the session the seat is in (`follow`), never one another seat holds; and into that receipt,
-// the question forms open in that session (`publishForms`).
+// the question forms open in each session it has named (`publishForms`).
 //
 // And `/ak-model <provider/model[#variant]> <effort>`, the line the adapter's [switch] types to
 // move the seat: its session switches to that model at the id's own variant, else the effort,
