@@ -922,7 +922,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
         measure = [primary and checked is not None and checked[2] == "chosen"] * len(groups)
         # since when each group is not waiting here, and what broke on a helper (`helper.start`)
         gone, prepared = {}, {}
-        def try_away(index, ask, group_checked, say):
+        def try_away(index, ask, group_checked, say, more=None):
             asked, group, path = time.time(), groups[index], logs[index]
             with gate.selected_piece(lp.wt, command, group, times, cost, prepared=prepared,
                                      useful=lambda _: not ask.cancelled()) as (alias, why, piece):
@@ -936,6 +936,10 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 say(f"on {who}")
                 ran_there.add(index)
                 stop_check()
+                # A later ask that found spare places wakes one ordinary look while it runs.
+                if more is not None and (getattr(piece, "places", None) or 0) > 1:
+                    with suppress(InvalidStateError):
+                        more.set_result(index)
                 with path.open("wb") as out, history.check(group_checked, command, asked, alias) as ended:
                     try:
                         code, killed, named = piece(
@@ -964,7 +968,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                            "did not report every test cleanly")
                     reasons[index] = f"{who} {why}"
 
-        def run_group(index, ask=None):
+        def run_group(index, ask=None, more=None):
             gitcall._RUN_CONTEXT.state = state
             gitcall._RUN_CONTEXT.process_suffix = f"{root_suffix}/{index}"
             stop_check()
@@ -975,7 +979,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 if log_fn:
                     log_fn(f"chosen tests {index + 1}/{len(groups)} {message}")
             if ask:
-                return try_away(index, ask, group_checked, say)
+                return try_away(index, ask, group_checked, say, more)
             say(f"runs here: {reasons[index]}")
             # Only local boxes yield their CPU and pause their clocks during review.
             if quick:
@@ -989,11 +993,11 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                 quick.reds[index] = result[1]
             return result
 
-        def ask_again(index, ask):
+        def ask_again(index, ask, more):
             """`run_group` there for a group that waits here: it can start here, which cancels
             `ask`, until a machine has taken it. An answer after that is dropped."""
             try:
-                result = run_group(index, ask)
+                result = run_group(index, ask, more)
             except BaseException as exc:
                 with suppress(InvalidStateError):
                     ask.set_exception(exc)
@@ -1003,7 +1007,7 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
         indices = range(len(groups))
         pending = deque(indices[initial:])
         here, results, next_fit = {}, [None] * len(groups), 0.0
-        promotion = quick.promoted if quick else None
+        promotion, wake = quick.promoted if quick else None, None
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
             running, asks = {}, {}
             try:
@@ -1039,12 +1043,16 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                             if index is not None:
                                 ask = asks[index] = Future()
                                 running[ask] = index
+                                more = wake = (wake or Future()) if any(
+                                    i not in ran_there and i not in asks for i in pending) else None
                                 # Not the pool's, whose end would wait for a machine asleep.
-                                threading.Thread(target=ask_again, args=(index, ask),
+                                threading.Thread(target=ask_again, args=(index, ask, more),
                                                  daemon=True).start()
                             break
                         index = pending.popleft()
                         if ask := asks.pop(index, None):
+                            if not asks:
+                                wake = None
                             if not ask.cancel():
                                 continue    # a machine took it, or its answer is read below
                             del running[ask]
@@ -1052,9 +1060,19 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         running[future] = index
                         here[future] = time.monotonic()
                     initial = 0
-                    watching = [*running, promotion] if promotion and pending else running
+                    if not (asks and any(i not in ran_there and i not in asks for i in pending)):
+                        wake = None
+                    watching = [*running]
+                    if promotion and pending:
+                        watching.append(promotion)
+                    if wake:
+                        watching.append(wake)
                     done, _ = wait(watching, timeout=CHOSEN_STOP_POLL, return_when=FIRST_COMPLETED)
                     done.discard(promotion)
+                    woken = wake.result() if wake is not None and wake in done else None
+                    if woken is not None:
+                        done.discard(wake)
+                        wake = None
                     for future in done:
                         index = running.pop(future)
                         asks.pop(index, None)
@@ -1071,6 +1089,8 @@ def _run_chosen_groups(lp, command, tests, checked, log_path, deadline, *, fill,
                         else:
                             # A finished local or clean helper group freed a place; recheck now.
                             next_fit = 0.0
+                    if woken is not None and woken in running.values():
+                        next_fit = 0.0
                 stop_check()
             except BaseException:
                 for future in running:

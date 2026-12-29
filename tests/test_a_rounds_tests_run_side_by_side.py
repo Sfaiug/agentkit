@@ -270,7 +270,7 @@ class ElsewhereToo(Groups):
             repo = gitcall.repository_id(cwd)
             return SimpleNamespace(alias="acme", repo=repo,
                                    memory_mb=helper.each_mb(mem_mb, helper._least(repo)),
-                                   tests=tests), ""
+                                   count=places, tests=tests), ""
 
         self.enterContext(patch.object(helper, "places", return_value=places))
         self.start = self.enterContext(patch.object(helper, "start", side_effect=start))
@@ -443,17 +443,23 @@ class ElsewhereToo(Groups):
         self.machine(places=1)
         self.seed_times({"a": 10, "b": 10})
         quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
-        asked, room, wait = [], self.start.side_effect, roundloop.wait
+        asked, active, room, wait = [], set(), self.start.side_effect, roundloop.wait
         def start(*args, **kw):
-            asked.append(kw["files"]["AK_ONLY"].strip())
+            self.assertEqual(active, set())
+            name = kw["files"]["AK_ONLY"].strip()
+            asked.append(name)
             if len(asked) == 1:
                 return None, "machine full"
+            active.add(name)
             return room(*args, **kw)
+        self.finish.side_effect = lambda away: active.discard(away.tests[0]) or {}
         def poll(watching, **_kw):
             # Finish each pass's requests before the next look for room.
             requests = set(watching) - {quick.promoted}
-            self.assertEqual(len(requests), 1)
-            return wait(requests, timeout=15)
+            done, rest = wait(requests, timeout=15, return_when=roundloop.FIRST_COMPLETED)
+            self.assertEqual((len(done), active), (1, set()))
+            self.assertLessEqual(len(rest), 1)
+            return done, rest
         self.start.side_effect = start
         with patch.object(gate, "places", return_value=0), patch.object(gate, "GATE_POLL", 0), \
                 patch.object(roundloop, "wait", poll):
@@ -469,18 +475,24 @@ class ElsewhereToo(Groups):
         # initial offer (a -> b) and a later clean ask (b -> c) recheck without idling.
         quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
         clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
-        asked = []
+        asked, active = [], set()
         def start(*args, **kw):
-            asked.append(kw["files"]["AK_ONLY"].strip())
+            self.assertEqual(active, set())
+            name = kw["files"]["AK_ONLY"].strip()
+            asked.append(name)
+            active.add(name)
             return room(*args, **kw)
+        self.finish.side_effect = lambda away: active.discard(away.tests[0]) or {}
         def no_idle(watching, **kw):
             if kw.get("return_when") != roundloop.FIRST_COMPLETED:
                 return real_wait(watching, **kw)
             requests = set(watching) - {quick.promoted}
             if not requests:
                 self.fail(f"idled with only approval to watch after {asked}")
-            self.assertEqual(len(requests), 1)
-            return real_wait(requests, timeout=15)
+            done, rest = real_wait(requests, timeout=15, return_when=roundloop.FIRST_COMPLETED)
+            self.assertEqual((len(done), active), (1, set()))
+            self.assertLessEqual(len(rest), 1)
+            return done, rest
         self.start.side_effect = start
         with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", no_idle), \
                 patch.object(gate, "places", return_value=0):
@@ -511,12 +523,16 @@ class ElsewhereToo(Groups):
             with self.subTest(kind=kind):
                 quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
                 clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
-                asked, local, idle_at = [], [], []
+                asked, local, idle_at, active = [], [], [], set()
                 def bad_start(*args, **kw):
-                    asked.append(kw["files"]["AK_ONLY"].strip())
+                    self.assertEqual(active, set())
+                    name = kw["files"]["AK_ONLY"].strip()
+                    asked.append(name)
                     if kind == "refusal" and len(asked) == 1:
                         return None, "machine full"
+                    active.add(name)
                     return room(*args, **kw)
+                self.finish.side_effect = lambda away: active.discard(away.tests[0]) or {}
                 def bad_piece(away, *_):
                     return ["sh", "-c", f"exit {helper.LOST}"] if kind == "loss" and away.tests == ["a"] else ["true"]
                 def reports(away, _):
@@ -527,8 +543,10 @@ class ElsewhereToo(Groups):
                         return real_wait(watching, **kw)
                     requests = set(watching) - {quick.promoted}
                     if requests:
-                        self.assertEqual(len(requests), 1)
-                        return real_wait(requests, timeout=15)
+                        done, rest = real_wait(requests, timeout=15, return_when=roundloop.FIRST_COMPLETED)
+                        self.assertEqual((len(done), active), (1, set()))
+                        self.assertLessEqual(len(rest), 1)
+                        return done, rest
                     idle_at.append((clock.now, list(asked)))
                     if clock.now < gate.GATE_POLL:
                         clock.now = gate.GATE_POLL - 1 if clock.now == 0.0 else gate.GATE_POLL
@@ -551,6 +569,158 @@ class ElsewhereToo(Groups):
                     want_idles.append((gate.GATE_POLL, ["a", "b"]))
                 self.assertEqual((asked, local, idle_at, clock.now),
                                  (want_asked, want_local, want_idles, gate.GATE_POLL))
+
+    def test_a_later_helper_offer_can_start_more_before_completion(self):
+        self.machine(places=0)
+        self.seed_times({"a": 10, "b": 10, "c": 10})
+        room, real_wait = self.start.side_effect, roundloop.wait
+
+        # Initially empty helper, no local room, then accepting with 3, 2, 1 places:
+        # all three start before any finishes and without waiting a poll.
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+        quotes, asked, meet = iter([3, 2, 1]), [], threading.Barrier(3, timeout=15)
+        def start_three(*args, **kw):
+            asked.append(kw["files"]["AK_ONLY"].strip())
+            away, why = room(*args, **kw)
+            away.count = next(quotes)
+            return away, why
+        def hold_three(*_a):
+            meet.wait()
+            return ["true"]
+        with patch.object(roundloop, "time", clock), patch.object(gate, "places", return_value=0), \
+                patch.object(helper, "start", side_effect=start_three), \
+                patch.object(helper, "piece", side_effect=hold_three):
+            self.assertTrue(self.run_chosen(["a", "b", "c"], fake=self.fail)[0])
+        self.assertEqual((asked, clock.now), (["a", "b", "c"], 0.0))
+        self.assertTrue(history.check_passed(self.run_id, "chosen", self.head))
+
+        # A lone place or a stale quote that then finds the helper full keeps GATE_POLL cadence.
+        for kind in ("one", "full"):
+            with self.subTest(kind=kind):
+                quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+                clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+                tests = ["a", "b"] if kind == "one" else ["a", "b", "c"]
+                offers = iter([1, 1] if kind == "one" else [3, None, 2, 1])
+                asked, started, release = [], threading.Event(), threading.Event()
+                refused_seen = False
+                def start_cadence(*args, **kw):
+                    asked.append(kw["files"]["AK_ONLY"].strip())
+                    count = next(offers)
+                    if count is None:
+                        return None, "machine full"
+                    away, why = room(*args, **kw)
+                    away.count = count
+                    return away, why
+                def piece_cadence(away, *_):
+                    if away.tests == ["a"]:
+                        started.set()
+                        self.assertTrue(release.wait(15))
+                    elif away.tests == [tests[-1]]:
+                        release.set()
+                    return ["true"]
+                def step_wait(watching, **kw):
+                    nonlocal refused_seen
+                    if kw.get("return_when") != roundloop.FIRST_COMPLETED:
+                        return real_wait(watching, **kw)
+                    if (kind == "one" or refused_seen) and clock.now < gate.GATE_POLL:
+                        self.assertTrue(started.wait(15))
+                        done, _ = real_wait(watching, timeout=0, return_when=roundloop.FIRST_COMPLETED)
+                        self.assertEqual((done, asked), (set(), ["a"] if kind == "one" else ["a", "b"]))
+                        clock.now = gate.GATE_POLL - 1 if clock.now == 0.0 else gate.GATE_POLL
+                        return set(), set(watching)
+                    done, pending = real_wait(watching, timeout=15, return_when=roundloop.FIRST_COMPLETED)
+                    if kind == "full" and any(f.result() is None for f in done if f is not quick.promoted):
+                        refused_seen = True
+                    return done, pending
+                with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", step_wait), \
+                        patch.object(gate, "places", return_value=0), \
+                        patch.object(helper, "start", side_effect=start_cadence), \
+                        patch.object(helper, "piece", side_effect=piece_cadence):
+                    self.assertTrue(self.run_chosen(tests, fake=self.fail)[0])
+                want_asked = ["a", "b"] if kind == "one" else ["a", "b", "b", "c"]
+                self.assertEqual((asked, clock.now), (want_asked, gate.GATE_POLL))
+
+        # Spare-room wake preserves local precedence when local room opens meanwhile.
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+        asked, local, local_places, b_local = [], [], 0, threading.Event()
+        def start_then_local(*args, **kw):
+            nonlocal local_places
+            asked.append(kw["files"]["AK_ONLY"].strip())
+            away, why = room(*args, **kw)
+            away.count = 3
+            local_places = 1
+            return away, why
+        def hold_for_local(away, *_):
+            self.assertTrue(b_local.wait(15))
+            return ["true"]
+        def run_local(*_a, only, **_kw):
+            local.extend(only)
+            b_local.set()
+            return True, "here"
+        with patch.object(roundloop, "time", clock), \
+                patch.object(gate, "places", side_effect=lambda *_: local_places), \
+                patch.object(helper, "start", side_effect=start_then_local), \
+                patch.object(helper, "piece", side_effect=hold_for_local):
+            self.assertTrue(self.run_chosen(["a", "b"], fake=run_local)[0])
+        self.assertEqual((asked, local, clock.now), (["a"], ["b"], 0.0))
+
+        # A cancelled ask that started locally meanwhile drops its late multi-place answer without waking.
+        quick = self.lp.quick = roundloop._QuickTests(self.lp, None, self.head)
+        clock = SimpleNamespace(now=0.0, monotonic=lambda: clock.now, time=time.time)
+        in_start, finish_start, dropped, local_started, b_in_start, release = (
+            threading.Event() for _ in range(6))
+        asked, local, ran_piece, stage = [], [], [], 0
+        def start_cancelled(*args, **kw):
+            name = kw["files"]["AK_ONLY"].strip()
+            asked.append(name)
+            if name == "a":
+                in_start.set()
+                self.assertTrue(finish_start.wait(15))
+                away, why = room(*args, **kw)
+                away.count = 3
+                return away, why
+            if name == "b":
+                b_in_start.set()
+                self.assertTrue(release.wait(15))
+            return None, "machine full"
+        def finish_cancelled(away):
+            if away.tests == ["a"]:
+                dropped.set()
+            return {}
+        def here_cancelled(*_a, only, **_kw):
+            local.extend(only)
+            if only == ["a"]:
+                local_started.set()
+                self.assertTrue(release.wait(15))
+            return True, "here"
+        def wait_cancelled(watching, **kw):
+            nonlocal stage
+            if kw.get("return_when") != roundloop.FIRST_COMPLETED:
+                return real_wait(watching, **kw)
+            stage += 1
+            if stage == 1:
+                self.assertTrue(in_start.wait(15))
+                quick.promote()
+                return {quick.promoted}, set(watching) - {quick.promoted}
+            if stage == 2:
+                self.assertTrue(local_started.wait(15))
+                self.assertTrue(b_in_start.wait(15))
+                finish_start.set()
+                self.assertTrue(dropped.wait(15))
+                done, _ = real_wait(watching, timeout=0, return_when=roundloop.FIRST_COMPLETED)
+                self.assertEqual((done, asked), (set(), ["a", "b"]))
+                release.set()
+            return real_wait(watching, timeout=15, return_when=roundloop.FIRST_COMPLETED)
+        with patch.object(roundloop, "time", clock), patch.object(roundloop, "wait", wait_cancelled), \
+                patch.object(gate, "places", return_value=0), \
+                patch.object(helper, "start", side_effect=start_cancelled), \
+                patch.object(helper, "finish", side_effect=finish_cancelled), \
+                patch.object(helper, "piece", side_effect=lambda a, *_: ran_piece.append(a.tests[0]) or ["true"]):
+            self.assertTrue(self.run_chosen(["a", "b", "c"], fits=False, fake=here_cancelled)[0])
+        self.assertEqual((local, ran_piece, dropped.is_set(), clock.now),
+                         (["a", "b", "c"], [], True, 0.0))
 
     def test_two_there_one_here_and_only_the_local_retry_decides(self):
         self.machine(places=3)

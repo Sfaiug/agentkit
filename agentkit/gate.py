@@ -3166,6 +3166,7 @@ def selected_piece(cwd, command, tests, times, cost, *, here=False, **asked):
                 env={**suite_env(), "AK_SHARD": "1/1"}, **named, **how)
         return code, killed, named
 
+    run.places = getattr(away, "count", None)
     try:
         yield away and away.alias, why, run
     finally:
