@@ -176,7 +176,8 @@ def _drop_told(state, log, run_dir=None, told=None):
             except (config.Error, OSError) as exc:
                 log(gitcall.shown(f"WARN left worktree {wt}: {exc}"))
                 return
-        drop_checkout(state, log, keep_branch=False, told=told)
+        drop_checkout(state, log, keep_branch=False, told=told,
+                      run_dir=run_dir if state.get("checkout_kept") else None)
         return
     if state.get("state") in (*run_record.FAILED, "stopped"):
         if resume_holds_tree(state, run_dir) or state.get("checkout_kept"):
@@ -749,12 +750,29 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir=None):
         return _take_checkout(state, wt, log, keep_branch, current)
 
 
-def _checkout_gone(wt):
+def _checkout_gone(wt, state, current):
     try:
         wt.lstat()
     except FileNotFoundError:
+        if state.get("checkout_kept"):
+            state["checkout_kept"] = False
+            if current is not None:
+                current["checkout_kept"] = False
+                current.flush()
         return True
+    except OSError:
+        pass
     return False
+
+
+def after_collection(state, wt):
+    """The collector finished the removal after we released the run's record."""
+    if not state.get("checkout_kept") or Path(state["worktree"]) != wt:
+        return
+    with ExitStack() as held:
+        current = _claim(held, config.RUNS / wt.name, wait=True)
+        if _same_ending(state, current):
+            _checkout_gone(wt, state, current)
 
 
 def _take_checkout(state, wt, log, keep_branch, current=None):
@@ -771,12 +789,7 @@ def _take_checkout(state, wt, log, keep_branch, current=None):
         return False
     finally:
         # Git can time out after deleting the tree. Prune and branch deletion can still fail.
-        gone = _checkout_gone(wt)
-        if gone and state.get("checkout_kept"):
-            state["checkout_kept"] = False
-            if current is not None:
-                current["checkout_kept"] = False
-                current.flush()
+        gone = _checkout_gone(wt, state, current)
     try:
         run.git(repo, "worktree", "prune", check=False, env=env)
     except run.Stopped as exc:

@@ -79,32 +79,70 @@ class InventoryFailure(unittest.TestCase):
                 self.assertEqual((state["checkout_kept"], record.read_state(directory)["checkout_kept"]),
                                  (False, False))
 
+    def stop_run(self, directory):
+        with (patch.object(stop, "_stop_processes"), patch.object(stop.transitions, "history_finish"),
+              patch.object(stop.handback, "record_result")):
+            stop.end(directory, keep=False, why="stopped by the user")
+
     def test_an_inaccessible_checkout_stays_held_at_session_release(self):
-        directory, wt, state = self.checkout(launched_session="acme", checkout_kept=True)
+        directory, wt, state = self.checkout(state="error", launched_session="acme", checkout_kept=True)
         self.edit(wt)
         self.git(self.repo, "worktree", "lock", str(wt))
         mode = wt.parent.stat().st_mode
         wt.parent.chmod(0)
         try:
+            self.stop_run(directory)
             stop.release_session("acme")
         finally:
             wt.parent.chmod(mode)
         saved = record.read_state(directory)
         self.assertTrue(saved["checkout_kept"])
+        self.assertFalse(record.branch_gone(saved))
         worktrees.settle_run(saved, directory, self.fail)
         self.assertEqual((wt / "tracked.txt").read_text(), "fixed\n")
         self.assertEqual(self.git(self.repo, "show", f"{state['branch']}:tracked.txt"), "base")
 
-    def test_session_release_clears_the_hold_even_without_a_run_id(self):
-        directory, wt, state = self.checkout(launched_session="acme", checkout_kept=True)
-        directory = directory.rename(directory.with_name("restored"))
-        del state["run_id"]
-        record.save_state(directory, state)
-        stop.release_session("acme")
-        self.assertFalse(wt.exists())
-        saved = record.read_state(directory)
-        self.assertTrue(saved["branch_removed"])
-        self.assertFalse(saved["checkout_kept"])
+    def test_removal_clears_the_hold_even_without_a_run_id(self):
+        for ending in ("blocked", "error", "not_needed", "pass"):
+            with self.subTest(ending=ending):
+                directory, wt, state = self.checkout(ending, state=ending, merged=ending == "pass",
+                                                     launched_session="acme", checkout_kept=True)
+                directory = directory.rename(directory.with_name("restored-" + ending))
+                del state["run_id"]
+                record.save_state(directory, state)
+                if ending == "blocked":
+                    stop.release_session("acme")
+                elif ending == "error":
+                    self.stop_run(directory)
+                else:
+                    worktrees.settle_run(state, directory, self.fail)
+                self.assertFalse(wt.exists())
+                saved = record.read_state(directory)
+                if ending == "blocked":
+                    self.assertTrue(saved["branch_removed"])
+                self.assertFalse(saved["checkout_kept"])
+
+    def test_collection_clears_the_hold_when_it_finishes_a_timed_out_removal(self):
+        call = gitcall.run_capped
+
+        def timeout(cmd, **kw):
+            if cmd[3:5] == ["worktree", "remove"]:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return call(cmd, **kw)
+
+        for case in ("collector", "sweep"):
+            with self.subTest(case=case):
+                directory, wt, state = self.checkout(case, state="pass", verdict="PASS",
+                                                     merged=True, checkout_kept=True)
+                (wt / "__pycache__").mkdir(mode=0o555)
+                with patch.object(gitcall, "run_capped", timeout):
+                    if case == "sweep":
+                        self.assertIn(str(wt), [item["path"] for item in gc.sweep(lambda _: None)])
+                    else:
+                        self.assertTrue(gc.drop_tree(state, wt, lambda _: None))
+                        self.assertFalse(state["checkout_kept"])
+                self.assertFalse(wt.exists())
+                self.assertFalse(record.read_state(directory)["checkout_kept"])
 
     def test_git_errors_after_removal_do_not_leave_a_hold(self):
         call = gitcall.run_capped

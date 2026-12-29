@@ -848,12 +848,14 @@ def stale_worktrees(now, paths):
             if (item := stale_worktree(wt, now, paths, left))]
 
 
-def clear_tree(tree, report):
+def clear_tree(tree, report, state=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
     prunes a locked one, and one ak was still making is."""
     dirs = orch.git_dirs(tree)
     retention.remove(tree, directory=True, ignore_errors=True)
+    if state is not None:
+        worktrees.after_collection(state, tree)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
         # named, not found by looking: git's safe.bareRepository refuses one it only finds
         named = f"--git-dir={dirs[0]}"
@@ -881,7 +883,7 @@ def clearable(tree):
             and tree.is_dir() and not worktrees.under_code(tree))
 
 
-def left_behind(tree, report):
+def left_behind(tree, report, state=None):
     """Whether a tree gc just tried to remove is still there.
 
     One that holds what this user cannot remove -- root's, from a container build inside
@@ -893,7 +895,7 @@ def left_behind(tree, report):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
-    clear_tree(tree, report)
+    clear_tree(tree, report, state)
     if not retention.present(tree):
         return False
     left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}
@@ -941,13 +943,13 @@ def drop_tree(state, tree, report, keep_branch=None, with_run=False):
         if worktrees.drop_checkout(state, report, keep_branch=keep_branch, with_run=with_run) is None:
             return None
     except OSError:
-        if not allowed or (left_behind(tree, report) and str(tree) not in leftovers()):
+        if not allowed or (left_behind(tree, report, state) and str(tree) not in leftovers()):
             raise
         return not retention.present(tree)
     if not allowed or (state.get("checkout_kept") and keep_branch is not False
                        and not state.get("merged")):
         return tree is None or not retention.present(tree)
-    return not left_behind(tree, report)
+    return not left_behind(tree, report, state)
 
 
 def gc_candidates(now=None):
@@ -1709,6 +1711,7 @@ def sweep(report):
             for item in sweep_plan():
                 path = Path(item["path"])
                 size = tree_bytes(path)
+                state = None
                 try:
                     if item["kind"] == "merged-worktree":
                         state = retention.read_json(Path(item["run"]) / "run.json") or {}
@@ -1726,7 +1729,7 @@ def sweep(report):
                     continue
                 except OSError as exc:
                     report(f"gc: kept {path}: {exc}")
-                if left_behind(path, report):
+                if left_behind(path, report, state):
                     continue
                 removed.append({**item, "bytes": size})
                 report(f"gc: {item['action']} {item['kind']} {path}")
