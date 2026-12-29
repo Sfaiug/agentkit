@@ -1429,6 +1429,7 @@ def hidden_edits(wt, env, wanted):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         git(wt, "-c", "core.splitIndex=false", "-c", "index.sparse=false",
+            "-c", "core.ignoreStat=false",
             "update-index", "-z", "--index-info", env=tmp_env, decode=bytes, data=b"".join(info))
         return set(_diff_paths(wt, env=tmp_env, check=True)) & flagged
 

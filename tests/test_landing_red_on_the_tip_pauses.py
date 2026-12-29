@@ -760,6 +760,46 @@ class RedOnTheTip(unittest.TestCase):
         self.assertEqual(run.git(wrong, "rev-parse", "refs/remotes/origin/main"), other_tip)
         self.assert_cleaned()
 
+    def test_newer_target_probe_rejects_ignore_stat_and_staged_only_dirty_checkouts(self):
+        self.declare(NAMING)
+        first = self.member()
+        state = record.read_state(first)
+        wrong = self.root / "wrong"
+        run.git(self.root, "clone", str(self.remote), str(wrong))
+        self.advance(**{"test_tax.sh": "exit 1\n"})
+        old = run.git(self.repo, "rev-parse", "HEAD")
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        inherited = {
+            "GIT_DIR": str(wrong / ".git"),
+            "GIT_WORK_TREE": str(wrong),
+            "GIT_INDEX_FILE": str(wrong / ".git" / "index"),
+        }
+        cases = (
+            ("ignore_stat_dirty", "true", 'echo "# changed" >> test_tax.sh\nexit 0\n', False),
+            ("ignore_stat_clean", "true", "exit 0\n", True),
+            ("staged_only", "false",
+             "echo sample >> base.txt; git add base.txt; git show HEAD:base.txt > base.txt\n", False),
+            ("assume_unchanged", "false",
+             'git update-index --assume-unchanged test_tax.sh; echo "# hidden" >> test_tax.sh\n', False),
+        )
+        for label, ignore_stat, script, passes in cases:
+            with self.subTest(label):
+                run.git(self.repo, "config", "core.ignoreStat", "false")
+                run.git(self.repo, "checkout", "main")
+                run.git(self.repo, "reset", "--hard", old)
+                run.git(self.repo, "push", "--force", "origin", "main")
+                run.git(self.repo, "update-ref", "refs/remotes/origin/main", old)
+                self.advance(**{"test_tax.sh": script})
+                expected = run.git(self.repo, "rev-parse", "HEAD")
+                run.git(self.repo, "config", "core.ignoreStat", ignore_stat)
+                with patch.dict(os.environ, **inherited):
+                    actual = land._passed_on_newer_target(
+                        first, state, old, "origin/main", tree, NAMING, ["test_tax.sh"], lambda _: None)
+                self.assertEqual(actual, expected if passes else None)
+                self.assert_cleaned()
+        with gate.checkout_artifacts(self.repo, set()):
+            pass
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

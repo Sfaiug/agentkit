@@ -614,7 +614,7 @@ def _passed_on_newer_target(directory, state, tip, upstream, tree, suite, again,
                 seen=seen, missing=missing, failed=failed, night=True, identity=expected,
                 git_env=fresh_env)
             still_pinned = (gitcall.commit_identity(fresh, env=fresh_env) == expected
-                            and run.git_out(fresh, "diff", "--quiet", "HEAD", env=fresh_env)[0] == 0)
+                            and _clean_checkout(fresh, fresh_env))
         if (ok is True and still_pinned
                 and len(marks) == 1 and type(marks[0]) is int and marks[0] == 0
                 and len(exits) == 1 and len(exits[0]) == 1
@@ -1450,6 +1450,22 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     return {"command": suite, "piece": "", **excused} if suite else {}
 
 
+def _clean_checkout(wt, env=None):
+    """Whether `wt`'s tracked files and index both match HEAD, assume-unchanged entries included."""
+    from . import run
+    if (run.git_out(wt, "-c", "core.ignoreStat=false", "diff", "--no-ext-diff", "--quiet",
+                    "HEAD", "--", env=env)[0]
+            or run.git_out(wt, "-c", "core.ignoreStat=false", "diff", "--no-ext-diff", "--cached",
+                           "--quiet", "HEAD", "--", env=env)[0]):
+        return False
+    try:
+        return not gitcall.hidden_edits(wt, env or {}, lambda _: True)
+    except gitcall.Stopped:
+        raise
+    except config.Error:
+        return False
+
+
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
            only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
            attempt=None, clean_timings=None, checked_target=None, before_replay=None,
@@ -1478,7 +1494,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     pinned = identity is not None
     identity = identity if pinned else (attempt.identity if attempt else gitcall.commit_identity(scratch, **id_env))
     clean = ((not pinned or gitcall.commit_identity(scratch, **id_env) == identity)
-             and run.git_out(scratch, "diff", "--quiet", "HEAD", env=git_env)[0] == 0)
+             and _clean_checkout(scratch, git_env))
     if pinned and not clean:
         text = (f"Commit: {identity['head_sha']}\nTree: {identity['tree_sha']}\n\n"
                 "Checkout changed during the final check; these commands do not verify the pinned commit.")
@@ -1549,7 +1565,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
             ok = False
             text += "\n\n" + failure
     moved = (not clean or gitcall.commit_identity(scratch, **id_env) != identity
-             or run.git_out(scratch, "diff", "--quiet", "HEAD", env=git_env)[0])
+             or not _clean_checkout(scratch, git_env))
     if moved:
         ok = False
         for items in (exits, seen, missing, failed):

@@ -5180,7 +5180,7 @@ def _update_artifacts(cwd, artifacts, before, git_env=None):
 def checkout_artifacts(cwd, artifacts):
     """Record what a gate newly dirties in `cwd` once around concurrent `run_done_when` calls
     (each passing `artifacts=None`), skipping both reads outside a Git checkout or on abort."""
-    before = _before_artifacts(cwd, artifacts, git_env=git_env)
+    before = _before_artifacts(cwd, artifacts)
     yield
     _update_artifacts(cwd, artifacts, before)
 
