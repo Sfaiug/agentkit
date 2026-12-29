@@ -145,6 +145,7 @@ class FromRunTakesTheTarget(unittest.TestCase):
         self.git(self.repo, "checkout", "-q", "main")
         self.git(self.repo, "tag", "refs/remotes/origin/release", self.base)
         self.git(self.repo, "tag", "ak/previous", self.base)
+        self.git(self.repo, "tag", self.previous, self.base)
         for target in ("release", "origin/release", "refs/heads/release",
                        "refs/remotes/origin/release"):
             with self.subTest(target=target), patch.dict(os.environ, GIT_DIR=str(self.origin / ".git")):

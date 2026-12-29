@@ -108,6 +108,7 @@ class RunBaseIsFetched(unittest.TestCase):
     def test_the_default_base_is_fetched_before_it_is_read(self):
         self.git(self.repo, "remote", "set-head", "origin", "main")
         self.git(self.repo, "tag", "origin/main", self.seed)
+        self.git(self.repo, "tag", self.fresh, self.seed)
         self.git(self.origin, "update-ref", "refs/heads/remotes/origin/main", self.stale)
         with patch.object(run, "fetch", wraps=run.fetch) as fetch:
             state = self.start()
@@ -140,13 +141,23 @@ class RunBaseIsFetched(unittest.TestCase):
         state = self.start(direct=True)
         self.assertEqual((state["base"], state["target"], state["branch"]), ("origin/main",) * 3)
         self.assertEqual(state["base_sha"], self.seed)
+        self.git(self.repo, "switch", "-q", "main")
+        state = self.start("origin/main")
+        self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), self.seed)
 
     def test_git_resolves_revision_expressions_after_the_fetch(self):
         self.git(self.repo, "remote", "set-head", "origin", "main")
-        for rev in ("origin/HEAD@{0}", "origin/main~1", "refs/remotes/origin/main^"):
+        for ref in ("refs/tags/v1", "refs/remotes/upstream/main"):
+            self.git(self.repo, "update-ref", ref, self.seed)
+        revisions = ("refs/tags/v1", "tags/v1", "refs/remotes/upstream/main",
+                     "remotes/upstream/main", self.seed)
+        for ref in revisions:
+            self.git(self.repo, "branch", ref, self.stale)
+        for rev in ("origin/HEAD@{0}", "origin/main~1", "refs/remotes/origin/main^", *revisions):
             with self.subTest(rev):
                 state = self.start(rev, "main")
                 expected = self.git(self.repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
+                self.assertEqual(state["base_sha"], expected)
                 self.assertEqual(self.git(state["worktree"], "rev-parse", "HEAD"), expected)
 
     def test_the_default_base_is_origin_s_though_no_tracking_ref_names_it(self):
@@ -199,6 +210,8 @@ class RunBaseIsFetched(unittest.TestCase):
 
     def test_offline_it_falls_back_to_the_local_ref_and_says_so(self):
         self.git(self.repo, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        self.git(self.repo, "branch", "origin/main", self.seed)
+        self.assertEqual(self.cut("origin/main"), self.stale)
         self.assertEqual(self.cut("main"), self.stale)
         warned = [line for line in self.logs if line.startswith(
             "WARN could not fetch main from origin; basing this run on the local main: fatal: ")]

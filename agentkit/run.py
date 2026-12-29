@@ -360,7 +360,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                   f"only on origin's tip: {why}")
                 log(f"WARN could not fetch {name} from origin; basing this run on the local "
                     f"{spelled}: {why}")
-                base_sha = gitcall.base_tip(repo, ref, env=env)
+                base_sha = gitcall.base_tip(repo, ref, local_fallback=True, env=env)
             if from_branch:
                 # the change continues on that branch: the run the branch belongs to names it,
                 # and the rounds earlier runs spent on it are spent

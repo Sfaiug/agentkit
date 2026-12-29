@@ -654,15 +654,17 @@ def ref_tip(repo, ref, *, check=True, env=None):
     return git(repo, "rev-parse", "--verify", f"{oid}^{{commit}}", check=check, env=env)
 
 
-def base_tip(repo, spelling, *, check=True, env=None):
+def base_tip(repo, spelling, *, local_fallback=False, check=True, env=None):
     """Resolve literal branch names exactly, leaving revision expressions to Git."""
     ref = f"refs/remotes/{spelling}" if spelling.startswith("origin/") else spelling
-    if ref.startswith(("refs/remotes/origin/", "refs/heads/")):
-        if not git_out(repo, "check-ref-format", ref, env=env)[0]:
-            return ref_tip(repo, ref, check=check, env=env)
-    elif tip := ref_tip(repo, f"refs/heads/{spelling}", check=False, env=env):
-        return tip
-    return git(repo, "rev-parse", "--verify", f"{spelling}^{{commit}}", check=check, env=env)
+    if (not ref.startswith(("refs/remotes/origin/", "refs/heads/"))
+            or git_out(repo, "check-ref-format", ref, env=env)[0]):
+        return git(repo, "rev-parse", "--verify", f"{spelling}^{{commit}}", check=check, env=env)
+    # Only a run's short base can also name a local branch literally called origin/b.
+    if local_fallback and spelling.startswith("origin/"):
+        return (upstream_tip(repo, spelling, check=False, env=env)
+                or ref_tip(repo, f"refs/heads/{spelling}", check=check, env=env))
+    return ref_tip(repo, ref, check=check, env=env)
 
 
 def _listing(wt, *args, check=False, env=None):
@@ -1811,7 +1813,8 @@ def make_worktree(repo, run_id, slug, base):
                                      f"refs/heads/{branch}", check=False, env=env):
             suffix += 1
             branch = f"ak/{slug}-{suffix}"
-        git(repo, "branch", branch, base, env=env)
+        # A bare object ID lets git branch pick a tag named for that ID as the start point.
+        git(repo, "branch", branch, f"{base}^{{commit}}", env=env)
     finally:
         os.close(refs)
     wt = config.WT / run_id

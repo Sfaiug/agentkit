@@ -461,6 +461,7 @@ class TidyRun(unittest.TestCase):
                     self.assertEqual(done.returncode, code, done.stdout)
                     self.assertIn(f"90 s on {name or 'main'}, {seconds} s here", done.stdout)
         run.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        run.git(self.repo, "branch", "origin/main")
         for args in ((), ("--target", "main")):
             done = self.cheaper(*args, CART)
             self.assertEqual(done.returncode, 2, done.stdout)
