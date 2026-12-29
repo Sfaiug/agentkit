@@ -138,7 +138,7 @@ class ApplyLive(Sandbox):
                                    "label": "Sonnet 4.6", "effort": effort}
         config.save(cfg, {**cfg["defaults"], "orchestrator": orchestrator, **roles})
 
-    def test_a_connection_that_drops_as_apply_starts_leaves_none_behind(self):
+    def test_a_connection_that_drops_at_the_first_session_leaves_none_behind(self):
         self.addCleanup(signal.signal, signal.SIGHUP,
                         signal.signal(signal.SIGHUP, signal.default_int_handler))
         self.switch.side_effect = lambda *_a, **_kw: os.kill(os.getpid(), signal.SIGHUP)

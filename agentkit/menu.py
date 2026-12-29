@@ -4934,6 +4934,7 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepp
         answered.wait()
         return reply[0]
 
+    @orch.protect_tmux_from_hangup()
     def run():
         started.append(True)
         try:
@@ -8261,6 +8262,7 @@ def apply_defaults(cfg, grid, clock=None, roles=()):
         return here
 
     @_uninterruptible()
+    @orch.protect_tmux_from_hangup()
     def apply_once(shown_lines, shown_places):
         with suppress(OSError):
             terminal.frame("config", shown_lines, "", places=shown_places)

@@ -126,6 +126,7 @@ _PROCESSES = {}            # the last reading of the process table, when, and ho
 _PROCESSES_LOCK = threading.RLock()
 _FINDING = contextvars.ContextVar("_FINDING", default=None)   # the name `find` lists seats for
 _KEEP_OPENED_ERROR = contextvars.ContextVar("_KEEP_OPENED_ERROR", default=False)
+_TMUX_GROUP = contextvars.ContextVar("_TMUX_GROUP", default=None)
 
 
 def refuse_start(cfg, model, providers, prompting=True):
@@ -1153,6 +1154,17 @@ def tmux_env(client=False):
             if k != MENU_ENV and (client or k != "TMUX")}
 
 
+@contextmanager
+def protect_tmux_from_hangup():
+    """tmux handles SIGHUP itself and can exit successfully with half a reply. Only move
+    this job's clients out of the foreground group so cancelling other jobs still ends theirs."""
+    token = _TMUX_GROUP.set(0)
+    try:
+        yield
+    finally:
+        _TMUX_GROUP.reset(token)
+
+
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
              rows=False, utf8=False, input=None, errors="replace"):
     """(exit code, output) of one tmux command; 127 when there is no tmux to ask.  The output is
@@ -1183,10 +1195,8 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
         argv, env = in_slice(argv, unit, socket, env)
     timeout = TMUX_CEILING if timeout is None else timeout
     try:
-        # tmux handles SIGHUP itself and can exit successfully with half a reply.
-        # Keep requests out of the terminal's foreground group.
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors=errors,
-                              env=env, timeout=timeout, input=input, process_group=0)
+                              env=env, timeout=timeout, input=input, process_group=_TMUX_GROUP.get())
     except OSError as exc:
         return 127, str(exc)
     except subprocess.TimeoutExpired:
