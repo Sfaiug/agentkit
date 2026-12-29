@@ -2929,10 +2929,31 @@ def _turn_questions(name, data=None):
                                        for at, ids in answers)]
 
 
+def _queue_cards(name, harness, session, pane, previous, pending, drawn):
+    """{id: whether its card still waits} of the questions looks saw in the queue or held hidden, for a
+    side chat hides which left it: one is gone, as a skip no receipt names leaves it, once the seat's
+    own chat, tall enough for the queue, draws its composer and no queue."""
+    cards = previous.get("queue_cards") or {}
+    if drawn:
+        gone = [qid for qid in pending if cards.get(qid) is False]
+        back = drawn > len(pending) - len(gone)     # more drawn than were left: a gone one is back
+        return {qid: back or qid not in gone for qid in pending}
+    hidden = _question_ids(previous.get("clipped_questions")) + AskOrigins.reading(name, previous)[1]
+    cards = dict.fromkeys(hidden, True) | cards
+    waits = {qid for qid, waiting in cards.items() if waiting}
+    if (waits and not side_chat(harness, pane) and waits.intersection(q["id"] for q in _turn_questions(name))
+            and (frame := _launch_frame(name, orch.seat_socket(session)))
+            and frame[0] >= screen(harness)["queue_rows"] and not side_chat(harness, frame[1])
+            and screen_state(harness, frame[1])[1] != notify.QUEUED_RULE
+            and composer_draft(harness, frame[1]) is not None):
+        cards = dict.fromkeys(cards, False)
+    return cards or None
+
+
 def _clipped_queue(name, harness, session, pane, found, previous, *, retire=False, frame=None):
     """Live same-turn ids of a confirmed queue hidden while the launch pane is clipped, read off
     `frame` where the caller already has the launch's.  With a side chat in the pane, whichever
-    of the two a queue drawn there belongs to, all of the seat's own live ones."""
+    of the two a queue drawn there belongs to, all of the seat's own live ones not gone (`_queue_cards`)."""
     limit = screen(harness)["queue_rows"]
     if limit is None:
         return []
@@ -2952,7 +2973,8 @@ def _clipped_queue(name, harness, session, pane, found, previous, *, retire=Fals
         if active and frame and frame[0] >= limit:
             origins.retire(active)
     if beside:
-        return [q["id"] for q in _turn_questions(name)]
+        cards = previous.get("queue_cards") or {}
+        return [q["id"] for q in _turn_questions(name) if cards.get(q["id"], True)]
     if not check:
         return candidates if held else []
     if not prev:
@@ -3265,6 +3287,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     prior = {"question_ids": confirmed, "drawn": len(confirmed)} if confirmed else previous.get("queued_group") or {}
     found["queued_group"] = ({"question_ids": pending, "drawn": drawn} if drawn < len(pending)
                              and set(pending) == set(_question_ids(prior)) and drawn <= prior["drawn"] else None)
+    found["queue_cards"] = _queue_cards(name, harness, session, pane, previous, pending, drawn)
     found["clipped_questions"] = _clipped_queue(name, harness, session, pane, found, previous, retire=True)
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in

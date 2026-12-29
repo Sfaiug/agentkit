@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_codex_client_deadline import LocalPeer, frame, unframe
+from test_codex_live_questions import COMPOSER, PANES, QUEUED
 from test_codex_main_target import FreshStart
 from test_codex_seat_states import REPO, tail
 from agentkit import config, harness, watch
@@ -276,6 +277,34 @@ class CodexMainActivity(LocalPeer, FreshStart):
             with patch.object(watch.notify, "owner_messages", return_value=[said]):
                 self.serve_thread("active")
                 self.assertEqual(self.observe(side)[1]["word"], word, said)
+
+    def test_a_card_gone_from_the_main_chat_stays_gone_beside_a_side_chat(self):     # skipped, with no receipt of it
+        side = (REPO / "tests/fixtures/codex-covered-pane.txt").read_text().rstrip()
+        works, one, two, pager = ("\n".join(rows) for rows in (PANES["worked-on"], PANES["open-last"],
+                                                               PANES["queued"], ["/ T R A N S C R I P T /"]))
+        self.enterContext(patch.dict(os.environ, AGENTKIT_SESSION="acme"))
+        self.enterContext(patch.object(watch.orch, "launch_pane", return_value="%7"))
+        config.write_latch(config.stop_path("acme"), {"session": "acme", "turn": 9990.0, "native_turn": ["main", "t1"]})
+        self.hook("UserPromptSubmit")
+        ask = lambda qid: watch.keep_questions("acme", [(qid, qid)], watch.ask_origin("codex", ["main", "t1"]))
+        for steps in (
+                (("q1", 40, one, "q1"), (None, 40, works, None), (None, 40, side, None),
+                 ("q2", 40, side, "q2"), (None, 40, one, "q1 Also: q2"), (None, 40, side, "q2"),    # one drawn of two
+                 (None, 40, two, "q1 Also: q2"), (None, 40, side, "q1 Also: q2")),      # both drawn: q1 is back
+                (("q1", 40, one, "q1"), (None, 40, pager, None), (None, 40, side, "q1")),      # not the chat itself
+                (("q1", 4, "\n".join(COMPOSER[:4]), "q1"), (None, 40, works, None), (None, 40, side, None)),
+                (("q1", 40, side, "q1"), (None, 40, works, None), (None, 40, side, None))):
+            watch.seat_write("acme", unasked=None, ask_origin=None, queued_questions=None, queued_group=None,
+                             clipped_questions=None, queue_cards=None)
+            for at, (asked, height, shown, reason) in enumerate(steps):
+                with patch.object(watch, "_pane_frame", return_value=(height, shown)), \
+                        patch.object(watch, "pane_text", return_value=shown):
+                    asked and ask(asked)
+                    self.serve_thread("active")
+                    decision = self.observe(shown)[1]
+                self.assertEqual(decision["word"], "needs you" if reason else "working", (steps, at))
+                if shown == side and reason:
+                    self.assertEqual(decision["reason"], reason, (steps, at))
 
     def test_hook_racing_idle_read_is_not_overruled(self):
         plugin = harness.load("codex")
