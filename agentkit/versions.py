@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,24 @@ def holding():
         os.close(fd)
 
 
+def _prepare_watch(path):
+    """Compile the largest import before exec so the controller doesn't keep the compiler's memory."""
+    if (path == config.REPO or sys.modules.get("agentkit.watch") is None
+            or sys.dont_write_bytecode or sys.pycache_prefix is not None):
+        return
+    import py_compile
+    package = path / "agentkit"
+    source = package / "watch.py"
+    try:
+        if package.is_symlink() or os.path.lexists(package / "__pycache__"):
+            return
+        info = source.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            py_compile.compile(str(source), doraise=True)
+    except (OSError, py_compile.PyCompileError):
+        pass    # leave it to the normal import
+
+
 @contextmanager
 def checkout(code=None):
     """A stable code path; only the swappable install needs a shared commit checkout."""
@@ -94,6 +113,7 @@ def checkout(code=None):
             if code:
                 raise config.Error(f"cannot check out ak {sha[:12]}: {said}")
             new.rename(path)
+            _prepare_watch(path)
         yield path.resolve()
 
 

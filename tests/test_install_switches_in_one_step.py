@@ -11,12 +11,15 @@ test_go_live_retries_install's offline clone, its origin one commit ahead.
 """
 
 import errno
+import importlib.util
 import os
 from pathlib import Path
+import py_compile
 import signal
 import sys
 import threading
 import time
+from types import ModuleType
 import unittest
 from unittest.mock import patch
 
@@ -86,6 +89,46 @@ class InstallSwitchesInOneStep(unittest.TestCase):
             inode = first.stat().st_ino
         with versions.checkout() as second:
             self.assertEqual((second, second.stat().st_ino), (first, inode))
+
+    def watch_commit(self):
+        self.enterContext(patch.dict(sys.modules, {"agentkit.watch": ModuleType("agentkit.watch")}))
+        self.enterContext(patch.object(sys, "dont_write_bytecode", False))
+        self.enterContext(patch.object(sys, "pycache_prefix", None))
+        (self.clone / "bin").mkdir()
+        (self.clone / "bin" / "ak").touch()
+        watch = self.clone / "agentkit" / "watch.py"
+        watch.parent.mkdir()
+        self.ran = self.root / "ran"
+        watch.write_text(f"from pathlib import Path\nPath({str(self.ran)!r}).touch()\n")
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "-q", "-m", "watch")
+        watch.write_text("raise AssertionError('uncommitted')\n")
+        return git(self.clone, "rev-parse", "HEAD")
+
+    def test_a_new_run_version_prepares_the_watch_bytecode_once(self):
+        commit = self.watch_commit()
+        with versions.checkout() as first:
+            self.assertEqual(first, config.HOME / versions.VERSIONS / commit)
+            spec = importlib.util.spec_from_file_location("agentkit.watch", first / "agentkit" / "watch.py")
+            cache = Path(spec.cached)
+            self.assertTrue(cache.is_file())
+            self.assertFalse(self.ran.exists())
+            with patch.object(spec.loader, "source_to_code", side_effect=AssertionError("recompiled")):
+                spec.loader.exec_module(importlib.util.module_from_spec(spec))
+            self.assertTrue(self.ran.exists())
+        cache.unlink()
+        cache.parent.rmdir()
+        with versions.checkout() as second:
+            self.assertEqual(second, first)
+            self.assertFalse(cache.exists())
+
+    def test_a_run_can_enter_without_a_writable_cache(self):
+        commit = self.watch_commit()
+        with patch.object(py_compile, "compile", side_effect=PermissionError) as compile_watch, \
+                versions.checkout() as path:
+            compile_watch.assert_called_once()
+            self.assertEqual(path, config.HOME / versions.VERSIONS / commit)
+            self.assertFalse(self.ran.exists())
 
     def test_a_lock_a_killed_git_left_is_in_no_move_s_way(self):
         for name in ("HEAD.lock", "index.lock"):
