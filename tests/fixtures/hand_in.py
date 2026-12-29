@@ -141,10 +141,10 @@ def submitting(fake):
     return call
 
 
-def write(out):
+def write(out, env=os.environ):
     # Only a worker's own file is reachable, even when its test inherited another turn's env.
     out = Path(out)
-    file = os.environ.get(hand_in.ENV)
+    file = env.get(hand_in.ENV)
     if file != str((out / hand_in.FILE).resolve()) or not (out / "final.md").exists():
         return
     if hand_in.read(file).closing:

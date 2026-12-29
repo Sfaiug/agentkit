@@ -2,21 +2,19 @@
 
 import io
 import json
-import os
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from pathlib import Path
 import re
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import ScriptedRuns
 from fixtures.landing import landing
-from agentkit import (config, gate, gitcall, host, land, notify, orch, roundloop, run, transitions,
-                      turns, usage)
+from agentkit import (config, gitcall, land, notify, orch, roundloop, run, transitions,
+                      usage)
 from agentkit import record
 
 NO_VERDICT_PROMPT = ("Your previous turn ended without ak hand-in done. Review the diff now, "
@@ -26,47 +24,6 @@ NO_VERDICT_PROMPT = ("Your previous turn ended without ak hand-in done. Review t
 NO_VERDICT = "All checks passed. No issues found.\n"
 PASS = "VERDICT: PASS\n\n## Findings\n- none\n"
 FAIL = "VERDICT: FAIL\n\n## Findings\n- file.py:1 - issue - why it matters\n"
-
-ADAPTER = '''import json, os, pathlib, sys
-root = pathlib.Path(os.environ["V5AJ_FIXTURE"])
-if sys.argv[1] == "usage":
-    print(json.dumps({"meters": [{"name": "weekly", "used": 0}]}))
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
-assert sys.argv[1] == "run", sys.argv
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-role = "reviewer" if prompt.startswith("You are the reviewer") else "executor"
-with (root / "calls.jsonl").open("a") as fh:
-    fh.write(json.dumps({"role": role, "prompt": prompt, "session": sys.argv[7:],
-        "out": str(out)}) + "\\n")
-if role == "executor":
-    pathlib.Path(sys.argv[4], "deliverable").write_text("fixture work\\n")
-    (out / "final.md").write_text("## Summary\\nFixture work.")
-    (out / "stderr.log").write_text("")
-    (out / "events.jsonl").write_text("")
-    (out / "session_id").write_text("session-executor")
-    sys.exit(0)
-plan = json.loads((root / "reviews.json").read_text())
-answer = plan.pop(0) if len(plan) > 1 else plan[0]
-(root / "reviews.json").write_text(json.dumps(plan))
-if isinstance(answer, dict):
-    code = answer.get("code", 0)
-    text = answer.get("text", "")
-    stderr = answer.get("stderr", "")
-    events = answer.get("events", [])
-    session = answer.get("session", "session-reviewer")
-else:
-    code, text, stderr, events, session = 0, answer, "", [], "session-reviewer"
-(out / "final.md").write_text(text)
-(out / "stderr.log").write_text(stderr)
-(out / "events.jsonl").write_text("".join(json.dumps(e) + "\\n" for e in events))
-(out / "session_id").write_text(session)
-sys.exit(code)
-'''
-
 
 def make_repos(root):
     remote = root / "origin.git"
@@ -80,7 +37,7 @@ def make_repos(root):
     run.git(owner, "add", ".")
     run.git(owner, "commit", "-m", "base")
     run.git(owner, "push", "origin", "main")
-    wt = root / "wt"
+    wt = root / "checkout"
     run.git(root, "clone", str(remote), str(wt))
     run.git(wt, "config", "user.name", "fixture")
     run.git(wt, "config", "user.email", "fixture@localhost")
@@ -98,50 +55,13 @@ def move_owner(owner, name, value="x\n"):
     run.git(owner, "push", "origin", "main")
 
 
-class V5aj(unittest.TestCase):
+class V5aj(ScriptedRuns):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-v5aj-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "TMUX": "", "NO_COLOR": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-            "PYTHONDONTWRITEBYTECODE": "1", config.ADAPTER_DIR_ENV: str(adapters),
-            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0",
-            "AK_MAX_RUNS": "0", "V5AJ_FIXTURE": str(self.root)}))
-        self.script(self.bin / "tmux", '''import sys
-assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv
-sys.exit(1)
-''')
-        for executable in ("gh", "claude", "codex", "muse"):
-            self.script(self.bin / executable, 'raise AssertionError("external call forbidden")\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub call")))
+        super().setUp()
         self.stack.enter_context(patch.object(land, "start_line", return_value=False))
         self.stack.enter_context(patch.object(orch, "start_in_slice", side_effect=AssertionError("external launch")))
         self.stack.enter_context(patch.object(run, "stop_run_tree"))
-        self.stack.enter_context(patch.object(notify, "post", side_effect=AssertionError("Discord")))
         self.stack.enter_context(patch.object(notify, "shaped", return_value=0))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
-        self.stack.enter_context(patch.object(gate, "SLOT_POLL", .01))
-        config.ensure_dirs()
-        self.cfg = config.load()
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", ADAPTER)
         # every model but Fable, in config order: an executor, a reviewer on another company
         # and a spare on a third
         workers = [name for name in config.offered(self.cfg) if name != "fable"]
@@ -172,14 +92,6 @@ sys.exit(1)
 
         self.stack.enter_context(patch.object(usage, "pick_order", side_effect=picked))
 
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
-
-    def reviews(self, *answers):
-        (self.root / "reviews.json").write_text(json.dumps(list(answers)))
-
     def launch(self, rounds=1, done_when="test -f deliverable"):
         self.task.write_text(f"---\nrepo: none\nrounds: {rounds}\n---\n# V5aj fixture\n\n"
                              f"## Done when\n```bash\n{done_when}\n```\n")
@@ -187,11 +99,6 @@ sys.exit(1)
         code = run.main([str(self.task), "--exec", self.executor, "--review", self.reviewer])
         directory = (set(record.run_dirs()) - before).pop()
         return code, directory, record.read_state(directory)
-
-    def calls(self, role=None):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if role is None or row["role"] == role]
 
     def log(self, directory):
         return (directory / "log.txt").read_text()
@@ -628,7 +535,7 @@ sys.exit(1)
         self.assertNotIn("retrying in", self.log(directory))
         quota = {"code": 1, "text": "You have hit your usage limit\n"}
         self.order = [self.reviewer]
-        (self.root / "calls.jsonl").unlink()
+        self.turns.clear()
         self.reviews(quota)
         with patch.object(run.time, "sleep"):
             code, directory, state = self.launch(rounds=1)

@@ -20,6 +20,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import scripted, stateful
+from fixtures.rounds import fixture_workers
 from agentkit import config, gitcall, notify, prompts, run, turns, worker
 from agentkit import record
 
@@ -75,6 +76,7 @@ class RealUsers(unittest.TestCase):
         self.root = Path(tmp.name)
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        fixture_workers(self.stack)
         for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
             self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
         sockets = self.root / "sockets"

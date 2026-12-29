@@ -6,10 +6,6 @@ the code actually does: a gate meter at 100% removes the model from the pick ord
 a dying harness is retried twice and then given up on, a dry executor hands over to
 another provider, an `Exhausted` stop ends the run `exhausted` (never `error`), and
 an exhausted run is resumable through `ak run resume`.
-
-The v5i half below drives the same roads with fake adapter scripts answering from a
-plan file: a worker whose provider runs dry gets another provider, never an error,
-and never a usage-limit reset: only the owner spends one.
 """
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -26,9 +22,10 @@ from unittest.mock import MagicMock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from fixtures.rounds import ScriptedRuns
 from fixtures.clock import Clock
-from fixtures.hand_in import submitting, scripted, stateful
-from agentkit import config, gate, gitcall, harness, host, notify, orch, run, staffing, status, turns, usage, watch
+from fixtures.hand_in import submitting
+from agentkit import config, gate, harness, host, notify, orch, run, staffing, status, turns, usage, watch
 from agentkit import record
 
 WEEK = 604800
@@ -420,36 +417,12 @@ class Quota(unittest.TestCase):
         self.assertEqual(saved["resume_from"], "exhausted")
 
 
-class QuotaDry(unittest.TestCase):
+class QuotaDry(ScriptedRuns):
     """One run directory, fake adapters that speak each harness's real refusal, fake meters."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-run-quota-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "PYTHONDONTWRITEBYTECODE": "1",
-            "QUOTA_FIXTURE": str(self.root), "AK_RUN_DEPTH": "0", "AK_PICK_DRAW": ""}))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
-        config.ensure_dirs()
-        self.cfg = scope_defaults(config.load())
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        self.stack.enter_context(patch.dict(os.environ,
-                                            {"PATH": f"{self.bin}:{os.environ['PATH']}"}))
-        self.script(self.bin / "tmux", 'import sys\n'
-                    'assert sys.argv[1:3] == ["-L", "agentkit-test"], sys.argv\nsys.exit(1)\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub call")))
+        super().setUp()
+        self.cfg = scope_defaults(self.cfg)
         self.stack.enter_context(patch.object(notify, "shaped",
                                               side_effect=AssertionError("notification")))
         self.sleep = MagicMock()
@@ -476,35 +449,16 @@ class QuotaDry(unittest.TestCase):
                                               side_effect=lambda cfg, seat=None: {"workers": self.eligible}))
         self.eligible = [*self.cfg["defaults"]["workers"], "fable"]
 
-        # --- the fake harnesses -------------------------------------------------------------
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}))
-        (self.root / "models.json").write_text(json.dumps(
-            {entry["model"]: name for name, entry in self.cfg["models"].items()}))
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", ADAPTER)
-        self.plan({})
         self.task = self.root / "task.md"
         self.task.write_text("---\nrepo: none\nrounds: 1\n---\n# Ran dry\n\n"
                              "## Done when\n```bash\ntest -f deliverable\n```\n")
         self.out = self.stack.enter_context(redirect_stdout(io.StringIO()))
 
-    # --- fixture plumbing -----------------------------------------------------------------
-
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
-
     def plan(self, responses):
-        """model -> list of {code, final, stderr, events} rows, consumed one call at a time."""
-        (self.root / "plan.json").write_text(json.dumps(responses))
+        self.responses = responses
 
-    def calls(self, role=None):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if role is None or row["role"] == role]
+    def answers(self, name, role, prompt):
+        return name, self.responses.get(name)
 
     def meter(self, used, window=WEEK):
         return {"name": "weekly_all", "used": used, "window_secs": window,
@@ -1076,36 +1030,6 @@ REFUSALS = {
              '{"payload":{"kind":"run_terminal","text":"model failed: usage limit '
              'reached (after 10 provider attempts)"}}'},
 }
-
-
-ADAPTER = '''import json, os, pathlib, sys
-assert sys.argv[1] == "run", sys.argv
-root = pathlib.Path(os.environ["QUOTA_FIXTURE"])
-name = json.loads((root / "models.json").read_text())[sys.argv[2]]
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-role = "reviewer" if prompt.startswith("You are the reviewer") else "executor"
-with (root / "calls.jsonl").open("a") as f:
-    f.write(json.dumps({"model": name, "role": role, "out": str(out), "prompt": prompt,
-                        "workspace": sys.argv[4], "session": sys.argv[7:]}) + "\\n")
-plan = json.loads((root / "plan.json").read_text())
-rows = plan.get(name)
-if rows:
-    row = rows.pop(0) if len(rows) > 1 else rows[0]
-    plan[name] = rows
-    (root / "plan.json").write_text(json.dumps(plan))
-elif role == "executor":
-    row = {"code": 0, "final": "## Summary\\nProduced the fixture."}
-else:
-    row = {"code": 0, "final": "VERDICT: PASS\\n## Findings\\n- none"}
-if role == "executor" and row.get("code", 0) == 0:
-    pathlib.Path(sys.argv[4], "deliverable").write_text("fixture work\\n")
-(out / "final.md").write_text(row.get("final", ""))
-(out / "stderr.log").write_text(row.get("stderr", "diagnostic for " + name))
-(out / "events.jsonl").write_text(row.get("events", ""))
-(out / "session_id").write_text(row.get("session", "session-" + name))
-sys.exit(row.get("code", 0))
-'''
 
 
 if __name__ == "__main__":

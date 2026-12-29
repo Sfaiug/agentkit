@@ -59,6 +59,9 @@ if role == "executor":
 (out / "session_id").write_text("fixture-" + role)
 '''
 LAUNCH = """import sys
+from contextlib import ExitStack
+sys.path.insert(0, "tests")
+from fixtures.rounds import fixture_workers
 from agentkit import gate, host, job as jobs, record, run
 host.host_readings = lambda **_kw: {"free_mb": max(0, 6144 - 2048 * sum(
     gate.slot_place(record.read_state(d) or {}) == "holding" for d in record.run_dirs())),
@@ -66,7 +69,9 @@ host.host_readings = lambda **_kw: {"free_mb": max(0, 6144 - 2048 * sum(
     "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}
 gate.SLOT_POLL = .03
 jobs.JOB_TICK = .03
-raise SystemExit(run.main(sys.argv[1:]))
+with ExitStack() as stack:
+    fixture_workers(stack)
+    raise SystemExit(run.main(sys.argv[1:]))
 """
 REFUSAL = ("a worker's worker may not start runs (depth 2); only the orchestrator, "
            "and a worker for its tests, may")
@@ -296,11 +301,14 @@ class Slots(unittest.TestCase):
         second_proc = self.launch("two")
         second, _ = self.receipt("two", "queued")
         self.launch("three")
-        self.receipt("three", "queued")
+        third, _ = self.receipt("three", "queued")
         second_proc.terminate()
         second_proc.wait()
         self.release(first)
-        time.sleep(.15)
+        # Give the live waiter a poll after the slot frees, however long that takes.
+        last = gate.slot_queue()[0]
+        self.wait(lambda: gate.slot_queue()[0] != last or len(self.calls()) > 1)
+        self.assertEqual(gate.slot_queue()[2], [second.name, third.name])
         self.assertEqual(len(self.calls()), 1)  # a live waiter cannot jump a dead one
         self.recover()
         self.started("two")

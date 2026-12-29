@@ -9,58 +9,26 @@ network, no repository, no tmux.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import shlex
-import sys
-import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote_to_bytes
 
 from fixtures.sandbox import REPO, Sandbox
-from fixtures.hand_in import records, scripted, stateful
+from fixtures.hand_in import records
+from fixtures.rounds import ScriptedRuns
 from fixtures.tick import only_passes
 from agentkit import config, deliver, gate, gc, gitcall, handback, host, job as jobs, land, menu, notify, orch, prompts, roundloop, run, status, terminal, transitions, watch, worktrees
 from agentkit import harness, record
 
 SEAT = "seat"
 TYPE_CHECKED = watch.type_checked   # the real confirmed send, for the tests that drive it
-
-# One fake harness for every model in the catalogue: it answers from a plan the test wrote,
-# records the prompts it was given, and never leaves the fixture directory.
-ADAPTER = '''import json, os, pathlib, sys
-root = pathlib.Path(os.environ["HANDBACK_FIXTURE"])
-if sys.argv[1] == "usage":
-    print(json.dumps({"meters": [{"name": "weekly", "used": 0}]}))
-    sys.exit(0)
-if sys.argv[1] == "reset-status":
-    print('{"available":0}')
-    sys.exit(0)
-assert sys.argv[1] == "run", sys.argv
-out = pathlib.Path(sys.argv[6])
-prompt = pathlib.Path(sys.argv[5]).read_text()
-if prompt.startswith("You are the reviewer"):
-    role = "reviewer"
-elif prompt.startswith("You are the executor, continuing"):
-    role = "fixer"
-else:
-    role = "executor"
-with (root / "calls.jsonl").open("a") as fh:
-    fh.write(json.dumps({"role": role}) + "\\n")
-plan = json.loads((root / "plan.json").read_text())
-answers = plan.get(role) or ["## Summary\\nFixture work."]
-answer = answers.pop(0) if len(answers) > 1 else answers[0]
-plan[role] = answers
-(root / "plan.json").write_text(json.dumps(plan))
-pathlib.Path(sys.argv[4], "deliverable").write_text("fixture work\\n")
-(out / "final.md").write_text(answer)
-(out / "session_id").write_text("session-" + role)
-'''
 
 FAIL_REVIEW = "VERDICT: FAIL\n\n## Findings\n- file.py:1 - a pattern - why it matters\n"
 BLOCKED_TURN = ("## Blocked\n\nThe done-when command checks a file the task never asks for, "
@@ -2027,59 +1995,19 @@ class HandBack(Sandbox):
                           rounds=3, round_summaries=[{}])
 
 
-class BlockedRuns(unittest.TestCase):
+class BlockedRuns(ScriptedRuns):
     """The real loop, with fake harnesses: a turn that says the task is wrong ends the run."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-handback-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, self.root / key.lower()))
-        sockets = self.root / "sockets"
-        sockets.mkdir(mode=0o700)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "", "AK_RUN_ROLE": "",
-            "AGENTKIT_DISCORD_WEBHOOK": "off", "AGENTKIT_TMUX_SOCKET": "agentkit-test",
-            "TMUX_TMPDIR": str(sockets), "TMUX": "", "NO_COLOR": "1",
-            "PYTHONDONTWRITEBYTECODE": "1", config.ADAPTER_DIR_ENV: str(adapters),
-            "HANDBACK_FIXTURE": str(self.root)}))
-        # nothing outside the fixture is reachable: no tmux server, harness or GitHub
-        self.script(self.bin / "tmux", "import sys\nsys.exit(1)\n")
-        for executable in ("gh", "claude", "codex", "muse"):
-            self.script(self.bin / executable, 'raise AssertionError("external call")\n')
-        self.stack.enter_context(patch.object(gitcall, "gh", side_effect=AssertionError("GitHub")))
-        self.stack.enter_context(patch.object(notify, "post", side_effect=AssertionError("post")))
+        super().setUp()
         self.stack.enter_context(patch.object(notify, "shaped", return_value=0))
-        self.stack.enter_context(patch.object(host, "host_readings", return_value={
-            "free_mb": 4096, "mem_total_mb": 16384, "load": 1, "cpus": 8,
-            "unit_memory_current_mb": 100, "unit_memory_high_mb": 1000}))
-        self.stack.enter_context(patch.object(gate, "SLOT_POLL", .01))
-        config.ensure_dirs()
-        self.cfg = config.load()
-        for harness in {entry["harness"] for entry in self.cfg["models"].values()}:
-            self.script(adapters / f"{harness}.sh", ADAPTER)
-        workers = self.cfg["defaults"]["workers"]
-        self.executor = workers[0]
-        self.reviewer = next(name for name in workers
-                             if config.model(self.cfg, name)["provider"] !=
-                             config.model(self.cfg, self.executor)["provider"])
         self.stack.enter_context(redirect_stdout(io.StringIO()))
 
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{scripted(body)}")
-        path.chmod(0o755)
-        stateful(path, self.root)
-
     def plan(self, **answers):
-        (self.root / "plan.json").write_text(json.dumps(answers))
+        self.responses = answers
+
+    def role(self, prompt):
+        return "fixer" if prompt.startswith("You are the executor, continuing") else super().role(prompt)
 
     def launch(self, check="test -f deliverable", rounds=3):
         """One scratch run: the loop is the only thing under test."""
@@ -2090,11 +2018,6 @@ class BlockedRuns(unittest.TestCase):
         code = run.main([str(task), "--exec", self.executor, "--review", self.reviewer])
         directory = (set(record.run_dirs()) - before).pop()
         return code, directory, record.read_state(directory)
-
-    def calls(self, role):
-        path = self.root / "calls.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [row for row in rows if row["role"] == role]
 
     def test_a_blocked_executor_turn_ends_the_run_with_no_reviewer(self):
         self.plan(executor=[BLOCKED_TURN])
