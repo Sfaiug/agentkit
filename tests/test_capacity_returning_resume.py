@@ -547,8 +547,7 @@ class ReturningResume(WorkingResume):
 
     def test_pinned_resume_waits_light_and_keeps_its_checkout(self):
         installed, pin = config.HOME / "installed-ak", config.HOME / "pinned-ak"
-        installed.symlink_to(REPO)
-        pin.symlink_to(REPO)
+        installed.symlink_to(REPO); pin.symlink_to(REPO)
         record.save_state(self.target, {**record.read_state(self.target), "state": "pass", "slot_waiting": False})
         self.receipt("holder", state="running", queued_at=BASE - 30, **self.other_owner)
         self.receipt("ahead", state="queued", queued_at=BASE - 20, **self.other_owner)
@@ -556,23 +555,19 @@ class ReturningResume(WorkingResume):
                               base=None, base_sha=None, branch=None, repo=None)
         history.start_run(pinned.name, repo="acme", started_at=BASE)
         now, captured, relaunch, routed, granted_execs = [BASE], [], [], [], []
-        clock = Clock(lambda d: now.__setitem__(0, now[0] + d))
-        clock.time = clock.monotonic = lambda: now[0]
+        make_clock = lambda step: (c := Clock(step), setattr(c, "time", lambda: now[0]), setattr(c, "monotonic", lambda: now[0]))[0]
         cap = lambda out: lambda _e, l: (out.append((list(l), dict(os.environ))), (_ for _ in ()).throw(Replaced()))
         pin_argv = [str(pin / "bin" / "ak"), "run", "resume", pinned.name]
         # 1. Detached pinned resume behind another launch transfers to the lightweight waiter with empty version.
         with patch.dict(os.environ, {config.RUN_DIR_ENV: str(pinned), waiter.SLOT_WAIT_ENV: ""}), \
                 patch.object(config, "REPO", pin), patch.object(sys, "argv", pin_argv), \
-                patch.object(gate, "time", clock), patch.object(run.os, "execv", side_effect=cap(captured)), \
-                patch.object(run, "_PICKUP_START", "rev1"), \
-                patch.object(run, "installed_head", side_effect=AssertionError("pinned polled git")), \
-                self.assertRaises(Replaced):
+                patch.object(gate, "time", make_clock(lambda d: now.__setitem__(0, now[0] + d))), \
+                patch.object(run.os, "execv", side_effect=cap(captured)), patch.object(run, "_PICKUP_START", "rev1"), \
+                patch.object(run, "installed_head", side_effect=AssertionError("pinned polled git")), self.assertRaises(Replaced):
             run.cmd_resume([pinned.name])
         waiter_argv, waiter_env = captured[0]
-        self.assertEqual((waiter_argv[1:4], waiter_argv[9], waiter_argv[10:]),
-                         (["-I", "-S", waiter.__file__], "", [sys.executable, *pin_argv]))
-        self.assertEqual(waiter_env[waiter.SLOT_WAIT_ENV], f"{BASE} {BASE}")
-        self.assertIn(waiter.SLOT_LAUNCH_ENV, waiter_env)
+        self.assertEqual((waiter_argv[1:4], waiter_argv[9], waiter_argv[10:], waiter_env[waiter.SLOT_WAIT_ENV], waiter.SLOT_LAUNCH_ENV in waiter_env),
+                         (["-I", "-S", waiter.__file__], "", [sys.executable, *pin_argv], f"{BASE} {BASE}", True))
         queued = record.read_state(pinned)
         self.assertEqual((queued["state"], queued["resume_from"], queued["ak_checkout"], queued["queued_at"], queued["pid"]),
                          ("queued", "exhausted", str(pin), BASE - 10, os.getpid()))
@@ -580,26 +575,20 @@ class ReturningResume(WorkingResume):
         # 2. Waiter sleeps behind without polling git, counts wait, then promotes back under the same PID.
         polls = [0]
         def waiter_sleep(delay):
-            now[0] += delay
-            polls[0] += 1
+            now[0] += delay; polls[0] += 1
             if polls[0] == 1:
                 (config.RUNS / ".slots.queue").write_text(json.dumps({"at": now[0], "queue": ["ahead", pinned.name]}))
             else:
                 self.promote(now[0], pinned.name)
-
-        waiter_clock = Clock(waiter_sleep)
-        waiter_clock.time = waiter_clock.monotonic = lambda: now[0]
-        with patch.dict(os.environ, waiter_env, clear=True), patch.object(waiter, "time", waiter_clock), \
+        with patch.dict(os.environ, waiter_env, clear=True), patch.object(waiter, "time", make_clock(waiter_sleep)), \
                 patch.object(waiter.os, "execv", side_effect=cap(relaunch)), \
-                patch.object(waiter, "head", side_effect=AssertionError("pinned waiter polled git")), \
-                self.assertRaises(Replaced):
+                patch.object(waiter, "head", side_effect=AssertionError("pinned waiter polled git")), self.assertRaises(Replaced):
             waiter.main(waiter_argv[4:])
         back_argv, back_env = relaunch[0]
-        self.assertEqual((back_argv, back_env[waiter.SLOT_WAIT_ENV], waiter.SLOT_LAUNCH_ENV in back_env),
-                         ([sys.executable, *pin_argv], f"{BASE} {now[0]}", False))
         waiter_wait = now[0] - BASE
         self.assertGreater(waiter_wait, 0)
-        self.assertEqual(history.get(pinned.name)["slot_wait_seconds"], waiter_wait)
+        self.assertEqual((back_argv, back_env[waiter.SLOT_WAIT_ENV], waiter.SLOT_LAUNCH_ENV in back_env, history.get(pinned.name)["slot_wait_seconds"]),
+                         ([sys.executable, *pin_argv], f"{BASE} {now[0]}", False, waiter_wait))
 
         # 3. Returning through versions.dispatch from a VERSIONS checkout routes via live() without following a pin.
         ver_dir = config.HOME / versions.VERSIONS / "v1"
@@ -615,28 +604,22 @@ class ReturningResume(WorkingResume):
 
         # 4. On live(), a pinned head does not pick up a newer install while waiting, then admits and enters its pin.
         live_env["AK_MIN_FREE_MB"] = "99999"
-        def head_sleep(delay):
-            now[0] += delay
-            os.environ["AK_MIN_FREE_MB"] = "0"
-        head_clock = Clock(head_sleep)
-        head_clock.time = head_clock.monotonic = lambda: now[0]
+        head_clock = make_clock(lambda d: (now.__setitem__(0, now[0] + d), os.environ.__setitem__("AK_MIN_FREE_MB", "0")))
         with patch.dict(os.environ, live_env, clear=True), patch.object(config, "REPO", installed), \
                 patch.object(versions, "live", return_value=installed), \
                 patch.object(sys, "argv", live_argv[1:]), patch.object(sys, "orig_argv", live_argv), \
                 patch.object(gate, "time", head_clock), patch.object(run, "_PICKUP_START", "rev1"), \
                 patch.object(run, "installed_head", side_effect=AssertionError("pinned head polled git")), \
-                patch.object(versions.os, "execv", side_effect=cap(granted_execs)), \
-                self.assertRaises(Replaced):
+                patch.object(versions.os, "execv", side_effect=cap(granted_execs)), self.assertRaises(Replaced):
             versions.dispatch(["run", "resume", pinned.name])
             run.cmd_resume([pinned.name])
         pin_entry_argv, pin_entry_env = granted_execs[0]
-        self.assertEqual((pin_entry_argv, waiter.SLOT_WAIT_ENV in pin_entry_env, pin_entry_env[versions.CODE_ENV]),
-                         ([sys.executable, str(REPO / "bin" / "ak"), "run", "resume", pinned.name], False, str(REPO)))
         self.assertGreater(now[0] - BASE, waiter_wait)
-        self.assertEqual(history.get(pinned.name)["slot_wait_seconds"], now[0] - BASE)
         admitted = record.read_state(pinned)
-        self.assertEqual((admitted["state"], admitted["ak_checkout"], admitted["queued_at"], admitted["pid"]),
-                         ("running", str(REPO), BASE - 10, os.getpid()))
+        self.assertEqual((pin_entry_argv, waiter.SLOT_WAIT_ENV in pin_entry_env, pin_entry_env[versions.CODE_ENV],
+                          history.get(pinned.name)["slot_wait_seconds"], admitted["state"], admitted["ak_checkout"], admitted["queued_at"], admitted["pid"]),
+                         ([sys.executable, str(REPO / "bin" / "ak"), "run", "resume", pinned.name], False, str(REPO),
+                          now[0] - BASE, "running", str(REPO), BASE - 10, os.getpid()))
 
         # 5. Entered pinned checkout keeps its granted slot through versions.dispatch and runs the work there.
         with patch.dict(os.environ, pin_entry_env, clear=True), patch.object(config, "REPO", REPO), \
@@ -645,8 +628,7 @@ class ReturningResume(WorkingResume):
                 patch.object(os, "execv", side_effect=AssertionError("unexpected exec in pinned checkout")):
             versions.dispatch(["run", "resume", pinned.name])
             self.assertEqual(run.cmd_resume([pinned.name]), 0, (pinned / "log.txt").read_text())
-            self.assertNotIn(versions.GRANTED_ENV, os.environ)
-            self.assertNotIn(waiter.SLOT_WAIT_ENV, os.environ)
+            self.assertEqual((versions.GRANTED_ENV in os.environ, waiter.SLOT_WAIT_ENV in os.environ), (False, False))
         self.passed(pinned)
         self.assertEqual(record.read_state(pinned)["ak_checkout"], str(REPO))
 
