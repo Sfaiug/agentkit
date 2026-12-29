@@ -743,6 +743,30 @@ class SuitePieces(unittest.TestCase):
                 self.assertEqual(self.flaky, ["a"])
                 self.assertIn("original failure", text)
 
+    def test_a_pass_in_a_discarded_early_repeat_still_rules_out_confirmation(self):
+        for early_ran, early_failed in [(["a"], []), (["a", "b"], ["b::part"])]:
+            with self.subTest(early_failed=early_failed):
+                hold = gate._GateHold(ExitStack(), [object()])
+                calls, confirmed, flaky = [], {}, []
+
+                def boxed(*_args, env, only, ran, failed, **_kw):
+                    calls.append(only or env["AK_SHARD"])
+                    if only:
+                        early = calls.count(only) == 1
+                        ran.extend(early_ran if early else ["a"])
+                        failed.extend(early_failed if early else ["a"])
+                    elif len(calls) == 1:
+                        failed.extend(["a", "b"])
+                    return int(bool(failed)), "", False
+
+                with patch.object(gate._GATE_HELD, "hold", hold, create=True), \
+                        patch.object(worker, "boxed", boxed):
+                    code, text, _ = gate.run_suite(
+                        SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
+                        output=BytesIO(), confirmed=confirmed, flaky=flaky, blamed=True)
+                self.assertEqual((code, confirmed, flaky), (0, {}, ["a"]), text)
+                self.assertEqual(calls, ["1/2", ["a", "b"], "2/2", ["a", "b"], "1/2"])
+
     def test_a_landing_check_starts_every_piece_unless_its_early_go_confirms_a_red(self):
         launch = BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
         # passing alone, or confirming nothing, as `test_an_inconclusive_early_attempt_...`

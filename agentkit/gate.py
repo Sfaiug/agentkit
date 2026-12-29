@@ -4096,27 +4096,28 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                             or not code and set(ran) != set(only)))
                     if unclear and (killed or not there or code not in (*helper.GONE, helper.FULL)):
                         doubtful = True
+                    discard = speculative and only and unclear
                     if speculative:
                         if code == SUITE_BUSY and not killed:
                             return code, piece, killed, tests, ran    # goes gives back the hold
-                        # An interrupted or misdirected go still leaves its row and raw exit,
-                        # but the ordinary repeat is due and the first failure still stands.
-                        if only and unclear:
-                            return None
-                        if flaky is not None:
+                        if flaky is not None and not discard:
                             flaky.extend(reported)
                     elif not there and not killed and measure.starved(code, kills):
                         starved.add(shard)
                     else:
                         starved.discard(shard)
-                    if only and not killed and ran_to_end(code):
-                        if code:
+                    # A partial repeat still proves passes for the tests it ran, even
+                    # when it cannot confirm failures and the ordinary repeat is due.
+                    if only and not killed and ran_to_end(code) and (not code or tests):
+                        if code and not discard:
                             failed_alone.update(tests)
-                        passed_alone.extend(test for test in only if test in ran and (
-                            not code or tests and not _shown_run([test], [test], tests)))
+                        passed_alone.extend(test for test in only if test in ran
+                                            and not _shown_run([test], [test], tests))
                         if flaky is not None:
                             flaky.extend(test for test in only if test not in flaky
                                          and _in_tests(test, passed_alone))
+                    if discard:
+                        return None
                 except BaseException:
                     cancel.set()    # its siblings stop rather than wait out the limit for it
                     raise
