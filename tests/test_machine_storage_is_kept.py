@@ -30,14 +30,16 @@ class MachineStorageIsKept(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (df := Path(tmp, "df")).write_text(
                 '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
-                'case $* in *virtiofs) echo "share 900000 1 $((HOST * 1024)) 1% /mnt/share" ;;\n'
-                '*) echo "/dev/vda1 $((400 * 1024)) $((250 * 1024)) $((100 * 1024)) 72% /" ;; esac\n')
+                'case $* in *virtiofs) for room in $ROOMS; do echo "share 1 1 $((room << 20)) 1% /mnt/$room"; done ;;\n'
+                '*) echo "/dev/vda1 $((400 << 20)) $((250 << 20)) $((100 << 20)) 72% /" ;; esac\n')
             df.chmod(0o755)
-            for host, size, free in ((30, 280, 30), (500, 400, 100)):
+            for rooms, shown in (("", 100), ("500 30", 30), ("500", 100)):
                 said = machines._said(subprocess.run(
                     ["bash", str(REPO / "tools/machine.sh")], capture_output=True, text=True, check=True,
-                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "HOST": str(host)}).stdout)
-                self.assertEqual((said["disk_mb"], said["disk_free_mb"]), (size, free))
+                    env={"HOME": tmp, "PATH": f"{tmp}:/usr/bin:/bin", "ROOMS": rooms}).stdout)
+                self.assertIn(f" {shown} GB disk free", str(machines.Machine("acme", [], {**said, "at": 0})))
+                # what an hour of work takes is read off the disk's own room (`readings.disk_hour`)
+                self.assertEqual(said["disk_free_mb"], 100 * 1024)
 
     def test_hour_storage_and_free_mb(self):
         with tempfile.TemporaryDirectory(prefix="ak-storage-") as tmp, patch.object(config, "HOME", Path(tmp)), patch.object(socket, "gethostname", return_value="acme-home"):

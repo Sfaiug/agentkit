@@ -10,6 +10,7 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import json
+import math
 import os
 import posixpath
 import re
@@ -35,9 +36,11 @@ KEPT = 3 * DAY      # the checks "always on" is judged on; older ones go
 # What the probe says, each read as its type; an answer missing one is no answer.
 READINGS = {"system": str, "processor": str, "cores": int, "memory_mb": int, "free_mb": int,
             "load": float, "disk_free_mb": int, "battery": int, "power": int}
-# What a probe may add, each read as its type: its host name, file-system size, a Mac's lid, and
-# where a Linux kernel keeps them, the running totals of the microseconds some work stood waiting.
-MAY = {"name": str, "disk_mb": int, "cpu_stall_us": int, "memory_stall_us": int, "io_stall_us": int, "lid_closed": int}
+# What a probe may add, each read as its type: its host name, file-system size, the room left on
+# the host a guest's disk grows on, a Mac's lid, and where a Linux kernel keeps them, the running
+# totals of the microseconds some work stood waiting.
+MAY = {"name": str, "disk_mb": int, "host_free_mb": int, "cpu_stall_us": int, "memory_stall_us": int,
+       "io_stall_us": int, "lid_closed": int}
 
 
 class Machine(namedtuple("Machine", "name checks said")):
@@ -63,7 +66,7 @@ class Machine(namedtuple("Machine", "name checks said")):
         words = [self.kind, f"{said['system']} {said['processor']}",
                  f"{said['cores']} cores, load {said['load']:.1f}",
                  f"{_gb(said['memory_mb'])}, {_gb(said['free_mb'])} free",
-                 f"{_gb(said['disk_free_mb'])} disk free",
+                 f"{_gb(min(said['disk_free_mb'], said.get('host_free_mb', math.inf)))} disk free",
                  *(["on power" if said["power"] else "on battery"] if said["battery"] else []),
                  f"last answered {_when(said['at'])}"]
         return f"{shown}: {' · '.join(words)}"

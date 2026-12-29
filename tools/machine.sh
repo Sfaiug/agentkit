@@ -49,16 +49,16 @@ if [ "${0##*/}" != mac.sh ]; then
       sed -n "s/^some .*total=/${stall}_stall_us /p" "/proc/pressure/$stall" 2>/dev/null || :
     done
     linux_power || :
+    # A guest's disk grows only while its host has room, as each folder the host shares tells
+    # (`host.disk_use`).
+    df -Pk -t virtiofs 2>/dev/null | awk '
+      NR > 1 && $4 ~ /^[0-9]+$/ && (!n++ || $4 + 0 < room) {room = $4 + 0}
+      END {if (n) print "host_free_mb", int(room / 1024)}'
   fi
   # its host name, by which a listed machine that is the one ak runs on is known
   echo "name $(hostname)"
   echo "processor $(uname -m)"
-  # A guest's disk grows only while its host has room, as each folder the host shares tells: with
-  # less there than on the disk, it is as large as what it holds and that (`host.disk_use`).
-  { df -Pk "$HOME"; [ "$(uname -s)" = Darwin ] || df -Pk -t virtiofs 2>/dev/null; } | awk '
-    NR == 2 {size = $2; used = $3; free = $4}
-    NR > 2 && $4 ~ /^[0-9]+$/ && $4 + 0 < free + 0 {free = $4; size = used + free}
-    END {if (NR > 1) {print "disk_mb", int(size / 1024); print "disk_free_mb", int(free / 1024)}}'
+  df -Pk "$HOME" | awk 'NR == 2 {print "disk_mb", int($2 / 1024); print "disk_free_mb", int($4 / 1024)}'
   echo "battery $battery"
   echo "power $power"
 fi
