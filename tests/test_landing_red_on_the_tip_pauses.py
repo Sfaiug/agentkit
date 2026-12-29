@@ -20,7 +20,7 @@ from unittest.mock import ANY, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_lander as fixture
 import test_lander_red_main as red_main
-from agentkit import config, gate, land, record, run, turns
+from agentkit import config, gate, land, record, run, turns, verification_result
 
 FLAKY = "test ! -f ../flake"     # red on every checkout while the host holds the flag
 # Piece 2/2 runs each test_*.sh, or those AK_ONLY lists that it holds, naming each it runs and
@@ -235,8 +235,10 @@ class RedOnTheTip(unittest.TestCase):
             return blame_tip(*args, **kw)
 
         with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(verification_result, "tip_repeats") as reader,
               patch.object(land, "_blame_tip", side_effect=after_launch) as walk):
             land.check_line(self.turn, said.append)
+            reader.assert_not_called()
             walk.assert_called_once()
             # a red that repeats: no step of the ladder would clear it, nor the piece add to it;
             # the walk for its first red commit runs them alone, and an earlier commit, without

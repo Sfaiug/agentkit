@@ -563,7 +563,65 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
                     again, log)
 
 
-def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log):
+def _cheaper_tip_walk(attempt, suite, piece, again):
+    """Pick another confirmed part of `suite` for `_blame_tip` only when this finished failed
+    `behind` check's own measured narrow retries both took strictly less time than either retry
+    of every other confirmed part, keeping `(piece, again)` on any gap, mismatch or read error."""
+    from . import gate, verification_result
+
+    row = getattr(attempt, "row", None)
+    evidence = getattr(attempt, "evidence", None)
+    if (type(row) is not int or row <= 0 or getattr(attempt, "outcome", None) != "fail"
+            or type(suite) is not str or not suite
+            or type(piece) is not str or not piece
+            or type(again) is not list or not again
+            or type(evidence) is not tuple or len(evidence) != 3):
+        return piece, again
+    parts, flaky, exits = evidence
+    if (type(parts) is not list or len(parts) < 2
+            or type(flaky) is not list or flaky
+            or type(exits) is not list or len(exits) < len(parts)):
+        return piece, again
+    for codes in exits:
+        if (type(codes) is not list or len(codes) not in (1, 3)
+                or any(type(code) is not int or not gate.ran_to_end(code) for code in codes)
+                or len(codes) > 1 and 0 in codes):
+            return piece, again
+    if sum(len(codes) == 3 for codes in exits) != len(parts):
+        return piece, again
+    candidates = {}
+    for part in parts:
+        if type(part) is not dict or part.get("command") != suite:
+            return piece, again
+        share, tests = part.get("piece"), part.get("tests")
+        if (type(share) is not str or not share or share in candidates
+                or type(tests) is not list or not tests
+                or any(type(test) is not str or not test for test in tests)):
+            return piece, again
+        candidates[share] = tests
+    if parts[0]["piece"] != piece or parts[0]["tests"] != again:
+        return piece, again
+    try:
+        repeats = verification_result.tip_repeats(row)
+    except (gitcall.Stopped, record.StopRequested):
+        raise
+    except Exception:
+        return piece, again
+    if type(repeats) is not dict or repeats.keys() != candidates.keys():
+        return piece, again
+    for pair in repeats.values():
+        if (type(pair) is not tuple or len(pair) != 2
+                or any(not record.finite_number(seconds) or seconds <= 0 for seconds in pair)):
+            return piece, again
+    fastest = min(repeats, key=lambda share: max(repeats[share]))
+    if all(max(repeats[fastest]) < min(pair) for share, pair in repeats.items()
+           if share != fastest):
+        return fastest, candidates[fastest]
+    return piece, again
+
+
+def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece, probe, again, log,
+             *, attempt=None):
     """Keep the target's own red, `probe` what `piece` of `suite` printed on its tip: held on the
     retry ladder, or repaired at once where its tests `again` failed again alone (`_probe_tip`)."""
     held = _red(turn, tree)[1] or {}
@@ -585,12 +643,14 @@ def _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piece,
         how = (f"{' '.join(again)} of {what} again, run alone" if again else
                f"{what} alone through the retry ladder")
         log(f"{upstream} at {tip[:12]} fails {how}: the target's own red, repaired")
-        _repair(turn, directory, state, tree, red, log)
+        repaired = _repair(turn, directory, state, tree, red, log)
         # A red that named no test blames nobody: on an earlier commit a piece's number holds
         # other tests, and a walk of whole suites is not worth a history row.
         if again:
             _excuse(turn, red["tests"], suite)
-            _blame_tip(directory, state, scratch, tip, suite, piece, again, log)
+            walk_piece, walk_tests = (_cheaper_tip_walk(attempt, suite, piece, again)
+                                      if repaired else (piece, again))
+            _blame_tip(directory, state, scratch, tip, suite, walk_piece, walk_tests, log)
     else:
         log(f"{upstream} at {tip[:12]} fails {what} alone: the line waits, nobody is blamed; "
             f"probed again in {turns.transient_delay(probes) // 60} min")
@@ -1238,7 +1298,7 @@ def _prove_tip(turn, held, log):
             if not ok:
                 again = red.get("tests")
                 return _red_tip(turn, directory, state, scratch, tip, upstream, tree, suite,
-                                red["piece"] if again else "", text, again, log)
+                                red["piece"] if again else "", text, again, log, attempt=attempt)
             note(turn, [tree], directory.name, checks=[suite], red={tree: None})
     behind.settle(turn, [merge["run"] for merge in owed])
     log(f"{upstream} at {tip[:12]} settles the {len(left)} merged ahead of its whole suite")

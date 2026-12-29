@@ -5,10 +5,13 @@ when no member waits or, once overdue, in turns with ordinary members.  Offline:
 and suites in an acme sandbox, with fake wakes, repair launches and GitHub.
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 import shutil
+import sqlite3
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,8 +20,8 @@ import test_lander as fixture
 import test_lander_red_main as red_main
 from test_a_red_is_narrowed_by_its_failed_tests import NAMED
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import (behind, deliver, gate, gitcall, handback, history, land, landing_history, orch,
-                      record, run, status, suite_times, turns, verification_result, watch)
+from agentkit import (behind, config, deliver, gate, gitcall, handback, history, land, landing_history,
+                      orch, record, run, status, suite_times, turns, verification_result, watch)
 
 START = land.start_line     # the fixture fakes it
 SUITE = red_main.SUITE
@@ -444,6 +447,167 @@ class ProvenBehind(fixture.LanderFixture, unittest.TestCase):
         self.member("fix-b", joined=3, **{"b.txt": "b\n"})
         land.check_line(self.turn)
         self.assertEqual((self.checks, self.owed()), ([], ["fix-a"]))
+
+    def test_a_failed_behind_split_walks_the_consistently_quicker_confirmed_piece_after_repair(self):
+        suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
+                               "1/*) tests=test_wait.sh;; 2/*) tests=test_import.sh")
+        history.start_run("fix-b", started_at=1)
+        self.merge("fix-b", **{"test_wait.sh": "exit 1\n", "test_import.sh": "exit 1\n",
+                               "AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        parked = self.member("fix-parked", joined=2, **{"p.txt": "p\n"})
+        with record.record(parked) as state:
+            state["waiting_on"]["fix"] = {"command": suite, "line": "old failure"}
+        real_check, real_repeats = history.check, verification_result.tip_repeats
+        clocks, lock, reads = {}, threading.Lock(), []
+
+        @contextmanager
+        def timed_check(checked, command, requested_at, place=None, narrow=False, changes=False):
+            with real_check(checked, command, requested_at, place, narrow, changes) as ended:
+                yield ended
+            if ended.get("check"):
+                rowid, share = ended["check"][0], command.split()[0]
+                with lock:
+                    req = clocks.get(share, 10_000.0)
+                    start = req + 1.0
+                    dur = ((120.5 if req < 10_100 else 121.5) if narrow and share == "AK_SHARD=1/2"
+                           else (1.25 if req < 10_003 else 1.5) if narrow else 1.0)
+                    clocks[share] = start + dur
+                    with closing(sqlite3.connect(history.path())) as db, db:
+                        db.execute("UPDATE checks SET requested_at=?, started_at=?, finished_at=? "
+                                   "WHERE rowid=?", (req, start, start + dur, rowid))
+
+        def read_after_repair(rowid):
+            self.assertEqual(len(self.prepared), 1)
+            got = real_repeats(rowid)
+            reads.append((rowid, got))
+            return got
+
+        ticks = iter([10_000.0, 20_000.0])
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(history, "check", side_effect=timed_check),
+              patch.object(landing_history, "time", SimpleNamespace(
+                  time=lambda: next(ticks, 20_000.0), monotonic=landing_history.time.monotonic)),
+              patch.object(verification_result, "tip_repeats", side_effect=read_after_repair),
+              patch.object(land, "_blame_tip") as walk):
+            for _ in range(2):
+                land.check_line(self.turn)
+        with closing(history._connect(readonly=True)) as db:
+            rows = db.execute("SELECT rowid FROM landing_decisions WHERE decision='behind' "
+                              "AND outcome='fail'").fetchall()
+        self.assertEqual(rows, [(1,)])
+        self.assertEqual(reads, [(1, {"1/2": (120.5, 121.5), "2/2": (1.25, 1.5)})])
+        red = land._red(self.turn, run.git(self.repo, "rev-parse", "HEAD^{tree}"))[1]
+        self.assertEqual((red["tests"], red["probe"]["piece"]), (["test_wait.sh"], "1/2"))
+        self.assertEqual(self.wait(parked)["fix"]["excused"], ["test_wait.sh"])
+        self.assertEqual((len(self.prepared), self.owed()), (1, ["fix-b"]))
+        walk.assert_called_once()
+        self.assertEqual(walk.call_args.args[5:7], ("2/2", ["test_import.sh"]))
+
+    def test_a_single_named_failure_or_unfinished_decision_does_not_read_tip_repeats(self):
+        history.start_run("fix-a", started_at=1)
+        self.merge("fix-a", **{"test_tax.sh": "exit 1\n", "AGENTS.md": f"---\ntests: {NAMING}\n---\n"})
+        with (patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip") as walk,
+              patch.object(verification_result, "tip_repeats") as reader):
+            land.check_line(self.turn)
+        reader.assert_not_called()
+        self.assertEqual(walk.call_args.args[5:7], ("2/2", ["test_tax.sh"]))
+        tree = run.git(self.repo, "rev-parse", "HEAD^{tree}")
+        head = run.git(self.repo, "rev-parse", "HEAD")
+        state = {"waiting_on": {"line": self.turn.name}}
+        with self.assertRaises(RuntimeError):
+            with landing_history.check(config.RUNS / "fix-a", state, {"tree_sha": tree, "head_sha": head},
+                                       "behind", (["fix-a"], 1), shadow=(tree, tree, (NAMING,))) as aborted:
+                self.assertIsNone(aborted.row)
+                raise RuntimeError("boom")
+        self.assertIsNone(aborted.row)
+
+    def test_a_failed_behind_split_without_a_launched_repair_keeps_the_original_walk(self):
+        suite = NAMING.replace("2/*) tests=$(ls test_*.sh)",
+                               "1/*) tests=test_wait.sh;; 2/*) tests=test_import.sh")
+        history.start_run("fix-api", started_at=1)
+        self.merge("fix-api", **{"test_wait.sh": "exit 1\n", "test_import.sh": "exit 1\n",
+                                 "AGENTS.md": f"---\ntests: {suite}\n---\n"})
+        with (patch.object(watch, "seat_closed", return_value=True),
+              patch.object(gate, "derived_heavy_limit", return_value=2),
+              patch.object(land, "_blame_tip") as walk,
+              patch.object(verification_result, "tip_repeats",
+                           return_value={"1/2": (8.0, 9.0), "2/2": (1.0, 2.0)}) as reader):
+            land.check_line(self.turn)
+        self.assertEqual((self.observed()[:2], self.prepared, walk.call_count), (("fail", True), [], 1))
+        reader.assert_not_called()
+        self.assertEqual(walk.call_args.args[5:7], ("1/2", ["test_wait.sh"]))
+
+    def test_cheaper_tip_walk_limits_fall_back_and_propagate_stops(self):
+        suite = NAMING
+        two = [{"command": suite, "piece": "1/2", "tests": ["test_wait.sh"]},
+               {"command": suite, "piece": "2/2", "tests": ["test_import.sh"]}]
+        three = [{"command": suite, "piece": "1/3", "tests": ["test_wait.sh"]},
+                 {"command": suite, "piece": "2/3", "tests": ["test_mid.sh"]},
+                 {"command": suite, "piece": "3/3", "tests": ["test_import.sh"]}]
+        orig = ("1/2", ["test_wait.sh"])
+
+        def make(parts=two, flaky=(), exits=([1, 1, 1], [1, 1, 1]), row=7, outcome="fail"):
+            return SimpleNamespace(row=row, outcome=outcome,
+                                   evidence=(list(parts), list(flaky), [list(c) for c in exits]))
+
+        for label, attempt, measured, expected in (
+                ("quicker", make(), {"1/2": (120., 121.), "2/2": (1., 1.)}, ("2/2", ["test_import.sh"])),
+                ("original-quicker", make(), {"1/2": (1., 2.), "2/2": (10., 12.)}, orig),
+                ("three-way-clear", make(three, exits=([1, 1, 1], [1, 1, 1], [1, 1, 1])),
+                 {"1/3": (120., 121.), "2/3": (10., 12.), "3/3": (1., 2.)}, ("3/3", ["test_import.sh"])),
+                ("three-with-pass", make(two, exits=([0], [1, 1, 1], [1, 1, 1])),
+                 {"1/2": (120., 121.), "2/2": (1., 2.)}, ("2/2", ["test_import.sh"])),
+                ("exact-tie", make(), {"1/2": (5., 5.), "2/2": (5., 5.)}, orig),
+                ("boundary-tie", make(), {"1/2": (10., 20.), "2/2": (5., 10.)}, orig),
+                ("crossing", make(), {"1/2": (2., 100.), "2/2": (1., 3.)}, orig),
+                ("three-way-crossing", make(three, exits=([1, 1, 1], [1, 1, 1], [1, 1, 1])),
+                 {"1/3": (100., 101.), "2/3": (1., 3.), "3/3": (2., 4.)}, ("1/3", ["test_wait.sh"])),
+                ("none", make(), None, orig),
+                ("missing-share", make(), {"1/2": (120., 121.)}, orig),
+                ("extra-share", make(), {"1/2": (120., 121.), "2/2": (1., 1.), "3/3": (5., 5.)}, orig),
+                ("bad-pair", make(), {"1/2": (120., 121.), "2/2": (1.,)}, orig),
+                ("non-positive", make(), {"1/2": (120., 121.), "2/2": (0., 1.)}, orig),
+                ("nan", make(), {"1/2": (120., 121.), "2/2": (float("nan"), 1.)}, orig),
+                ("bool", make(), {"1/2": (120., 121.), "2/2": (True, 2.)}, orig)):
+            with self.subTest(label), patch.object(verification_result, "tip_repeats",
+                                                   return_value=measured) as reader:
+                first = attempt.evidence[0][0]
+                self.assertEqual(land._cheaper_tip_walk(attempt, suite, first["piece"], first["tests"]),
+                                 expected)
+                reader.assert_called_once_with(7)
+
+        for label, exc in (("oserror", OSError("locked")), ("runtime", RuntimeError("bad"))):
+            with self.subTest(label), patch.object(verification_result, "tip_repeats", side_effect=exc):
+                self.assertEqual(land._cheaper_tip_walk(make(), suite, *orig), orig)
+        for exc in (gitcall.Stopped, record.StopRequested, KeyboardInterrupt):
+            with self.subTest(exc.__name__), patch.object(verification_result, "tip_repeats",
+                                                          side_effect=exc()):
+                with self.assertRaises(exc):
+                    land._cheaper_tip_walk(make(), suite, *orig)
+
+        for label, attempt, piece, again in (
+                ("no-attempt", None, *orig),
+                ("no-row", make(row=None), *orig),
+                ("bool-row", make(row=True), *orig),
+                ("not-fail", make(outcome=None), *orig),
+                ("short", make(outcome="short"), *orig),
+                ("no-evidence", SimpleNamespace(row=7, outcome="fail", evidence=None), *orig),
+                ("single-part", make(two[:1], exits=([0], [1, 1, 1])), *orig),
+                ("flaky-named", make(flaky=["test_f.sh"]), *orig),
+                ("flaky-exit", make(exits=([1, 1, 1], [1, 1, 1], [1, 0])), *orig),
+                ("killed", make(exits=([1, 1, 1], [1, 1, 1], [None])), *orig),
+                ("timeout", make(exits=([1, 1, 1], [1, 1, 1], [124])), *orig),
+                ("oom", make(exits=([1, 1, 1], [1, 1, 1], [gate.OUT_OF_MEMORY])), *orig),
+                ("incomplete", make(exits=([1, 1, 1], [1, 1])), *orig),
+                ("extra-triple", make(exits=([1, 1, 1], [1, 1, 1], [1, 1, 1])), *orig),
+                ("other-cmd", make([two[0], {**two[1], "command": "other"}]), *orig),
+                ("dup-piece", make([two[0], {**two[1], "piece": "1/2"}]), *orig),
+                ("wrong-piece", make(), "2/2", ["test_wait.sh"]),
+                ("wrong-tests", make(), "1/2", ["test_other.sh"])):
+            with self.subTest(label), patch.object(verification_result, "tip_repeats") as reader:
+                self.assertEqual(land._cheaper_tip_walk(attempt, suite, piece, again), (piece, again))
+                reader.assert_not_called()
 
 
 if __name__ == "__main__":
