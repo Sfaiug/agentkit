@@ -70,6 +70,18 @@ class AsWritten(Sandbox):
         statusbar._write("fix-api", "needs you", None, line_two)
         self.assertIn("  " + SAID, self.screen(SAID)[1])
 
+    def test_a_task_explanation_is_literal_and_yields_to_the_buttons_on_resize(self):
+        said = "50% at %H, #{session_name} and #[bold] ##"
+        task = menu.Task(1, "moving", "acme", said, 910, 1000)
+        statusbar._write("fix-api", "working", versions=statusbar.whys({"tasks": [task]}))
+        top, bottom = self.screen(said)
+        self.assertIn("working", top)
+        self.assertTrue(bottom.startswith(f"  ■■□   {said} 1m"), bottom)
+        self.assertTrue(bottom.endswith("pause  models  □ first  stop   ↑  ↓  menu"), bottom)
+        self.view("resize-window", "-t", "=view:", "-x", "30", "-y", "8")
+        small = "  ■■□       stop   ↑  ↓  menu"
+        self.assertEqual(self.screen(small)[1], small)
+
     def test_b_a_tasks_bar_keeps_every_cell(self):
         for lang in ("C.UTF-8", "C"):
             with self.subTest(lang=lang), patch.dict(os.environ, {"LANG": lang, "LC_ALL": lang}):

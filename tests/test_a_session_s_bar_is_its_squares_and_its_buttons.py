@@ -105,6 +105,37 @@ class SquaresAndButtons(Sandbox):
         self.dress([], "done", paused=True, first=True)
         self.assertEqual(self.line(70)[1], " ▸ play   models  ■ first  close  ↑  ↓  menu ")
 
+    def test_explanations_give_way_before_squares_the_owner_question_and_every_button(self):
+        tasks = menu.own_tasks([("acme", dict(state="running", step="reviewer", step_at=910))], 1000)
+        for word, left in (("working", "  ■■□"), ("needs you", f"  ■■□   {REASON}")):
+            self.dress([tuple(task) for task in tasks], word)
+            narrow = self.line(30)
+            self.dress(tasks, word)
+            self.assertEqual(self.line(30), narrow)
+            explained = left + "   reviewing 1m"
+            width = len(explained + BUTTONS)
+            self.assertEqual(self.line(width), (explained, BUTTONS))
+            self.assertEqual(self.line(width - 1), (left, BUTTONS))
+        self.assertEqual(self.line(90, "3.3a"),
+                         (f"  ■■□   {REASON}   reviewing 1m", statusbar.HINT + " "))
+
+    def test_only_adjacent_groups_with_the_same_reason_and_age_share_a_number_range(self):
+        tasks = [menu.Task(0, "moving", "acme", "building", at, 1000) for at in (840, 850, 910)]
+        tasks.append(menu.Task(1, "waiting", "fix-api", "stalled"))
+        self.dress(tasks, "working")
+        left = "  ■□□  ■□□  ■□□  ■■□"
+        for extra in ("", "   1-2 building 2m", "   3 building 1m", "   4 stalled"):
+            left += extra
+            self.assertEqual(self.line(len(left + BUTTONS)), (left, BUTTONS))
+
+    def test_a_redraw_between_options_keeps_explanations_off_until_the_write_finishes(self):
+        self.dress([menu.Task(1, "moving", "acme", "reviewing")], "working")
+        self.assertIn("reviewing", self.left(100))
+        # A long write clears the digest before replacing any of the options, one by one.
+        for option, text in ((statusbar.TOLD, ""), (statusbar.WHY, "  ■■■   merging")):
+            self.assertEqual(orch.tmux_out("set-option", "-t", "=fix-api:", option, text)[0], 0)
+            self.assertEqual(self.line(100), ("  ■■□", BUTTONS))
+
     def test_e_a_tmux_that_tells_no_word_of_a_click_has_the_key_in_their_place(self):
         self.dress(TASKS)
         for width in range(6, 15):

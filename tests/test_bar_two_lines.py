@@ -114,7 +114,7 @@ class TwoLines(Sandbox):
         bar = menu.last_column("working", 2, 5, statusbar.CELLS, tmux=True)
         self.assertTrue(top.endswith(f"fix-api#[nobold]   {bar}"), top)
         self.assertEqual(drawn(top), f"  ● working         fix-api   {drawn(bar)}")
-        self.assertEqual(drawn(self.options[statusbar.WHY]), "  ■□□")
+        self.assertEqual(drawn(self.options[statusbar.WHY]), "  ■□□   preparing")
         self.assertNotIn("going", self.options[statusbar.WHY])      # never a task's name
         self.assertEqual(drawn(self.options[statusbar.KEY]), "Ctrl-b m  menu ")
         self.assertEqual(self.options["set-titles-string"], "fix-api · working")
@@ -138,8 +138,16 @@ class TwoLines(Sandbox):
                          [f"  {reason}"] * len(statusbar.WHYS))
         self.going()
         statusbar.redress(self.seat, said)
-        self.assertEqual([drawn(self.options[option]) for option in statusbar.WHYS],
+        self.assertEqual(drawn(self.options[statusbar.WHY]), f"  ■□□   {reason}   preparing")
+        self.assertEqual([drawn(self.options[option]) for option in statusbar.COMPACT],
                          [f"  ■□□   {reason}", "  ■□□"] * 3)
+
+    def test_a_display_failure_is_harmless_and_a_stop_still_reaches_the_caller(self):
+        self.going()
+        with patch.object(statusbar, "_details", side_effect=[RuntimeError, record.StopRequested]):
+            statusbar.redress(self.seat, {"word": "working"})
+            with self.assertRaises(record.StopRequested):
+                statusbar.redress(self.seat, {"word": "working"})
 
     def test_c2_a_seat_waiting_to_land_keeps_its_line(self):
         self.plan(2, 5)
