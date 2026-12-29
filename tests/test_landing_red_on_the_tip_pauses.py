@@ -614,14 +614,16 @@ class RedOnTheTip(unittest.TestCase):
                 run.git(wt, "checkout", "--detach", passing), real_check(d, st, wt, *a, **kw))[1]):
             self.assertIsNone(recheck())
         self.assertEqual(self.checks, [])
-        busy_suite = NAMING.replace("|| { echo", "|| { code=$?; echo").replace("; code=1;", ";")
-        self.declare(busy_suite)
-        run.fetch(self.repo, "origin")
-        busy_old = self.base = run.git(self.repo, "rev-parse", "origin/main")
-        busy_tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
-        self.advance(**{"test_tax.sh": 'test -f tried && exit 0; touch tried; exit 75\n'})
-        with patch.object(gate, "GATE_POLL", 0):
-            self.assertIsNone(recheck(busy_suite, busy_old, busy_tree))
+        for label, suite, flag in (
+                ("busy_failed", NAMING.replace("|| { echo", "|| { code=$?; echo").replace("; code=1;", ";"), "tried"),
+                ("busy_partial", NAMING.replace("|| { echo", "|| { test $? = 75 && exit 75; echo"), "cache")):
+            with self.subTest(label), patch.object(gate, "GATE_POLL", 0):
+                self.declare(suite)
+                run.fetch(self.repo, "origin")
+                b_old = self.base = run.git(self.repo, "rev-parse", "origin/main")
+                b_tree = run.git(self.repo, "rev-parse", "origin/main^{tree}")
+                self.advance(**{"test_tax.sh": f'test -f {flag} && exit 0; touch {flag}; exit 75\n'})
+                self.assertIsNone(recheck(suite, b_old, b_tree))
         reset_old()
         self.advance(**{"test_tax.sh": "exit 0\n"})
         (config.ENV / "acme.env").write_text("ACME_CHECK=on\n", encoding="utf-16")

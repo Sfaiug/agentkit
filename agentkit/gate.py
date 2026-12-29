@@ -5249,7 +5249,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if log is not None and run_dir is not None:
                     turns.memory_cap_note(run_dir, log)
                 if heavy and code == SUITE_BUSY and not killed:
-                    if failed is not None and (named or missing):
+                    if failed is not None and (seen or named or missing or held or flakes):
                         failed.extend(named)
                         unreported = False
                         break
