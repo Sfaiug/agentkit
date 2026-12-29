@@ -2525,16 +2525,18 @@ def harness_lock(path):
     """
     home = Path.home() / ".agentkit"
     state = home / PLACES["STATE"]
-    if not os.access(state, os.W_OK):      # standalone adapters can run before install.sh
+    if not os.access(state, os.W_OK | os.X_OK):   # standalone adapters can run before install.sh
         _ensure_dir(home)
         _ensure_dir(state)
     record = state / f"harness-{path.name}"
     lock = record_lock_path(record)
-    # A restrictive umask can leave a new lock read-only. Either launch can make it
-    # writable, even if the creator hasn't yet done so. NFS needs a writable handle.
+    with suppress(FileExistsError):
+        lock.touch(mode=0o600, exist_ok=False)
+    # NFS needs a writable handle. Either launch can finish setup even if
+    # the creator's umask left the lock with no permissions.
     if not os.access(lock, os.W_OK):
-        with _lock_file(lock, "rb") as fh:
-            os.fchmod(fh.fileno(), 0o600)
+        _check_lock(lock, lock.lstat())
+        os.chmod(lock, 0o600, follow_symlinks=False)
     return _record_lock(record)
 
 
@@ -2551,18 +2553,9 @@ class RecordBusy(Exception):
             pass
 
 
-@contextmanager
-def _lock_file(lock, mode):
-    # Admission holds the host lock during open too. Never wait for a FIFO reader
-    # or take another lock through a link.
-    def opener(name, flags):
-        return os.open(name, flags | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-
-    with open(lock, mode, opener=opener) as fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise OSError(f"{lock} must be a regular file with one link")
-        yield fh
+def _check_lock(lock, info):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise OSError(f"{lock} must be a regular file with one link")
 
 
 @contextmanager
@@ -2571,7 +2564,12 @@ def _record_lock(path, *, wait=True):
     replaces the whole file, and they share the one temporary file beside it.  Always taken
     last, inside any other lock, and held only for that access (the logins' across their asks,
     which take none), so it orders with nothing."""
-    with _lock_file(record_lock_path(path), "ab") as fh:
+    # Admission holds the host lock during open too. Never wait for a FIFO reader
+    # or take another lock through a link.
+    lock = record_lock_path(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(lock, flags, 0o600), "ab") as fh:
+        _check_lock(lock, os.fstat(fh.fileno()))
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:

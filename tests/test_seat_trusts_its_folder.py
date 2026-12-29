@@ -147,12 +147,14 @@ class SeatTrustsItsFolder(unittest.TestCase):
             self.addCleanup(directory.chmod, 0o700)
         for folder, mask in ((self.work, 0o200), (self.root, 0o022)):
             for script, account in ((REPO / "tools/codex-seat.py", ""), (claude.__file__, "harbor")):
+                if folder == self.work:
+                    state.chmod(0o600)   # another launch made state under umask 0177
                 subprocess.run([sys.executable, script, "--", "true"], cwd=folder, check=True,
                                env=dict(os.environ, AGENTKIT_ACCOUNT=account), umask=mask)
             for lock in state.glob("*.lock"):
                 self.assertTrue(os.access(lock, os.W_OK))
                 if folder == self.work:
-                    lock.chmod(0o400)   # the next opener can arrive before the first chmod
+                    lock.chmod(0)   # another launch made the lock under umask 0777
         folders = {self.here, str(self.root.resolve())}
         self.assertEqual(tomllib.loads(codex_file.read_text())["projects"].keys(), folders)
         self.assertEqual(json.loads(named.read_text())["projects"].keys(), folders)
