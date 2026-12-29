@@ -3,12 +3,15 @@
 The gate has already decided and unlocked. Only memory prices change in the replay.
 """
 
+from collections import defaultdict, deque
 from contextlib import closing
+from itertools import groupby
 import json
+from operator import itemgetter
 import sqlite3
 import time
 
-from . import history, memory_forecast, record, waiter
+from . import history, launch_memory, memory_forecast, record, waiter
 
 
 _SCHEMA = """
@@ -51,3 +54,143 @@ def observe(decision):
            decision.slot_started_at, decision.slot_boot, decision.admitted, decision.admits(peak, starting),
            decision.free_mb, decision.min_free_mb, decision.peak, *decision.starting, peak, *starting,
            details["startup_mb"], json.dumps(starters, separators=(",", ":"), allow_nan=False)))
+
+
+def _score(launch, estimate):
+    first = launch["first"]
+    if not record.finite_number(estimate) or estimate < 0 or first and estimate == 0:
+        return None
+    observed = launch["peak_mb" if first else "growth_mb"]
+    return dict(run_id=launch["run_id"], boot=launch["boot"], role=launch["role"],
+                launched_ns=launch["launched_ns"], observed_ns=launch["observed_ns"],
+                kind="startup" if first else "growth", estimate_mb=estimate, observed_mb=observed,
+                shortfall_mb=max(0, observed - estimate))
+
+
+def _episode(row):
+    run, boot = record.text(row, "run_id"), record.text(row, "incoming_boot")
+    since = row["queue_since"]
+    if run and boot and record.finite_number(since) and 0 < since <= row["at"]:
+        return run, boot, since
+
+
+def _startup(row, grants, first_by_slot):
+    if row["admitted"] == 1:
+        grant = row
+    elif row["admitted"] == 0:
+        grant = grants.get(_episode(row))
+        if not grant or grant["slot_boot"] != row["incoming_boot"]:
+            return None
+    else:
+        return None
+    slot = grant["slot_started_at"]
+    if record.finite_number(slot) and slot >= grant["at"]:
+        launch = first_by_slot.get((row["run_id"], grant["slot_boot"], slot))
+        if launch and (score := _score(launch, row["startup_mb"])):
+            return dict(score, delayed=not row["admitted"], grant_at=grant["at"])
+
+
+def _starter(item, by_key, lower, upper):
+    if not isinstance(item, dict) or "projection" not in item:
+        return None
+    run, role = record.text(item, "run_id"), record.text(item, "role")
+    projection = item["projection"]
+    if projection is None:
+        remaining = item.get("remaining_mb")
+        if not record.finite_number(remaining) or remaining < 0:
+            return None
+        # JSON accepts lone surrogates. Fallback names have no launch key to validate them.
+        try:
+            (run or "").encode()
+            (role or "").encode()
+        except UnicodeEncodeError:
+            return None
+        return dict(run_id=run, role=role, kind="fallback", remaining_mb=remaining)
+    if not isinstance(projection, dict) or not run or run != projection.get("run_id"):
+        return None
+    boot = record.text(projection, "boot")
+    stamp, observed = projection.get("launched_ns"), projection.get("observed_ns")
+    if type(stamp) is not int or type(observed) is not int or not lower < stamp <= upper:
+        return None
+    launch = by_key.get((run, boot, stamp, observed))
+    if not launch or role != launch["role"]:
+        return None
+    price = "startup_mb" if launch["first"] else "growth_mb"
+    if projection.keys() & {"startup_mb", "growth_mb"} == {price}:
+        return _score(launch, projection[price])
+
+
+def _starters(raw, by_key, at, window):
+    if not isinstance(raw, str):
+        return None
+    try:
+        items = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(items, list):
+        lower, upper = launch_memory._ns(at - window), launch_memory._ns(at)
+        return [_starter(item, by_key, lower, upper) for item in items]
+
+
+def _compare(rows, first_by_slot, by_key, window):
+    grants = {}
+    samples = defaultdict(lambda: (deque(), deque()))
+    # Work backwards. Polls at the same instant are never evidence for one another.
+    for at, group in groupby(reversed(rows), itemgetter("at")):
+        polls = list(group)
+        for row in polls:
+            row["startup"] = _startup(row, grants, first_by_slot)
+            row["starters"] = _starters(row["starters"], by_key, at, window)
+            times, lows = samples[row["incoming_boot"]]
+            while times and times[0] > at + window:
+                times.popleft()
+            while lows and lows[0][0] > at + window:
+                lows.popleft()
+            row["sample_count"] = len(times)
+            row["min_headroom_mb"] = lows[0][1] if lows else None
+
+        for row in polls:
+            if row["admitted"] == 1 and (key := _episode(row)):
+                grants[key] = None if key in grants else row
+            boot = record.text(row, "incoming_boot")
+            free, reserve = row["free_mb"], row["min_free_mb"]
+            if boot and all(record.finite_number(mb) and mb >= 0 for mb in (free, reserve)):
+                times, lows = samples[boot]
+                times.append(at)
+                # A lower reading closer to the decision outlasts every higher one it replaces.
+                margin = free - reserve
+                while lows and lows[-1][1] >= margin:
+                    lows.pop()
+                lows.append((at, margin))
+
+
+def _decode(raw):
+    # One damaged TEXT value would otherwise stop the cursor at that decision.
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def evaluate(since):
+    """Compare recorded prices with final measurements. Neither a delayed launch nor
+    sampled headroom tells us whether a held worker could have started safely.
+    """
+    from . import gate
+    if not record.finite_number(since):
+        return []
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            db.execute("BEGIN")
+            db.row_factory = sqlite3.Row
+            db.text_factory = _decode
+            polls = db.execute("SELECT * FROM memory_comparisons WHERE at BETWEEN ? AND ? "
+                               "AND at > 0 ORDER BY at, rowid", (float(since), time.time()))
+            rows = [dict(row) for row in polls]
+            if not rows:
+                return []
+            first_by_slot, by_key = launch_memory.completed(db, since - gate.STARTING)
+    except (OSError, sqlite3.Error):
+        return []
+    _compare(rows, first_by_slot, by_key, gate.STARTING)
+    return rows
