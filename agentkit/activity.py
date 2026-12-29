@@ -2,7 +2,7 @@
 caller. Each has its own file under the run, visible whole and current only while its writer
 holds the lock, so even a killed process leaves no work showing."""
 
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import fcntl
 import json
 import os
@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import NamedTuple
 
-from . import config, record
+from . import config, record, waiter
 
 
 class Work(NamedTuple):
@@ -27,25 +27,35 @@ _LIMIT = 4096
 @contextmanager
 def scope(run_dir, kind, **identity):
     """Report one operation for the duration of the block, best effort on either side of it."""
-    fd = None
-    try:
-        with suppress(OSError, ValueError, TypeError, RecursionError, OverflowError):
+    def release():
+        with suppress(OSError):
+            os.close(fd)
+        with suppress(OSError):
+            os.unlink(path)
+
+    with ExitStack() as held:
+        try:
             data = json.dumps(Work(kind, time.time(), identity), allow_nan=False).encode()
             folder = Path(run_dir) / _FOLDER
             if len(data) <= _LIMIT and not folder.is_symlink():
                 folder.mkdir(mode=0o700, exist_ok=True)
                 fd, path = tempfile.mkstemp(dir=folder)
-                if os.write(fd, data) == len(data):
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    os.rename(path, path + ".json")
-                    path += ".json"
+                held.callback(release)
+                if os.write(fd, data) != len(data):
+                    raise OSError("short activity write")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.rename(path, path + ".json")
+                path += ".json"
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+            held.close()
         yield
-    finally:
-        if fd is not None:
-            with suppress(OSError):
-                os.close(fd)
-            with suppress(OSError):
-                os.unlink(path)
+
+
+def _finite(text):
+    value = float(text)
+    if not record.finite_number(value):
+        raise ValueError(text)
+    return value
 
 
 def _read(path):
@@ -56,7 +66,10 @@ def _read(path):
             return
         except BlockingIOError:
             data = file.read(_LIMIT + 1)
-    if len(data) > _LIMIT or not isinstance(row := json.loads(data), list):
+    if len(data) > _LIMIT:
+        return
+    row = json.loads(data, parse_float=_finite, parse_constant=_finite, object_pairs_hook=waiter._strict)
+    if not isinstance(row, list):
         return
     work = Work(*row)
     if (isinstance(work.kind, str) and work.kind.strip() and isinstance(work.identity, dict)

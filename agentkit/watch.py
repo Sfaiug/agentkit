@@ -11038,16 +11038,14 @@ def _probe_scope(checked, sha, attempt):
     # even if a resume has already replaced it on disk.
     if attempt is None:
         try:
-            if (directory / "run.json").is_file():
-                attempt = run_record.read_state(directory)
-                if attempt is None:
-                    return nullcontext()
+            if not (directory / "run.json").is_file():
+                return activity.scope(directory, checked[2], unrecorded=sha)
         except (OSError, ValueError):
             return nullcontext()
-    identity = {"merge_sha": sha}
-    if attempt is not None:
-        identity.update((key, attempt.get(key)) for key in ("pid", "finished_at", "interrupted_at"))
-    return activity.scope(directory, checked[2], **identity)
+        if (attempt := run_record.read_state(directory)) is None:
+            return nullcontext()
+    identity = {key: attempt.get(key) for key in ("pid", "finished_at", "interrupted_at")}
+    return activity.scope(directory, checked[2], merge_sha=sha, **identity)
 
 
 def verifying(run_dir, state):
@@ -11058,9 +11056,15 @@ def verifying(run_dir, state):
             continue
         if same_merge(work.identity, state):
             return True
-        # A direct command without a run snapshot can only cover an already finished merge.
-        if work.identity == {"merge_sha": sha} and state["finished_at"] <= work.started_at:
-            return True
+        # A record that appeared since a direct command started is another attempt, even
+        # if a clock correction puts its ending before the command.
+        if work.identity == {"unrecorded": sha} and state["finished_at"] <= work.started_at:
+            try:
+                (Path(run_dir) / "run.json").lstat()
+            except FileNotFoundError:
+                return True
+            except (OSError, ValueError):
+                pass
     return False
 
 
@@ -11071,12 +11075,15 @@ def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, 
     try:
         with tempfile.TemporaryFile() as output, \
                 history.check(checked, command, time.time(), changes=True) as ended:
-            with _probe_scope(checked, sha, attempt):
+            scope = _probe_scope(checked, sha, attempt)
+            with ExitStack() as running:
                 proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
                                         env={**os.environ, "AK_MERGE_SHA": sha},
                                         stdin=subprocess.DEVNULL, stdout=output,
                                         stderr=subprocess.STDOUT, start_new_session=True)
                 try:
+                    # Launch first so the display lock cannot take a descriptor Popen needs.
+                    running.enter_context(scope)
                     reaped = box.reaped(proc.pid, timeout)
                 finally:
                     # Even a shell that exited can have left children in its process group.

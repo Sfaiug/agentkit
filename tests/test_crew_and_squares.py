@@ -12,6 +12,7 @@ Offline: a temporary HOME, fake run records, no tmux.
 
 from pathlib import Path
 import fcntl
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
+from test_capacity_reserve_before_slots import descriptors  # noqa: E402
 from agentkit import activity, config, menu, record, terminal, watch  # noqa: E402
 
 SEAT = "acme-api"
@@ -108,6 +110,36 @@ class CrewAndSquares(Sandbox):
                                 ("deployed", [(2, "moving")]), ("history", [(2, "waiting")])])
         self.assertEqual(tasks(), [(2, "waiting")])
 
+    def test_a_direct_probe_cannot_cover_a_new_record_after_the_clock_steps_back(self):
+        directory, sha = config.RUNS / "direct", "a" * 40
+        directory.mkdir()
+        _, state = run(directory.name, state="pass", repo=str(self.root), merged=True, pid=42,
+                       merge_sha=sha, finished_at=9990, health={"command": "true"})
+        seen, reaped = [], watch.box.reaped
+
+        def resume(*args):
+            seen.append(menu.own_tasks([(directory, state)]))
+            later = dict(state, pid=43, finished_at=9999)
+            (directory / "run.json").write_text(json.dumps(later))
+            seen.append(menu.own_tasks([(directory, later)], now=9999))
+            return reaped(*args)
+
+        with patch.object(watch.box, "reaped", resume), \
+                patch.object(watch.history, "_write", return_value=None):
+            checked = directory, None, "health", sha
+            self.assertEqual(watch.health_command(self.root, sha, "true", checked), (True, ""))
+        self.assertEqual(seen, [[(2, "moving")], [(2, "waiting")]])
+
+    def test_activity_leaves_the_descriptors_the_command_needs(self):
+        directory, sha = self.ended("checks"), "a" * 40
+        with patch.object(watch.history, "_write", return_value=None), descriptors(4):
+            for kind in ("health", "deployed"):
+                checked = directory, None, kind, sha
+                self.assertEqual(watch.health_command(self.root, sha, "echo ok", checked), (True, "ok"))
+        with patch.object(os, "rename", side_effect=PermissionError) as publish, descriptors(1):
+            with activity.scope(directory, "test"), open(os.devnull):
+                publish.assert_called_once()    # failure already gave back the last descriptor
+
     def test_overlapping_scopes_and_a_writer_that_dies_without_cleanup(self):
         directory = self.ended("checks")
         with activity.scope(directory, "test", piece="first"):
@@ -139,7 +171,9 @@ with activity.scope(sys.argv[1], "test", piece="second"):
         os.mkfifo(folder / "pipe.json")
         with (folder / "partial.json").open("w") as file:
             fcntl.flock(file, fcntl.LOCK_EX)
-            for data in ('["health",', '[]', '["health",true,{}]', '["health",1,[]]'):
+            for data in ('["health",', '[]', '["health",true,{}]', '["health",1,[]]',
+                         '["health",1,{"elapsed":NaN}]', '["health",1,{"elapsed":Infinity}]',
+                         '["health",1,{"elapsed":[-Infinity]}]', '["health",1,{"elapsed":1e500}]'):
                 file.seek(0)
                 file.truncate()
                 file.write(data)
