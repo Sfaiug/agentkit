@@ -15,10 +15,10 @@ A pass judges nothing in ~/code: what a path there names outside it, a link's ta
 directory kept elsewhere, objects a repository borrows, is neither followed nor looked at, and
 what this machine keeps in its own ~/code goes with what the home lacks there; it refuses an ak
 here running from there.
-Every run crosses, open or ended, in every pass, so a takeover has the home's whole record of its
-runs: on 17 Nov the home's runs but their scratch were 440 000 files, which rsync compared from
-the copy in 52 s at the home's busiest.  Ended runs copied hourly would hold the pass's lock as
-long as that took, or, beside the pass, write in the runs' folder while it does.  After the copy,
+Every run crosses, open or ended, so a takeover has the home's whole record of its runs.  A run or
+checkout in which nothing changed since the last good pass is left out (`_marks`): on 29 Dec the
+home's 9,567 runs and 612 checkouts held 3.7 million files, and rsync comparing them over the
+owner's line took five and a half of a pass's seven minutes.  After the copy,
 ak here moves as every client's does (`update.follow`), to the commit ak is at on the home once
 the home's move there is final, so the ak that takes over is the one that was live.
 
@@ -72,6 +72,7 @@ import contextlib
 import fcntl
 import glob
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -124,6 +125,8 @@ DEEP = 512
 # Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
 # a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
 # It lists too, and enters not, each folder more than DEEP below the top it walks from.
+# Then an empty name, and each run's and checkout's path and mark: the times all in it but a `.git`
+# folder and scratch last changed (ctime), added up, so any change in it gives it another.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import os, sys
@@ -139,11 +142,12 @@ for run in found:
     if run.is_dir():
         sys.stdout.buffer.write(run.name + b"\\0")
 sys.stdout.buffer.write(b"\\0")
-folders = [(os.fsencode(top), skip_box, 0)
-           for top, skip_box in ((code, False), (wt, True), (work, True))
+marks = {{}}
+folders = [(os.fsencode(top), skip_box, 0, None)
+           for top, skip_box in ((code, False), (wt, True), (work, True), (runs, True))
            if not os.path.islink(top)]
 while folders:
-    folder, skip_box, depth = folders.pop()
+    folder, skip_box, depth, of = folders.pop()
     try:
         found = list(os.scandir(folder))
     except FileNotFoundError:
@@ -153,12 +157,22 @@ while folders:
             if entry.name == b".git" or (
                     skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
                 continue
+            if skip_box and not depth:
+                marks[entry.path] = 0
             if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
-                folders.append((entry.path, skip_box, depth + 1))
+                folders.append((entry.path, skip_box, depth + 1, of or entry.path))
             else:
                 sys.stdout.buffer.write(entry.path + b"\\0")
         elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
             sys.stdout.buffer.write(entry.path + b"\\0")
+        if (mark := of or entry.path) in marks:
+            try:
+                marks[mark] += entry.stat(follow_symlinks=False).st_ctime_ns
+            except FileNotFoundError:
+                pass
+sys.stdout.buffer.write(b"\\0")
+for folder, mark in marks.items():
+    sys.stdout.buffer.write(b"%b\\0%d\\0" % (folder, mark))
 """.encode()
 # The home's sender of the history pair, started by these lines (`--rsync-path`), given
 # history.db's path and rsync's words.  history.db is in WAL mode and the home's tick alone
@@ -204,7 +218,7 @@ SILENT = 20 * 60
 # well, when the first pass to fail after it failed, and the lock a pass holds, which the kernel
 # lets go of when the pass ends, however it ends.  Names, not paths: each follows HOME, as config's
 # places do.  install.sh keeps the runs, checkouts and work of a client with this folder, a standby.
-FOLDER, COPIED, FAILING, LOCK = "standby", "copied", "failing", "lock"
+FOLDER, COPIED, FAILING, LOCK, MARKS = "standby", "copied", "failing", "lock", "marks"
 BRANCHES = "refs/standby"     # only the copy's refs can be forced or pruned
 # A home's own, in ak's tmp folder, which no pass copies, beside FOLDER and never in it, as FOLDER
 # there is what makes a client a standby: a record of each machine that says it copied this one,
@@ -354,10 +368,11 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
             return f"{cmd[0]} did nothing for {TIMEOUT} seconds"
 
 
-def _copy(alias, home, copied):
+def _copy(alias, home, copied, marks):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
-    machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
-    failed, or None."""
+    machine's, then the rest of ak's folder, then history.db, made one whole file here; but no
+    run or checkout here that has the mark in `marks` (`_marks`) still, which then holds this
+    pass's.  Why it failed, or None."""
     # The home's runs and what it cannot read first, so one whose runs' folder or ~/code is a link
     # fails the pass before it copies anything.
     try:
@@ -373,8 +388,16 @@ def _copy(alias, home, copied):
         return f"reading what to copy exited {asked.returncode}"
     names = asked.stdout.split(b"\0")[:-1]
     gap = names.index(b"")
-    runs = sorted({*map(os.fsdecode, names[:gap]), *(run.name for run in record.run_dirs())})
-    unread = [Path(os.fsdecode(path)) for path in names[gap + 1:]]
+    end = names.index(b"", gap + 1)
+    unread = [Path(os.fsdecode(path)) for path in names[gap + 1:end]]
+    said = list(map(os.fsdecode, names[end + 1:]))
+    seen, new = marks.copy(), dict(zip(said[::2], said[1::2]))
+    marks.clear()
+    marks.update(new)
+    same = {Path(path) for path, mark in new.items()
+            if seen.get(path) == mark and os.path.isdir(path) and not os.path.islink(path)}
+    runs = sorted({*map(os.fsdecode, names[:gap]), *(run.name for run in record.run_dirs())}
+                  - {path.name for path in same if path.parent == config.RUNS})
     # Each harness path a source of its own, and ~/code: one the home lacks is never read as a
     # deletion.  The home's rsync expands each `*` (-s), not its login shell, which as zsh fails on
     # one matching nothing.  What this machine keeps stays out, as a harness's folder may hold it.
@@ -395,7 +418,8 @@ def _copy(alias, home, copied):
     # nor a folder past DEEP there, cross (`_left_out`, `_too_deep`).
     # rsync tries each rule on each file, on each machine, and the runs' names are thousands, more
     # than one command may be given: they come on its input, in a transfer of the runs' folder
-    # alone, which takes all inside a run before a name is tried on it; the rest crosses after.
+    # alone, which takes all inside a run before a name is tried on it; the rest crosses after,
+    # and takes all inside a checkout before the names of those left out are tried on it.
     # rsync keeps a hard link within one transfer alone: a file with names in a run and outside
     # the runs, as a package cache links one into each checkout, crosses as two of the same bytes.
     at, kept = config.PLACES["RUNS"], _kept()
@@ -407,6 +431,11 @@ def _copy(alias, home, copied):
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
              *_too_deep(config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
+    rest = _left_out(unread, config.HOME, config.HOME) + b"".join(
+        os.fsencode(f"{rule}\0") for rule in (
+            *(f"+ /{top.relative_to(config.HOME)}/*/**" for top in (config.WT, config.WORK)),
+            *(f"- /{_literal(path.relative_to(config.HOME))}" for path in same
+              if path.parent != config.RUNS)))
     base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else [])]
     for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args", *_too_deep(home),
@@ -422,7 +451,7 @@ def _copy(alias, home, copied):
                         ([f"--exclude=/{at}", f"--exclude=/{db.name}-shm",
                           *(f"--exclude=/{name}" for name in pair), *rules,
                           "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
-                          f"{config.HOME}/"], _left_out(unread, config.HOME, config.HOME))):
+                          f"{config.HOME}/"], rest)):
         if why := _rsync([*base, *args], given):
             return why
     # history.db is installed whole: SQLite replays a WAL over the database beside it, its own or
@@ -858,6 +887,18 @@ def _copied(alias):
     return stamp if of == alias else None, stayed
 
 
+def _marks(stamp):
+    """What the last good pass, begun at `stamp`, kept of the ask: {path: mark} for each run and
+    checkout of the home's.  None of another boot's, as a power cut may have cost files here what
+    they held, nor `lease.STILL` old, as this machine may have been a home since."""
+    with contextlib.suppress(OSError, ValueError):
+        if stamp and stamp.boot == pair_clock.now().boot and stamp.age_at_most() < lease.STILL:
+            line, marks = config.read_regular(config.TMP / FOLDER / MARKS).decode().splitlines()
+            if line == stamp.line():
+                return json.loads(marks)
+    return {}
+
+
 def _failing(stamp):
     """When the first pass to fail since the one that ended well at `stamp` failed: now, kept,
     where what is kept names another stamp, is cut short or cannot be read.  One that cannot be
@@ -1040,12 +1081,13 @@ def main(argv):
         if not _keep_job(alias):
             return 1
         notify.retry_pending()
-        began, held = pair_clock.now(), _home_began(alias)
-        if why := _copy(alias, home, copied):
+        began, held, marks = pair_clock.now(), _home_began(alias), _marks(stamp)
+        if why := _copy(alias, home, copied, marks):
             print(f"ak standby: the pass from {machines.label(alias)} failed: {why}", file=sys.stderr)
             _page(alias, why)
             return 1
         _stamp(own / COPIED, began.line(), alias)
+        _stamp(own / MARKS, began.line(), json.dumps(marks))
         stayed = update.follow(alias)[1], _branches(alias) or ""
         if any(stayed):
             _stamp(own / COPIED, began.line(), alias, *stayed)

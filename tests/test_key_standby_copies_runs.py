@@ -6,9 +6,10 @@ run the home removed or only the copy holds; what the home deleted as passes met
 vanishing, rsync's exit 24, goes with the next.  A link here where a run's folder was goes,
 whatever it points at, and that stays as it was.  A file beside the runs, a lock, queue or wait
 of each machine's own, neither crosses nor goes; what a landing line knows does both.  Runs whose
-names together pass what one command may be given cross too.  A pass from a home whose runs'
-folder is a link fails, saying so, before it copies anything.  Black-box, through
-tests/fixtures/twohomes.py.
+names together pass what one command may be given cross too.  A run or checkout in which nothing
+changed since the last good pass, under 20 minutes ago on this boot, is left here as it is.  A pass
+from a home whose runs' folder is a link fails, saying so, before it copies anything.  Black-box,
+through tests/fixtures/twohomes.py.
 """
 
 import os
@@ -20,6 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import SYSTEM, boxable
 from fixtures.twohomes import Machines
+from test_key_standby_watches_its_homes_lease import now
 
 RUNS = ".agentkit/runs/"
 REAL = shutil.which("rsync", path=os.pathsep.join(SYSTEM))    # past any fake of it
@@ -99,6 +101,34 @@ class APassCopiesEveryRun(unittest.TestCase):
         self.standby()
         for folder in (*OPEN, ENDED):
             self.assertCopied(folder)
+
+    def test_a_run_or_checkout_is_left_out_while_nothing_in_it_changed_since_the_last_good_pass(self):
+        home, here = self.home, self.here
+        seat = ".agentkit/wt/acme-[seat]/"
+        home.write(f"{seat}src/main.py", "print('acme')\n")
+
+        def left_out(at, code=0):
+            """Which of the three keep a file only this copy holds, in a pass `at` then."""
+            here.env["AK_NOW"] = at
+            for folder in (OPEN[0], ENDED, seat):
+                here.write(f"{folder}only-here", "")
+            self.assertEqual(here.ak("standby", home.name).code, code)
+            return [folder for folder in (OPEN[0], ENDED, seat)
+                    if (here.path / folder / "only-here").exists()]
+
+        self.assertEqual(left_out(now(0)), [])
+        self.assertEqual(left_out(now(3)), [OPEN[0], ENDED, seat])
+        home.write(f"{OPEN[0]}round-1/executor/events.jsonl", "a later event")
+        (home.path / seat / "src/main.py").chmod(0o700)
+        self.assertEqual(left_out(now(6)), [ENDED])
+        home.write(f"{seat}src/main.py", "print('changed')\n")
+        failing = here.fake("rsync", "#!/bin/sh\nexit 23\n")
+        left_out(now(9), code=1)
+        failing.unlink()
+        self.assertEqual(left_out(now(12)), [OPEN[0], ENDED])
+        self.assertEqual(run(here, seat), run(home, seat))
+        self.assertEqual(left_out(now(33)), [])
+        self.assertEqual(left_out(now(34, "acme-vm-boot-2")), [])
 
     def test_a_run_ended_on_the_home_crosses_with_its_record_and_each_change_after(self):
         home, here = self.home, self.here
