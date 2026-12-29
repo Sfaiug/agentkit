@@ -112,9 +112,9 @@ class ApplySaysWhatItWillChange(Sessions):
         self.term.keys(*["Down"] * 5, "a")
         self.term.wait("□ orchestrates   □ builds › ■ reviews")
 
-    def opus(self, mark, nth, ticked):      # click its `nth` `mark`, until its row has `ticked` marks on
-        self.click("Opus 5.5 ", mark, nth)
-        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith("Opus 5.5 ")] == [ticked])
+    def opus(self, mark, nth, ticked, row="Opus 5.5 "):     # click its `nth` `mark`, until `row` has `ticked` on
+        self.click(row, mark, nth)
+        self.term.wait(lambda s: [n.count("■") for n in lines(s) if n[2:].startswith(row)] == [ticked])
 
     def test_a_starts_on_every_role_this_visit_changed(self):
         marks = {"workers": ["opus", "fable"], "reviewers": ["astra"]}
@@ -150,18 +150,23 @@ class ApplySaysWhatItWillChange(Sessions):
 
     def test_a_role_put_back_is_not_ticked_for_what_a_sessions_owner_picked_since(self):
         self.up({"acme-a": {"model": "fable", "record": CALM}})
-        for mark, ticked in ("□", 1), ("■", 0):     # Opus builds, then no more, each given to acme-a
-            self.opus(mark, 1, ticked)
+        fable = "Fable 5.1 "
+        for clicks in ((("□", 0, 1), ("■", 0, 1, fable)),       # Opus orchestrates in Fable's place
+                       (("□", 0, 2, fable), ("■", 0, 0))):     # and Fable again, each given to acme-a
+            for click in clicks:
+                self.opus(*click)
             self.term.keys("a")
-            self.term.wait("□ orchestrates › ■ builds   □ reviews")
+            self.term.wait("■ orchestrates   □ builds   □ reviews")
             self.term.keys("Enter")
             self.term.wait("1 session updated")
             self.term.keys("Escape")
             self.term.wait("a apply to current sessions")
         page, self.term = self.term, models_page(self, self.home, "acme-a", env={"NO_COLOR": "1"})
-        self.term.wait("acme-a · models")       # in another window its owner has Opus build
-        self.click("Opus 5.5 ", "□", 0)
-        self.term.wait(lambda _: "opus" in self.records()["acme-a"]["workers"])
+        self.term.wait("acme-a · models")       # in another window its owner moves it to Opus
+        self.click("Opus 5.5 ", "○")
+        self.term.wait("Move acme-a to Opus 5.5?")
+        self.term.keys("Down", "Enter")
+        self.term.wait(lambda _: self.records()["acme-a"]["orchestrator"] == "opus")
         self.term = page
         self.opus("□", 2, 1)
         self.term.keys("a")
