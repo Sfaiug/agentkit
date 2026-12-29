@@ -375,6 +375,14 @@ class CodexLiveQuestions(Sandbox):
         for self.now in (pub + notify.CARD_WAIT, pub + 2 * notify.CARD_WAIT):
             poll(), self.assertEqual((self.card_event()["question_ids"], len(self.posts)), ([b], 1))
 
+        # So does the one left beside one its owner skipped.
+        self.looked("worked-on"), keep(c), self.looked("counting")
+        with codex._locked_receipt(codex.prepare(SEAT, self.root, None)) as receipt:
+            receipt["skipped_questions"] = [c]
+        self.now += 5
+        watch.keep(SEAT, "Which other?", question_id=d)
+        self.assertEqual((publish(), notify._card_read(SEAT)["displayed"]), ("needs you", {"ids": [d], "replaced_at": self.now}))
+
         # Busy lock, preflight look, login override, multi-id and unreadable card all skip cleanly.
         self.looked("worked-on"), keep(c), self.assertEqual(self.looked("counting")[0], "needs you")
         keep(d)
@@ -646,8 +654,8 @@ class CodexLiveQuestions(Sandbox):
         look(6, 6, 8, 9, name="worked-on", again=1)
 
     def test_each_question_skipped_in_turn_leaves_the_next_its_alert(self):
-        """Every Ctrl+] of a turn goes on the receipt, not its first alone, also of two that read
-        alike; and the question left goes on needing the owner in a window too short to draw it."""
+        """Every Ctrl+] of a turn goes on the receipt, not its first alone, also where several
+        read alike; and the question left goes on needing the owner in a window too short to draw it."""
         self.stack.enter_context(patch.object(orch, "launch_pane", return_value="%7"))
         self.stack.enter_context(patch.object(notify.time, "time", side_effect=lambda: self.now))
         path, self.status = codex.prepare(SEAT, self.root, None), "delivered"
@@ -655,6 +663,7 @@ class CodexLiveQuestions(Sandbox):
         ids += [*(codex.question_id("call_3", n) for n in range(2)), *(codex.question_id(f"call_{n}", 0) for n in (5, 6))]
         first = ["\x1b[2m  1 of 2\x1b[0m"], HINT + "   shift+← next question"
         short = patch.object(watch, "_pane_frame", return_value=(4, "\n".join(COMPOSER[:4])))
+        line = lambda title: codex.question_line({"title": title, "options": ["Circle", "Square"]})
 
         def skip(title, place=(), hint=HINT):
             rows = [WORKING, QUEUED[0], *place, f"  \x1b[38;5;75m{title}\x1b[39m", "",
@@ -663,29 +672,28 @@ class CodexLiveQuestions(Sandbox):
             codex.skip_observer(SEAT, lambda: "\n".join(rows) + "\n", path)()()
             return codex.read(config.session_record(SEAT))["skipped_questions"]
 
-        for n, qid in enumerate(ids[:3]):
-            watch.keep(SEAT, f"Which option {n}?", question_id=qid)
+        for n, (qid, title) in enumerate(zip(ids, ("Which shape?", "Which shape?", "Which size?"))):
+            watch.keep(SEAT, line(title), question_id=qid)
             self.looked("counting"), self.looked("counting")
             self.assertEqual((len(self.posts), self.card_event()["question_ids"]), (n + 1, [qid]))
             with short:
                 self.assertEqual(self.looked("worked-on")[0], "needs you")
             self.looked("counting")
-            self.assertEqual(skip(f"Which option {n}?"), ids[:n + 1])
-        watch.seat_write(SEAT, unasked=None)
-        line = codex.question_line({"title": "Which shape?", "options": ["Circle", "Square"]})
-        watch.keep_questions(SEAT, [(line, qid) for qid in ids[3:5]])
-        self.assertEqual(skip("Which shape?", *first), ids[3:4])
+            self.assertEqual(skip(title), ids[:n + 1])
+        watch.keep_questions(SEAT, [(line("Which shape?"), qid) for qid in ids[3:5]])
+        self.assertEqual(skip("Which shape?", *first), ids[:4])
         self.looked("counting"), self.looked("counting")
-        self.assertEqual(skip("Which shape?"), ids[3:5])
-        watch.keep(SEAT, "Which option 5?", question_id=ids[5])
+        self.assertEqual(skip("Which shape?"), ids[:5])
+        watch.keep(SEAT, line("Which port?"), question_id=ids[5])
         self.looked("counting"), self.looked("counting")
-        watch.keep(SEAT, "Which option 6?", question_id=ids[6])
-        self.assertEqual((skip("Which option 6?", *first), len(self.posts)), ([*ids[3:5], ids[6]], 5))
+        watch.keep(SEAT, line("Which host?"), question_id=ids[6])
+        self.assertEqual((skip("Which host?", ["\x1b[2m  2 of 2\x1b[0m"], PREV), len(self.posts)), ([*ids[:5], ids[6]], 5))
         self.looked("worked-on"), self.looked("counting"), self.looked("counting")
         self.assertEqual(len(self.posts), 5)      # the one left was told of already
         # one answered beside one skipped, its answer read only once the window is too short
         watch.seat_write(SEAT, unasked=None)
-        watch.keep_questions(SEAT, [(f"Which option {n}?", qid) for n, qid in enumerate(ids[:3])])
+        ids = [codex.question_id("call_7", n) for n in range(3)]
+        watch.keep_questions(SEAT, [(line(f"Which option {n}?"), qid) for n, qid in enumerate(ids)])
         three = [WORKING, QUEUED[0], "  ? 3 questions", QUEUED[2], *COMPOSER]
         self.looked("three", three), skip("Which option 0?", ["\x1b[2m  1 of 3\x1b[0m"], first[1])
         self.looked("queued"), self.looked("counting"), notify.answered(SEAT, self.now, replies=ids[1:2])

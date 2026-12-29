@@ -1821,7 +1821,7 @@ def observe_displayed(session, ids):
         with _session_lock(session, wait=False, drain=False) as name:
             if not name:
                 return
-            pending = _pending_question_ids(name)
+            pending = _pending_question_ids(name, skipped=False)
             live, card = pending.record, _card_read(name)
             if (live.get("closed_by_owner") or live.get("word") != "needs you"
                     or watch._lone_queue(live) != ids or pending != ids
