@@ -18,7 +18,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -483,8 +483,11 @@ class Parked(unittest.TestCase):
         with patch.object(gitcall, "git_out", return_value=(0, "")), \
                 patch.object(gitcall, "git", return_value=sha) as rev:
             self.assertEqual(transitions.upstream_sha("/nowhere", "origin/main"), sha)
-            rev.assert_called_once_with("/nowhere", "rev-parse", "origin/main^{commit}",
-                                        check=False)
+            self.assertEqual(rev.call_args_list, [
+                call("/nowhere", "show-ref", "--verify", "--hash", "refs/remotes/origin/main",
+                     check=False),
+                call("/nowhere", "rev-parse", "--verify", f"{sha}^{{commit}}", check=False),
+            ])
         with patch.object(gitcall, "git_out", return_value=(0, "")), \
                 patch.object(gitcall, "git", return_value="ef" * 32):
             # a sha256 repository's 64-char oids count as an answer too

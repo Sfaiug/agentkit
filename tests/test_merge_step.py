@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
-from agentkit import config, deliver as delivery, gate, gc, gitcall, handback, host, land, notify, roundloop, run, usage, watch
+from agentkit import config, deliver as delivery, gate, gc, gitcall, handback, host, land, notify, roundloop, run, transitions, usage, watch
 from agentkit import turns as model_turns     # `turns` is a list in the tests below
 from agentkit import record
 
@@ -874,6 +874,43 @@ assert not gitcall.in_progress(sys.argv[2], "merge")
         self.assertNotEqual(state["verdict"], "FAIL")
         self.assertIn("base branch was modified", state["merge_note"])
         self.assertEqual(state["waiting_on"]["line"], delivery.turn_path(lp, "origin/main").name)
+
+    def test_a_same_named_tag_cannot_stall_a_parked_merge_wait(self):
+        # A tag named `origin/main` at an older commit or at the baseline must not hide the
+        # remote-tracking branch when parking after merge retries or when watching for movement.
+        _, owner, wt = make_repos(self.root)
+        old = run.git(owner, "rev-parse", "HEAD")
+
+        def advance():
+            run.git(owner, "commit", "--allow-empty", "-m", "advance")
+            run.git(owner, "push", "origin", "main")
+            return run.git(owner, "rev-parse", "HEAD")
+
+        base = advance()
+        run.git(wt, "fetch", "origin")
+        run.git(wt, "rebase", base)
+        lp, _, _ = make_loop(self.root, wt)
+        ref = "origin/main"
+        attempts = []
+
+        def fake_gh(cwd, *args, **kwargs):
+            if args[:2] == ("pr", "merge"):
+                attempts.append(1)
+                if len(attempts) == delivery.GITHUB_RETRIES + 1:
+                    run.git(wt, "tag", ref, old)
+                return 1, BASE_RACE
+            self.assertEqual(args[0], "api")
+            return 0, on_github(wt, head=lp.state["delivery_sha"])
+
+        with patch.object(gitcall, "gh", side_effect=fake_gh), \
+                patch.object(delivery, "_wait_out"):
+            self.assertFalse(delivery.do_merge(lp, URL, ref))
+        self.assertEqual(lp.state["waiting_on"]["sha"], base)
+        newer = advance()
+        self.assertEqual(transitions.upstream_sha(wt, ref), newer)
+        run.git(wt, "tag", "-f", ref, base)
+        newest = advance()
+        self.assertEqual(transitions.upstream_sha(wt, ref), newest)
 
     def test_a_base_race_waits_for_known_mergeability_before_retrying(self):
         _, _, wt = make_repos(self.root)
