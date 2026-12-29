@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fixtures.live_runs import LiveRuns
+from fixtures import live_runs
+from fixtures.akbin import rerun_on_tmpfs
 from agentkit import (config, gitcall, history, land, landing_history, local_objects, record,
                       round_tests, suite_times, verification_coedit, verification_delta,
                       verification_history, verification_patterns, verification_result,
@@ -31,7 +32,7 @@ def strict_json(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
 
 
-class Selection(LiveRuns):
+class Selection(live_runs.LiveRuns):
     def setUp(self):
         super().setUp()
         (self.repo / "AGENTS.md").write_text(f"---\ntests: {LINE}\n---\n")
@@ -1144,4 +1145,5 @@ class SelectionEvidence(Selection):
 
 
 if __name__ == "__main__":
+    live_runs.REPO = rerun_on_tmpfs(live_runs.REPO)
     unittest.main()

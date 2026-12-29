@@ -18,7 +18,8 @@ WAIT = 'i=0; while [ ! -f {p} ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); 
 
 class Groups(Sandbox):
     def setUp(self):
-        super().setUp()
+        # The groups' Git and history writes can spend the file's whole limit waiting on a busy disk.
+        super().setUp(directory="/dev/shm")
         self.stack.enter_context(patch.dict(os.environ, {
             "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
