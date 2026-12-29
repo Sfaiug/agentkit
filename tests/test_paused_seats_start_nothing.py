@@ -56,6 +56,31 @@ class PausedSeatsStartNothing(AdmissionFixture, unittest.TestCase):
         config.session_path("build").write_text("{")
         self.assert_order(["land", "first", "fix", "seatless", "missing", "renamed"])
 
+    def test_resumed_run_moving_to_first_drops_the_pause_note(self):
+        config.save_session(config.load(), "acme", "opus", ["opus"])
+        config.set_seat_paused("acme", True)
+        self.queued("fix-ui", 1)
+        self.queued("fix-db", 2)
+        self.queued("fix-api", 2, "acme")
+        self.assertFalse(self.claim("fix-api"))
+        self.assertEqual(gate.slot_note(self.state("fix-api")), gate.slot_line(None))
+        config.set_seat_paused("acme", False)
+        self.assertTrue(self.claim("fix-ui"))
+        state = self.state("fix-api")
+        self.assertEqual(gate.slot_note(state), gate.slot_line(1))
+        self.assertTrue(self.claim("fix-db"))
+        self.assertFalse(config.paused("acme"))
+        self.assertEqual(gate.slot_queue()[2], ["fix-api"])
+        self.assertEqual(gate.slot_counts(state)[1], 0)
+        self.assertEqual(gate.slot_note(state), gate.slot_line(0))
+        # Pausing again before the next poll keeps the run paused despite the saved queue.
+        config.set_seat_paused("acme", True)
+        self.assertEqual(gate.slot_counts(state)[1], None)
+        self.assertEqual(gate.slot_note(state), gate.slot_line(None))
+        # A resumed run that already held a slot or bypasses pause keeps its queue place.
+        self.assertEqual(gate.slot_note({**state, "slot_started_at": 1}), gate.slot_line(0))
+        self.assertEqual(gate.slot_note({**state, "first": True}), gate.slot_line(0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,11 +46,14 @@ class SlotNoteAhead(unittest.TestCase):
         self.assertEqual(gate.slot_note(state), gate.slot_line(1))
         gate._save_queue(3, ["fix-api"])
         self.assertEqual(gate.slot_note(state), gate.slot_line(0))
+        paused = {**state, "slot_wait_kind": "paused", "slot_wait_reason": gate.slot_line(None)}
+        self.assertEqual(gate.slot_note(paused), gate.slot_line(0))
         # A thread limit also records a count wait.
         for reason in ("waiting for thread slots · 0 left", "waiting for steady readings · 8 G free"):
             self.assertEqual(gate.slot_note({**state, "slot_wait_reason": reason}), reason)
         gate._save_queue(3, [])
         self.assertEqual(gate.slot_note(state), gate.slot_line(3))
+        self.assertEqual(gate.slot_note(paused), gate.slot_line(None))
 
 
 if __name__ == "__main__":
