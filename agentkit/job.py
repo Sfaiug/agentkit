@@ -160,12 +160,21 @@ def waits_live(job):
 
 
 def handback_reason(job, *, live=None):
-    """Why a pending line waits. Only a failed or refused reopen saves a reason."""
+    """Why a pending line waits, including what the delivery mark already tells us."""
     if live is None:
         live = waits_live(job)
     if live:
         return "a merge is not live yet"
-    return job.get("handback_wait_reason") or "its seat is not at its prompt"
+    if why := job.get("handback_wait_reason"):
+        return why
+    if typed := job.get("handback_typed"):
+        return ("awaiting confirmation of the queued result" if _direct(typed)
+                else "awaiting confirmation of the typed result")
+    if job.get("seat"):
+        with suppress(config.Error, OSError):
+            if why := watch.line_hold(config.resolve_session(job["seat"])):
+                return why
+    return "its seat has not accepted the result yet"
 
 
 def job_task_by_name(job, name):
@@ -532,13 +541,19 @@ def receipt_eligible(sent):
 def _hand_back_pending(job_dir, job, line, log, busy=None):
     """That job's line to its seat (`job_hand_back`), or to one gone (`watch.tell_gone`): struck
     off once `sent`, or `gone` with nobody left to tell; `busy`, it waits for the next tick."""
+    busy = {} if busy is None else busy
     answer = job_hand_back(
         job["seat"], line, log, job.get("handback_typed"),
         lambda mark: _marked(job_dir, job, handback_typed=mark), busy=busy,
         receipt_fields=_receipt_fields(job_dir, job),
         prepare=lambda mark: _prepare_job_mark(job_dir, job, mark))
-    if answer == "busy" and job.get("handback_wait_reason"):
-        mark_job_delivery(job_dir, job, handback_wait_reason=None)
+    if answer == "busy":
+        try:
+            why = None if job.get("handback_typed") else busy.get(config.resolve_session(job["seat"]))
+            if why != job.get("handback_wait_reason"):
+                mark_job_delivery(job_dir, job, handback_wait_reason=why)
+        except (config.Error, OSError) as exc:
+            log(f"WARN job {job_dir.name}: cannot update its wait reason: {exc}")
     if answer == "gone":
         told = None
         try:    # the seat's lock is never waited for under the job's (`handback.announce`)
@@ -564,9 +579,8 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
     """Type a finished job's line into its seat: `sent`, `busy` or `gone`.
 
     The seat has to be found and typed into in the same world -- see `launcher_world` -- and
-    only at its own prompt, exactly as a single run's ending is handed back.  `busy` is a seat
-    that is there with a turn in flight: the line waits on the job's record and the tick types
-    it at the next quiet prompt, or one it has yet to reopen (`watch.slept`).  `gone` is any other.
+    only at its own prompt, exactly as a single run's ending is handed back.  `busy` leaves
+    the line on the job's record for the next tick.  `gone` asks the caller to reopen its seat.
     `typed` and `receipt` are the job record's side of `watch.type_at_prompt`'s: a line in the
     composer is never typed a second time.  A line `watch.too_long` refuses is never typed.
     A line already queued on its conversation is looked for there first (`watch.offer_arrived`).
@@ -589,11 +603,12 @@ def job_hand_back(seat, line, log, typed=None, receipt=lambda mark: None, *, bus
         return "busy"
     try:
         answer = _offer_job_line(seat, line, log, typed=typed, receipt=receipt,
+                                 waits=lambda why: fresh and busy.setdefault(seat, why),
                                  receipt_fields=receipt_fields, prepare=prepare)
     except (OSError, config.Error):             # a seat unread mid-offer says nothing either way
         answer = "busy"
     if fresh and answer == "busy":
-        busy[seat] = "not at its prompt"
+        busy.setdefault(seat, None)
     return answer
 
 

@@ -136,15 +136,31 @@ class WaitingToDeliverIsIdle(Sandbox):
         self.assertEqual(notify.transition(SEAT, now=NOW + 120, seat=self.seat, wait=0), 0)
         self.assertEqual(self.posts, [])
 
-    def test_job_result_behind_a_draft_keeps_its_seat_idle_until_delivery(self):
-        self.pane = DRAFT
+    def finish_job(self):
         directory = config.JOBS / "job-acme"
         directory.mkdir()
         job.run_job_loop({}, directory, {"job_id": directory.name, "seat": SEAT,
                                          "opts": {"--in-order": True},
                                          "tasks": [{"name": "a.md", "state": "merged",
                                                     "after": [], "verdict_line": "a.md: PASS"}]})
-        line = job.read_job(directory)["handback_pending"]
+        return directory
+
+    def test_a_job_at_a_quiet_prompt_waits_for_play_then_for_usage(self):
+        config.set_seat_paused(SEAT, True)
+        directory = self.finish_job()
+        pending = job.read_job(directory)
+        self.assertIn("the owner paused it", (directory / "log.txt").read_text())
+        self.assertEqual(job.handback_reason(pending), "the owner paused it")
+        config.set_seat_paused(SEAT, False)
+        watch.seat_write(SEAT, usage_wait={"until": watch.time.time() + 3600})
+        self.assertEqual(self.wait_tick()[0], [])
+        self.assertEqual(job.handback_reason(job.read_job(directory)), "its usage is out")
+        watch.seat_write(SEAT, usage_wait=None)
+        self.assertEqual(self.wait_tick()[0], [pending["handback_pending"]])
+
+    def test_job_result_behind_a_draft_keeps_its_seat_idle_until_delivery(self):
+        self.pane = DRAFT
+        line = job.read_job(self.finish_job())["handback_pending"]
         self.assertIsNone(watch.news_owed(OTHER, []))
         found = self.look_and_state()
         self.assertEqual((found["word"], found["reason"], found.get("unsent")),

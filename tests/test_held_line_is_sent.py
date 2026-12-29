@@ -211,11 +211,13 @@ class HeldLineIsSent(Seats):
             tick()
         self.assertEqual(refused, [line])
         self.assertFalse(tmp.exists())
+        # The draft is gone. A refused send leaves no prompt hold and no typing mark.
+        self.assertEqual(pending.pop("handback_wait_reason"), "its seat is not at its prompt")
         self.assertEqual(jobs.read_job(directory), pending)
         self.assertEqual((self.typed, self.keys, self.receipts()), ([], [], []))
 
         tick()
-        self.assertEqual(jobs.read_job(directory), staged)
+        self.assertEqual(jobs.read_job(directory), dict(pending, handback_typed=mark))
         self.draw(*self.undrawn)
         tick()    # Enter the newly drawn line
         tick()    # confirm it left

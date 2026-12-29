@@ -6652,10 +6652,11 @@ def _offer_main(session, mark, receipt, stale, cfg):
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
                    source="ak", stale=lambda held: False, answered=None, switch=False,
-                   entered=None, unseen=None, receipt_fields=None, prepare=None):
+                   entered=None, unseen=None, receipt_fields=None, prepare=None, waits=lambda why: None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
     (`switch`) in a turn too, where its harness takes one there (`takes_line`).
 
+    Only a failed prompt check tells `waits` that the line needs a quiet prompt.
     The prompt is tested twice: once here, and once more inside the send lock, because two
     runs ending together would both find the seat free and the second would then type into
     the turn the first had just started; and inside the lock, off that one capture, a composer
@@ -6779,7 +6780,9 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
         return _offer_main(session, _mark(session, text), receipt, stale, cfg)
     receipt = receipt or (lambda mark: None)
     where = _past_text(session, cfg)
+    prompt = "its seat is not at its prompt"
     if not where and not takes_line(session, cfg=cfg, switch=switch):
+        waits(prompt)
         return False
     if plugin:      # read at its prompt, so past the end of its last turn
         text = refused_too(plugin, session["name"], line, cfg)
@@ -6802,7 +6805,10 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=None, *,
             return False        # the text is typed; what is left is the Enter that sends it
         composed.append(True)
         # text ak's editor keeps, or gave back, can be drawn late: only that editor reads it
-        return not quiet_prompt(session, held, cfg, switch=switch) or _editor_kept(session) != {}
+        if not quiet_prompt(session, held, cfg, switch=switch):
+            waits(prompt)
+            return True
+        return _editor_kept(session) != {}
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
@@ -6822,15 +6828,21 @@ def usage_out(name):
     return until is not None and until > time.time() and not waiting.get("guessed")
 
 
+def line_hold(name):
+    """Why even a quiet prompt cannot take a new line."""
+    if config.paused(name):
+        return "the owner paused it"
+    if usage_out(name):
+        return "its usage is out"
+
+
 def untyped(session, cfg=None):
     """What a look at that seat reads when no line went into it -- its state, what decided it, and
     its composer -- and whether it read at its prompt.  One read at its prompt that took no line
     contradicts itself, so its screen is kept (`refused-<seat>.txt`) for the cause to be read off
     it."""
-    if config.paused(session["name"]):
-        return "the owner paused it", False
-    if usage_out(session["name"]):
-        return "its usage is out", False
+    if why := line_hold(session["name"]):
+        return why, False
     try:
         harness = seat_model(config.load() if cfg is None else cfg, session["name"])[0]
         pane = pane_text(session) if harness else ""

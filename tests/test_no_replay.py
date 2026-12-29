@@ -182,7 +182,19 @@ class NoReplay(Sandbox):
         self.assertEqual(jobs.read_job(directory)["handback_wait_reason"], watch.OWNER_CLOSED_REASON)
         with patch.object(orch, "start"):
             orch.launch(SEAT, "fable", self.root, ["fable"], "thread-seat")
-        self.rows = [self.live()]
+        self.rows = [self.live(), dict(self.live(), name="beta")]
+        later = config.JOBS / "job-beta"
+        later.mkdir()
+        jobs.save_job(later, {"seat": "beta", "handback_pending": "other result"})
+        watch.seat_write(SEAT, usage_wait={"until": time.time() + 3600})
+        # A failed refresh of the first receipt must leave the next seat its turn.
+        tmp = directory / "job.tmp"
+        tmp.mkdir()
+        jobs.deliver_job_handbacks(self.logs.append)
+        tmp.rmdir()
+        self.assertEqual(self.typed, [("beta", "other result")])
+        self.assertEqual(jobs.read_job(directory)["handback_pending"], "end")
+        watch.seat_write(SEAT, usage_wait=None)
         self.screen, self.rule = "working", "working.spinner"
         jobs.deliver_job_handbacks(self.logs.append)
         with redirect_stdout(io.StringIO()) as out:
@@ -190,7 +202,7 @@ class NoReplay(Sandbox):
         self.assertIn("hand-back waiting: its seat is not at its prompt", out.getvalue())
         self.screen, self.rule = "at_prompt", "prompt.composer"
         jobs.deliver_job_handbacks(self.logs.append)
-        self.assertEqual(self.typed, [(SEAT, "end")])
+        self.assertEqual(self.typed, [("beta", "other result"), (SEAT, "end")])
 
     def test_a_reboot_leaves_a_seat_the_owner_closed_closed(self):
         # A pause script ends a seat and leaves its record: after a reboot the tick brings

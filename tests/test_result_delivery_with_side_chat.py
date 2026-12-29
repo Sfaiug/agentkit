@@ -161,6 +161,20 @@ class SideChat(MainResult):
             self.overloaded = False
             self.told_once(send, mark, told)
 
+    def test_a_job_distinguishes_a_refused_offer_from_one_awaiting_confirmation(self):
+        self.pane = (REPO / "tests/fixtures/codex-suggestion-pane.txt").read_text()
+        send, mark, told = self.job_result()
+        self.starts = False
+        for self.overloaded, why in ((True, "its seat has not accepted the result yet"),
+                                     (False, "awaiting confirmation of the queued result")):
+            send()
+            send()
+            self.assertEqual(jobs.handback_reason(jobs.read_job(config.JOBS / "job-acme")), why)
+            self.assertEqual((bool(mark()), told()), (not self.overloaded, False))
+        self.starts = True
+        send()
+        self.assertEqual((self.queued, told()), (["main"], True))
+
     def test_a_line_main_never_got_is_sent_once_more(self):
         for caller in self.run_ending, self.interruption, self.job_result, self.wait_end, self.owed:
             watch.time.time.return_value, self.lost, self.starts = 10000, True, False
