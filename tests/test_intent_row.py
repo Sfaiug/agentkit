@@ -100,8 +100,10 @@ class IntentRow(Sandbox):
 
     def test_a_request_made_on_a_question_card_starts_there(self):
         self.harness.picked = [(None, "c1"), (100.0, "c1"), (900.0, "c1")]
+        history.owner_time("answered", 100, 90, session="fix-api")
         self.done("fix-api", 300.0)
-        self.assertEqual([done[:2] for done in history.dones(0, NOW)], [(300.0, 100.0)])
+        self.assertEqual(history.owner(0, NOW), [(100, "answered", 90)])
+        self.assertEqual(history.dones(0, NOW), [(300, 100, None, 0)])
 
     def test_a_record_that_is_there_and_cannot_be_read_leaves_the_start_unknown(self):
         self.harness.picked, self.harness.user_messages = [(100.0, "c1")], Mock(side_effect=PermissionError)
@@ -149,7 +151,7 @@ class IntentRow(Sandbox):
                                         ("c3", NOW - HOUR, None)):
             history.done(f"claude:{conversation}", at, began)
         for conversation, at, kind, hours in (
-                ("c1", NOW - 11 * HOUR, "answered", .4),  # both ends of the intent count
+                ("c1", NOW - 10.6 * HOUR, "answered", 1),  # only .4 hours since began
                 ("c1", NOW - HOUR, "answered", .6),
                 ("c2", NOW - WEEK - 3 * HOUR, "answered", 11.8),
                 ("c1", NOW - 2 * WEEK - HOUR, "answered", 10),  # before the board's window

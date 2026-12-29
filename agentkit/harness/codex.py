@@ -534,16 +534,16 @@ def owner(record, cwd, conversation, *, files_only=False):
         return once((_read, conversation, *paths), lambda: _read(paths, conversation))
     # Closing the seat can remove both its sessions link and its launch receipt.
     return once((owner, conversation, saved_transcript(record), path_for(record)),
-                lambda: _read(read_by(record, cwd, conversation), conversation, True))
+                lambda: _read(read_by(record, cwd, conversation), conversation))
 
 
-def _read(paths, conversation, strict=False):
-    from . import objects, turn
-    opened, asked, holding = False, {}, (b"",) if strict else HOLDING
+def _read(paths, conversation):
+    from . import checking_lines, objects, turn
+    opened, asked = False, {}
     def rows(path):
         nonlocal opened
         with contextlib.suppress(FileNotFoundError):
-            yield from lines(objects(path, check_lines=strict, holding=holding), conversation, asked)
+            yield from lines(objects(path, holding=HOLDING), conversation, asked)
             opened = True
     messages, answered, exchange, stood = [], [], [], None
     for path in paths:
@@ -551,7 +551,7 @@ def _read(paths, conversation, strict=False):
             if kept:
                 messages.append(kept)
             if one := turn(entry, prompt, answer):
-                if strict and one["who"] == "user" and not kept:
+                if one["who"] == "user" and not kept and checking_lines():
                     raise ValueError(f"{path}:{number}: invalid user message timestamp")
                 exchange.append(one)
             for card in card_answers(entry, calls, kept, replies):
@@ -728,7 +728,8 @@ def error(record, cwd, conversation):
 
 def _continued(path, thread, *, newer=False):
     """(mtime_ns, path) of each continuation rollout of `thread`, or only those newer than `path`."""
-    from glob import escape, iglob
+    from glob import escape
+    from . import lstat, matching
 
     pair = "[0-9][0-9]"
     date = f"{pair}{pair}/{pair}/{pair}"
@@ -741,14 +742,10 @@ def _continued(path, thread, *, newer=False):
         info = path.stat() if newer else None
         if info and stat.S_ISREG(info.st_mode):
             saved = info.st_mtime_ns
-    # Unlike Path.glob on 3.11, iglob skips a day removed during the scan.
-    root = path.parents[3]
-    for name in iglob(pattern, root_dir=root):
-        candidate = root / name
-        with contextlib.suppress(OSError):
-            info = candidate.lstat()
-            if stat.S_ISREG(info.st_mode) and (saved is None or info.st_mtime_ns > saved):
-                yield info.st_mtime_ns, candidate
+    for candidate in matching(path.parents[3], pattern):
+        info = lstat(candidate)
+        if info and stat.S_ISREG(info.st_mode) and (saved is None or info.st_mtime_ns > saved):
+            yield info.st_mtime_ns, candidate
 
 
 BAD_HEADER = ValueError, RecursionError, KeyError, TypeError, AttributeError

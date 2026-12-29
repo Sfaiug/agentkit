@@ -402,7 +402,7 @@ def _read(names):
     """(`said`, `compacted`, `user_messages`, `answers`, the lines still in its queue) of the
     transcript under the first of `names` there (`read_by`), from one pass over it: the only one
     in `harness.one_read`."""
-    from . import entries, moment, once, turn, user_message
+    from . import checking_lines, entries, moment, once, turn, user_message
 
     def parse():
         exchange, summary, messages, answered, cards, queue = [], None, [], [], set(), []
@@ -426,7 +426,7 @@ def _read(names):
         text, at, then = summary or (None, None, 0)
         stood = isinstance(text, str) and text.strip() and at is not None
         return exchange, (text, at, exchange[then:]) if stood else None, messages, answered, queue
-    return once((_read, *(names or ())), parse)
+    return once((_read, checking_lines(), *(names or ())), parse)
 
 
 def _answered(entry, content, cards):

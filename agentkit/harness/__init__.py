@@ -24,6 +24,7 @@ import contextlib
 import contextvars
 import errno
 import fcntl
+import fnmatch
 import functools
 import importlib
 import json
@@ -258,6 +259,35 @@ def unread(exc):
         raise exc
 
 
+def lstat(path):
+    """Like a reader's open, distinguish a missing name from a failed lookup."""
+    try:
+        return path.lstat()
+    except OSError as exc:
+        unread(exc)
+
+
+def matching(root, pattern):
+    """Transcript paths matching a pattern. The standard glob hides directory read errors."""
+    if not any(char in pattern for char in "*?["):
+        path = root / pattern
+        if lstat(path):
+            yield path
+        return
+    part, _, rest = pattern.partition("/")
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not fnmatch.fnmatchcase(entry.name, part):
+                    continue
+                if not rest:
+                    yield Path(entry.path)
+                elif entry.is_dir():
+                    yield from matching(Path(entry.path), rest)
+    except OSError as exc:
+        unread(exc)
+
+
 def one_reading():
     """Whether this is inside `one_read`, where one parse of a record serves every reader."""
     return _READ.get() is not None
@@ -297,8 +327,8 @@ def _opened(path):
 
 def entries(path, holding=(b"",), lacking=()):
     """Complete JSON objects in a growing record, by its first name there (`_opened`); an
-    unfinished last line can wait.  Only lines `holding` one of those and `lacking` each of these
-    are parsed: most of the time a long record takes to read."""
+    unfinished last line can wait.  Outside strict checks, parse only lines containing one
+    of `holding` and none of `lacking`. Parsing takes most of the time on a long record."""
     if not path:
         return
     try:
@@ -354,13 +384,14 @@ def input_receipt(name, sent):
         os.close(fd)
 
 
-def objects(path, *, check_lines=False, holding=(b"",), lacking=()):
+def objects(path, *, holding=(b"",), lacking=()):
     """`entries`, but FileNotFoundError where none of the record's names is there.
-    With `check_lines`, every finished line must hold a JSON object."""
+    When checking lines, even a damaged filter word must not hide a broken record."""
+    check_lines = checking_lines()
     with _opened(path) as fh:
         for number, line in enumerate(fh, 1):
-            if (not any(map(line.__contains__, holding))
-                    or any(map(line.__contains__, lacking))):
+            if not check_lines and (not any(map(line.__contains__, holding))
+                                    or any(map(line.__contains__, lacking))):
                 continue
             try:
                 entry = json.loads(line)

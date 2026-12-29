@@ -305,15 +305,10 @@ def answered(path, read):
 def owner_words(name, seats):
     """The owner's words to seat `name` in its conversations `seats`, oldest first, as (when, the
     words, the file showing them, the one of `seats` they were said in): each message they wrote
-    it and each answer they gave on its question cards.  A message that replies to a card
-    (`replies`) counts only as those answers: its text repeats the seat's question as if the
-    owner had said it."""
-    return sorted([*((message["at"], message["text"], message["text"], seat)
-                     for seat in seats for message in notify.owner_messages(name, seat)
-                     if "replies" not in message),
-                   *((answer["at"], answer["answer"], card(answer), seat)
-                     for seat in seats for answer in seat[0].answers(*seat[1:]))],
-                  key=lambda said: said[0])
+    it and each answer they gave on its question cards."""
+    return sorted(((item["at"], item["answer"], card(item), seat) if "answer" in item else
+                   (item["at"], item["text"], item["text"], seat)
+                   for seat, item in notify.owner_inputs(name, seats)), key=lambda said: said[0])
 
 
 def normalized(text):

@@ -725,9 +725,8 @@ def _session_rows(conversation, query=_SESSION_QUERY, *, source=False):
     read, complete = [], True
     for _, held in itertools.groupby(found, lambda row: row[0]):    # a row per part of a message
         _, kind, created, data, _ = (held := list(held))[0]
-        try:
-            message = _part(data) if kind == "compaction" else json.loads(data)
-        except (TypeError, ValueError):
+        message = _part(data)
+        if message is None:
             complete = False
             continue
         if not isinstance(message, dict):
@@ -748,11 +747,17 @@ def _session_rows(conversation, query=_SESSION_QUERY, *, source=False):
 
 
 def _part(stored):
-    """That part as `session_part` keeps it, else None: none kept, no UTF-8, nested too deep."""
+    """A message or part as OpenCode keeps it. A damaged row can hide a prompt or card."""
+    from . import checking_lines
     try:
-        return json.loads(stored)
-    except (TypeError, ValueError, RecursionError):
+        value = json.loads(stored)
+    except (TypeError, ValueError, RecursionError) as exc:
+        if checking_lines():
+            raise ValueError(f"unreadable message or part: {exc}") from exc
         return None
+    if not isinstance(value, dict) and checking_lines():
+        raise ValueError("expected a message or part object")
+    return value
 
 
 def messages(conversation, query=_SESSION_QUERY):

@@ -40,7 +40,7 @@ class Said(unittest.TestCase):
                         patch.object(config, "HOME", self.home / ".agentkit")):
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ("XDG_DATA_HOME", "GROK_HOME"):
+        for name in ("XDG_DATA_HOME", "GROK_HOME", "OPENCODE_DB"):
             os.environ.pop(name, None)     # patch.dict puts them back
 
     def place(self, fixture, path):
@@ -51,11 +51,13 @@ class Said(unittest.TestCase):
         else:
             shutil.copy(FIXTURES / fixture, path)
 
-    def test_each_harness_gives_the_turns_and_nothing_else(self):
+    def stores(self):
         token = "0" * 32
         rollout = self.home / ".codex/sessions/2026/10/20/rollout-2026-10-20T10-00-00-thread.jsonl"
-        later = rollout.with_name("rollout-2026-10-20T11-00-00-thread_1.jsonl")
-        stores = {
+        config.STATE.mkdir(parents=True)
+        (config.STATE / f"codex-launch-{token}.json").write_text(json.dumps(
+            {"launch": token, "event": {"transcript_path": str(rollout)}}))
+        return {
             "claude": ("said-claude.jsonl", {"cwd": CWD, "account": "default"}, "c0ffee",
                        claude.transcript_path({"cwd": CWD}, "c0ffee")),
             "codex": ("said-codex.jsonl", {"codex_launch": token}, "thread", rollout),
@@ -69,9 +71,11 @@ class Said(unittest.TestCase):
             "antigravity": ("said-antigravity.sql", {}, "a1",
                             self.home / ".gemini/antigravity-cli/conversations/a1.db"),
         }
-        config.STATE.mkdir(parents=True)
-        (config.STATE / f"codex-launch-{token}.json").write_text(json.dumps(
-            {"launch": token, "event": {"transcript_path": str(rollout)}}))
+
+    def test_each_harness_gives_the_turns_and_nothing_else(self):
+        stores = self.stores()
+        rollout = stores["codex"][-1]
+        later = rollout.with_name("rollout-2026-10-20T11-00-00-thread_1.jsonl")
         for name, (fixture, record, conversation, path) in stores.items():
             with self.subTest(name):
                 plugin = harness.load(name)
@@ -88,6 +92,47 @@ class Said(unittest.TestCase):
                     plugin.raw(notify.left({"cwd": CWD, **record}, name, conversation)[-1]),
                     {"codex": [str(rollout), str(later)],
                      "opencode": [f"{path} (session {conversation})"]}.get(name, [str(path)]))
+
+    def test_a_damaged_record_is_not_silence(self):
+        stores = self.stores()
+        for name in ("claude", "codex", "grokbuild", "muse", "opencode"):
+            with self.subTest(name):
+                fixture, record, conversation, path = stores[name]
+                plugin = harness.load(name)
+                self.place(fixture, path)
+                with harness.strictly():
+                    self.assertTrue(plugin.user_messages(record, CWD, conversation))
+                if name == "opencode":
+                    with closing(sqlite3.connect(path)) as db, db:
+                        db.execute("UPDATE session_message SET data = '{' WHERE type = 'user'")
+                else:
+                    with path.open("a") as out:
+                        out.write("{")
+                    with harness.strictly():
+                        self.assertTrue(plugin.user_messages(record, CWD, conversation))
+                    with path.open("a") as out:
+                        out.write("\n")
+                with harness.strictly(), self.assertRaises(ValueError):
+                    plugin.user_messages(record, CWD, conversation)
+
+    def test_a_failed_lookup_is_not_a_missing_transcript(self):
+        stores = self.stores()
+        for name, folder in (("muse", stores["muse"][-1].parent),
+                             ("codex", stores["codex"][-1].parent.with_name("21")),
+                             ("grokbuild", self.home / ".grok-second")):
+            with self.subTest(name):
+                _, record, conversation, _ = stores[name]
+                plugin = harness.load(name)
+                record["account"] = "second"
+                folder.mkdir(parents=True)
+                with harness.strictly():
+                    self.assertEqual(plugin.user_messages(record, CWD, conversation), [])
+                folder.chmod(0)
+                try:
+                    with harness.strictly(), self.assertRaises(PermissionError):
+                        plugin.user_messages(record, CWD, conversation)
+                finally:
+                    folder.chmod(0o700)
 
 
 if __name__ == "__main__":

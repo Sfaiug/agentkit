@@ -2212,6 +2212,18 @@ def conversations_of(name, proof=None):
     return [one for at, one in enumerate(every) if named[at] not in named[at + 1:]]
 
 
+def owner_inputs(name, seats):
+    """The owner's messages, then card answers, each with its conversation. A native reply
+    repeats the seat's question, so only its validated answers count as the owner's words."""
+    for seat in seats:
+        for message in owner_messages(name, seat):
+            if "replies" not in message:
+                yield seat, message
+    for seat in seats:
+        for answer in seat[0].answers(*seat[1:]):
+            yield seat, answer
+
+
 def owner_said(name, seat=None):
     """When the owner wrote each of their messages in that seat's conversation, oldest first:
     `user_messages` leaves ak's own lines out; none where it cannot be read."""
@@ -2250,11 +2262,11 @@ def _intent(name, done_at):
     receipt = key(current)
     try:
         with harness.strictly():
-            asked = {key(seat): [at for at in (*owner_said(name, seat), *(
-                card["at"] for card in seat[0].answers(*seat[1:]))) if at is not None and at <= done_at]
-                     for seat in conversations_of(name)}
+            seats = conversations_of(name)
+            times = [at for _, item in owner_inputs(name, seats)
+                     if (at := item["at"]) is not None and at <= done_at]
     except (OSError, ValueError, config.Error):
-        asked = {}
+        times = []
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
@@ -2262,12 +2274,11 @@ def _intent(name, done_at):
     ticked = plan.outcomes(name, runs=False)
     work = hashlib.sha256(json.dumps([ticked, merged]).encode()).hexdigest()
     began = None
-    if receipt in asked and any(asked.values()):
-        known = [history.last_done(conversation) for conversation in asked]
+    if times and receipt in map(key, seats):
+        known = [history.last_done(key(seat)) for seat in seats]
         if None in known:
             return
         last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
-        times = itertools.chain.from_iterable(asked.values())
         began = min((at for at in times if last is None or at > last), default=None)
         if work == then or (last is None and began < since):
             began = None

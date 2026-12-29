@@ -372,7 +372,8 @@ def sessions():
 
 def session_logs(session):
     """Where Muse logs that session: its session.jsonl, in its folder."""
-    return sorted(sessions().glob(f"*/*/*/{session}/session.jsonl"))
+    from . import matching
+    return sorted(matching(sessions(), f"*/*/*/{session}/session.jsonl"))
 
 
 def conversation_stores():

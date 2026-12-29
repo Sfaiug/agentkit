@@ -86,6 +86,7 @@ def session_dir(cwd, conversation, account=None):
     """Where the login `account` keeps `conversation` for `cwd`: a named login reads its own
     sessions/ where one exists, else the usual one its launch links there (`share`); the usual
     login reads `$GROK_HOME` or `~/.grok`."""
+    from . import lstat
     home, env = Path.home(), os.environ.get("GROK_HOME")
     named = config.account_env(account)[config.ACCOUNT_ENV]
     if isinstance(named, str) and named:
@@ -93,7 +94,7 @@ def session_dir(cwd, conversation, account=None):
         # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
         usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
                  else Path(env or home / ".grok"))
-        root = own if os.path.lexists(own) else usual / "sessions"
+        root = own if lstat(own) else usual / "sessions"
     else:
         root = Path(env or home / ".grok") / "sessions"
     return root / quote(str(cwd), safe="") / str(conversation)

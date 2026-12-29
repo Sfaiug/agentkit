@@ -1662,8 +1662,9 @@ def dones(since, until):
     `live` is the last of its runs' moments verified live by `until` (`delivery_latency.PROVEN`)
     once every run has ended (`record.ENDED`) by `until`, at least one passed and every pass is
     verified.  Otherwise it is None, as in a history keeping no done runs, merges or probes.
-    `answered` sums that conversation's answered waits between began and done, zero
-    with none, None before owner rows named conversations. None where the database cannot answer."""
+    For waits answered in that conversation by done, `answered` sums only the time since
+    `began`. Zero with none, None before owner rows named conversations. None where the
+    database cannot answer."""
     from . import delivery_latency
     try:
         with _LOCK:
@@ -1683,7 +1684,8 @@ def dones(since, until):
                          "FROM done_runs LEFT JOIN runs AS attempts USING (run_id) "
                          "WHERE at BETWEEN :since AND :now LIMIT -1 OFFSET 0) GROUP BY conversation, at"
                          if proven else "SELECT NULL AS conversation, NULL AS at, NULL AS live")
-                answers = ("(SELECT COALESCE(SUM(waited), 0) FROM owner WHERE kind = 'answered' "
+                answers = ("(SELECT COALESCE(SUM(MIN(waited, owner.at - dones.began)), 0) "
+                           "FROM owner WHERE kind = 'answered' "
                            "AND owner.conversation = dones.conversation "
                            "AND owner.at >= dones.began AND owner.at <= dones.at)"
                            if "conversation" in {row[1] for row in connection.execute("PRAGMA table_info(owner)")}

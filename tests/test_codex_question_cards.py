@@ -10,7 +10,7 @@ from errno import ENOSPC
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, notify, orch, questions, watch
+from agentkit import config, history, notify, orch, questions, watch
 from agentkit.harness import codex
 
 SEAT = 'acme-card'
@@ -200,6 +200,9 @@ class CodexQuestionCards(Sandbox):
         self.stopped()
         self.assertFalse(notify.answer_written(SEAT))
         self.assertEqual(questions.pending(SEAT), TEXTS)
+        with notify.session_lock(SEAT):
+            notify._intent(SEAT, 10002)
+        self.assertEqual(history.dones(0, 10002), [(10002, None, None, 0)])
 
     def test_an_unclosed_reply_answers_nothing(self):
         self.ask()
