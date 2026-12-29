@@ -751,6 +751,8 @@ class SuitePieces(unittest.TestCase):
             (["file"], ["file", "file::a", "file::b"], ["file::b"], [], "file::a"),
             (["file"], ["file#a"], [], [], "file#a"),
             (["a", "b"], ["a"], [], ["a"], "a"),
+            (["file"], ["file"], ["file::b"], ["file::a"], "file::a"),
+            (["file"], ["file"], [], ["file#a"], "file#a"),
         ]
         for first, early_ran, early_failed, reported, later in cases:
             with self.subTest(ran=early_ran, reported=reported):
@@ -764,8 +766,8 @@ class SuitePieces(unittest.TestCase):
                     elif only and calls.count(only) == 1:
                         ran.extend(early_ran)
                         failed.extend(early_failed)
-                        if reported:
-                            flaky.extend(reported)
+                        flaky.extend(reported)
+                        if reported and not failed:
                             return 2, "setup failed", False
                     elif only:
                         ran.append(later)

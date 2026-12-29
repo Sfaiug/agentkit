@@ -4114,8 +4114,10 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     # A partial repeat still proves passes for the tests it ran, even
                     # when it cannot confirm failures and the ordinary repeat is due.
                     if only and not killed and ran_to_end(code):
-                        passes = {test: piece for test in ran if _in_tests(test, only)
-                                  and (not code or tests or test in reported)
+                        # AK_FLAKY can name a case where AK_RAN names its file. On an
+                        # unnamed failure only those explicit passes are known.
+                        candidates = reported if code and not tests else ran + reported
+                        passes = {test: piece for test in candidates if _in_tests(test, only)
                                   and not _shown_run([test], [test], tests)}
                         with writing:
                             if code and not discard:
@@ -4613,19 +4615,20 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                             # hanging, decided it already
                             code, piece, killed, tests, ran = hung
                             break
-                        # Only tests named in `AK_RAN` actually passed alone: a runner may skip
-                        # an unknown or unloadable name and exit 0 (`unnamed`).
+                        # A file's pass covers its cases. One case passing cannot
+                        # explain the file's failure or supply its comparison log.
                         logs = passed_alone.copy()
-                        ran_alone = _shown_run(only, only, logs)
+                        ran_alone = {test: log for test in only for name, log in logs.items()
+                                     if _in_tests(test, [name])}
                         if ran_alone:
                             # passing alone, they failed, then passed, whatever the piece does next
-                            reruns = dict.fromkeys(logs[test] for test in ran_alone)
+                            reruns = dict.fromkeys(ran_alone.values())
                             flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                        (path.read_bytes() for path in reruns),
                                                        activity, run_dir, log, how))
                             passed = ran_alone
                         # one it did not run alone may fail there too: no go after the next
-                        only, left = None, 0 if steady(only) else left - 1
+                        only, left = None, left - 1 if len(ran_alone) == len(only) else 0
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended

@@ -122,18 +122,18 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
 
     def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
         parent = NAMED[0].split("::")[0]
-        for reported in ([], [parent]):
-            with self.subTest(reported=reported):
+        for selected, reported in ((NAMED[0], []), (NAMED[0], [parent]), (parent, NAMED[:1])):
+            with self.subTest(selected=selected, reported=reported):
                 def piece(shard, only, failed):
                     if only is not None or shard == "2/2":
                         return 0
-                    failed.append(NAMED[0])
+                    failed.append(selected)
                     return 1
 
                 flaky = []
                 code, text, killed, retries = self.suite(piece, ran_on_only=reported, flaky=flaky)
                 self.assertEqual((code, killed), (1, False))
-                self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
+                self.assertEqual(retries, [("1/1", [selected]), ("1/2", None)])
                 self.assertEqual(flaky, [])
                 self.assertNotIn("failed tests passed run alone", text)
                 self.assertNotIn("flaky: ", text)
