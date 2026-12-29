@@ -476,19 +476,24 @@ def _copy(alias, home, copied, stamp, began):
 
 def _branches(alias):
     """Keep records outside git until their commits cross.  No index crosses: staged objects
-    may be on no branch.  Let fetch pack here as only a home runs `gc.pack_repositories`."""
+    may be on no branch.  Let fetch pack here as only a home runs `gc.pack_repositories`.
+    A home where no run or move has made ak's repository yet has none to cross: its folder, asked
+    for from the one above, is then missing from the records and no failure."""
     own = versions.repository()
-    records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", "--include=/worktrees/",
-               f"--exclude=/worktrees/{'[0-9a-f]' * 12}.*/",
-               "--include=/worktrees/*/",
-               *(f"--include=/worktrees/*/{name}" for name in ("HEAD", "gitdir", "commondir")),
-               "--exclude=*", f"{alias}:{own}/", f"{config.TMP / FOLDER}/"]
+    trees = f"/{own.name}/worktrees/"
+    records = ["rsync", "-rc", "--delete", f"--timeout={TIMEOUT}", f"--include=/{own.name}/",
+               f"--include={trees}", f"--exclude={trees}{'[0-9a-f]' * 12}.*/",
+               f"--include={trees}*/",
+               *(f"--include={trees}*/{name}" for name in ("HEAD", "gitdir", "commondir")),
+               "--exclude=*", f"{alias}:{own.parent}/", f"{config.TMP / FOLDER}/"]
     fetch = ["git", "-C", str(own), "-c", "gc.auto=6700", "-c", "maintenance.auto=true",
              "-c", "gc.autoDetach=false", "fetch", "--quiet", "--prune", "--no-tags",
              "--no-write-fetch-head", f"{alias}:{own}", f"+refs/heads/*:{BRANCHES}/*"]
     try:
         if why := _rsync(records, None):
             return why
+        if not (config.TMP / FOLDER / own.name).is_dir():
+            return None
         if not own.is_dir():
             with versions.holding():
                 if why := versions.adopt(update.agentkit_dir()):
@@ -532,7 +537,7 @@ def _checkouts():
                 continue
         restored.add(branch)
 
-    for saved in (config.TMP / FOLDER / "worktrees").glob("*"):
+    for saved in (config.TMP / FOLDER / own.name / "worktrees").glob("*"):
         with contextlib.suppress(OSError, ValueError):
             local = own / "worktrees" / saved.name / "gitdir"
             if copied((saved / "gitdir").read_text().strip()) and (
