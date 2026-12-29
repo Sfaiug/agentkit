@@ -50,6 +50,13 @@ class DisputeIdentity(unittest.TestCase):
         self.assertEqual(dispute["path"], "settings.py")
         self.assertEqual(prompts.disputed_proofs(findings, [dispute]), {hand_in.site_proof(findings[0])})
 
+        # Re-filing mode at the resolved path, or on another replacement line,
+        # still only repeats an undisputed proof.
+        for path, line in (("settings.py", 2), ("api.py", 3)):
+            target = dict(dispute, path=path, lines=[2, 3])
+            mode = dict(findings[1], kind="finding", path=path, line=line)
+            self.assertEqual(list(hand_in.dispute_answers([target], [mode], findings).values()), [None])
+
     def test_select_dispute(self):
         findings = [
             {"kind": "finding", "path": "api.py", "line": 2, "what": "flag is wrong",
@@ -116,6 +123,30 @@ class DisputeIdentity(unittest.TestCase):
             self.assertEqual(helped.returncode, 0, helped.stderr)
             self.assertIn("PATH:LINE@N", helped.stdout)
 
+    def test_a_concession_cannot_transfer_an_earlier_uphold_after_handover(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.py").write_text("mode = 0; flag = 0\n")
+            reports = [gate.finding("api.py:1", what, "exit 1") for what in ("wrong mode", "wrong flag")]
+            earlier = [dict(hand_in.checked(args, root), line=i) for i, args in enumerate(reports, 1)]
+            disputes = [dict(row, kind="dispute", finding=row, lines=[1]) for row in earlier]
+            listed = root / "earlier.json"
+            moved = [dict(row, line=1) for row in earlier]
+            for command in ("exit 1", "exit 2"):
+                listed.write_text(json.dumps(moved + disputes))
+                channel = hand_in.start(root, root, findings=listed)
+                mode = [*reports[0][:-1], command]
+                self.assertEqual(cli(root, channel, *mode).returncode, 0)
+                listed.write_text(json.dumps(moved + disputes[::-1]))
+                channel = hand_in.start(root, root, previous=channel, findings=listed)
+                self.assertEqual(cli(root, channel, "concede", "api.py:1", "Mode is right").returncode, 0)
+                refused = cli(root, channel, "done")
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertIn("api.py:2 - wrong flag", refused.stderr)
+                self.assertEqual(cli(root, channel, *reports[1]).returncode, 0)
+                self.assertEqual(cli(root, channel, "done").returncode, 0)
+                self.assertEqual(len(set(map(hand_in.site_proof, hand_in.read(channel).findings))), 2)
+
     def test_explicit_concession_beats_overlapping_finding_in_either_order(self):
         dispute = {"path": "api.py", "line": 2, "lines": [2, 3]}
         other = {"path": "api.py", "line": 5, "lines": [5]}
@@ -129,6 +160,7 @@ class DisputeIdentity(unittest.TestCase):
         # A concession carried over from a site-only header needs a unique target.
         flag, mode = [dict(dispute, finding=row) for row in (same_line, replaced)]
         self.assertEqual(list(hand_in.dispute_answers([flag], [concede]).values()), [concede])
+        self.assertEqual(list(hand_in.dispute_answers([dispute, dispute], [concede]).values()), [concede])
         self.assertEqual(list(hand_in.dispute_answers([flag, mode], [concede]).values()), [None, None])
 
 
@@ -189,6 +221,14 @@ class DisputedProof(unittest.TestCase):
         self.assertNotIn("flag is wrong - disputed", prompt)
         [conceded] = self.lp.state["disputes"]
         self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag needs fixed mode"), conceded)
+
+    def test_upholding_mode_does_not_replace_the_undisputed_flag_replay(self):
+        mode = gate.finding("api.py:1", "wrong mode", self.never)
+        self.assertEqual(self.review(mode, gate.finding("api.py:2", "wrong flag", self.never)), "FAIL")
+        self.dispute("api.py", 1, "wrong mode", "true")
+        self.write('mode = "branch"; flag = "branch"\nextra = 1\n', "Combine the settings")
+        self.assertEqual(self.review(mode), "FAIL")
+        self.assertEqual([row["what"] for row in prompts.earlier_findings(self.lp)], ["wrong mode", "wrong flag"])
 
     def test_two_replays_on_one_line_keep_separate_answers_even_with_one_command(self):
         self.assertEqual(self.review(gate.finding("api.py:1", "wrong mode", self.never),

@@ -869,7 +869,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                 lp.log(f"Dropped follow-up {row['path']}:{row['line']}: {reason}")
         records.append(row if row["kind"] == was else {**row, "handed": was})
     if replayed:
-        handed = [row for row in records if isinstance(row.get("evidence"), dict)]
+        # A finding upholding a dispute cannot also replace an undisputed replay.
+        handed = [row for row in records if row["kind"] == "finding" and "upholds" not in row]
         extra = []
         for index, (row, now, failing) in enumerate(replayed, 1):
             # where the fix left its line, whatever base has there: git's diff tells neither a
@@ -886,7 +887,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             # weighed to block, is this finding upheld, and ak adds no copy beside it;
             # anywhere else, or weighed down to a note or a follow-up, it is the reviewer's
             # words, and ak's own copy stands beside them
-            if any(each["evidence"].get("run") == now["run"] and each["kind"] == "finding"
+            if any(each["evidence"].get("run") == now["run"]
                    and each["path"] == row["path"] and each["line"] in sites for each in handed):
                 continue
             # A rewrite can put separate findings with the same command on one line.

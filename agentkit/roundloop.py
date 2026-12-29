@@ -1975,7 +1975,7 @@ def _review(lp, summary, ok, dw_log, preface, record, checks_stack, start_check,
                        "what": row["what"], "finding": row["finding"],
                        "lines": list(prompts.moved_lines(lp, row["path"], row["line"], delta,
                                                         identity.get("head_sha"))[0])}
-                      for row in {hand_in.disputed(row): row for row in disputes.disputes}.values()]
+                      for row in hand_in.distinct_disputes(disputes.disputes)]
     if listed_rows or handed_disputes:
         listed = lp.round_dir / "earlier.json"
         listed.parent.mkdir(parents=True, exist_ok=True)

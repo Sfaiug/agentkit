@@ -301,7 +301,7 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
               else review.handed_findings + review.handed_disputes if review else [])
     rows = [{"kind": "turn", "workspace": str(Path(workspace).resolve()), "role": role,
              "findings": [row for row in handed if row["kind"] != "dispute"]}]
-    disputes = [row for row in handed if row["kind"] == "dispute"]
+    disputes = distinct_disputes(row for row in handed if row["kind"] == "dispute")
     if disputes:
         rows[0]["disputes"] = disputes
     if checks is not None:
@@ -352,12 +352,24 @@ def checked_site(site, workspace, quote=None, masked=(), commit=None):
 def site_proof(row):
     """A finding's or follow-up's site and the proof it was handed in with."""
     evidence = row.get("evidence") or {}
-    return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote"), row.get("replay_index")
+    proof = row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
+    # A rewrite can merge sites with the same command. For re-filed findings
+    # and old replays without an index, the saved descriptions distinguish them.
+    if "replay_index" in row:
+        return (*proof, row["replay_index"])
+    if row.get("replayed") or "upholds" in row:
+        return (*proof, row.get("what"), row.get("why"))
+    return proof
 
 
 def disputed(row):
     """The finding a dispute or its answer is about, as handed to the fixer."""
     return site_proof(row.get("finding") or row)
+
+
+def distinct_disputes(rows):
+    """Several pieces of evidence for one finding need one answer."""
+    return list({disputed(row): row for row in rows}.values())
 
 
 def dispute_finding(site, findings, verb="dispute", kind="blocking finding"):
@@ -492,22 +504,32 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
+    evidence = {"run": command} if command else {"quote": flags["--quote"]}
+    row = {"kind": kind, "path": name, "line": line,
+           "what": what, "why": why, "evidence": evidence}
     # A record held already, a predecessor's too, blocks once (`rescope_findings`). A finding
     # upholding a dispute takes the place of a follow-up with its proof (`main`), since only a
     # finding upholds one (`dispute_answers`).
-    upholds = kind == "finding" and "--run" in flags and any(
-        row["path"] == name and line in row["lines"] for row in disputes)
+    upholds = None
+    if kind == "finding" and command and disputes:
+        answers = dispute_answers(disputes, records, findings)
+        upholds = uphold(row, disputes, findings, answers)
     if on_line or (kind == "finding" and "--quote" in flags
                    and str(Path(name).parent) == shared_quote_dir):
         records = (row for row in records if row["kind"] != "finding"
                    or (row["what"], row["why"]) == (what, why))
-    same = name, line, flags.get("--run"), flags.get("--quote"), None
-    if kind != "dispute" and any(site_proof(row) == same and not (
-            upholds and row.get("kind") == "follow-up") for row in records):
+    same = site_proof(row)
+    for old in records:
+        if kind == "dispute" or site_proof(old)[:4] != same:
+            continue
+        if upholds is not None:
+            if old["kind"] == "follow-up":
+                continue
+            # A single check can belong to distinct findings whose lines merged.
+            if upholds[2] == command and (old["what"], old["why"]) != (what, why):
+                continue
         raise config.Error(f"{name}:{line} with that proof is handed in already")
-    if "--quote" in flags:
-        evidence = {"quote": flags["--quote"]}
-    else:
+    if command:
         env = dict(os.environ)
         env.pop(ENV, None)
         env.pop(CONTINUE, None)
@@ -523,58 +545,61 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
             raise config.Error("the command exited 0; write it to fail while the defect exists")
         if kind == "dispute" and result.returncode != 0:
             raise config.Error("a dispute's command must exit 0 to show the behaviour is right")
-        evidence = {"run": flags["--run"], "returncode": result.returncode,
-                    "output": text}
-    row = {"kind": kind, "path": name, "line": line,
-           "what": what, "why": why, "evidence": evidence}
+        evidence.update(returncode=result.returncode, output=text)
     if kind == "follow-up" and "--before" in flags:
         row["before"] = flags["--before"]
     if requirement is not None:
         row["requirement"] = requirement
     if kind == "dispute":
         row["finding"] = finding
+    if upholds is not None:
+        row["upholds"] = list(upholds)
     return row
 
 
-def dispute_answers(disputes, records, handed=()):
-    """A concession stands. A known proof can only uphold its own dispute, even after it
-    was answered. A new proof can uphold any remaining dispute where the fix left it."""
-    def covers(dispute, row):
-        return row["path"] == dispute["path"] and row["line"] in dispute["lines"]
+def uphold(finding, disputes, handed, answers):
+    """Bind the proof to its finding before any later concession or handover."""
+    path, line, command = site_proof(finding)[:3]
+    covered = {disputed(d): d for d in disputes if d["path"] == path and line in d["lines"]}
+    if not covered:
+        return None
+    # The listed line is just one of the replacements. A fixer may also have
+    # disputed through a symlink, leaving the listed findings at the old path.
+    earlier = [row for row in handed if any(
+        row["path"] in (path, key[0]) and row["line"] in d["lines"] for key, d in covered.items())]
+    known = [row for row in earlier if site_proof(row)[2] == command]
+    same = {key: d for key, d in covered.items() if key[2] == command}
+    if known and not same:
+        # An old site-only header can identify a single handed finding.
+        return next((key for key, d in covered.items() if not d.get("finding") and len(earlier) == 1), None)
+    choices = same or covered
+    what = finding.get("what")
+    named = [key for key, d in choices.items() if d.get("what") == what]
+    if not named and any(row.get("what") == what for row in known):
+        return None
+    exact = [key for key in named if (choices[key].get("finding") or {}).get("why") == finding.get("why")]
+    return next((key for key in exact or named or choices if answers[key] is None), None)
 
-    # Old headers and concessions named only a site. Infer a target only if unique.
+
+def dispute_answers(disputes, records, handed=()):
+    """Apply answers in hand-in order. A concession supersedes an uphold without
+    transferring it to another dispute, including on a resumed turn."""
     answers = dict.fromkeys(map(disputed, disputes))
     for row in records:
-        if row["kind"] != "concede":
-            continue
-        key = disputed(row)
-        if not row.get("finding"):
-            matches = [d for d in disputes if (d["path"], d["line"]) == key[:2]]
-            if len(matches) != 1:
-                continue
-            key = disputed(matches[0])
-        if key in answers:
-            answers[key] = row
-
-    known = {site_proof(row)[:3] for row in handed}
-    findings = [row for row in records if row["kind"] == "finding" and "run" in row["evidence"]]
-    for dispute in disputes:
-        key = disputed(dispute)
-        run = key[2]
-        if not dispute.get("finding"):
-            matches = [row for row in handed if covers(dispute, row)]
-            if len(matches) == 1:
-                run = site_proof(matches[0])[2]
-        for row in findings:
-            if covers(dispute, row) and row["evidence"]["run"] == run:
-                known.add(site_proof(row)[:3])
-                if answers[key] is None and row not in answers.values():
-                    answers[key] = row
-
-    fresh = [row for row in findings if site_proof(row)[:3] not in known]
-    for dispute in disputes:
-        if answers[key := disputed(dispute)] is None:
-            answers[key] = next((row for row in fresh if covers(dispute, row) and row not in answers.values()), None)
+        if row["kind"] == "concede":
+            key = disputed(row)
+            if not row.get("finding"):
+                matches = {disputed(d) for d in disputes if (d["path"], d["line"]) == key[:2]}
+                if len(matches) != 1:
+                    continue
+                key, = matches
+            if key in answers:
+                answers[key] = row
+        elif row["kind"] == "finding" and "run" in row["evidence"]:
+            key = (tuple(row["upholds"]) if "upholds" in row else
+                   uphold(row, disputes, handed, answers))
+            if key in answers and answers[key] is None:
+                answers[key] = row
     return answers
 
 
@@ -727,7 +752,7 @@ def main(argv):
                     check_fixer_proofs(rows[0], rows[1:])
             # what `checked` let a finding hand in over a follow-up with its proof, it replaces
             kept = [old for old in rows[1:] if row["kind"] != "finding"
-                    or old.get("kind") != "follow-up" or site_proof(old) != site_proof(row)]
+                    or old.get("kind") != "follow-up" or site_proof(old)[:4] != site_proof(row)[:4]]
             write(channel, [rows[0], *kept, row])
         finally:
             os.close(lock)

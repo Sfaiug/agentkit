@@ -555,6 +555,12 @@ sys.exit(row.get("code", 0))
                 self.assertEqual(self.cli(*args, AK_HAND_IN=fresh).returncode, 0)
             self.assertEqual([r["kind"] for r in hand_in.read(fresh).records], ["finding", "done"])
 
+        # Old headers listed each piece of evidence for the same dispute.
+        hand_in.write(self.file, [dict(self.rows()[0], disputes=[old, old])])
+        hand_in.start(self.root, self.workspace, previous=self.file)
+        self.assertEqual(self.cli("concede", "api.py:2", "The result is correct").returncode, 0)
+        self.assertEqual(self.cli("done").returncode, 0)
+
     def test_run_evidence_and_published_bodies_are_bounded(self):
         command = "for ((i=0; i<3000; i++)); do printf 'evidence line %04d: wrong answer repeated\\n' \"$i\"; done; exit 7"
         result = self.cli("follow-up", "api.py:2", "wrong result", "breaks callers", "--run", command,

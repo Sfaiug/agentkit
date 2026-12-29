@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import hand_in, record, worker
+from agentkit import hand_in, prompts, record, worker
 
 
 class FixerDoneWaitsForItsProofs(unittest.TestCase):
@@ -80,6 +80,18 @@ class FixerDoneWaitsForItsProofs(unittest.TestCase):
         self.assertEqual((result.stderr.count("wrong answer"), (self.workspace / "replayed").exists()), (1, True), result.stderr)
         self.assertEqual(self.cli("dispute", "api.py:1@2", "So is this one.", "--run", "true").returncode, 0)
         self.assertEqual((self.cli("done").returncode, len(hand_in.read(self.file).disputes)), (0, 2))
+
+    def test_a_resumed_fixer_keeps_old_replays_with_one_command_distinct(self):
+        self.findings = [dict(self.finding("exit 1"), what=what, replayed="still failing")
+                         for what in ("wrong mode", "wrong flag")]
+        self.start()
+        self.assertEqual(self.cli("dispute", "api.py:1@1", "Mode is intentional", "--run", "true").returncode, 0)
+        self.start(previous=self.file)
+        refused = self.cli("done")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("api.py:1 - wrong flag", refused.stderr)
+        excluded = prompts.disputed_proofs(self.findings, hand_in.read(self.file).disputes)
+        self.assertNotIn(hand_in.site_proof(self.findings[1]), excluded)
 
     def test_every_undisputed_proof_runs_and_reports_its_last_lines(self):
         self.findings = [self.finding("printf 'start\\n'; seq 1 30; exit 1"),
