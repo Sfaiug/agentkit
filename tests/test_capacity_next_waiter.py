@@ -3,6 +3,7 @@ step before their ordinary poll, bounding extra reads across static lines while 
 polls and accounting unchanged.  Offline: injected clocks, temporary queue and history files, no
 real-time assertions."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -191,13 +192,14 @@ class NextLightweightWaiter(unittest.TestCase):
                                   waited, [str(self.queue)] * opens))
 
     def test_bounded_cheap_probes_for_short_and_long_lines(self):
-        for size, expected_extra in ((2, 4), (5, 10), (12, 10)):
+        timings = ({}, {"last_in": BASE, "took": [0.7]})
+        for (size, expected_extra), timing in itertools.product(((2, 4), (5, 10), (12, 10)), timings):
             line = [f"20990101-00{n:02d}-acme-line{size}" for n in range(size)]
             extra = 0
             for idx in range(1, size):
-                with self.subTest(size=size, place=idx):
+                with self.subTest(size=size, place=idx, timing=timing):
                     run_id, start = line[idx], BASE + 30.0 * idx / size
-                    self.write_queue(start, line, last_in=start, took=[0.7])
+                    self.write_queue(start, line, **timing)
                     counts, heads, connects = [], [], []
                     clock = FakeClock(start, lambda clk, s: (clk.advance(s), self.write_queue(clk.wall, line)))
                     with patch("builtins.open", wraps=open) as opened, \
