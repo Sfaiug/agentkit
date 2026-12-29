@@ -57,6 +57,17 @@ class CodexShadedComposer(unittest.TestCase):
             with self.subTest(footer=name):
                 self.assertEqual(watch.composer_draft("codex", "\n".join(SHADE_EMPTY + footer)), "")
 
+    def test_no_status_row_under_a_shaded_composer_is_read_as_its_draft(self):
+        hints = STATUS_PAIRS[0][1][1]
+        for status in ("gpt-6.1 medium · /home/acme/fix-api", "gpt-6.1 persistent · /home/acme/fix-api",
+                       "Context 94% used", "gpt-6.1 persistent · /home/\n  acme/fix-api"):
+            footer = [f"\x1b[39m\x1b[49m  {status}", hints]
+            with self.subTest(status=status):
+                self.assertEqual(watch.screen_state("codex", "\n".join(SHADE_EMPTY + footer))[:2],
+                                 ("at_prompt", "prompt.suggestion"))
+                self.assertEqual(watch.screen_state("codex", composer("Fix the", "login", footer=footer)),
+                                 ("draft", "prompt.draft", "Fix the login"))
+
     def test_several_row_shaded_draft_reads_whole_without_status_or_hints(self):
         pane = "\n".join(["", SHADE + PAD, f"\x1b[1m›\x1b[0m{SHADE} {DRAFT[0]}{PAD}",
                           f"  {DRAFT[1]}{PAD}", PAD, f"  {DRAFT[2]}{PAD}", PAD, *STATUS_PAIRS[1][1]])
