@@ -26,6 +26,10 @@ _QUOTED = re.compile(
     rb"""([A-Za-z0-9._/*+@~=,-][A-Za-z0-9._/*+@~=, -]{0,254}[A-Za-z0-9._/*+@~=,-])(?=\1)"""
 )
 _NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
+_MODULE_NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
+_MODULE_LINE = re.compile(
+    rb"""^[ \t]*+(?:(?:import|export)[ \t]++([^\r\n]{1,4})|import[*{'"])""", re.MULTILINE)
 
 
 def _relative(path):
@@ -315,20 +319,24 @@ def _stems(changed):
     return {stem: paths[0] for stem, paths in stems.items() if len(paths) == 1 and alike_tests.WORD.fullmatch(stem)}
 
 
-def _reference_paths(edited, readers):
-    for paths, limit in ((edited, MAX_CHANGED), (readers, MAX_OUTPUT)):
-        if not isinstance(paths, list) or len(paths) > limit:
-            return None
-        if not all(isinstance(p, str) and len(p) <= 4096 and suite_maintenance._file(p)
-                   and len(p.encode()) <= 4096 for p in paths):
-            return None
+def _valid_paths(paths, limit, check):
+    try:
+        return (isinstance(paths, list) and len(paths) <= limit
+                and all(isinstance(p, str) and len(p) <= 4096 and check(p)
+                        and len(_GitPath(p).encode()) <= 4096 for p in paths))
+    except UnicodeEncodeError:
+        return False
+
+
+def _reference_paths(edited, readers, edit_check=suite_maintenance._file):
+    if not _valid_paths(edited, MAX_CHANGED, edit_check) or not _valid_paths(readers, MAX_OUTPUT, suite_maintenance._file):
+        return None
     edited = set(edited)
-    readers = [p for p in dict.fromkeys(readers) if p not in edited]
-    return [*edited, *readers], readers, _stems(edited)
+    return edited, [p for p in dict.fromkeys(readers) if p not in edited]
 
 
-def _reference_blobs(checkout, before, after, paths, readers, stems):
-    """Unambiguous edits and unchanged readers, all regular text in both trees."""
+def _reference_blobs(checkout, before, after, targets, readers):
+    """Regular text edits for `targets` and unchanged regular text for `readers` in both trees."""
     if not local_objects._oid(before) or not local_objects._oid(after, len(before)):
         return None
     digest = _empty_tree(before)
@@ -336,9 +344,10 @@ def _reference_blobs(checkout, before, after, paths, readers, stems):
         with local_objects.reader(checkout, digest.name) as (git, matches_format):
             if not matches_format():
                 return None
+            paths = [*targets, *readers]
             old = _lookup(git, digest.hexdigest(), before, paths)
             new = _lookup(git, digest.hexdigest(), after, paths)
-            pairs = {stem: (old[p], new[p]) for stem, p in stems.items() if p in old and p in new}
+            pairs = {p: (old[p], new[p]) for p in targets if p in old and p in new}
             same = {p: old[p] for p in readers if p in old and old[p] == new.get(p)}
             oids = [oid for pair in pairs.values() for oid in pair]
             blobs = _change_blobs(git, oids + list(same.values()), MAX_CHANGE_BYTES)
@@ -348,7 +357,7 @@ def _reference_blobs(checkout, before, after, paths, readers, stems):
         return None
     if blobs is None:
         return None
-    edits = {stem: (stems[stem], blobs[left], blobs[right]) for stem, (left, right) in pairs.items()
+    edits = {p: (blobs[left], blobs[right]) for p, (left, right) in pairs.items()
              if left != right and b"\0" not in blobs[left] and b"\0" not in blobs[right]}
     return edits, {p: blobs[oid] for p, oid in same.items() if b"\0" not in blobs[oid]}
 
@@ -356,15 +365,20 @@ def _reference_blobs(checkout, before, after, paths, readers, stems):
 def removed_references(checkout, before, after, edited, readers):
     """Unchanged readers naming an edited stem and one of its lost identifiers on one line.
     Return paths in proposal order, or None for unavailable or excessive inputs."""
-    paths = _reference_paths(edited, readers)
-    if paths is None or (files := _reference_blobs(checkout, before, after, *paths)) is None:
+    if (paths := _reference_paths(edited, readers)) is None:
         return None
-    edits, same = files
+    edited, readers = paths
+    stems = _stems(edited)
+    if (files := _reference_blobs(checkout, before, after, list(stems.values()), readers)) is None:
+        return None
+    raw_edits, same = files
     lost = {}
-    for stem, (_, left, right) in edits.items():
-        names = set(_NAME.findall(left)) - set(_NAME.findall(right)) - {stem}
-        if names:
-            lost[stem] = names
+    for stem, path in stems.items():
+        if path in raw_edits:
+            left, right = raw_edits[path]
+            names = set(_NAME.findall(left)) - set(_NAME.findall(right)) - {stem}
+            if names:
+                lost[stem] = names
     found, remaining = [], MAX_COMBINATIONS
     for path, blob in same.items():
         for line in blob.split(b"\n"):
@@ -384,14 +398,15 @@ def call_references(checkout, before, after, edited, timed, readers):
     """The sole reader of an edited test covering every distinct module call its peers make."""
     if (paths := _reference_paths(edited, readers)) is None:
         return None
-    _, peers, stems = paths
+    edited, peers = paths
+    stems = _stems(edited)
     if len(peers) < 2 or timed.isdisjoint(stems.values()) or timed.issuperset(stems.values()):
         return []
-    if (files := _reference_blobs(checkout, before, after, *paths)) is None:
+    if (files := _reference_blobs(checkout, before, after, list(stems.values()), peers)) is None:
         return None
-    edits, same = files
-    tests = {stem for stem, (path, _, _) in edits.items() if path in timed}
-    qualifiers = edits.keys() - tests
+    raw_edits, same = files
+    tests = {stem for stem, path in stems.items() if path in raw_edits and path in timed}
+    qualifiers = {stem for stem, path in stems.items() if path in raw_edits and path not in timed}
     if not tests or not qualifiers:
         return []
     calls, remaining = {}, MAX_COMBINATIONS
@@ -412,6 +427,57 @@ def call_references(checkout, before, after, edited, timed, readers):
     union = set().union(*calls.values())
     covering = [path for path, pairs in calls.items() if pairs == union]
     return covering if len(covering) == 1 else []
+
+
+def _spellings(changed):
+    """Map each unique ASCII basename or final-extension-stripped stem to its changed path."""
+    names = defaultdict(list)
+    for path in changed:
+        base = posixpath.basename(path)
+        for name in {base, posixpath.splitext(base)[0]}:
+            raw = name.encode("ascii", "replace")
+            if _MODULE_NAME.fullmatch(raw):
+                names[raw].append(path)
+    return {name: paths[0] for name, paths in names.items() if len(paths) == 1}
+
+
+def _has_module_marker(blob):
+    return any((tail := m[1]) is None or (ch := tail.decode("utf-8", "replace")[:1]) in "$*{'\"" or ch.isidentifier()
+               for m in _MODULE_LINE.finditer(blob))
+
+
+def module_references(checkout, before, after, edited, timed, readers):
+    """The sole unchanged reader quoting an unambiguous basename or stem of an untimed
+    in-place regular text edit that gains its first import or export line."""
+    if (not local_objects._oid(before) or not local_objects._oid(after, len(before))
+            or isinstance(timed, (str, bytes, bytearray)) or not isinstance(timed, Iterable)
+            or (paths := _reference_paths(edited, readers, _relative)) is None):
+        return None
+    priced = set()
+    for count, name in enumerate(timed, 1):
+        if count > MAX_TESTS or not isinstance(name, str):
+            return None
+        priced.add(name)
+    edited, peers = paths
+    spellings = {name: path for name, path in _spellings(edited).items() if path not in priced}
+    if not peers or not spellings:
+        return []
+    targets = list(map(_GitPath, dict.fromkeys(spellings.values())))
+    if (files := _reference_blobs(checkout, before, after, targets, peers)) is None:
+        return None
+    edits, same = files
+    gained = {path for path, (left, right) in edits.items()
+              if not _has_module_marker(left) and _has_module_marker(right)}
+    active = {name for name, path in spellings.items() if path in gained}
+    if not active:
+        return []
+    matched = []
+    for path, blob in same.items():
+        if any(match[2] in active for match in _QUOTED_NAME.finditer(blob)):
+            matched.append(path)
+            if len(matched) > 1:
+                return []
+    return matched
 
 
 def _elsewhere(mentions, changed, matched):

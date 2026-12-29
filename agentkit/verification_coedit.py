@@ -121,6 +121,7 @@ class Edits(NamedTuple):
     in_place: set[str]
     content: list[str]
     unavailable: set[str]
+    edited: list[str] = ()
 
 
 def edits(checkout, before, after):
@@ -130,11 +131,13 @@ def edits(checkout, before, after):
         return None
     with local_objects.reader(checkout, verification_patterns._empty_tree(before).name) as (git, _):
         if (changes := _changes(git, before, after, SECONDS)) is not None:
+            edited = [p for p, entry in changes.items() if _edited(entry)]
             return Edits(
                 in_place={p for p, entry in changes.items() if entry[-1] in (b"M", b"T")},
-                content=[p for p, entry in changes.items() if _edited(entry) and landing_history._label(p)],
+                content=[p for p in edited if landing_history._label(p)],
                 unavailable={p for p, (old, new, *_) in changes.items()
-                             if old not in _REGULAR or new not in _REGULAR})
+                             if old not in _REGULAR or new not in _REGULAR},
+                edited=edited)
 
 
 def _raw_history(raw, base, width):

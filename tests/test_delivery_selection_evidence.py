@@ -390,6 +390,7 @@ class SelectionEvidence(Selection):
         self._commit({"helper.py": "", "bad#1": "", "added.py": "TITLE"}, "change")
         with (patch.object(verification_history, "root") as root,
               patch.object(verification_patterns, "removed_references") as narrow,
+              patch.object(verification_coedit, "matches", return_value=[]),
               patch.object(round_tests, "_ranked", return_value=["limit.py"])):
             for idx, times in enumerate(({"helper.py": 1}, {"helper.py": 1, "./reader.py": 2},
                                          {"./helper.py": 1, "added.py": 1, "bad#1": 1, "reader.py": 2},
@@ -1041,6 +1042,170 @@ class SelectionEvidence(Selection):
         # A shallow checkout lacks the parent its history stops at.
         lost.unlink()
         self.assertIsNone(verification_coedit.matches(self.wt, self.base, {"cost.t": 1}, {"src"}))
+
+    def test_module_matches_reuse_coedits_once_per_receipt_and_read_reviewed_git_objects(self):
+        self._commit({"grid-render.js": "draw()\n", "view.test": "old\n", "pane.test": "read('grid-render')\n",
+                      "other.test": "grid-render\n", "noise.test": "read('grid-renderer')\n",
+                      "edited.test": "read('grid-render')\n", "chmod.test": "read('grid-render')\n",
+                      "alert.t": "pass\n"}, "before")
+        self.base = self.head()
+        os.chmod(self.wt / "chmod.test", 0o755)
+        self._commit({"grid-render.js": "    import {draw} from './paint.mjs'\ndraw()\n",
+                      "view.test": "new\n", "edited.test": "read('grid-render') # changed\n"}, "reviewed")
+        head = self.head()
+        # Move the checkout and corrupt disk copies: module_matches must read base and reviewed Git trees.
+        os.chmod(self.wt / "chmod.test", 0o644)
+        self._commit({"grid-render.js": "draw()\n", "edited.test": "read('grid-render')\n"}, "moved")
+        (self.wt / "pane.test").write_text("wiped on disk\n")
+        self.times = {"view.test": 9, "./pane.test": 3, "other.test": 5, "noise.test": 1,
+                      "edited.test": 4, "chmod.test": 6, "alert.t": 1, "limit.py": round_tests.LONGEST - 1}
+        path = self.round_dir / f"selection-{head}.json"
+        v = verification_patterns
+        with (patch.object(round_tests, "_ranked", return_value=["limit.py"]),
+              patch.object(verification_coedit, "matches", wraps=verification_coedit.matches) as coedit,
+              patch.object(verification_coedit, "edits", wraps=verification_coedit.edits) as edits,
+              patch.object(v, "module_references", wraps=v.module_references) as mods):
+            for waiting_on, reads in ((None, 1), (None, 1), ("alerts", 2), ("alerts", 2)):
+                chosen, saved = self._receipt(head, waiting_on=waiting_on)
+                self.assertEqual(chosen, ["view.test", "limit.py", "alert.t"])
+                self.assertTrue({"./pane.test", "other.test", "noise.test", "edited.test", "chmod.test"}
+                                <= set(saved["coedit_matches"]))
+                self.assertEqual(saved["module_matches"], ["./pane.test"])
+                self.assertEqual((coedit.call_count, edits.call_count, mods.call_count), (reads, reads, reads))
+        path.unlink()
+        without = saved.copy()
+        del without["module_matches"]
+        with patch.object(round_tests, "_ranked", return_value=["limit.py"]):
+            for fail in (Mock(return_value=None), Mock(return_value=[]), Mock(side_effect=RuntimeError)):
+                with patch.object(v, "module_references", fail):
+                    self.assertEqual(self._receipt(head, waiting_on="alerts"),
+                                     (["view.test", "limit.py", "alert.t"], without))
+                path.unlink()
+            for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+                with patch.object(v, "module_references", side_effect=stop):
+                    self.assertRaises(type(stop), self._receipt, head)
+                self.assertFalse(path.exists())
+        # A timed edit (even via normalized alias) is excluded, and an oversized receipt drops module_matches.
+        self.times["./grid-render.js"] = 1
+        with patch.object(round_tests, "_ranked", return_value=["limit.py"]):
+            self.assertNotIn("module_matches", self._receipt(head)[1])
+        del self.times["./grid-render.js"]
+        path.unlink()
+        from agentkit import verification_selection
+        with (patch.object(round_tests, "_ranked", return_value=["limit.py"]),
+              patch.object(verification_selection, "RECEIPT", len(json.dumps(without, sort_keys=True)) + 1)):
+            self.assertEqual(self._receipt(head, waiting_on="alerts")[1], without)
+
+    def test_module_references_match_first_import_or_export_and_unambiguous_quoted_names(self):
+        v = verification_patterns
+        old_src = ("src/grid-render.js", "src/2d.grid-v1.min.js", "src/_util", "src/.hidden.js",
+                   "src/-dash.js", "src/caf\u00e9.js", "src/has space.js", "a/dup.js", "b/dup.js", "b/dup.ts",
+                   "a/mix.js", "b/mix.js.map", "a/bare", "b/bare.js", "fixtures/issue#42/grid-render.js",
+                   "src/timed.js", "src/bin.js")
+        files = {**dict.fromkeys(old_src, "old\n"), "src/raw.js": "old\0\n",
+                 "t_single.t": "read('grid-render')\n", "t_double.t": 'read("2d.grid-v1.min.js")\n',
+                 "t_tick.t": "read(`_util`)\n", "t_stem2.t": "read('2d.grid-v1.min')\n",
+                 "t_adj.t": 'load(""or"grid-render")\n', "t_deep.t": "read('2d.grid-v1')\n",
+                 "t_miss.t": "read('grid-render\") grid-render 'a/grid-render'\n",
+                 "t_badname.t": "read('.hidden') read('-dash') read('caf\u00e9') read('has space')\n",
+                 "t_dup_stem.t": "read('dup')\n", "t_dup_ts.t": "read('dup.ts')\n",
+                 "t_mix_base.t": "read('mix.js')\n", "t_mix_stem.t": "read('mix')\n",
+                 "t_bare.t": "read('bare')\n", "t_bare_js.t": "read('bare.js')\n",
+                 "t_both.t": "read('grid-render'); read(`_util`)\n", "t_bin.t": "read('grid-render')\0\n",
+                 "t_changed.t": "read('grid-render')\n", "t_timed.t": "read('timed')\n"}
+        (self.wt / "t_link.t").symlink_to("t_single.t")
+        self._commit(files, "before")
+        before = self.git(self.wt, "write-tree")
+        self._commit({
+            "src/grid-render.js": "  import {a} from './b'\ndraw()\n",
+            "src/2d.grid-v1.min.js": "\texport const v = 1\n",
+            "src/_util": "import'./side.js'\n", "src/.hidden.js": "import x\n",
+            "src/-dash.js": "import x\n", "src/caf\u00e9.js": "import x\n", "src/has space.js": "import x\n",
+            "a/dup.js": "import x\n", "b/dup.js": "plain\n", "b/dup.ts": "export * from './x'\n",
+            "a/mix.js": "import{x}from'./y'\n", "b/mix.js.map": "plain\n",
+            "a/bare": "import*as x from'./y'\n", "b/bare.js": "import\"./y\"\n",
+            "fixtures/issue#42/grid-render.js": "export const x = 2\n",
+            "src/timed.js": "import x\n", "src/raw.js": "import x\n", "src/bin.js": "import x\0\n",
+            "t_changed.t": "read('grid-render') # edit\n", "t_added.t": "read('grid-render')\n",
+        }, "after")
+        after = self.git(self.wt, "write-tree")
+        probe = lambda ed, rd, timed=set(): v.module_references(self.wt, before, after, ed, timed, rd)
+        noise = ["t_miss.t", "t_bin.t", "t_changed.t", "t_added.t", "t_link.t"]
+        for ed, rd, want in (
+                (["src/grid-render.js"], ["t_single.t", *noise], ["t_single.t"]),
+                (["src/grid-render.js"], ["t_adj.t", *noise], ["t_adj.t"]),
+                (["fixtures/issue#42/grid-render.js"], ["t_single.t"], ["t_single.t"]),
+                (["src/grid-render.js", "fixtures/issue#42/grid-render.js"], ["t_single.t"], []),
+                (["src/2d.grid-v1.min.js"], ["t_double.t", "t_deep.t"], ["t_double.t"]),
+                (["src/2d.grid-v1.min.js"], ["t_double.t", "t_stem2.t"], []),
+                (["src/_util"], ["t_tick.t", *noise], ["t_tick.t"]),
+                (["src/grid-render.js", "src/_util"], ["t_both.t", *noise], ["t_both.t"]),
+                (["src/grid-render.js", "src/_util"], ["t_single.t", "t_tick.t"], []),
+                (["src/.hidden.js", "src/-dash.js", "src/caf\u00e9.js", "src/has space.js"], ["t_badname.t"], []),
+                (["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_stem.t"], []),
+                (["a/dup.js", "b/dup.js", "b/dup.ts"], ["t_dup_ts.t"], ["t_dup_ts.t"]),
+                (["a/mix.js", "b/mix.js.map"], ["t_mix_base.t"], []),
+                (["a/mix.js", "b/mix.js.map"], ["t_mix_stem.t"], ["t_mix_stem.t"]),
+                (["a/bare", "b/bare.js"], ["t_bare.t"], []),
+                (["a/bare", "b/bare.js"], ["t_bare_js.t"], ["t_bare_js.t"])):
+            self.assertEqual(probe(ed, rd), want, (ed, rd))
+        self.assertEqual(probe(["src/timed.js", "src/raw.js", "src/bin.js"], ["t_timed.t", "t_single.t"],
+                               {"src/timed.js"}), [])
+        # Lexical marker boundaries and pre-existing import/export checks (including Unicode bindings).
+        for pre, post, want in (
+                ("old", "import $ from 'x'\n", ["t_single.t"]), ("old", "import _ from 'x'\n", ["t_single.t"]),
+                ("old", "import \u03c0 from './c.js'\n", ["t_single.t"]),
+                ("import \u03c0 from './d.js'\n", "import \u03c0 from './d.js'\nexport const t = 2\n", []),
+                ("old", "a\r\n  export\t{x}\r\n", ["t_single.t"]), ("old", "export 'x'\n", ["t_single.t"]),
+                ("import x\n", "export const y = 1\n", []), ("export const x = 1\n", "import y\n", []),
+                ("old", "import ('x')\n", []), ("old", "exports.a = 1\n", []), ("old", "export{a}\n", []),
+                ("old", "import.meta.url\n", []), ("old", "import 1\n", []), ("old", "// import x\n", []),
+                ("old", "x import y\n", []), ("old", "IMPORT x\n", [])):
+            self._commit({"src/grid-render.js": pre}, "pre")
+            t0 = self.git(self.wt, "write-tree")
+            self._commit({"src/grid-render.js": post}, "post")
+            t1 = self.git(self.wt, "write-tree")
+            self.assertEqual(v.module_references(self.wt, t0, t1, ["src/grid-render.js"], set(), ["t_single.t"]),
+                             want, (pre, post))
+
+    def test_module_references_decline_bad_inputs_excess_and_unavailable_objects(self):
+        self._commit({"src/mod.js": "old", "a.t": "read('mod')", "b.t": "other"}, "pre")
+        before = self.git(self.wt, "write-tree")
+        self._commit({"src/mod.js": "import x\n"}, "post")
+        after = self.git(self.wt, "write-tree")
+        v = verification_patterns
+        probe = lambda ed=["src/mod.js"], rd=["a.t", "b.t"], timed=set(), left=before, right=after: (
+            v.module_references(self.wt, left, right, ed, timed, rd))
+        for bad in (None, "src/mod.js", [None], ["./src/mod.js"], ["../src/mod.js"], ["a//b"], ["a\0b"], ["\ud800"]):
+            self.assertIsNone(probe(ed=bad))
+            self.assertIsNone(probe(rd=bad))
+        for bad in (["a::b"], ["a#1"]):
+            self.assertIsNone(probe(rd=bad))
+        # Mode-only edited files still count toward MAX_CHANGE_BYTES in removed_references.
+        self._commit({"unchanged.py": "x" * 20}, "mode")
+        t0 = self.git(self.wt, "write-tree")
+        os.chmod(self.wt / "unchanged.py", 0o755)
+        self._commit({}, "chmod")
+        t1 = self.git(self.wt, "write-tree")
+        with patch.object(v, "MAX_CHANGE_BYTES", 39):
+            self.assertIsNone(v.removed_references(self.wt, t0, t1, ["unchanged.py"], ["a.t"]))
+        for bad in (None, "HEAD", self.head(), before[:12], before.upper(), "0" * 40, "a" * 64):
+            self.assertEqual((probe(left=bad), probe(right=bad)), (None, None))
+        for bad in (None, "src/mod.js", b"src/mod.js", [None], [f"t{i}" for i in range(v.MAX_TESTS + 1)]):
+            self.assertIsNone(probe(timed=bad))
+        self.assertEqual((probe(ed=["src/mod.js"] * (v.MAX_CHANGED + 1)), probe(rd=["a.t"] * (v.MAX_OUTPUT + 1))),
+                         (None, None))
+        size = len("old") + len("import x\n") + len("read('mod')") + len("other")
+        with patch.object(v, "MAX_CHANGE_BYTES", size):
+            self.assertEqual(probe(), ["a.t"])
+        with patch.object(v, "MAX_CHANGE_BYTES", size - 1), patch.object(v, "_read_blobs", side_effect=AssertionError):
+            self.assertIsNone(probe())
+        for method in ("_blob_sizes", "_read_blobs"):
+            with patch.object(v, method, return_value=None):
+                self.assertIsNone(probe())
+        for stop in (record.StopRequested("stop"), gitcall.Stopped("stop")):
+            with patch.object(v, "_read_blobs", side_effect=stop):
+                self.assertRaises(type(stop), probe)
 
     def test_reintroduced_edit_is_observed_only_when_writing_the_proposal(self):
         src, test = "client/page.style", "checks/header.t"
