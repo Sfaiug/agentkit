@@ -12106,7 +12106,7 @@ def local_passes(state, dry_run, log):
         ("merge checks", lambda: after_merge_checks(state, dry_run, log), True),
         # Up before the seats a reboot closed are back, though no menu was opened since: each event
         # of theirs would else be looked at by a Python of its own, which reads every run.
-        ("warm server", lambda: config.session_records() and warm.start(), False),
+        ("warm looker", lambda: config.session_records() and warm.start("look"), False),
         ("boot resume", lambda: resume_after_boot(config.load(), dry_run=dry_run, log=log), True),
         # The owner, 9 Nov 2026, removed seat sleeping: a seat stays open until the owner closes
         # it, whatever its rest and whatever memory reads.  One an older ak put to sleep comes

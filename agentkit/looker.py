@@ -4,13 +4,13 @@ the turn's end hooks/orchestrator-stop.sh hands over (`turn_end.judge`) and show
 its seat's bar (`handback.publish_seat`).
 
 A fresh Python spends seconds on its imports and on reading every run before it writes, looks or
-judges (`watch.hook_look`).  `serve`, forked by the warm server's reader and leaving with it,
-has both done, at the server's priority, and reads the runs again at each wake as the menu does
-(`menu.run_records`).  `ask`, Python without agentkit, hands it the look over a socket in STATE,
-and it forks a child per call to hear the event (`record`, a prompt's `prompted`) and look on
-the runs as read, or to judge, on the runs read again through what the looker parsed.  Anything
-amiss goes cold: with no looker, one older than the install or one silent for `warm.WAIT`, `ask`
-does it all itself.
+judges (`watch.hook_look`).  `serve`, forked by the warm server's reader and leaving with it, or
+started alone by a tick (`warm.start`), has both done, at the priority of what started it, and
+reads the runs again at each wake as the menu does (`menu.run_records`).  `ask`, Python without
+agentkit, hands it the look over a socket in STATE, and it forks a child per call to hear the
+event (`record`, a prompt's `prompted`) and look on the runs as read, or to judge, on the runs
+read again through what the looker parsed.  Anything amiss goes cold: with no looker, one older
+than the install or one silent for `warm.WAIT`, `ask` does it all itself.
 Never lost nor run twice: a child acts once the client says go, and the client, once it has, never
 acts itself.
 """
@@ -206,15 +206,18 @@ def look(seat, answered, event, said, records=None):
 
 
 def serve(listener, ino, reader=None, server=None):
-    """Serve until the reader or its original server goes, the install changes or the socket
-    is no longer ours. A refused event goes cold."""
+    """Serve until the reader or its original server goes, or where `reader` is 0, alone, its
+    checkout, the install changes or the socket is no longer ours. A refused event goes cold."""
     import select
     import signal
+    import time
     # turn_end too, what each fork judges with, imported once here
-    from . import config, host, menu, turn_end, update, warm  # noqa: F401
+    from . import config, host, menu, notify, record, turn_end, update, warm  # noqa: F401
     reader = os.getppid() if reader is None else reader
 
     def gone():
+        if not reader:
+            return not os.path.exists(__file__)
         if os.getppid() != reader:
             return True
         if server is None:
@@ -223,9 +226,17 @@ def serve(listener, ino, reader=None, server=None):
         stat = host.proc_stat(reader)
         return stat is None or stat.ppid != server
 
-    records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
+    def leave():
+        # alone, it goes on as the new code's, as the server starts its next (`warm.serve`): the
+        # exec lets go of its lock
+        if not reader and update.outdated() and notify.installed_at() <= time.time():
+            os.execv(sys.executable, [sys.executable, warm.__file__, "look"])
+        os._exit(0)
+
+    with record.share_strings():       # alone, it parses every run itself, as the reader does
+        records = menu.run_records(cache=False, rest_may_lag=True)   # no SQLite crosses a fork
     if gone() or update.outdated():
-        os._exit(0)            # its server went, or was installed over, as it read
+        leave()                # its server went, or was installed over, as it read
     sock = listener.getsockname()
     listener.listen()
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each look reaped as it ends
@@ -236,7 +247,7 @@ def serve(listener, ino, reader=None, server=None):
         ready = watch.poll(int(menu.STIR * 1000))
         try:
             if gone() or update.outdated() or os.stat(sock).st_ino != ino:
-                os._exit(0)
+                leave()
         except OSError:
             os._exit(0)
         try:
@@ -290,7 +301,7 @@ def _take(conn, records):
     try:
         take(seat, owner, event, said, fact, conn.sendall, go, records)
     except BaseException:
-        sys.excepthook(*sys.exc_info())     # into the server's log, as a cold look's to nowhere
+        sys.excepthook(*sys.exc_info())     # into the server's log; alone or cold, to nowhere
     os._exit(0)                # Python's teardown would go over all the looker holds, for nothing
 
 
