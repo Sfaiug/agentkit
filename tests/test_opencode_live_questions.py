@@ -588,6 +588,20 @@ class OpencodeLiveQuestions(Sandbox):
             notify._said(SEAT, "needs", "Which port?")
         self.assertEqual([len(self.card_pass(advance=wait)) for wait in (0, 59, 1)], [19, 19, 20])
 
+    def test_left_form_without_webhook(self):
+        """Where no webhook takes the alert, a form left open in another tab gets one desktop notice,
+        whatever is asked and answered in between."""
+        opencode.launched(SEAT, self.root, SESSION)
+        forms = opencode.path_for(config.session_record(SEAT)) / "forms.json"
+        self.write_hook("UserPromptSubmit")
+        self.status = "disabled"
+        notify.terminal_notice.return_value = True
+        left, size = ({"id": "frm_" + key, "text": f"Which {key}?", "at": self.now} for key in ("edge", "size"))
+        for own, told in (([], 1), ([size], 2), ([], 2)):
+            forms.write_text(json.dumps({SESSION: own, "every": [*own, left]}))
+            self.look(CLIPPED), self.card_pass(), self.card_pass()
+            self.assertEqual(notify.terminal_notice.call_count, told)
+
     def test_form_read_error(self):
         """A sole form Discord took, seen again after its list was unread, is no news, whatever its
         date; another id with the same text, or a form read beside another, is.  A form's delivery
@@ -983,7 +997,9 @@ if (fact) execFileSync(hook, [], {input: JSON.stringify(fact)});
             self.assertEqual(step(lists={SESSION: "held"}, tick=True), mine)
             follow(OTHER)
             self.assertEqual(step(lists={OTHER: [None, other]}, tick=True), theirs)
-            self.assertEqual((step(lists={OTHER: {}}, tick=True)[1:3], every()), (("", None), ["frm_third"]))
+            # SESSION's form, in the tab the seat left, still needs its owner.
+            self.assertEqual((step(lists={OTHER: {}}, tick=True)[:3], every()), (("needs you", "", None), ["frm_third"]))
+            self.assertEqual(self.look(CLIPPED)["reason"], "Which shape?")
             self.assertEqual(step(lists={OTHER: [other]}, tick=True), theirs := (*theirs[:3], self.now - 0.5))
             self.assertEqual((step(lists={SESSION: [second]}, release=[]), every()), (theirs, ["frm_second", "frm_other"]))
             self.assertEqual((step(lists={SESSION: {}}, tick=True), every()), (theirs, ["frm_other"]))
