@@ -93,6 +93,21 @@ class ASuiteAtItsCeiling(unittest.TestCase):
             self.assertEqual(sizes, [2, 1])
             self.assertEqual(alike_tests.scores(*args), {})     # the second batch failed
 
+    def test_scoring_keeps_only_the_length_and_matches_of_each_file(self):
+        self.commit({"shop.py": "cart_total(receipt_lines)\n"})
+        read, kept = alike_tests._file_words, {}
+
+        def batch(*args, **kwargs):
+            found = read(*args, **kwargs)
+            kept.update(found)
+            return found
+
+        with patch.object(alike_tests, "_file_words", batch):
+            scores = alike_tests.scores(self.repo, self.base, [CART, LOGIN, RECEIPT], {"shop.py"}, set())
+        self.assertEqual(list(scores), [CART, RECEIPT])
+        self.assertEqual(kept, {CART: (4, (b"cart_total",)), LOGIN: (4, ()),
+                                RECEIPT: (6, (b"receipt_lines",))})
+
     def test_a_batch_reads_the_listed_blobs_and_keeps_paths_for_missing_tests(self):
         from agentkit import alike_tests
 
