@@ -3982,7 +3982,7 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if session is None:
         return None
     if answered_at is not None and card is not None:
-        notify.answered(name, answered_at, replies=card)
+        notify.answered(name, answered_at, replies=card["said"], asked=card["asked"])
     elif answered_at is not None and not notify.ak_prompt(name, said, notify.last(name)):
         if not prompt or notify.answer_written(name, answered_at, notify.PROMPT_WRITTEN) is None:
             notify.answered(name, answered_at)
