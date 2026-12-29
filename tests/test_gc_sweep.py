@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, gc, gitcall, land, orch, retention, run, worktrees
+from agentkit import config, file_blocks, gc, gitcall, land, orch, retention, run, worktrees
 from agentkit import record as run_record
 
 DAY = 86400
@@ -125,6 +125,117 @@ class GcSweep(Sandbox):
         self.assertTrue(clean.is_dir())
         self.assertEqual((dirty / "stray.txt").read_text(), "left behind\n")
 
+    def estimate(self, *paths, extra=()):
+        plan = [dict(kind="old-run", action="remove", path=str(path)) for path in paths]
+        with patch.object(gc, "gc_plan", return_value=[*plan, *extra]):
+            return self.gc("--automatic", "--dry-run").splitlines()[-1]
+
+    def test_automatic_estimate_walks_overlapping_removals_once_without_touching_them(self):
+        tree = self.root / "tree"
+        sub = tree / "sub"
+        sub.mkdir(parents=True)
+        sparse, direct = sub / "sparse", self.root / "direct"
+        with sparse.open("wb") as stream:
+            stream.seek(32 * 1024 * 1024)
+            stream.write(b"x")
+        direct.write_bytes(b"d" * 8192)
+        (tree / "link").symlink_to(self.repo)
+        os.mkfifo(tree / "pipe")
+        watched = (tree, sub, sparse, direct, tree / "link")
+        for path in watched:
+            os.utime(path, (1000, 1000), follow_symlinks=False)
+        size = (sparse.stat().st_blocks + direct.stat().st_blocks) * 512
+        with patch.object(os, "scandir", wraps=os.scandir) as scan:
+            line = self.estimate(sparse, sub, tree, tree, direct, direct)
+        self.assertIn(f"estimate of {size} bytes of file data", line)
+        self.assertNotIn("incomplete", line)
+        self.assertEqual(scan.call_count, 2)
+        for path in watched:
+            self.assertEqual(path.lstat().st_atime_ns, 1000 * 10**9)
+
+    def test_zero_estimate_excludes_shared_files_and_non_file_actions(self):
+        one, two = self.root / "one", self.root / "two"
+        one.write_bytes(b"x" * 8192)
+        os.link(one, two)
+        path = str(self.repo / "tracked")
+        line = self.estimate(one, two, extra=[
+            dict(kind="merged-log", action="compress", path=path),
+            dict(kind="gone-job", action="stop", path=path),
+            dict(kind="conversation", action="remove", path=path, id=path),
+            dict(kind="remote-branch", action="remove", path=path)])
+        self.assertIn("incomplete estimate of 0 bytes of file data", line)
+        self.assertIn("disk may gain less", line)
+        self.assertIn("compressions excluded", line.lower())
+
+    def test_automatic_estimate_keeps_verified_data_on_read_and_mount_failures(self):
+        tree = self.root / "tree"
+        bad = tree / "bad"
+        bad.mkdir(parents=True)
+        good = tree / "good"
+        good.write_bytes(b"g" * 16384)
+        (bad / "other").write_bytes(b"x" * 8192)
+        unsafe = self.root / "unsafe"
+        unsafe.symlink_to(tree)
+        os.utime(unsafe, (1000, 1000), follow_symlinks=False)
+        size = good.stat().st_blocks * 512
+        self.assertGreater(size, 0)
+        expected = f"incomplete estimate of {size} bytes of file data"
+        for lost in (self.root / "missing", unsafe / "good"):
+            self.assertIn(expected, self.estimate(good, lost))
+        self.assertEqual(unsafe.lstat().st_atime, 1000)
+        scan, mount = os.scandir, file_blocks._mount
+
+        def denied(fd):
+            if os.path.samestat(os.fstat(fd), bad.stat()):
+                raise PermissionError
+            return scan(fd)
+
+        with patch.object(os, "scandir", denied):
+            self.assertIn(expected, self.estimate(tree))
+
+        def bound(fd):
+            return -1 if os.path.samestat(os.fstat(fd), entry.stat()) else mount(fd)
+
+        for entry in (bad, bad / "other"):
+            with patch.object(file_blocks, "_mount", bound):
+                self.assertIn(expected, self.estimate(tree))
+
+    def test_swapping_a_parent_for_a_symlink_cannot_redirect_a_directory_read(self):
+        parent = self.root / "parent"
+        tree = parent / "tree"
+        tree.mkdir(parents=True)
+        (tree / "data").write_bytes(b"x" * 8192)
+        (self.other / "tree").mkdir()
+        (self.other / "tree" / "outside").write_bytes(b"x" * 4096)
+        opening = os.open
+
+        def swap(name, flags, **kwargs):
+            if name == "tree":
+                parent.rename(self.root / "saved")
+                parent.symlink_to(self.other)
+                os.utime(parent, (1000, 1000), follow_symlinks=False)
+            return opening(name, flags, **kwargs)
+
+        with patch.object(os, "open", swap):
+            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(tree))
+        self.assertEqual(parent.lstat().st_atime, 1000)
+
+    def test_a_file_moving_between_planned_directories_cannot_count_twice(self):
+        first, second = self.root / "first", self.root / "second"
+        for folder in (first, second):
+            folder.mkdir()
+        data = first / "data"
+        data.write_bytes(b"d" * 8192)
+        scan = os.scandir
+
+        def moving(fd):
+            if os.path.samestat(os.fstat(fd), second.stat()):
+                data.rename(second / "data")
+            return scan(fd)
+
+        with patch.object(os, "scandir", moving):
+            self.assertIn("incomplete estimate of 0 bytes of file data", self.estimate(first, second))
+
     def test_invalid_gc_flags_are_refused_before_planning(self):
         with patch.object(gc, "sweep_plan", side_effect=AssertionError("manual sweep")), \
                 patch.object(gc, "gc_plan", side_effect=AssertionError("collection plan")):
@@ -135,6 +246,7 @@ class GcSweep(Sandbox):
                     gc.cmd_gc(args)
 
     def test_merged_worktree_in_a_second_repo_is_removed(self):
+        self.stack.enter_context(patch.object(file_blocks, "estimate", side_effect=AssertionError))
         first, first_wt, first_branch = self.receipt("first", self.repo, dirty=True)
         second, second_wt, second_branch = self.receipt("second", self.other, dirty=True)
         unmerged, unmerged_wt, _ = self.receipt("unmerged", self.other, merged=False)
