@@ -2383,7 +2383,9 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
                                mine=mine.get(name, []), now=at, number=number,
                                index=index, silent=silent_map)
             except (config.Error, OSError, ValueError, TypeError, KeyError):
-                continue    # one seat failing must not skip remaining seats in the pass
+                if only is None:
+                    raise
+                continue    # one failed opening must not skip remaining openings in the pass
             if stamp is not None:
                 next_looked[name] = stamp, clock
         if only is None:

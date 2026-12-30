@@ -416,6 +416,13 @@ class MenuLooksAtASeatFoundOnNews(Sandbox):
                           watch.seat_read("acme-docs")["reason"]),
                          ("needs you", "Publish docs?"))
 
+        # An ordinary full pass still stops at a failing seat instead of continuing past it.
+        seen.clear()
+        live.watching.set()
+        live.read(look=True)
+        live.looker.join(30)
+        self.assertEqual(seen, [("acme-api", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
