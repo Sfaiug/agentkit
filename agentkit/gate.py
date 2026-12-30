@@ -892,12 +892,66 @@ def claim_slot(state, readings=None, launch=False):
     return admitted
 
 
+SLOT_WAIT_CLOCK = ("slot_wait_since", "slot_wait_at")
+
+
+def _wait_cause(state):
+    reason = run_record.text(state, "slot_wait_reason")
+    if not reason:
+        return None
+    head, sep, detail = reason.partition(" · ")
+    head = head.strip()
+    if not head or (sep and not detail.strip()):
+        return None
+    if head == "waiting for steady readings":
+        kind = state.get("slot_wait_kind")
+        if kind is not None and (not isinstance(kind, str) or kind in ("", "paused", "setup")):
+            return None
+        return ("steady", head)
+    kind = run_record.text(state, "slot_wait_kind")
+    return (kind, head) if kind else None
+
+
+def _queue_tier(queue, run_id):
+    if run_id not in queue:
+        return None
+    return 0 if queue[0] == run_id else 1
+
+
+def _record_refusal(state, prior, prev_queue_at, prev_queue, queue, now=None):
+    """Date a continuous refusal, keeping `slot_wait_since` only while the cause, queue tier
+    and interval remain valid and continuous."""
+    now = time.time() if now is None else now
+    prev_cause, prev_since, prev_at, prev_queued, prev_started, prev_state, prev_waiting = prior
+    cause = _wait_cause(state)
+    own = state.get("run_id") or ""
+    same_tier = not prev_queue_at or _queue_tier(prev_queue, own) == _queue_tier(queue, own)
+    keep = (
+        cause is not None and cause == prev_cause and same_tier
+        and prev_state in (None, "queued") and prev_waiting is not False
+        and run_record.finite_number(prev_since) and run_record.finite_number(prev_at)
+        and run_record.finite_number(now) and 0 < prev_since <= prev_at <= now
+        and not (run_record.finite_number(prev_started) and prev_since < prev_started <= now)
+        and not (run_record.finite_number(prev_queued)
+                 and (prev_at if cause[0] == "paused" else prev_since) < prev_queued <= now)
+    )
+    state["slot_wait_since"] = prev_since if keep else now
+    state["slot_wait_at"] = now
+    return False
+
+
 def _claim_slot(state, readings=None, launch=False):
     # AK_MAX_RUNS=0 is the test-suite escape hatch: it disables host gates together.
     ungated = os.environ.get("AK_MAX_RUNS") == "0"
     if state.get("run_depth", 0) or ungated:
         _let_in(state)
         return True
+    prior = (
+        _wait_cause(state), state.get("slot_wait_since"), state.get("slot_wait_at"),
+        state.get("queued_at"), state.get("slot_started_at"),
+        state.get("state"), state.get("slot_waiting"),
+    )
+    prev_queue_at, _, prev_queue, *_ = slot_queue()
     if (capture := _active_capture()) is not None and (copied := _copy_for_observe(state)) is not _FAILED:
         capture["state"] = copied
     else:
@@ -920,13 +974,14 @@ def _claim_slot(state, readings=None, launch=False):
     # heads that queue: publishing it there would restart the real wait and record a zero.
     saved = _save_queue(running, queue, turns=turns) if (not green or ahead != 0 or launch) else None
     if setup:
-        return False
+        return _record_refusal(state, prior, prev_queue_at, prev_queue, queue)
     is_first = not slot_order(state)[0]
     if ahead is None:
-        state["queued_at"] = time.time()    # it queues on play, and waits for a slot from then on
+        now = time.time()
+        state["queued_at"] = now    # it queues on play, and waits for a slot from then on
         state.pop("slot_waited", None)
         state["slot_wait_reason"], state["slot_wait_kind"] = slot_line(ahead), "paused"
-        return False
+        return _record_refusal(state, prior, prev_queue_at, prev_queue, queue, now=now)
     if state.get("slot_wait_kind") == "paused":
         state.pop("slot_wait_kind", None)
     # A green delivery only merges a tree its line already checked: it spends no headroom a
@@ -935,11 +990,16 @@ def _claim_slot(state, readings=None, launch=False):
     # an hour (30 Oct 2026). Who merges next is the line's order (`deliver.merge_lock`).
     if ahead:
         _REFUSAL.ahead = ahead    # a thread limit is also a "count" wait, even at the front
-        return _held(state, slot_line(ahead), "count")
+        _held(state, slot_line(ahead), "count")
+        return _record_refusal(state, prior, prev_queue_at, prev_queue, queue)
     state.pop("slot_stall", None)
     if capture is not None and not green:
         capture["at"], capture["queue_since"] = saved if isinstance(saved, tuple) else (time.time(), 0.0)
-    if (not green and not _host_admits(state, readings, is_first, holders)) or launch:
+    if not green and not _host_admits(state, readings, is_first, holders):
+        return _record_refusal(state, prior, prev_queue_at, prev_queue, queue)
+    if launch:
+        for key in SLOT_WAIT_CLOCK:
+            state.pop(key, None)
         return False
     _save_queue(running + 1, _other_waiters(queue, state), let_in=state, turns=turns)
     _let_in(state)
@@ -955,6 +1015,8 @@ def _let_in(state):
     if not owner.get("process_identity") and owner.get("pid") == state.get("pid"):
         owner.pop("process_identity", None)
     state.update(state="running", slot_waiting=False, slot_started_at=time.time(), **owner)
+    for key in SLOT_WAIT_CLOCK:
+        state.pop(key, None)
     state.pop("resume_from", None)
     handback.clear_launch(state)
 
@@ -1240,7 +1302,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                              queued_at=time.time(), **run_record.process_owner())
                 state.setdefault("run_depth", gitcall.run_depth())
                 # A new queue episode starts with no memory of the last one's wait.
-                for key in ("slot_waited", "slot_wait_reason", "slot_wait_kind"):
+                for key in ("slot_waited", "slot_wait_reason", "slot_wait_kind", *SLOT_WAIT_CLOCK):
                     state.pop(key, None)
                 handback.clear_launch(state)
                 run_record.save_state(run_dir, state)

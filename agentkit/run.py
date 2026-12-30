@@ -1077,7 +1077,7 @@ def run_slot(run_dir, prior=None, validate=None, ending=None):
         prior.update({key: state[key] for key in (
             "ak_checkout", "state", "run_depth", "parent_run", "queued_at", "slot_waiting", "slot_waited", "slot_started_at")
                       if key in state})
-        for key in ("resume_from", "slot_wait_reason", "slot_wait_kind"):
+        for key in ("resume_from", "slot_wait_reason", "slot_wait_kind", *gate.SLOT_WAIT_CLOCK):
             prior.pop(key, None)
         clear_launch(prior)
     previous = getattr(_RUN_CONTEXT, "state", {})
@@ -1420,6 +1420,9 @@ def spawn_bg(run_dir, argv, expected=None, park_as=False, checked=False):
         state.setdefault("run_depth", run_depth())
         if previous.get("state") != "queued":
             state.pop("slot_waited", None)
+        if claimed or previous.get("state") != "queued" or not previous.get("slot_waiting"):
+            for key in gate.SLOT_WAIT_CLOCK:
+                state.pop(key, None)
         env["AK_RUN_DEPTH"] = str(state["run_depth"])
         if argv[:1] == ["resume"]:
             state["resume_from"] = ((previous.get("resume_from") or "interrupted")
@@ -2685,6 +2688,8 @@ def resume_run(argv, seen=None):
                     raise config.Error("the run changed while choosing recovery; select it again")
                 state = current
                 state.update(state="queued", slot_waiting=True, process_identity=_own_birth(seen))
+                for key in gate.SLOT_WAIT_CLOCK:
+                    state.pop(key, None)
                 run_record.save_state(run_dir, state)
             holds, launch = grant(state), guarded    # the queued receipt it wrote
         seen["granted"] = None      # its slot taken up, how it ends is drive's to write and say
@@ -2947,7 +2952,7 @@ def resume_run(argv, seen=None):
         state.setdefault("run_depth", run_depth())
         if not queued_resume:
             # A new queue episode starts with no memory of the last one's wait.
-            for key in ("slot_waited", "slot_wait_reason", "slot_wait_kind"):
+            for key in ("slot_waited", "slot_wait_reason", "slot_wait_kind", *gate.SLOT_WAIT_CLOCK):
                 state.pop(key, None)
         # the ordered resume has adopted the record, and no backoff outlives it
         state.pop("stall_resume_at", None)

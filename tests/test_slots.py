@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gate, handback, history, host, run  # noqa: E402
+from agentkit import config, gate, gc, handback, history, host, machine_setup, retry_slot, run  # noqa: E402
 from agentkit import record, watch
 
 
@@ -280,6 +280,174 @@ class Slots(unittest.TestCase):
                 self.assertRegex(freeze, r"^\[([\d:]+)\] host frozen since \1; stall clock paused$")
                 # the history row keeps the wait its waiter counted
                 self.assertGreater(history.get("r")["slot_wait_seconds"], 0)
+
+    def _put_queued(self, run_id, queued_at, **extra):
+        directory = config.RUNS / run_id
+        directory.mkdir(exist_ok=True)
+        state = {"run_id": run_id, "state": "queued", "slot_waiting": True,
+                 "queued_at": queued_at, "run_depth": 0, **extra}
+        record.save_state(directory, state)
+        return directory, state
+
+    def test_refusal_clock_persists_across_numbers_resets_on_new_cause_and_clears(self):
+        state = {"run_id": "acme", "state": "queued", "slot_waiting": True, "queued_at": 9400}
+        with patch.object(gc, "disk_short", side_effect=[(4096, 5120), (4000, 5120), None, None, None]), \
+                patch.object(time, "time", return_value=10000) as clock:
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10000))
+            clock.return_value = 10125
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10125))
+            clock.return_value = 10205
+            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 1024}))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10205, 10205))
+            clock.return_value = 10250
+            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 2048}))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10205, 10250))
+            clock.return_value = 10300
+            self.assertTrue(gate.claim_slot(state, readings=HEALTHY))
+            self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(state))
+        for override in ({"run_depth": 1}, {"run_depth": 0}):
+            ungated = {"run_id": "acme", "slot_wait_since": 10000, "slot_wait_at": 10050, **override}
+            with patch.dict(os.environ, {"AK_MAX_RUNS": "0" if not override["run_depth"] else "1"}):
+                self.assertTrue(gate.claim_slot(ungated))
+            self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(ungated))
+
+    def test_refusal_clock_distinguishes_thread_slots_peers_ahead_and_steady_readings(self):
+        _, first = self._put_queued("first", 9800)
+        _, second = self._put_queued("second", 9850)
+        _, state = self._put_queued("acme", 9900)
+        holder = {"run_id": "busy", "state": "running", "pid": 1, "run_depth": 0}
+        with patch.object(gc, "disk_short", return_value=None), \
+                patch.object(time, "time", return_value=10000) as clock:
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10000))
+            record.save_state(config.RUNS / "second", {**second, "state": "pass", "slot_waiting": False})
+            clock.return_value = 10030
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10000, 10030))
+            record.save_state(config.RUNS / "first", {**first, "state": "pass", "slot_waiting": False})
+            clock.return_value = 10060
+            with patch.object(gate, "_slot_census", return_value=([holder], 0, ["acme"], {})):
+                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "task_room": (0, 2, [(10, [0])])}))
+                self.assertEqual(state["slot_wait_kind"], "count")
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10060))
+                clock.return_value = 10090
+                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "task_room": (1, 2, [(20, [0])])}))
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10090))
+            clock.return_value = 10120
+            self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 1024}))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10120, 10120))
+            gate._save_queue(1, ["acme"], let_in={"run_id": "other"})
+            clock.return_value = 10130
+            with patch.object(history, "recent_peak_rss_mb", return_value=None):
+                self.assertFalse(gate.claim_slot(state, readings=HEALTHY))
+                self.assertEqual(state["slot_wait_kind"], "memory")
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10130, 10130))
+                clock.return_value = 10140
+                self.assertFalse(gate.claim_slot(state, readings={**HEALTHY, "free_mb": 3800}))
+                self.assertEqual(state["slot_wait_kind"], "memory")
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10130, 10140))
+
+    def test_refusal_clock_queue_transitions_poll_gap_setup_and_pause(self):
+        state_dir = config.HOME / "state"
+        state_dir.mkdir(exist_ok=True)
+        with patch.object(config, "STATE", state_dir), \
+                patch.object(config, "ensure_dirs"), \
+                patch.object(gc, "disk_short", return_value=(2048, 5120)), \
+                patch.object(time, "time", return_value=10000) as clock:
+            config.session_path("fix-api").write_text('{"orchestrator": "fable", "workers": ["opus"]}\n')
+            d, state = self._put_queued("acme", 9900, launched_session="fix-api", repo="/tmp/acme")
+            _, peer = self._put_queued("first", 9800)
+            self.assertFalse(gate.claim_slot(state))
+            record.save_state(d, state)
+            config.set_seat_paused("fix-api", True)
+            clock.return_value = 10030
+            self.assertFalse(gate.claim_slot(peer))
+            config.set_seat_paused("fix-api", False)
+            clock.return_value = 10060
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10060, 10060))
+            # Newly at the front resets; poll gap while still at the front does not.
+            record.save_state(config.RUNS / "first", {**peer, "state": "pass", "slot_waiting": False})
+            clock.return_value = 10090
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10090))
+            clock.return_value = 10600
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10090, 10600))
+            self.assertEqual(gate.slot_queue()[3], 10600)
+            # Displaced from first place resets.
+            self._put_queued("urgent", 10500, first=True)
+            clock.return_value = 10630
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10630, 10630))
+            # Pause does not backdate to the earlier refusal, and persists while paused.
+            config.set_seat_paused("fix-api", True)
+            clock.return_value = 10660
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10660, 10660))
+            clock.return_value = 10690
+            self.assertFalse(gate.claim_slot(state))
+            self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10660, 10690))
+            config.set_seat_paused("fix-api", False)
+            # Setup waits off the queue continuously.
+            with patch.object(machine_setup, "pending", return_value=True):
+                clock.return_value = 10720
+                self.assertFalse(gate.claim_slot(state))
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10720, 10720))
+                clock.return_value = 10750
+                self.assertFalse(gate.claim_slot(state))
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10720, 10750))
+
+    def test_refusal_clock_ignores_invalid_intervals_launch_and_resets_on_new_attempt_or_backoff(self):
+        with patch.object(gc, "disk_short", return_value=None), \
+                patch.object(time, "time", return_value=10000) as clock:
+            # Non-refused launch=True does not stamp a refusal clock.
+            fresh = {"run_id": "acme", "state": "queued", "slot_waiting": True, "queued_at": 9900}
+            self.assertFalse(gate.claim_slot(fresh, readings=HEALTHY, launch=True))
+            self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(fresh))
+            low = {**HEALTHY, "free_mb": 1024}
+            for bad in (
+                {"slot_wait_since": 10207, "slot_wait_at": 10205},
+                {"slot_wait_since": 10000, "slot_wait_at": 10400},
+                {"slot_wait_since": float("nan"), "slot_wait_at": 10000},
+                {"slot_wait_since": True, "slot_wait_at": 10000},
+                {"slot_wait_since": 0, "slot_wait_at": 10000},
+                {"slot_wait_since": 10000, "slot_wait_at": 10000, "slot_wait_kind": "disk"},
+                {"slot_wait_since": 10000, "slot_wait_at": 10000, "slot_started_at": 10050},
+                {"slot_wait_since": 10000, "slot_wait_at": 10000, "queued_at": 10050},
+            ):
+                clock.return_value = 10275
+                gate._save_queue(0, ["acme"])
+                state = {"run_id": "acme", "state": "queued", "slot_waiting": True, "queued_at": 9900,
+                         "slot_wait_reason": "waiting for memory · 1 G free, needs 3 G",
+                         "slot_wait_kind": "memory", **bad}
+                self.assertFalse(gate.claim_slot(state, readings=low), bad)
+                self.assertEqual((state["slot_wait_since"], state["slot_wait_at"]), (10275, 10275), bad)
+        # New attempt in wait_for_slot and backoff release in retry_slot both clear the clock.
+        directory = config.RUNS / "retry"
+        directory.mkdir()
+        record.save_state(directory, {"run_id": "retry", "state": "error", "slot_waiting": False,
+                                      "slot_wait_since": 10000, "slot_wait_at": 10050, "run_depth": 0})
+        seen = {}
+        def stop_on_claim(st):
+            seen.update(st)
+            raise record.StopRequested("stop")
+        with patch.object(record, "process_active", return_value=False), \
+                patch.object(gate, "claim_slot", side_effect=stop_on_claim), \
+                self.assertRaises(record.StopRequested):
+            gate.wait_for_slot(directory)
+        self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(seen))
+        record.save_state(directory, {"run_id": "retry", "state": "running", "slot_waiting": False,
+                                      "slot_started_at": 10000, "slot_wait_since": 9900, "slot_wait_at": 9950,
+                                      "transient_wait": {"pid": 1}})
+        with record.record(directory) as receipt:
+            pass
+        with patch.object(gate, "wait_for_slot"), \
+                retry_slot.released(receipt, lambda *a, **kw: None):
+            parked = record.read_state(directory)
+            self.assertFalse({"slot_wait_since", "slot_wait_at"}.intersection(parked))
 
 
 if __name__ == "__main__":
