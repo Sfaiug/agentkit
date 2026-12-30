@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import box, command_help, config, gitcall, hand_in, host, launch_memory, record
+from . import box, command_help, config, gitcall, hand_in, host, launch_memory, piece_activity, record
 from .harness import load as harness_plugin
 
 # Each role's rules hold only what a worker cannot learn as it acts: a rule ak enforces with a
@@ -517,7 +517,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     timer for every event; it is cheap enough to share with the ceiling check.
     The external ladder allows this observation delay and TERM cleanup to finish
     before intervening, so this watchdog can preserve the reason for the stop.
-    `on_child(pid)` gets the child's PID before `on_spawn()`, even if it already exited.
+    `on_child(pid)` gets the child's PID before `on_spawn()`, even if it already exited,
+    except for a helper piece streaming a merged log, which announces only at admission.
     `on_timeout(reason, pid)` runs before any signal, while the command's children
     can still be read for the stop diagnostic.
 
@@ -596,9 +597,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
     # run, and sweeping it would take the siblings of this process with it.
     if run_id and run_id == os.environ.get(RUN_MARKER):
         run_id = None
-    if output is not None:
-        kwargs["stdout"] = subprocess.PIPE
-    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    proc, on_child, chunks = piece_activity.launch(cmd, on_child, output, start_new_session=True,
+                                                   **kwargs)
     expired, finished = threading.Event(), threading.Event()
 
     def end():
@@ -667,7 +667,7 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             # Keep the pipe open until descendants close it too. Redirecting directly
             # to the file would let a shell that backgrounds its child pass at once.
             with proc.stdout:
-                for chunk in iter(lambda: proc.stdout.read1(64 * 1024), b""):
+                for chunk in chunks:
                     output.write(chunk)
                     output.flush()
             proc.wait()
@@ -681,6 +681,8 @@ def limited(cmd, limit, *, silence=None, activity=None, heartbeats=(), output=No
             pass
         if proc.stdout is not None:
             proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
         raise
     finally:
         finished.set()
