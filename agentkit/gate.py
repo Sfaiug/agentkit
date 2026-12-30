@@ -902,8 +902,12 @@ def _starved_reason(readings):
     used = host._reading(readings, "building_cpu_used")
     waited = host._reading(readings, "building_cpu_waited")
     if used is not None and waited is not None and waited > used:
-        return (f"waiting for the runs' CPU · {round(waited, 1):g} cores waiting, "
-                f"{round(used, 1):g} running", "cpu")
+        waiting, running = f"{round(waited, 1):g}", f"{round(used, 1):g}"
+        if waiting == running or (used and running == "0"):
+            detail = "runs spent more time waiting than running"
+        else:
+            detail = f"{waiting} cores waiting, {running} running"
+        return f"waiting for the runs' CPU · {detail}", "cpu"
     return None, None
 
 
