@@ -514,8 +514,8 @@ class ExactTargetLanding(unittest.TestCase):
         other_lp = fixture.make_loop(self.root / "second-run", other_wt)[0]
         run.git(self.wt, "replace", "HEAD", "HEAD^")
         first_in, second_in, first_out, overlap, popped, real_pop = Event(), Event(), Event(), [], [], os.environ.pop
-        with patch.dict(os.environ, GIT_DIR=str(self.owner / ".git"), GIT_WORK_TREE=str(self.owner),
-                        GIT_NO_REPLACE_OBJECTS="1"):
+        reloaded = {"GIT_DIR": str(self.owner / ".git"), "GIT_WORK_TREE": str(self.owner)}
+        with patch.dict(os.environ, **reloaded, GIT_NO_REPLACE_OBJECTS="1"):
             before = dict(os.environ)
             with ThreadPoolExecutor(2) as pool, \
                     patch.object(os.environ, "pop", lambda key, *a: (popped.append(key), real_pop(key, *a))[1]):
@@ -525,17 +525,16 @@ class ExactTargetLanding(unittest.TestCase):
                                         ["git", "ls-tree", "--name-only", "HEAD", "work.txt"],
                                         cwd=self.wt, text=True).strip()) or True)
                 self.assertTrue(first_in.wait(5))
-                second = pool.submit(deliver.land, other_lp, "origin/main",
-                                     lambda: (second_in.set(), first_out.wait(5))[-1],
-                                     lambda: overlap.append((run.git(other_wt, "rev-parse", "--show-toplevel"),
-                                                             self._raw_top(other_wt))) or True)
+                os.environ.update(reloaded)
+                second = pool.submit(deliver.land, other_lp, "origin/main", lambda: (second_in.set(), first_out.wait(5))[-1],
+                                     lambda: overlap.append((run.git(other_wt, "rev-parse", "--show-toplevel"), self._raw_top(other_wt))) or True)
                 try:
                     self.assertTrue(first.result())
                 finally:
                     first_out.set()
                 self.assertTrue(second.result())
-            self.assertEqual((overlap, dict(os.environ)), (["work.txt", (str(other_wt), str(other_wt))], before))
-            self.assertNotIn("GIT_NO_REPLACE_OBJECTS", popped)
+            self.assertEqual((overlap, dict(os.environ), "GIT_NO_REPLACE_OBJECTS" in popped),
+                             (["work.txt", (str(other_wt), str(other_wt))], before, False))
         run.git(self.wt, "replace", "-d", "HEAD")
         old, linked = run.git(self.wt, "rev-parse", "HEAD"), self.root / "linked"
         run.git(self.wt, "branch", "-m", "other")

@@ -1786,9 +1786,9 @@ def _delivery_env():
     with _ENV_LOCK:
         if _ENV_DEPTH == 0:
             _ENV_SAVED = {key: os.environ[key] for key in gitcall.REDIRECTS if key in os.environ}
-            os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
-            for key in gitcall.REDIRECTS - {"GIT_NO_REPLACE_OBJECTS"}:
-                os.environ.pop(key, None)
+        os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+        for key in gitcall.REDIRECTS - {"GIT_NO_REPLACE_OBJECTS"}:
+            os.environ.pop(key, None)
         _ENV_DEPTH += 1
     try:
         yield
