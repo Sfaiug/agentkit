@@ -1176,7 +1176,7 @@ class Phone(Sandbox):
         wait_for(side_ready.exists)
 
         def close_before_tag(*args, **kw):
-            if args[:1] in (("show-environment",), ("source-file",)):
+            if args[:1] == ("source-file",):
                 run_tmux(self.env, "kill-session", "-t", "=acme-closing").check_returncode()
             return real_tmux(*args, **kw)
 
@@ -1185,6 +1185,18 @@ class Phone(Sandbox):
             self.assertIsNone(orch.open_seat("acme-closing"))
             with patch.object(orch, "tmux_out", side_effect=close_before_tag):
                 self.assertIsNone(orch.open_seat("acme-closing"))
+
+        # Hidden owner tags still exclude a side harness, while an unrelated multiline variable
+        # containing an AK_TMUX_OWNER= line never hides a real hand-started harness.
+        run_tmux(self.env, "set-environment", "-h", "-t", "=acme-hand:",
+                 "AK_TMUX_OWNER", "acme-shell-extra").check_returncode()
+        self.assertIsNone(orch.open_seat("acme-hand"))
+        run_tmux(self.env, "set-environment", "-u", "-t", "=acme-hand:",
+                 "AK_TMUX_OWNER").check_returncode()
+        run_tmux(self.env, "set-environment", "-t", "=acme-hand:", "LAUNCH_SCRIPT",
+                 "#!/bin/sh\nAK_TMUX_OWNER=acme-shell-extra\nexec claude").check_returncode()
+        still_hand = orch.open_seat("acme-hand")
+        self.assertTrue(still_hand and still_hand["name"] == "acme-hand" and not still_hand["exited"])
 
         # Dead pane with empty PID is accepted; paired with a live pane it is live.
         dead_line = f"acme\t/\t1\t0\t1\t$0\t{self.home}\t\t1"

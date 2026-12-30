@@ -1651,12 +1651,15 @@ def _session_tagged(socket, sid):
     """Whether that one session holds a non-empty owner tag; None if tmux cannot confirm it."""
     if not re.fullmatch(r"\$[0-9]+", sid):
         return None
-    rc, out = tmux_out("show-environment", "-t", sid, socket=socket, utf8=True,
-                       errors="surrogateescape")
-    if rc != 0:
-        return None
-    prefix = f"{guard.TMUX_OWNER}="
-    return any(line.startswith(prefix) and bool(line[len(prefix):]) for line in out.split("\n"))
+    asks = (f"show-environment -t '{sid}' {guard.TMUX_OWNER} ; display-message -p -t '{sid}' "
+            f"'{sid} tag #{{!=:#{{{guard.TMUX_OWNER}}},}}'\n"
+            f"has-session -t '{sid}' ; display-message -p -t '{sid}' '{sid} present'\n")
+    _, out = tmux_out("source-file", "-", socket=socket, input=asks, utf8=True,
+                      errors="surrogateescape")
+    lines = set(out.split("\n"))
+    if f"{sid} tag 1" in lines:
+        return True
+    return False if f"{sid} present" in lines else None
 
 
 def seated(socket, sessions, finding=None, panes=None):
