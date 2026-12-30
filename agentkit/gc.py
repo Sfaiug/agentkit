@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1478,6 +1479,27 @@ def _free_space():
         return "unknown"
 
 
+def _remove_run(directory):
+    # Unlinking either lock lets a writer acquire a new one. From then on only
+    # rmdir may remove the run, so anything the writer publishes survives.
+    last = ("run.json", record.DELIVERY_LOCK, record.RECOVERY_LOCK)
+    with retention.reading(directory.parent, directory=True) as parent:
+        fd = os.open(directory.name, retention.read_flags(directory=True), dir_fd=parent)
+        try:
+            with os.scandir(fd) as entries:
+                children = [entry for entry in entries if entry.name not in last]
+            for entry in children:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.name, dir_fd=fd)
+                else:
+                    os.unlink(entry.name, dir_fd=fd)
+            for name in last:
+                os.unlink(name, dir_fd=fd)
+        finally:
+            os.close(fd)
+        os.rmdir(directory.name, dir_fd=parent)
+
+
 def gc(report, automatic=False):
     """Apply the planner conservatively; changed, busy or unverifiable candidates stay put."""
     removed = []
@@ -1675,8 +1697,8 @@ def gc(report, automatic=False):
                                         continue
                                     if remote_tree is not None and not retention.present(remote_tree):
                                         remote_branch_state = state
-                            retention.remove(directory, directory=True)
-                            done = not directory.exists()
+                            _remove_run(directory)
+                            done = not retention.present(directory)
                     elif "run" not in item and "job" not in item:
                         done = retention.remove_ephemeral(item)
                     elif item["kind"] == "gone-job":

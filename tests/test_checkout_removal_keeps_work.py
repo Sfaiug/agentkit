@@ -705,6 +705,58 @@ class CheckoutRemoval(unittest.TestCase):
                                          self._auto_gc() if automatic else gc.gc(lambda _: None))
                     self.assertIn("new handback notice", result.read_text())
 
+    def test_whole_run_keeps_both_locks_until_the_receipt_and_contents_are_gone(self):
+        directory = config.RUNS / "acme-smoke"
+        directory.mkdir()
+        record.save_state(directory, {
+            "run_id": directory.name, "repo": str(config.TMP / "smoke-repo"),
+            "state": "error", "finished_at": time.time() - 8 * DAY, "pid": 99999999,
+        })
+        result = directory / "result.md"
+        result.write_text("prior")
+        nested = directory / "logs"
+        nested.mkdir()
+        (nested / "busy").touch()
+        (nested / "outside").symlink_to(self.repo)
+        (directory / "outside").symlink_to(self.repo)
+        locks = {record.DELIVERY_LOCK, record.RECOVERY_LOCK}
+        scan, unlink = os.scandir, os.unlink
+
+        def order(entry):
+            return entry.name not in locks, entry.name != "run.json"
+
+        def locks_first(fd):
+            entries = scan(fd)
+            if isinstance(fd, int) and os.path.samefile(fd, directory):
+                with entries:
+                    return nullcontext(iter(sorted(entries, key=order)))
+            return entries
+
+        def fail_child(name, **kwargs):
+            if name == "busy":
+                raise PermissionError(name)
+            unlink(name, **kwargs)
+
+        def arrive_after_unlock(name, **kwargs):
+            unlink(name, **kwargs)
+            if name in locks:
+                if not unlocked:
+                    self.assertEqual(set(os.listdir(directory)), locks - {name})
+                    result.write_text("fresh notice")
+                unlocked.add(name)
+
+        unlocked = set()
+        with patch.object(os, "scandir", locks_first):
+            with patch.object(os, "unlink", fail_child):
+                self.assertEqual(gc.gc(lambda _: None), [])
+            self.assertTrue(record.read_state(directory))
+            self.assertTrue(all((directory / name).exists() for name in locks))
+            with patch.object(os, "unlink", arrive_after_unlock):
+                self.assertEqual(gc.gc(lambda _: None), [])
+        self.assertEqual(unlocked, locks)
+        self.assertEqual(result.read_text(), "fresh notice")
+        self.assertEqual((self.repo / "tracked.txt").read_text(), "base\n")
+
     def test_throwaway_removal_rechecks_eligibility_for_stale_plans(self):
         now = time.time()
         old = now - 8 * DAY
