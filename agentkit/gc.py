@@ -873,11 +873,14 @@ def stale_worktrees(now, paths, *, automatic=False):
             if (item := stale_worktree(wt, now, paths, left, automatic=automatic))]
 
 
-def clear_tree(tree, report):
+def clear_tree(tree, report, *, recheck=False, run_dir=None):
     """Everything of a tree this user can remove, then git's registration of it in the
     repository git names (`orch.git_dirs`), whatever the layout, unlocked first: git never
     prunes a locked one, and one ak was still making is."""
     dirs = orch.git_dirs(tree)
+    if recheck and retention.busy(tree, retention.process_paths()):
+        worktrees.refuse(tree, run_dir)
+        return False
     retention.remove(tree, directory=True, ignore_errors=True)
     if dirs is not None and dirs[1] and dirs[0].is_dir():
         # named, not found by looking: git's safe.bareRepository refuses one it only finds
@@ -887,6 +890,7 @@ def clear_tree(tree, report):
             run.git(dirs[0], named, "worktree", "prune", check=False)
         except run.Stopped as exc:
             report(f"gc: {tree}: {exc}")
+    return True
 
 
 def unremovable(tree):
@@ -918,10 +922,8 @@ def left_behind(tree, report, *, run_dir=None):
         return False
     if not clearable(tree) or not unremovable(tree):
         return True
-    if retention.busy(tree, retention.process_paths()):
-        worktrees.refuse(tree, run_dir)
+    if not clear_tree(tree, report, recheck=True, run_dir=run_dir):
         return True
-    clear_tree(tree, report)
     if not retention.present(tree):
         return False
     left = {path: at for path, at in leftovers().items() if retention.present(Path(path))}

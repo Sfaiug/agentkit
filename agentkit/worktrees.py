@@ -778,11 +778,11 @@ def _remove_checkout(state, wt, log, keep_branch, told, run_dir, missing_only,
 def _take_checkout(state, wt, log, keep_branch, missing_only, *, own_locks=(), only_if=None):
     """`_remove_checkout`'s last step, once nothing holds the checkout back."""
     from . import run
-    if only_if is not None and not only_if(state, own_locks):
-        return _refuse(state, wt, log, "it is in use or no longer eligible")
     repo, branch = state.get("repo"), state.get("branch")
     env = gitcall.project_env(repo)
     if not missing_only:
+        if only_if is not None and not only_if(state, own_locks):
+            return _refuse(state, wt, log, "it is in use or no longer eligible")
         try:
             code, out = run.git_out(repo, "worktree", "remove", "--force", str(wt), env=env)
         except run.Stopped as exc:

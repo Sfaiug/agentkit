@@ -1330,6 +1330,52 @@ class GcSweep(Sandbox):
             self.assertIn(str(path), gc.leftovers())
             self.assertFalse((path / "tracked").exists())
 
+    def test_manual_sweep_rechecks_activity_after_git_queries(self):
+        if os.geteuid() == 0:
+            self.skipTest("root removes a read-only directory")
+        self.stack.enter_context(patch.object(retention, "process_dirs",
+                                              return_value=[Path("/proc") / str(os.getpid())]))
+        old = time.time() - 35 * DAY
+        _, drawing_wt, drawing_branch = self.receipt("drawing", self.repo, started_at=old, finished_at=old)
+        _, partial_wt, _ = self.receipt("partial", self.other)
+        (partial_wt / "output").mkdir()
+        partial_wt.chmod(0o555)
+        self.addCleanup(lambda: partial_wt.exists() and partial_wt.chmod(0o755))
+        opened = {}
+        with ExitStack() as open_files:
+            def keep_open(path):
+                handle = opened[path] = open_files.enter_context(path.open("a"))
+                handle.write("in progress")
+                handle.flush()
+
+            tool, git_in = gitcall.tool_run, orch.git_in
+
+            def during_query(cmd, *args, **kw):
+                if (cmd == ["git", "rev-parse", "--local-env-vars"]
+                        and drawing_wt / "tracked" not in opened and drawing_wt.exists()):
+                    keep_open(drawing_wt / "tracked")
+                return tool(cmd, *args, **kw)
+
+            def during_lookup(path, *args, **kw):
+                if (Path(path) == partial_wt and "--git-common-dir" in args
+                        and partial_wt / "output" / "edit" not in opened):
+                    keep_open(partial_wt / "output" / "edit")
+                return git_in(path, *args, **kw)
+
+            with (patch.object(gitcall, "tool_run", during_query),
+                  patch.object(orch, "git_in", during_lookup)):
+                self.gc()
+            for path, handle in opened.items():
+                self.assertGreater(os.fstat(handle.fileno()).st_nlink, 0, path)
+                self.assertTrue(os.path.samefile(handle.name, handle.fileno()), path)
+            self.assertTrue(self.branch_exists(self.repo, drawing_branch))
+            self.assertEqual(gc.leftovers(), {})
+        self.gc()
+        self.assertFalse(drawing_wt.exists())
+        self.assertFalse(self.branch_exists(self.repo, drawing_branch))
+        self.assertIn(str(partial_wt), gc.leftovers())
+        self.assertFalse((partial_wt / "output" / "edit").exists())
+
     def test_stale_arguments_do_not_keep_runs_whose_workspaces_are_gone(self):
         old = time.time() - 35 * DAY
         directory, wt, branch = self.receipt("archived", self.repo, started_at=old, finished_at=old)
