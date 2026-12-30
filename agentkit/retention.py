@@ -1,6 +1,7 @@
 """Conservative retention primitives. A name alone never proves temporary ownership."""
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import gzip
 import json
@@ -102,10 +103,13 @@ def read_json(path):
         return None
 
 
-def fingerprint(path):
-    info = path.lstat()
+def _stat_fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def fingerprint(path):
+    return _stat_fingerprint(path.lstat())
 
 
 def tree(path, sockets=None, permitted=None):
@@ -950,6 +954,84 @@ def same_archive(path):
         return False
 
 
+TMPFILE_UNSUPPORTED = frozenset({
+    errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EISDIR, errno.EINVAL,
+})
+# Check builtin dir_fd/follow_symlinks support once so patched os calls in tests still exercise it.
+_DIR_FD_LINK_CAPABLE = ({os.open, os.link, os.stat, os.unlink} <= os.supports_dir_fd
+                        and {os.link, os.stat} <= os.supports_follow_symlinks)
+
+
+def _supports_anonymous():
+    return bool(_DIR_FD_LINK_CAPABLE and getattr(os, "O_TMPFILE", 0)
+                and os.path.isdir("/proc/self/fd"))
+
+
+@contextmanager
+def _anonymous_output(parent):
+    """Create an unlinked output file in `parent`, or yield None when unsupported here."""
+    try:
+        fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o666, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno in TMPFILE_UNSUPPORTED:
+            yield None
+            return
+        raise
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _source_matches(path, expected, parent, fd):
+    try:
+        if any(stat.S_ISLNK(ancestor.lstat().st_mode) for ancestor in reversed(path.parents)):
+            return False
+        return (fingerprint(path) == expected
+                and _stat_fingerprint(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) == expected
+                and _stat_fingerprint(os.fstat(fd)) == expected)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _archive_matches(name, parent, before, published):
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return ((info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size, info.st_mtime_ns) == before
+            and _stat_fingerprint(info) == published and info.st_nlink == 1)
+
+
+def _compress_anonymous(path, expected, dest):
+    if not _supports_anonymous():
+        return None
+    # O_TMPFILE lives on the target filesystem with no directory entry, so any crash or
+    # failure before publication reclaims its blocks when the last descriptor closes.
+    with reading(path.parent, directory=True) as parent, _anonymous_output(parent) as out_fd:
+        if out_fd is None:
+            return None
+        with reading(path) as fd, os.fdopen(fd, "rb", closefd=False) as source:
+            with os.fdopen(out_fd, "wb", closefd=False) as output:
+                with gzip.GzipFile(filename=path.name, mode="wb", fileobj=output, mtime=0) as packed:
+                    shutil.copyfileobj(source, packed)
+                output.flush()
+            os.fsync(out_fd)
+            if not _source_matches(path, expected, parent, fd):
+                return False
+            st = os.fstat(out_fd)
+            before = (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_size, st.st_mtime_ns)
+            os.link(f"/proc/self/fd/{out_fd}", dest.name, dst_dir_fd=parent, follow_symlinks=True)
+            published = _stat_fingerprint(os.fstat(out_fd))
+            os.fsync(parent)           # the archive name is durable before the source goes
+            # Keep out_fd open through the post-sync check so the kernel cannot reuse its inode.
+            if (not _archive_matches(dest.name, parent, before, published)
+                    or not _source_matches(path, expected, parent, fd)):
+                return False
+            os.unlink(path.name, dir_fd=parent)
+        return True
+
+
 def compress(path, expected):
     """Lossless log archival, with an atomic destination and restartable interrupted writes."""
     if not safe(path) or fingerprint(path) != expected:
@@ -962,6 +1044,10 @@ def compress(path, expected):
             path.unlink()              # recover publication followed by an interrupted unlink
             return True
         return False                   # never overwrite another archive
+    if not present(part):
+        done = _compress_anonymous(path, expected, dest)
+        if done is not None:
+            return done
     # A prior interrupted compressor's .part is reusable only if it is an ordinary owned file.
     if present(part) and not safe(part):
         return False
