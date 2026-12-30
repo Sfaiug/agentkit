@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS runs (
 )
 """
 
-MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
+MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"), ("peak_rss_mb", "REAL"),
               ("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("task_checks", "INTEGER"), ("task_files", "TEXT"), ("orchestrator", "TEXT"),
               ("changed_lines", "INTEGER"), ("live_at", "REAL"), ("slot_wait_seconds", "REAL"),
@@ -372,7 +372,7 @@ _SCHEMA_TABLES = frozenset((
 _AK_TABLES = _SCHEMA_TABLES | {"seat_sources", "seat_usage", "seat_turns", "seat_turn_models"}
 _SCHEMA_INDEXES = frozenset((
     "finished_runs_by_repo", "checks_run_id", "checks_repository_id", "turn_usage_run_id",
-    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo",
+    "checks_split_times", "checks_split_runs", "sharded_runs", "suite_keys_by_repo", "measured_peaks",
 ))
 
 
@@ -422,6 +422,8 @@ def _connect(*, readonly=False):
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
     connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
                        "WHERE finished_at IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS measured_peaks ON runs(finished_at) "
+                       "WHERE finished_at IS NOT NULL AND peak_rss_mb > 0")
     connection.execute("CREATE INDEX IF NOT EXISTS suite_keys_by_repo "
                        "ON runs(repo, suite_repository_id) WHERE suite_repository_id IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
@@ -2952,15 +2954,15 @@ def recent_peak_rss_mb(by_repo=None):
                     # Capture each non-sandbox run's saved repo during the single REAL_WORK pass.
                     connection.create_function(
                         "suite_run", 2, lambda run_id, repo: suite_run(run_id, repo, saved))
-                # CASE keeps the cheap window and numeric checks ahead of REAL_WORK even with
-                # `finished_runs_by_repo`, so older or unmeasured rows never open run records.
+                # Date order favors the range index even with statistics from a tiny archive.
+                # A reader before migration can still get the same prices without the index.
                 rows = connection.execute(
-                    "SELECT run_id, finished_at, peak_rss_mb FROM runs WHERE CASE "
+                    "SELECT run_id, finished_at, peak_rss_mb FROM runs "
+                    "WHERE finished_at BETWEEN ? AND ? AND peak_rss_mb > 0 AND CASE "
                     "WHEN typeof(finished_at) NOT IN ('integer', 'real') THEN 0 "
-                    "WHEN finished_at < ? OR finished_at > ? THEN 0 "
                     "WHEN typeof(peak_rss_mb) NOT IN ('integer', 'real') THEN 0 "
-                    "WHEN peak_rss_mb <= 0 OR peak_rss_mb >= ? THEN 0 "
-                    f"WHEN {REAL_WORK} THEN 1 ELSE 0 END",
+                    "WHEN peak_rss_mb >= ? THEN 0 "
+                    f"WHEN {REAL_WORK} THEN 1 ELSE 0 END ORDER BY finished_at DESC",
                     (since, now, math.inf)).fetchall()
             finally:
                 connection.close()

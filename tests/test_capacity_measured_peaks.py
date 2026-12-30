@@ -149,6 +149,33 @@ class CapacityMeasuredPeaks(unittest.TestCase):
                 self.assertEqual(len(suite_checked), len(expected_suite))
                 self.assertEqual(set(suite_checked), expected_suite)
 
+    def test_admission_skips_old_rows_as_the_archive_grows(self):
+        self.add_run("edge", finished=WINDOW_START)
+        connect = history._connect
+
+        def measure():
+            steps = []
+
+            def track(**kw):
+                db = connect(**kw)
+                db.set_progress_handler(lambda: steps.append(1), 10)
+                return db
+
+            with patch.object(history, "_connect", side_effect=track):
+                self.assertEqual(history.recent_peak_rss_mb(history.PeakPrices()), 512)
+            return len(steps)
+
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute("ANALYZE")  # The planner may still know only that first row.
+            counts = []
+            for n in (100, 2000):
+                with db:
+                    db.executemany(
+                        "INSERT INTO runs (run_id, finished_at, peak_rss_mb) VALUES (?, ?, ?)",
+                        ((f"old-{n}-{i}", WINDOW_START - 1, 200) for i in range(n)))
+                counts.append(measure())
+            self.assertLessEqual(counts[1], 2 * counts[0], counts)
+
     def test_forecast_inputs_keep_starts_and_retries_with_their_checkout(self):
         a, b = "/home/fixture/team-a/acme", "/home/fixture/team-b/acme"
         for i in range(6):
