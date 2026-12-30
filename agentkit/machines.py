@@ -218,11 +218,16 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     need_record = table or not explicit and name != HERE and (host is None or name in listed)
     rec = (_label_record() if record is None else record) if need_record else {}
 
+    def host_for(item, h=None):
+        if h is not None:
+            return h if isinstance(h, str) and h else None
+        return _host_of(item, cfg, rec)
+
     def given(item, h=None):
         if not table:
             return None
-        who = h if h is not None else _host_of(item, cfg, rec)
-        custom = table.get(who)
+        who = host_for(item, h)
+        custom = table.get(who) if who else None
         if not custom:
             return None
         # Ignore a hand-edited or stale entry colliding with another listed machine's full address.
@@ -260,7 +265,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     def resolve_peer(item, item_host=None):
         if custom := given(item, item_host):
             fold = custom.casefold()
-            who_item = item_host if item_host is not None else _host_of(item, cfg, rec)
+            who_item = host_for(item, item_host)
             if fold in taken_fold or any(
                     o != item and (oc := given(o)) and oc.casefold() == fold
                     and _host_of(o, cfg, rec) != who_item for o in peers):
@@ -287,7 +292,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
             if skip_host is None or _host_of(o, cfg, rec) != skip_host for f in folds}
 
     custom = given(name, host)
-    who_custom = (host if host is not None else _host_of(name, cfg, rec)) if custom else None
+    who_custom = host_for(name, host) if custom else None
     if custom and custom.casefold() not in occupied(who_custom):
         return custom
     used = occupied()

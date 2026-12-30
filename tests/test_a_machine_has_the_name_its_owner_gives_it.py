@@ -317,6 +317,24 @@ class AMachineHasTheNameItsOwnerGivesIt(Sandbox):
             self.assertRaises(RecursionError, machines._write, lambda r: None)
         with patch.object(standby, "copies", side_effect=config.Error("unreadable")):
             self.assertEqual(machines.label(BOX), "Studio")
+        # Non-string explicit host or malformed said.name is treated as unknown, not hashed.
+        self.assertEqual(machines.rename(machines.HERE, "Home Studio"), "")
+        for bad in (["acme-mini"], {"name": "acme-mini"}, 123, ""):
+            self.assertEqual((machines.label(BOX, host=bad), machines.label(machines.HERE, host=bad),
+                              machines.label("acme-vm", host=bad)),
+                             ("acme-box", machines.HERE, "acme-vm"))
+        self.rec.write_text(json.dumps({BOX: _reading(["acme-mini"])}))
+        doctor_out = io.StringIO()
+        with patch.object(watch.orch, "slice_line", return_value="test"), \
+                patch.object(watch, "tick_health", return_value=("ok", False)), \
+                patch.object(config, "catalog", return_value=[]), \
+                patch.object(config, "catalog_now"), redirect_stdout(doctor_out):
+            self.assertEqual(watch.doctor([]), 0)
+        self.assertTrue("machine  Home Studio:" in doctor_out.getvalue()
+                        and "machine  acme-box:" in doctor_out.getvalue()
+                        and "effort  " in doctor_out.getvalue(), doctor_out.getvalue())
+        self.assertEqual(machines.rename(machines.HERE, ""), "")
+        self.rec.write_text(json.dumps({BOX: _reading("acme-mini"), OTHER: _reading("acme-other")}))
 
         # Within one look pass, config, record and stand-ins are read once; next pass reads fresh,
         # and writes under their lock never read stale cached data.
