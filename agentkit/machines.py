@@ -210,7 +210,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
     if cfg is None:
         cfg = _label_cfg()
     table = ({k: cleaned for k, v in cfg[NAMES].items()
-              if isinstance(k, str) and k and isinstance(v, str)
+              if isinstance(k, str) and k.strip() and isinstance(v, str)
               and _usable_text(cleaned := v.strip())}
              if isinstance(cfg.get(NAMES), dict) else {})
     listed = _listed(cfg)
@@ -240,7 +240,7 @@ def label(name, names=None, taken=(), *, cfg=None, record=None, host=None):
         standbys = _stand_in_labels(listed, cfg, rec)
         taken = (*taken, *standbys.values())
         names = [HERE, *listed]
-        if name not in listed and (who := _said_host(rec, name)):
+        if name not in listed and (who := _said_host(rec, name)) and _usable_text(who):
             if who == socket.gethostname():
                 return given(HERE) or HERE
             if same := next((m for m in listed if _said_host(rec, m) == who), None):
