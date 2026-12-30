@@ -57,6 +57,7 @@ class BusyVersionsTidy(unittest.TestCase):
         (seed / "agentkit").mkdir()
         (seed / "agentkit" / "versions.py").write_text("# acme\n")
         (seed / "notes.txt").write_text("base\n")
+        (seed / ".gitignore").write_text("ignored/\n")
         run_git(seed, "add", "-A")
         run_git(seed, "commit", "-q", "-m", "base")
         self.commit = run_git(seed, "rev-parse", "HEAD")
@@ -78,8 +79,12 @@ class BusyVersionsTidy(unittest.TestCase):
         entries = {
             name: self.add_worktree(self.versions_dir / name)
             for name in ("v-busy", "v-busy-sibling", "v-child", "v-kept",
-                         "v-prefix", "v-clean", "v-partial", "v-dirty", "v-failed")
+                         "v-prefix", "v-clean", "v-partial", "v-dirty", "v-failed",
+                         "v-tracked", "v-ignored")
         }
+        (entries["v-tracked"] / "notes.txt").write_text("edited\n")
+        (entries["v-ignored"] / "ignored").mkdir()
+        (entries["v-ignored"] / "ignored" / "output").touch()
         # partial checkout: only a tracked file missing (" D"), still removable
         (entries["v-partial"] / "notes.txt").unlink()
         # dirty checkout: untracked file keeps it
@@ -108,20 +113,24 @@ class BusyVersionsTidy(unittest.TestCase):
         }
         return entries, held, targets
 
-    def run_tidy(self, held, *, fail_repair=False, on_status=None):
+    def run_tidy(self, held, *, fail_repair=False, before_status=None, after_status=None):
         real_git = versions.git
-        repairs, statuses, removes = [], {}, []
+        repairs, listed, statuses, removes = [], set(), {}, []
 
         def spy(where, *args):
             if args[:2] == ("worktree", "repair"):
                 repairs.append(args[2:])
                 if fail_repair:
                     return 1, "fatal: repair failed"
+            elif "ls-files" in args:
+                listed.add(where)
             elif "status" in args:
+                if before_status is not None:
+                    before_status(where)
                 result = real_git(where, *args)
                 statuses[Path(where)] = result
-                if on_status is not None:
-                    on_status(Path(where))
+                if after_status is not None:
+                    after_status(where)
                 return result
             elif args[:2] == ("worktree", "remove"):
                 removes.append(Path(args[-1]))
@@ -130,7 +139,40 @@ class BusyVersionsTidy(unittest.TestCase):
         with patch.object(gc, "tmp_processes", lambda: (held, None if held is None else {})), \
                 patch.object(versions, "git", spy):
             versions.tidy(self.live)
-        return repairs, statuses, removes
+        return repairs, listed, statuses, removes
+
+    def test_hidden_untracked_work_skips_status_and_prevents_removal(self):
+        run_git(versions.repository(), "config", "status.showUntrackedFiles", "no")
+        plain, nested, space, link = trees = [
+            self.add_worktree(self.versions_dir / name) for name in ("file", "nested", "space", "link")
+        ]
+        files = [plain / "extra.txt", nested / "new" / "extra.txt", space / " "]
+        (nested / "new").mkdir()
+        for file in files:
+            file.touch()
+        (link / "shortcut").symlink_to("notes.txt")
+
+        _, listed, statuses, removes = self.run_tidy(set())
+        self.assertEqual(statuses, {})
+        self.assertEqual(removes, [])
+        self.assertEqual(listed, set(trees))
+        for file in [*files, link / "shortcut"]:
+            file.unlink()
+
+        # The next pass sees only clean trees, including one with an empty directory.
+        _, _, statuses, removes = self.run_tidy(set())
+        self.assertEqual(set(statuses), set(trees))
+        self.assertEqual(set(removes), set(trees))
+
+    def test_untracked_file_arriving_before_status_keeps_version(self):
+        run_git(versions.repository(), "config", "status.showUntrackedFiles", "no")
+        path = self.add_worktree(self.versions_dir / "v-late")
+        _, listed, statuses, removes = self.run_tidy(
+            set(), before_status=lambda tree: (tree / "late.txt").touch())
+        self.assertEqual(statuses[path], (0, "?? late.txt"))
+        self.assertEqual(listed, {path})
+        self.assertEqual(removes, [])
+        self.assertTrue((path / "late.txt").is_file())
 
     def test_protected_versions_skip_status_and_ordinary_removals_stay_unchanged(self):
         entries, held, targets = self.populate()
@@ -141,7 +183,7 @@ class BusyVersionsTidy(unittest.TestCase):
                 tmp.symlink_to(targets["held"])
                 os.replace(tmp, path)
 
-        repairs, statuses, removes = self.run_tidy(held, on_status=swing_link)
+        repairs, listed, statuses, removes = self.run_tidy(held, after_status=swing_link)
 
         # repair runs first on live and every version path, including protected ones
         self.assertEqual(len(repairs), 1)
@@ -149,45 +191,40 @@ class BusyVersionsTidy(unittest.TestCase):
             set(repairs[0]),
             {str(self.live), *(str(path) for path in entries.values())},
         )
-        # protected entries never invoke git status
-        expected_statuses = {
-            entries[name]
-            for name in ("v-busy-sibling", "v-prefix", "v-clean", "v-partial",
-                         "v-dirty", "v-failed", "v-raced")
-        }
-        self.assertEqual(set(statuses), expected_statuses)
-        for protected in ("v-busy", "v-child", "v-kept"):
-            self.assertNotIn(entries[protected], statuses)
+        protected = {entries[name] for name in ("v-busy", "v-child", "v-kept")}
+        self.assertEqual(listed, set(entries.values()) - protected)
+        self.assertEqual(set(statuses), listed - {entries["v-dirty"]})
         self.assertEqual(statuses[entries["v-raced"]], (0, ""))
         self.assertNotEqual(statuses[entries["v-failed"]][0], 0)
 
         # ordinary removals happen; dirty, failed-status, protected and raced-to-held stay
-        removed = {"v-busy-sibling", "v-prefix", "v-clean", "v-partial"}
-        kept = {"v-busy", "v-child", "v-kept", "v-dirty", "v-failed", "v-raced"}
+        removed = {"v-busy-sibling", "v-prefix", "v-clean", "v-partial", "v-ignored"}
         self.assertEqual({p.name for p in removes}, removed)
-        self.assertEqual({p.name for p in self.versions_dir.iterdir()}, kept)
+        self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries) - removed)
         self.assertEqual((entries["v-dirty"] / "extra.txt").read_text(), "local\n")
         self.assertEqual(entries["v-raced"].resolve(), targets["held"].resolve())
         self.assertTrue(targets["held"].is_dir())
 
     def test_unknown_process_snapshot_repairs_all_and_skips_every_status(self):
         entries, _, _ = self.populate()
-        repairs, statuses, removes = self.run_tidy(None)
+        repairs, listed, statuses, removes = self.run_tidy(None)
 
         self.assertEqual(len(repairs), 1)
         self.assertEqual(
             set(repairs[0]),
             {str(self.live), *(str(path) for path in entries.values())},
         )
+        self.assertEqual(listed, set())
         self.assertEqual(statuses, {})
         self.assertEqual(removes, [])
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries))
 
     def test_failed_repair_stops_before_any_status_or_removal(self):
         entries, held, _ = self.populate()
-        repairs, statuses, removes = self.run_tidy(held, fail_repair=True)
+        repairs, listed, statuses, removes = self.run_tidy(held, fail_repair=True)
 
         self.assertEqual(len(repairs), 1)
+        self.assertEqual(listed, set())
         self.assertEqual(statuses, {})
         self.assertEqual(removes, [])
         self.assertEqual({p.name for p in self.versions_dir.iterdir()}, set(entries))
@@ -199,7 +236,7 @@ class BusyVersionsTidy(unittest.TestCase):
         loop_a.symlink_to(loop_b)
         loop_b.symlink_to(loop_a)
 
-        _, statuses, removes = self.run_tidy(set())
+        _, _, statuses, removes = self.run_tidy(set())
 
         self.assertIn(clean, statuses)
         self.assertEqual(removes, [clean])
