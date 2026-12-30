@@ -1625,7 +1625,6 @@ def gc(report, automatic=False):
                                 or any(retention.present(lock) and not retention.safe(lock)
                                        for lock in (recovery, delivery))):
                             continue
-                        paths = retention.process_paths()
                         # Only our own lock creation can be discounted from the directory mtime.
                         # A writer can still publish between exclusive creation and flock.
                         undated = item.get("undated", False)
@@ -1641,6 +1640,7 @@ def gc(report, automatic=False):
                             state = retention.read_json(directory / "run.json")
                             if retention.fingerprint(directory / "run.json") != item["state_identity"]:
                                 continue
+                            paths = retention.process_paths(own_locks=(recovery, delivery))
                             if item.get("throwaway"):
                                 # A write can land between reading the record and fingerprinting it.
                                 age = retention.PRESSURE_AGE if disk_pressure() else GC_AGE

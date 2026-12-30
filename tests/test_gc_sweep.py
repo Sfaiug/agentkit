@@ -968,6 +968,34 @@ class GcSweep(Sandbox):
         self.assertNotIn("gc: left", out)
         self.assertEqual(gc.leftovers(), {})
 
+    def test_run_removal_rechecks_open_files_after_taking_the_locks(self):
+        lock = run_record.recovery_lock
+        for kind, repo, days in (("old-run", self.repo, 35),
+                                 ("throwaway-run", config.TMP / "smoke", 8)):
+            with self.subTest(kind), patch.object(retention, "process_dirs",
+                                                  return_value=[Path("/proc") / str(os.getpid())]):
+                directory = config.RUNS / kind
+                directory.mkdir()
+                old = time.time() - days * DAY
+                run_record.save_state(directory, {"run_id": kind, "repo": str(repo), "state": "error",
+                                                  "started_at": old, "finished_at": old, "pid": DEAD})
+                result = directory / "result.md"
+                result.write_text("before")
+
+                @contextmanager
+                def append_before_lock(path, **kw):
+                    with result.open("a") as stream:
+                        stream.write(" and after")
+                        stream.flush()
+                        with lock(path, **kw):
+                            yield
+
+                with patch.object(run_record, "recovery_lock", append_before_lock):
+                    self.assertNotIn(str(directory), gc.gc(lambda _: None))
+                self.assertEqual(result.read_text(), "before and after")
+                # Only the collector's own lock descriptors remain on the next pass.
+                self.assertIn(str(directory), gc.gc(lambda _: None))
+
     def test_a_scratch_workspace_goes_only_with_its_run_directory(self):
         # Its files are what the run delivered: neither the collector nor the sweep takes
         # a workspace whose run directory stays, delivered or failed and a week past.

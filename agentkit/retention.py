@@ -354,7 +354,7 @@ def process_dirs():
     return Path("/proc").iterdir()
 
 
-def process_paths():
+def process_paths(*, own_locks=()):
     """Additional protection for orphaned writers holding a path after their owner exits.
 
     Login daemons may hide descriptors even from their own uid. They are not the recorded
@@ -363,6 +363,7 @@ def process_paths():
     process inventory, unlike individual disappearing/privileged descriptors, fails closed.
     """
     paths = set()
+    own_locks = {str(path) for path in own_locks}
     try:
         processes = list(process_dirs())
     except OSError:
@@ -380,6 +381,10 @@ def process_paths():
         for link in [proc / "cwd", *handles]:
             try:
                 target = os.readlink(link).removesuffix(" (deleted)")
+                # Discount one descriptor per lock. Another waiter still pins the run.
+                if target in own_locks and proc.name == str(os.getpid()):
+                    own_locks.remove(target)
+                    continue
                 if target.startswith("/"):
                     paths.add(target)
             except OSError:
