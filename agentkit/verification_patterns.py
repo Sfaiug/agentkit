@@ -28,6 +28,7 @@ _QUOTED = re.compile(
 _NAME_PATTERN = re.compile(r"[^/]*\.[A-Za-z0-9]{2,}")
 _MODULE_NAME = re.compile(rb"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _QUOTED_NAME = re.compile(rb"""(['"`])([A-Za-z0-9_][A-Za-z0-9._-]*+)(?=\1)""")
+_ASSIGNMENT = re.compile(rb"(?<![.\w-])([A-Za-z_]\w*+)[ \t]*+=[ \t]*+([A-Za-z_]\w*+)(?![.\w])")
 _ARGUMENT = re.compile(rb"""(?<![\\\w-])(['"`])([.-]*+\w[\w.-]*+)\1(?![\w-])""")
 _COMMA = re.compile(rb"\s*+,\s*+")
 _MODULE_LINE = re.compile(
@@ -480,6 +481,45 @@ def module_references(checkout, before, after, edited, timed, readers):
     matched = []
     for path, blob in same.items():
         if quotes_any(blob, active):
+            matched.append(path)
+            if len(matched) > 1:
+                return []
+    return matched
+
+
+def assignment_references(checkout, before, after, edited, readers):
+    """The sole unchanged reader quoting a key and old value whose assignment pair fell while
+    another pair for that key rose in an in-place edited text file."""
+    if (not local_objects._oid(before) or not local_objects._oid(after, len(before))
+            or (paths := _reference_paths(edited, readers)) is None):
+        return None
+    edited, peers = paths
+    if not edited or not peers:
+        return []
+    if (files := _reference_blobs(checkout, before, after, sorted(edited), peers)) is None:
+        return None
+    edits, same = files
+    changed, remaining = defaultdict(set), MAX_COMBINATIONS
+    for left, right in edits.values():
+        old = Counter(match.groups() for match in _ASSIGNMENT.finditer(left))
+        new = Counter(match.groups() for match in _ASSIGNMENT.finditer(right))
+        if (remaining := remaining - len(old) - len(new)) < 0:
+            return None
+        risen = {key for key, _ in new - old}
+        for key, value in old - new:
+            if key != value and key in risen:
+                changed[key].add(value)
+    if not changed:
+        return []
+    wanted = set(changed).union(*changed.values())
+    matched = []
+    for path, blob in same.items():
+        quoted = {match[2] for match in _QUOTED_NAME.finditer(blob) if match[2] in wanted}
+        keys = changed.keys() & quoted
+        remaining -= sum(min(len(quoted), len(changed[key])) for key in keys)
+        if remaining < 0:
+            return None
+        if any(not quoted.isdisjoint(changed[key]) for key in keys):
             matched.append(path)
             if len(matched) > 1:
                 return []

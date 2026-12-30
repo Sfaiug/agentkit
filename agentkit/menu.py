@@ -1751,9 +1751,11 @@ def task_projection(state, now=None, run_dir=None):
         if check is check_activity.SUSPENDED:
             return Task(stage, "waiting", run, "tests suspended")
         waiting = isinstance(check, check_activity.Waiting)
-        reason, since = (gate.GATE_WAIT, check.since) if waiting else check
-        return Task(stage, "waiting" if waiting else "moving", run, reason,
+        reason, since = (check.reason or gate.GATE_WAIT, check.since) if waiting else check
+        task = Task(stage, "waiting" if waiting else "moving", run, reason,
                     None if since < born else since, now)
+        task.machine = getattr(check, "machine", None)
+        return task
 
     def held_task(entries=None):
         if run_dir is not None and (hold := check_activity.suite_hold(run, state, now, entries)):
@@ -1878,7 +1880,9 @@ def own_tasks(mine, now=None):
 
 
 def ordered_tasks(tasks):
-    return sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
+    tasks = sorted(tasks, key=lambda task: (task[0], task[1] == "waiting"))
+    check_activity.distinguish(tasks)
+    return tasks
 
 
 def _paint(text, kind, tmux=False):

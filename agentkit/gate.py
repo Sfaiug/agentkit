@@ -2236,6 +2236,7 @@ class _GateHold:
         self.looks = set()    # turns whose grant answers for no further piece (`take`)
         # A turn a piece gives back wakes the piece taking at once, not at the next poll.
         self.lock, self.taking, self.queue = threading.Condition(), threading.Lock(), ExitStack()
+        self.publish = check_activity.on_child.get()    # take() runs on the piece threads
 
     def suite(self, cost):
         """Admit pieces again after `alone` or a change in their cost. Each held turn says
@@ -2280,6 +2281,7 @@ class _GateHold:
         """
         slot = None
         wanted = wanted or (lambda: int(slot is None))
+        blocked = check_activity.Placement(self.publish)
         with self.lock:
             self.waiting += 1
         try:
@@ -2337,6 +2339,7 @@ class _GateHold:
                             self.shown = False
                             # A sibling finishing during the look already sent its wakeup.
                             if running == running_at_check:
+                                blocked(True)
                                 self.lock.wait(GATE_POLL)
                             continue
                         if not idle:
@@ -2366,6 +2369,7 @@ class _GateHold:
                         if stopped():
                             return None
                         if not self.idle:
+                            blocked(True)
                             self.lock.wait(GATE_POLL)
                 return None
             finally:
@@ -2380,6 +2384,7 @@ class _GateHold:
                 if not self.waiting and (slot is None or not wanted()):
                     self.queue.close()
                     self.shown = False
+            blocked(False)
 
     def give(self, slot):
         if slot is not None:
@@ -3009,7 +3014,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             run_id, since, landing, its_line = rank
             return landing_wait(landing, since, run_id, its_line, holds)
         stand()
-        waiting.enter_context(filed(False))
+        request = waiting.enter_context(ExitStack())
+        request.enter_context(filed(False))
         # Only turns granted stay open between looks, one handle each: probes left open filled
         # the table the next look read the minimum in.
         seen_slots, owned, granted = 0, {}, {}
@@ -3139,6 +3145,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             slot = give_back(slot)
             began = time.monotonic()
             counted = (time.time(), began)
+            if until is None:    # a split already reports its wait from the first poll
+                waiting.enter_context(check_activity.waiting())
             said = f"waiting for a heavy suite turn · {held} running · {max(0, limit - held)} more fit"
             if log is not None:
                 log(f"done-when: {said}")
@@ -3158,8 +3166,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         turnless = True
                         break
                     if stand():
-                        waiting.close()
-                        waiting.enter_context(filed(False))
+                        request.close()
+                        request.enter_context(filed(False))
                         counted = (time.time(), time.monotonic())
                     # a checker's wait is its member's, kept beside that member's line time
                     if run_dir or rank[2]:
@@ -3548,7 +3556,8 @@ def busy_turn(run_dir, log_path, log, command=None, cwd=None):
     if hold is not None:
         hold.release()
     run_record.stop_check(run_dir)
-    time.sleep(GATE_POLL)
+    with check_activity.waiting("busy"):
+        time.sleep(GATE_POLL)
     if hold is None:
         return 0.0
     began = time.monotonic()
@@ -4590,6 +4599,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     with check_activity._optional():
                         if publish:
                             callbacks["on_child"] = publish.bind(piece, place, retry=retry)
+                            if there:
+                                callbacks["on_wait"] = publish.wait(piece)
                         elif snapshot and there:
                             callbacks["on_child"], callbacks["on_wait"] = opened.enter_context(
                                 check_activity.worker_command(run_dir, snapshot, place, wait=True, retry=retry))
@@ -5032,10 +5043,16 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
                         here or pieces_left.there)
 
+                blocked = check_activity.Placement(publish)
+
                 def until(seconds):    # a turn here is wanted while a piece waits
+                    def enough():
+                        done = ended() or not pieces_left.mine(None)
+                        blocked(not done)
+                        return done
+
                     with pieces_left.cond:
-                        return pieces_left.cond.wait_for(
-                            lambda: ended() or not pieces_left.mine(None), seconds)
+                        return pieces_left.cond.wait_for(enough, seconds)
 
                 def waited():    # True once a piece waited a poll, False once none may come
                     with pieces_left.cond:
@@ -5131,6 +5148,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 True, hold, suite_env(git_env), True)
                             pieces_left.spare()    # its last may have started there meanwhile
                             futures.append(pool.submit(place))
+                    blocked(False)
                     for future in futures:
                         future.result()
                 except BaseException:
@@ -5401,6 +5419,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     looks at a time, the next once it has started, and one finding no room looks
                     again after a poll or a sibling's end.  Beside none a go starts without a
                     look; where the host shows no such count, one after another."""
+                    blocked = check_activity.Placement(publish)
                     try:
                         while True:
                             ready = [index for index in sorted(going)
@@ -5411,11 +5430,13 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                 active.add(replay)
                             if ready and (not active or (room := host.cpu_room()) is not None
                                           and _fits(room, cpu) > 0):
+                                blocked(False)
                                 running[pool.submit(run_alone, f"{ready[0] + 1}/{count}",
                                                     asked[ready[0]])] = ready[0]
                             elif not active:
                                 return
                             else:
+                                blocked(bool(ready))
                                 # Answered in this thread, whose held turn a busy go's
                                 # `wait_busy` gives back and takes again (`_GATE_HELD`).
                                 for ended in wait(active, GATE_POLL if ready else None,
@@ -5424,10 +5445,14 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                         continue
                                     index, result = running.pop(ended), ended.result()
                                     if result is not None and index in going:
+                                        if result[0] == SUITE_BUSY:
+                                            blocked(False)
                                         answer(index, result)
                     except BaseException:
                         cancel.set()    # its siblings stop rather than wait out the limit
                         raise
+                    finally:
+                        blocked(False)
 
                 for index in which:
                     answer(index)
