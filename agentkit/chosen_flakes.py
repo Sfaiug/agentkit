@@ -1,14 +1,18 @@
 """Runner-reported flakes in chosen checks of a reviewed head that reached merge."""
 
+from collections.abc import Iterable
 from itertools import groupby
 import math
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 
-from . import config, history, look, record, transitions
+from . import config, history, land, local_objects, look, record, suite_maintenance, transitions
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_MODES = frozenset(f"{m:o}".encode() for m in (0o40000, 0o100644, 0o100755, 0o120000, 0o160000))
+_PACK_CAP = ("-c", "core.packedGitWindowSize=4m", "-c", "core.packedGitLimit=16m", "-c", "core.deltaBaseCacheLimit=16m")
 
 # Keep even unusable checks in the join. Dropping one could hide a second attempt.
 _CANDIDATES = """
@@ -134,3 +138,109 @@ def sightings(db, checkout, target, command, since, until):
     except (sqlite3.Error, UnicodeError, OverflowError):
         return []
     return list(found)
+
+
+def _qualifies(items):
+    return len({r[2] for r, _ in items}) > 1 and len({t for _, t in items}) > 1 and len({r[4] for r, _ in items}) > 1
+
+
+def _batch_check(git, queries, width):
+    if not queries:
+        return {}
+    out = git(*_PACK_CAP, "cat-file", "--batch-check=%(objectname) %(objecttype)", input="".join(f"{q}\n" for q in queries).encode())
+    if not out.returncode and not out.stderr and out.stdout.endswith(b"\n") and len(lines := out.stdout[:-1].split(b"\n")) == len(queries):
+        return {q: (oid, kind) for q, raw in zip(queries, lines) for oid, sep, kind in [raw.decode("utf-8", "replace").partition(" ")]
+                if sep and local_objects._oid(oid, width) and kind in ("commit", "tree", "blob")}
+    return {} if len(queries) == 1 else _batch_check(git, queries[:len(queries) // 2], width) | _batch_check(git, queries[len(queries) // 2:], width)
+
+def _resolve(git, tip, items, width):
+    steps = lambda c, p: [f"{c}:{'/'.join(parts[:i])}" for parts in [p.split("/")] for i in range(1, len(parts))]
+    queries = dict.fromkeys(q for path, row in items for c in (tip, row[3], row[4]) for q in (c, f"{c}^{{tree}}", *steps(c, path), f"{c}:{path}"))
+    resolved = _batch_check(git, list(queries), width)
+    def chain(commit, path):
+        root, leaf, subs = resolved.get(f"{commit}^{{tree}}"), resolved.get(f"{commit}:{path}"), [resolved.get(q) for q in steps(commit, path)]
+        if (resolved.get(commit) != (commit, "commit") or not root or root[1] != "tree"
+                or not all(s and s[1] == "tree" for s in subs) or not leaf or leaf[1] != "blob"):
+            return None
+        trees = (root[0], *(s[0] for s in subs)); return root[0], leaf[0], trees, {commit, *trees, leaf[0]}
+    matched = [(path, row, found[1][0], found[0][1], tuple(x[0] for x in found), tuple(t for x in found for t in x[2]), set().union(*(x[3] for x in found)))
+               for path, row in items if all(found := [chain(c, path) for c in (tip, row[3], row[4])]) and found[0][1] == found[1][1] == found[2][1]]
+    root = resolved.get(f"{tip}^{{tree}}")
+    return matched, (root[0] if resolved.get(tip) == (tip, "commit") and root and root[1] == "tree" else None)
+
+def _read_trees(pack_git, oids, width):
+    # Parse raw tree bytes so high-bit modes Git normalizes (e.g. 300644, 240000) cannot pass.
+    out = pack_git(*_PACK_CAP, "cat-file", "--batch", input="".join(f"{oid}\n" for oid in oids).encode("ascii"))
+    if out.returncode or out.stderr:
+        return None
+    trees, buf, at, raw_len = {}, out.stdout, 0, width // 2
+    for oid in oids:
+        if ((nl := buf.find(b"\n", at)) < 0 or len(h := buf[at:nl].decode("ascii", "replace").split(" ")) != 3
+                or h[:2] != [oid, "tree"] or not h[2].isdigit() or (end := nl + 1 + int(h[2])) >= len(buf) or buf[end:end + 1] != b"\n"):
+            return None
+        body, at, entries, pos = buf[nl + 1:end], end + 1, {}, 0
+        while pos < len(body):
+            sp = body.find(b" ", pos); nul = body.find(b"\0", sp + 1)
+            if (sp <= pos or nul <= sp + 1 or nul + 1 + raw_len > len(body) or (mode := body[pos:sp]) not in _MODES
+                    or b"/" in (name := body[sp + 1:nul]) or name in entries or not local_objects._oid(target := body[nul + 1:nul + 1 + raw_len].hex(), width)):
+                entries = None; break
+            entries[name], pos = (mode, target), nul + 1 + raw_len
+        if entries is not None:
+            trees[oid] = entries
+    return trees if at == len(buf) else None
+
+def _prove_subset(git, tip, tip_root, subset, width, tip_checked=False):
+    if not subset: return []
+    claims = {}
+    for _, row, deps in subset: claims.setdefault(row[4], set()).update(deps)
+    def inspect(pack_git, found):
+        if not (checked := _resolve(pack_git, tip, [(p, r) for p, r, _ in subset if r[4] in found], width)[0]):
+            return []
+        if (trees := _read_trees(pack_git, list(dict.fromkeys(o for *_, oids, _ in checked for o in oids)), width)) is None:
+            return None
+        def link_ok(root, parts, blob):
+            cur = root
+            for part in parts[:-1]:
+                if not (entry := trees.get(cur, {}).get(part.encode())) or entry[0] != b"40000":
+                    return False
+                cur = entry[1]
+            return bool((leaf := trees.get(cur, {}).get(parts[-1].encode())) and leaf[0] in (b"100644", b"100755") and leaf[1] == blob)
+        return [(p, b, r, ht) for p, r, ht, b, roots, _, _ in checked if all(link_ok(root, p.split("/"), b) for root in roots)]
+    if (proved := local_objects._prove(git, tip, claims, inspect)) is not None and (not proved[0] or proved[1] is not None):
+        return proved[1] or []
+    # Keep only merges already proven reachable so off-target rows never re-enter bisection.
+    subset = [item for item in subset if item[1][4] in proved[0]] if proved is not None else subset
+    if len(subset) <= 1 or (not tip_checked and local_objects._prove(git, tip, {tip: {tip_root}}, lambda _g, _f: True) != ({tip}, True)):
+        return []
+    mid = len(subset) // 2
+    return _prove_subset(git, tip, tip_root, subset[:mid], width, True) + _prove_subset(git, tip, tip_root, subset[mid:], width, True)
+
+def repeated(cwd, tip, rows):
+    """Test paths still at the same local regular-file blob at tip across two changes, trees and merges."""
+    if not local_objects._oid(tip) or isinstance(rows, (str, bytes, bytearray)) or not isinstance(rows, Iterable):
+        return {}
+    width, groups, seen = len(tip), {}, set()
+    for row in rows:
+        if (isinstance(row, tuple) and len(row) == 6 and _name(row[0]) and _name(row[1]) and _name(row[2])
+                and local_objects._oid(row[3], width) and local_objects._oid(row[4], width)
+                and type(row[5]) in (int, float) and math.isfinite(row[5])
+                and suite_maintenance._file(path := land._file(row[0])) and row not in seen):
+            seen.add(row); groups.setdefault(path, []).append(row)
+    if not (items := [(p, r) for p, g in groups.items() if _qualifies([(r, r[3]) for r in g]) for r in g]):
+        return {}
+    try:
+        with local_objects.reader(cwd, "sha1" if width == 40 else "sha256") as (git, matches_format):
+            if not matches_format() or not (got := _resolve(git, tip, items, width))[1]:
+                return {}
+            by_path = {}
+            for path, row, head_tree, _, _, _, deps in got[0]:
+                by_path.setdefault(path, []).append((row, head_tree, deps))
+            subset = [(p, r, d) for p, es in by_path.items() if _qualifies([(r, t) for r, t, _ in es]) for r, _, d in es]
+            verified = _prove_subset(git, tip, got[1], subset, width)
+    except (config.Error, OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return {}
+    confirmed = {}
+    for path, blob, row, head_tree in verified:
+        confirmed.setdefault(path, []).append((blob, row, head_tree))
+    return {p: (next(iter(blobs)), sorted(obs, key=lambda item: item[0][5], reverse=True)) for p, es in confirmed.items()
+            if len(blobs := {b for b, _, _ in es}) == 1 and _qualifies(obs := [(r, t) for _, r, t in es])}

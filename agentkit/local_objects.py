@@ -59,9 +59,8 @@ def reader(checkout, algorithm, shallow=()):
         # are absent. Even an empty file would make Git treat every read as shallow.
         if shallow:
             (repo / "shallow").write_text("".join(f"{oid}\n" for oid in shallow))
-        if algorithm == "sha256":
-            (repo / "config").write_bytes(b"[core]\nrepositoryformatversion = 1\n"
-                                          b"[extensions]\nobjectformat = sha256\n")
+        # Disable commit-graph so a damaged cache never masks intact local objects.
+        (repo / "config").write_bytes(b"[core]\ncommitGraph = false\n" + (b"repositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n" if algorithm == "sha256" else b""))
 
         env = {k: v for k, v in gitcall.tool_env().items() if not k.startswith("GIT_")}
         env.update(GIT_DIR=".", GIT_CONFIG_NOSYSTEM="1", HOME=scratch, XDG_CONFIG_HOME=scratch,
@@ -113,7 +112,7 @@ def _walk(repo, env, tip, targets, width):
             while remaining:
                 wait = deadline - time.monotonic()
                 if wait <= 0 or not poll.poll(wait * 1000):
-                    return None
+                    raise subprocess.TimeoutExpired(args, gitcall.local_cap())
                 chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
                     eof = not pending
@@ -163,14 +162,14 @@ def _walk(repo, env, tip, targets, width):
         ok = (proc.returncode == 0 and not unseen if eof else
               proc.returncode == 0 or (terminated and proc.returncode == -signal.SIGTERM)
               or (killed and proc.returncode == -signal.SIGKILL))
-        return (found, child) if ok and (found := set(targets) - remaining) else None
+        return (set(targets) - remaining, child) if ok else None
 
 
-def proven(git, tip, claims):
-    """Claimed merge IDs backed by intact local Git objects and a real parent chain to tip."""
+def _prove(git, tip, claims, inspect=None):
+    """(found, inspected) on a verified pack, (set(), None) when none reach tip, (found, None) on dep failure, or None."""
     ctx = getattr(git, "_context", None)
     if ctx is None or not _oid(tip) or not isinstance(claims, Mapping):
-        return set()
+        return None
     repo, env = ctx
     width, valid = len(tip), {}
     for merge, cited in claims.items():
@@ -179,18 +178,9 @@ def proven(git, tip, claims):
             if all(_oid(oid, width) for oid in deps):
                 valid[merge] = deps
     if not valid:
-        return set()
-    try:
-        if not (walked := _walk(repo, env, tip, valid, width)):
-            return set()
-        found, child = walked
-        witness = {tip}
-        for merge in found:
-            node = merge
-            while node not in witness:
-                witness.add(node)
-                node = child[node]
-        needed = witness.union(*(valid[merge] for merge in found))
+        return set(), None
+
+    def pack_verify(needed, witness, check=None):
         with tempfile.TemporaryDirectory(dir=repo, prefix="proof-") as tmp:
             pack_dir = Path(tmp)
             (pack_dir / "pack").mkdir()
@@ -199,25 +189,76 @@ def proven(git, tip, claims):
                        input="".join(f"{oid}\n" for oid in sorted(needed)).encode("ascii"))
             digest = pack.stdout[:-1].decode("ascii") if pack.stdout.endswith(b"\n") else ""
             if pack.returncode or pack.stderr or not _oid(digest, width):
-                return set()
+                return None
             stem = f"{prefix}-{digest}"
             verify = git("index-pack", "--threads=1", "--verify", "--fsck-objects", f"{stem}.pack")
             if verify.returncode or verify.stdout or verify.stderr or not _idx_oids(repo / f"{stem}.idx", needed, width):
-                return set()
+                return None
             # Re-read witness parents solely from the verified pack (no alternates).
-            recheck = subprocess.run(
-                ["git", "-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin"],
-                cwd=repo, env={**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)},
-                input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"),
-                capture_output=True, timeout=gitcall.local_cap())
+            pack_env = {**env, "GIT_OBJECT_DIRECTORY": str(pack_dir)}
+            pack_git = lambda *args, input=b"": subprocess.run(
+                ["git", *args], cwd=repo, env=pack_env, input=input, capture_output=True, timeout=gitcall.local_cap())
+            recheck = pack_git("-c", "core.commitGraph=false", "rev-list", "--no-walk=unsorted", "--parents", "--stdin",
+                               input="".join(f"{oid}\n" for oid in sorted(witness)).encode("ascii"))
             if recheck.returncode or recheck.stderr or not recheck.stdout.endswith(b"\n"):
-                return set()
+                return None
             parents = {}
             for raw in recheck.stdout[:-1].split(b"\n"):
                 tokens = raw.decode("ascii").split(" ")
                 if not tokens or not all(_oid(t, width) for t in tokens) or tokens[0] in parents:
-                    return set()
+                    return None
                 parents[tokens[0]] = set(tokens[1:])
-            return found if parents.keys() == witness and all(n in parents[child[n]] for n in witness if n != tip) else set()
+            return None if parents.keys() != witness else (parents if check is None else check(pack_git, parents))
+
+    def walk_safe(targets):
+        # Fsck-verified BFS skips corrupt/malformed parents and stops once every target is settled.
+        deadline = time.monotonic() + gitcall.local_cap()
+        def verified(oids):
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(["git"], gitcall.local_cap())
+            return got if (got := pack_verify(set(oids), set(oids))) is not None else (
+                {} if len(oids) == 1 else verified(oids[:len(oids) // 2]) | verified(oids[len(oids) // 2:]))
+        remaining, child, visited, frontier = set(targets), {}, set(), [tip]
+        while frontier and remaining:
+            got, nxt = verified(frontier), []
+            for commit in frontier:
+                remaining.discard(commit)
+                if commit in got:
+                    visited.add(commit)
+                    for parent in got[commit]:
+                        if parent not in visited and parent not in child:
+                            child[parent] = commit; nxt.append(parent)
+                if not remaining:
+                    break
+            frontier = nxt
+        return (set(targets) & visited, child) if tip in visited else None
+    def verify_walk(found, child):
+        witness = {tip}
+        for node in found:
+            while node not in witness:
+                witness.add(node); node = child[node]
+        check = lambda pg, ps: (None if not all(n in ps[child[n]] for n in witness if n != tip)
+                                else (found, None) if inspect is None else (None if (g := inspect(pg, found)) is None else (found, g)))
+        return witness, pack_verify(witness.union(*(valid[m] for m in found)), witness, check)
+    try:
+        walked = _walk(repo, env, tip, valid, width)
+        if walked is None and inspect is not None: walked = walk_safe(valid)
+        if not walked or not walked[0]: return None if walked is None else (set(), None)
+        witness, result = verify_walk(*walked)
+        if result is not None or inspect is None: return result
+        if pack_verify(witness, witness) is None:
+            if not (walked := walk_safe(walked[0])) or not walked[0]: return None if walked is None else (set(), None)
+            if (result := verify_walk(*walked)[1]) is not None: return result
+        return walked[0], None
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def proven(git, tip, claims):
+    """Claimed merge IDs backed by intact local Git objects and a real parent chain to tip."""
+    try:
+        return (proved := _prove(git, tip, claims)) and proved[0] or set()
+    except subprocess.TimeoutExpired:
         return set()
