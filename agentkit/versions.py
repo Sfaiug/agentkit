@@ -290,19 +290,23 @@ def dispatch(argv):
 
 def git(where, *args):
     """(exit code, what git said) of one git command at `where`, looking for no repository
-    above it; 1 when it could not run."""
+    above it and ignoring inherited repository-local git variables; 1 when it could not run."""
+    from . import gitcall
     return run(["git", "-C", str(where), *args],
-               GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.abspath(where)))
+               **{**dict.fromkeys((*gitcall.LOCAL_ENV, "GIT_QUARANTINE_PATH")),
+                  "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.abspath(where))})
 
 
 def run(cmd, cwd=None, **env):
     """(exit code, what `cmd` said); 1 when it could not run or ran past `CAP`.  All it started
     stops with it, past the cap or with this process cut off: a checkout left running would go on
-    writing in the version removed for it, its own session keeping it from any ^C."""
+    writing in the version removed for it, its own session keeping it from any ^C.  A `None`
+    value in `env` drops that variable from the child environment."""
+    child = {k: v for k, v in {**config.child_env(), **env}.items() if v is not None}
     try:
         with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, start_new_session=True, encoding="utf-8",
-                              errors="replace", env={**config.child_env(), **env}) as proc:
+                              errors="replace", env=child) as proc:
             try:
                 out, err = proc.communicate(timeout=CAP)
             except subprocess.TimeoutExpired as exc:
