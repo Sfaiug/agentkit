@@ -7067,7 +7067,7 @@ def sweep_preexisting(log, now=None):
     marked = []
     for run_dir in dirs:
         try:
-            state = run_record.read_state(run_dir)
+            state = run_record.read_state(run_dir, reuse=True)
         except (OSError, ValueError):
             continue
         if not state or not handback.owes_ending(state):
@@ -7078,7 +7078,8 @@ def sweep_preexisting(log, now=None):
             continue
         try:
             with handback.delivery_lock(run_dir):
-                current = run_record.read_state(run_dir) or state
+                # `mark_delivery` updates its caller's record. The fallback may be shared.
+                current = run_record.read_state(run_dir) or dict(state)
                 if not handback.owes_ending(current):
                     continue
                 if current.get("handback_pending"):
@@ -10470,7 +10471,7 @@ def resume_waiting(dry_run=False, log=print, now=None, run=None):
     lines = set() if run else behind.lines()     # those owing a suite, whoever waits there
     for run_dir in [run] if run else run_record.run_dirs():
         try:
-            state = run_record.read_state(run_dir)
+            state = run_record.read_state(run_dir, reuse=not run)
             if not state or state.get("state") not in ("fail", "waiting"):
                 continue
             if name := transitions.landing_line(state):
@@ -10871,7 +10872,7 @@ def own_prs(state, me, log):
     """
     urls = {}
     for run_dir in run_record.run_dirs():
-        st = run_record.read_state(run_dir)
+        st = run_record.read_state(run_dir, reuse=True)
         if st and st.get("foreign") and st.get("pr"):
             urls[st["pr"]] = transitions.launched_session(st)
     # /issues?filter=created omits repositories we do not belong to. Search includes PRs

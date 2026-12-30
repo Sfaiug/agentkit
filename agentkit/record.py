@@ -179,9 +179,10 @@ def _regular(path):
         return parsed.measure(file.fileno, lambda: _parsed(file.read()))
 
 
-def read_state(run_dir, shared=False, strict=False, *, nonblocking=False):
+def read_state(run_dir, shared=False, strict=False, *, nonblocking=False, reuse=False):
     """The run's record, None for none or an unreadable one; `shared` is what it held when last
     parsed while it has not changed since (`parsed`), every reader's, so its caller only reads it.
+    With `reuse`, borrow a current parse for reading only. A miss keeps no new parse.
     With `nonblocking`, share only regular files so a pipe cannot stall the census.
     With `strict`, one that a retry may read raises."""
     try:
@@ -189,6 +190,8 @@ def read_state(run_dir, shared=False, strict=False, *, nonblocking=False):
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_open=_regular)
         if shared:
             return parsed.read(os.path.join(run_dir, "run.json"), _state, from_text=_parsed)
+        if reuse and (state := parsed.current(os.path.join(run_dir, "run.json"), _state)) is not None:
+            return state
         return _state(run_dir / "run.json")
     except (OSError, ValueError, RecursionError) as error:
         if strict and isinstance(error, OSError) and error.errno not in GONE:
@@ -353,8 +356,7 @@ def named_runs(exclude=None):
 def sweep_records():
     """A read-only pass, reusing whole records the tick already has without retaining any more."""
     for directory in run_dirs():
-        state = parsed.current(os.path.join(directory, "run.json"), _state) or read_state(directory)
-        if state:
+        if state := read_state(directory, reuse=True):
             yield directory, state
 
 
