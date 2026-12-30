@@ -995,8 +995,7 @@ class CapacityProjectGrowth(Sandbox):
 
     def test_pending_grant_matches_its_worker(self):
         self.seed_launch_history(500, 900, 20)
-        owner = dict(pid=os.getpid(), process_identity=BIRTH)
-        roomy = self.unit_readings(4096)
+        owner, roomy, touch = dict(pid=os.getpid(), process_identity=BIRTH), self.unit_readings(4096), Path.touch
 
         def advance(delay):
             history.time.time.return_value += delay
@@ -1007,13 +1006,6 @@ class CapacityProjectGrowth(Sandbox):
                     patch.object(gate, "SLOT_POLL", 30), patch.object(gate, "time", Clock(advance)),
                     patch.object(turns, "time", Clock(advance))):
             self.enterContext(ctx)
-        touch = Path.touch
-
-        def stamp_at(ns):
-            def touch_ns(path):
-                touch(path)
-                os.utime(path, ns=(ns, ns))
-            return touch_ns
 
         def start_pending(name, repo, *, extra=None, wait=0.25):
             directory = config.RUNS / name
@@ -1035,7 +1027,7 @@ class CapacityProjectGrowth(Sandbox):
         def run_worker(directory, state, held, role, baseline, peak, launch_ns):
             record.save_state(directory, dict(state, step=role, step_at=state["slot_started_at"]))
             held.return_value = baseline
-            with patch.object(Path, "touch", stamp_at(launch_ns)):
+            with patch.object(Path, "touch", lambda p: (touch(p), os.utime(p, ns=(launch_ns, launch_ns)))):
                 launch_memory.launch(directory, role)
             held.return_value = peak
             self.assertEqual(history.sample_rss(state["run_id"]), peak)
@@ -1073,7 +1065,7 @@ class CapacityProjectGrowth(Sandbox):
         # 4) Continuing retries (learned 15, zero 0, fallback 500) match their own worker's increase,
         # not the 880 MiB startup peak or a subsequent worker in the same slot.
         advance(1)
-        caller_dir, caller_held, _, retry_launch, backoff = self.retry_caller()
+        _, _, _, retry_launch, backoff = self.retry_caller()
         retry_launch(100, 880)
         retry_cases = []
         for growth, expected, is_fallback in ((15, 15, False), (0, 0, False), (None, 500, True)):
@@ -1091,17 +1083,12 @@ class CapacityProjectGrowth(Sandbox):
         advance(1)
         history.finish_run("caller", final_state="pass")
 
-        # Single read transaction regardless of how many pending polls are evaluated.
+        # One read transaction and one batch grant lookup regardless of how many pending polls exist.
         real_connect, queries = history._connect, []
-
-        def trace_connect(*args, **kw):
-            db = real_connect(*args, **kw)
-            db.set_trace_callback(queries.append)
-            return db
-
-        with patch.object(history, "_connect", side_effect=trace_connect):
+        with patch.object(history, "_connect", side_effect=lambda *a, **kw: (
+                db := real_connect(*a, **kw), db.set_trace_callback(queries.append), db)[0]):
             all_rows = memory_comparison.evaluate(NOW)
-        self.assertEqual(len(queries), 4)
+        self.assertEqual(len(queries), 5)
         by_at = {row["at"]: row for row in all_rows}
 
         prep_score = dict(
@@ -1112,10 +1099,8 @@ class CapacityProjectGrowth(Sandbox):
             run_id="fb", boot="acme", role="executor", launched_ns=fb_launch.stamp[1],
             observed_ns=fb_launch.observed_ns, kind="startup", estimate_mb=500, observed_mb=880,
             shortfall_mb=380, pending=True, fallback=True, grant_at=fb_grant["at"])
-        self.assertEqual(by_at[prep_poll["at"]]["starters"], [prep_score])
-        self.assertEqual(by_at[fb_poll["at"]]["starters"], [fb_score])
-        self.assertEqual(by_at[early_poll["at"]]["starters"], [None])
-        # evaluate(since) starting after the grant still matches the pending startup and retry polls.
+        self.assertEqual((by_at[prep_poll["at"]]["starters"], by_at[fb_poll["at"]]["starters"],
+                          by_at[early_poll["at"]]["starters"]), ([prep_score], [fb_score], [None]))
         self.assertEqual(memory_comparison.evaluate(prep_poll["at"])[0]["starters"], [prep_score])
         self.assertEqual(memory_comparison.evaluate(fb_poll["at"])[0]["starters"], [fb_score])
 
@@ -1128,48 +1113,52 @@ class CapacityProjectGrowth(Sandbox):
             self.assertEqual(by_at[poll["at"]]["starters"], [score])
             self.assertEqual(memory_comparison.evaluate(poll["at"])[0]["starters"], [score])
 
-        # Ambiguity, wrong boot/slot, broken retry links and inconsistent saved evidence score None.
+        # Ambiguous measurements, repeated-slot grants and earlier conflicting retry links score None.
         self.add_launch("prep", "executor", 1, int((prep_grant["slot_started_at"] + 1) * 10**9),
                         prep_grant["slot_started_at"], 700, 99)
         self.assertEqual(memory_comparison.evaluate(prep_poll["at"])[0]["starters"], [None])
         self._sql("DELETE FROM launch_memory WHERE run_id='prep' AND observed_ns=99")
+        self._sql("INSERT INTO memory_comparisons SELECT * FROM memory_comparisons WHERE rowid=?",
+                  (prep_grant["rowid"],))
+        self.assertEqual(memory_comparison.evaluate(prep_poll["at"])[0]["starters"], [None])
+        self._sql("DELETE FROM memory_comparisons WHERE run_id='prep' AND admitted=1 AND rowid>?",
+                  (prep_grant["rowid"],))
 
         retry_grant, retry_poll, retry_obs, _, _ = retry_cases[0]
-        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at, launched_ns, ?, "
+        self._sql("INSERT INTO retry_launches SELECT run_id, boot, slot_started_at - 1, launched_ns, ?, "
                   "grant_id, queue_since FROM retry_launches WHERE grant_id=?",
                   (retry_obs.observed_ns + 1, retry_grant["rowid"]))
+        self.assertEqual(next(r for r in memory_comparison.evaluate(NOW)
+                              if r["at"] == retry_poll["at"])["starters"], [None])
         self.assertEqual(memory_comparison.evaluate(retry_poll["at"])[0]["starters"], [None])
         self._sql("DELETE FROM retry_launches WHERE grant_id=? AND observed_ns=?",
                   (retry_grant["rowid"], retry_obs.observed_ns + 1))
 
-        item = json.loads(retry_poll["starters"])[0]
-        proj = item["projection"]
-        bad = [
-            dict(item, slot_started_at=item["slot_started_at"] + 0.01),
-            dict(item, slot_started_at=retry_poll["at"] + 1),
-            dict(item, run_id="other"),
-            dict(item, projection=dict(proj, boot="other")),
-            dict(item, projection=dict(proj, pending=False)),
-            dict(item, projection=dict(proj, extra=1)),
-            dict(item, projection=dict(proj, grant_id=0)),
-            dict(item, projection=dict(proj, grant_id=True)),
-            dict(item, projection=dict(proj, grant_id=retry_grant["rowid"] + 999)),
-            dict(item, projection=dict(proj, grant_at=retry_poll["at"])),
-            dict(item, projection=dict(proj, queue_since=retry_grant["at"] + 1)),
-            dict(item, projection=dict(proj, queue_since=None)),
-            dict(item, projection=dict(proj, fallback=1)),
-            dict(item, projection=dict(proj, kind="startup")),
-            dict(item, projection=dict(proj, kind="startup", estimate_mb=0)),
-            dict(item, projection=dict(proj, fallback=True, estimate_mb=0)),
-        ]
-        self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?",
-                  (json.dumps(bad + [item]), retry_poll["rowid"]))
-        self.assertEqual(
-            memory_comparison.evaluate(retry_poll["at"])[0]["starters"],
-            [None] * len(bad) + [dict(
+        # Contradictions against the original grant score None even when the grant precedes since.
+        for grant, poll, expected_score, extra_bad in (
+            (prep_grant, prep_poll, prep_score, [
+                dict(grant_id=prep_poll["rowid"]), dict(queue_since=prep_grant["queue_since"] - 1),
+                dict(grant_at=prep_grant["at"] - 1, queue_since=prep_grant["queue_since"] - 1)]),
+            (retry_grant, retry_poll, dict(
                 run_id="caller", boot="acme", role="reviewer", launched_ns=retry_obs.stamp[1],
                 observed_ns=retry_obs.observed_ns, kind="growth", estimate_mb=15, observed_mb=20,
-                shortfall_mb=5, pending=True, fallback=False, grant_at=retry_grant["at"])])
+                shortfall_mb=5, pending=True, fallback=False, grant_at=retry_grant["at"]), [
+                dict(grant_id=retry_grant["rowid"] + 999), dict(queue_since=None), dict(kind="startup")]),
+        ):
+            item, = json.loads(poll["starters"])
+            proj = item["projection"]
+            bad = [
+                dict(item, slot_started_at=item["slot_started_at"] + 0.01),
+                dict(item, slot_started_at=poll["at"] + 1), dict(item, run_id="other"),
+                *(dict(item, projection=dict(proj, **c)) for c in (
+                    dict(boot="other"), dict(pending=False), dict(extra=1), dict(grant_id=0),
+                    dict(grant_id=True), dict(grant_at=poll["at"]), dict(fallback=1),
+                    dict(fallback=True), dict(estimate_mb=1100), dict(estimate_mb=0), *extra_bad)),
+            ]
+            self._sql("UPDATE memory_comparisons SET starters=? WHERE rowid=?",
+                      (json.dumps(bad + [item]), poll["rowid"]))
+            self.assertEqual(memory_comparison.evaluate(poll["at"])[0]["starters"],
+                             [None] * len(bad) + [expected_score])
 
     def test_pending_retry_keeps_growth_despite_a_previous_high(self):
         self.seed_launch_history()
