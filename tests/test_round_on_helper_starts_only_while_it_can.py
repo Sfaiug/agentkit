@@ -229,7 +229,7 @@ class RoundOnHelper(unittest.TestCase):
         state = self.worker()
 
         @contextmanager
-        def history(*_a):
+        def history(*_a, **_kw):
             yield {}
             self.evidence(state, lambda seen: seen is None)
 

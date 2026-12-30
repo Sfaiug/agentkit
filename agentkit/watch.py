@@ -11116,23 +11116,55 @@ def verifying(run_dir, state):
     return None
 
 
+class _StaleProbe(Exception):
+    pass
+
+
+def _legacy_probe_guard(directory, attempt):
+    live = attempt.get("live_at")
+    try:
+        owner = directory.stat()
+    except OSError:
+        raise _StaleProbe
+
+    def guard():
+        nonlocal owner, live
+        with suppress(OSError):
+            if owner is not None and os.path.samestat(owner, directory.stat()):
+                current = run_record.read_state(directory, nonblocking=True)
+                if (_same_delivery(attempt, current) and os.path.samestat(owner, directory.stat())
+                        and (live is None or run_record.same_timestamp(live, current.get("live_at")))):
+                    live = current.get("live_at")  # Another follower may have observed the first pass.
+                    return
+        owner = None  # The scope can unwind back to the original before history runs its guard.
+        raise _StaleProbe
+
+    return guard
+
+
 def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, attempt=None):
     """A live probe bounded by `timeout` and its last output, without inherited pipes holding
     the tick, leaving a row in history with `checked` where its answer is new (`history.check`):
-    no exit where it timed out."""
+    no exit where it timed out. A superseded legacy attempt returns None."""
     try:
         receipt = checked
+        guard = None
         if checked:
             directory = Path(checked[0])
             # Direct commands have only the directory. Followers pass the attempt that asked,
             # even if a resume has already replaced it on disk.
             if attempt is None:
                 attempt = run_record.read_state(directory, nonblocking=True)
+            elif attempt.get("run_id") in (None, ""):
+                guard = _legacy_probe_guard(directory, attempt)
+                guard()
             if attempt is not None and not _owns_merge_history(directory, attempt):
                 receipt = None
         with tempfile.TemporaryFile() as output, \
-                history.check(receipt, command, time.time(), changes=True) as ended:
+                history.check(receipt, command, time.time(), changes=True, guard=guard) as ended:
             with _probe_scope(checked, sha, attempt):
+                if guard:
+                    guard()
                 proc = subprocess.Popen(["bash", "-c", command], cwd=repo,
                                         env={**os.environ, "AK_MERGE_SHA": sha},
                                         stdin=subprocess.DEVNULL, stdout=output,
@@ -11149,6 +11181,8 @@ def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, 
                 if reaped := reaped or box.reaped(proc.pid, 1):
                     proc.returncode = os.waitstatus_to_exitcode(reaped[1])
                     ended.update(reaped[2])
+                if guard:
+                    guard()
             ended["exit"] = None if timed_out else proc.returncode
             size = output.seek(0, os.SEEK_END)
             start = max(0, size - 4096)
@@ -11168,6 +11202,8 @@ def health_command(repo, sha, command, checked=None, timeout=HEALTH_TIMEOUT, *, 
             if timed_out:
                 tail += f"\ntimed out after {timeout}s"
             return not timed_out and proc.returncode == 0, tail.strip()
+    except _StaleProbe:
+        return None
     except OSError as exc:
         return False, str(exc)
 
@@ -11484,8 +11520,11 @@ def after_merge_deployed(run_dir, st, key, sha, now, probes):
     probe = _probe_key(key, st, sha, "deployed")
     if probe not in probes:
         started, epoch = probes.setdefault("clock", (time.time(), now))
-        probes[probe] = health_command(st["repo"], sha, st["deployed"],
-                                       checked=(run_dir, None, "deployed", sha), attempt=st)
+        answer = health_command(st["repo"], sha, st["deployed"],
+                                checked=(run_dir, None, "deployed", sha), attempt=st)
+        if answer is None:
+            return None
+        probes[probe] = answer
         probes[(*probe, "at")] = epoch + (time.time() - started)
 
     def stamp(current):
@@ -11536,9 +11575,12 @@ def after_merge_health(run_dir, st, key, sha, pr_url, now, dry_run, log, probes,
             if probe not in probes:
                 began = time.time()
                 started, epoch = probes.setdefault("clock", (began, now))
-                probes[probe] = health_command(st["repo"], sha, command,
-                                               checked=(run_dir, None, "health", sha), attempt=st)
-                if probes[probe][0]:
+                answer = health_command(st["repo"], sha, command,
+                                        checked=(run_dir, None, "health", sha), attempt=st)
+                if answer is None:
+                    return "unknown", None, None
+                probes[probe] = answer
+                if answer[0]:
                     # Stamp completion of the passing health proof, never earlier than its start.
                     probes[(*probe, "at")] = epoch + max(0, began - started, time.time() - started)
             passed, output = probes[probe]
