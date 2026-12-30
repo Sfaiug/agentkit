@@ -108,7 +108,7 @@ def _schedule(queue, run_id, poll):
     saved = _load(queue, parse_int=_Integer, object_pairs_hook=_schedule_fields)
     at, place = _position(saved, run_id, poll)
     if at is None:
-        return poll, None, PROBE_PARTS
+        return poll, None, None
     now = time.time()
     return poll - (now - at) % poll, place, _probe_parts(saved, place, now, poll)
 
@@ -118,21 +118,22 @@ def _valid_ids(waiting):
 
 
 def _probe_parts(saved, place, now, poll):
+    """Number of steps for a moving queue, or None to keep the ordinary pace."""
     # Across a fixed line, p parts cost at most (p - 1) + ... + 1 extra reads.
     waiting = saved["queue"]
-    parts = math.isqrt(2 * len(waiting))
-    if parts <= PROBE_PARTS or not 0 < place < parts:
-        return PROBE_PARTS
+    parts = max(PROBE_PARTS, math.isqrt(2 * len(waiting)))
+    if not 0 < place < parts:
+        return None
     took = saved.get("took")
     if not isinstance(waiting, list) or not isinstance(took, list) or not took:
-        return PROBE_PARTS
+        return None
     timing = saved.get("at"), saved.get("last_in"), took[-1]
     if not all(type(value) in (float, _Integer) for value in timing):
-        return PROBE_PARTS
+        return None
     at, last_in, latest = map(float, timing)
     if 0 <= now - last_in < poll and last_in <= at <= now and 0 <= latest < poll and _valid_ids(waiting):
         return parts
-    return PROBE_PARTS
+    return None
 
 
 def _strict(pairs):
@@ -155,13 +156,14 @@ def _promoted(queue, run_id, poll):
         return False
 
 
-def sleep_poll(queue, run_id, poll, delay, place, parts=PROBE_PARTS):
+def sleep_poll(queue, run_id, poll, delay, place, parts=None):
     """Sleep `delay` until the scheduled poll. With `0 < place < parts` runs ahead at that
     read, look first after `place` steps and then each step strictly
     before the deadline, returning that deadline once one finds it `_promoted`."""
     # In a moving backlog the next staggered poll may cut off every probe. Fit them
     # into the time left, at most doubling their rate even right before a poll.
-    span = max(delay, poll / 2) if parts > PROBE_PARTS else poll
+    span = max(delay, poll / 2) if parts else poll
+    parts = parts or PROBE_PARTS
     step, deadline = span / parts, time.monotonic() + delay
     for look in range(parts - place if place and 0 < place < parts else 0):
         wait = step if look else place * step
